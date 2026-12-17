@@ -51,6 +51,8 @@ pub enum BindingRequest<'a> {
 }
 
 pub trait WorkerLane: Send + Sync {
+    fn agent_projections(&self) -> Option<Vec<Value>>;
+
     fn save_layout(&self) -> Result<(), String>;
 
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;

@@ -110,8 +110,8 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 }
 
 #[derive(Debug)]
-pub enum Probe {
-    Running(Box<HostIdentity>),
+pub enum Probe<T = Box<HostIdentity>> {
+    Running(T),
     Unreachable(io::Error),
     Incompatible(String),
     Busy(String),
@@ -123,16 +123,24 @@ pub fn probe(home: &Path, endpoint: &Path, hello: &ClientHello) -> Probe {
 }
 
 pub fn probe_within(home: &Path, endpoint: &Path, hello: &ClientHello, deadline: Instant) -> Probe {
-    probe_within_windows(home, endpoint, hello, deadline, FIRST_ANSWER_WINDOW)
+    probe_within_windows(
+        home,
+        endpoint,
+        hello,
+        deadline,
+        FIRST_ANSWER_WINDOW,
+        |client| Box::new(client.identity().clone()),
+    )
 }
 
-fn probe_within_windows(
+pub fn probe_within_windows<T>(
     home: &Path,
     endpoint: &Path,
     hello: &ClientHello,
     deadline: Instant,
     first_window: Duration,
-) -> Probe {
+    running: impl FnOnce(HostClient) -> T,
+) -> Probe<T> {
     let mut windows = answer_windows(
         first_window,
         deadline.saturating_duration_since(Instant::now()),
@@ -170,6 +178,7 @@ fn probe_within_windows(
                         return classify_probe(
                             home,
                             endpoint,
+                            running,
                             Err(HostClientError::Unreachable {
                                 endpoint: shown,
                                 source,
@@ -178,19 +187,20 @@ fn probe_within_windows(
                     }
                 }
             }
-            connected => return classify_probe(home, endpoint, connected),
+            connected => return classify_probe(home, endpoint, running, connected),
         }
     }
 }
 
-fn classify_probe(
+fn classify_probe<T>(
     home: &Path,
     endpoint: &Path,
+    running: impl FnOnce(HostClient) -> T,
     connected: Result<HostClient, HostClientError>,
-) -> Probe {
+) -> Probe<T> {
     match connected {
         Ok(client) => {
-            let identity = client.identity().clone();
+            let identity = client.identity();
             if paneflow_home::home_fingerprint(Path::new(&identity.home))
                 != paneflow_home::home_fingerprint(home)
             {
@@ -201,7 +211,7 @@ fn classify_probe(
                     home.display()
                 ));
             }
-            Probe::Running(Box::new(identity))
+            Probe::Running(running(client))
         }
         Err(HostClientError::Unreachable { source, .. })
             if matches!(
@@ -1192,6 +1202,7 @@ mod tests {
             &ClientHello::local("unanswered-probe"),
             Instant::now() + PROBE_PATIENCE,
             Duration::from_millis(100),
+            |_| (),
         );
         let _ = release.send(());
         holder.join().unwrap();

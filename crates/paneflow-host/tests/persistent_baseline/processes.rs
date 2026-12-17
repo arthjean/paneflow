@@ -15,15 +15,7 @@ pub(super) struct WorkerProcess {
 
 impl WorkerProcess {
     pub(super) fn start(home: &Path, host_pid: u32) -> Option<Self> {
-        if let Some(worker) = Self::in_server(home, host_pid) {
-            return Some(worker);
-        }
-        let executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER")?;
-        Some(Self::start_enabled(home, executable))
-    }
-
-    pub(super) fn in_server(home: &Path, host_pid: u32) -> Option<Self> {
-        let endpoint = paneflow_home::serve_endpoint_path(home);
+        let endpoint = paneflow_home::host_endpoint_path(home);
         match paneflow_serve::bootstrap::probe(home, &endpoint) {
             paneflow_serve::bootstrap::Probe::Running(identity)
                 if identity.in_server && identity.pid == host_pid =>
@@ -43,22 +35,15 @@ impl WorkerProcess {
                     endpoint,
                 })
             }
-            _ => None,
+            other => panic!(
+                "worker.hello on {} did not identify server {host_pid}: {other:?}",
+                endpoint.display()
+            ),
         }
     }
 
     pub(super) fn runs_in_server(&self) -> bool {
         self.child.is_none()
-    }
-
-    pub(super) fn start_enabled(home: &Path, executable: std::ffi::OsString) -> Self {
-        let mut command = Command::new(executable);
-        command
-            .args(["serve", "run", "--home"])
-            .arg(home)
-            .env("PANEFLOW_HOME", home)
-            .envs(fixture_agent_accounts(home));
-        Self::spawn_answering(home, command, WORKER_START_DEADLINE)
     }
 
     pub(super) fn spawn_answering(home: &Path, mut command: Command, deadline: Duration) -> Self {
@@ -74,7 +59,7 @@ impl WorkerProcess {
             command.creation_flags(0x0800_0000);
         }
         let mut child = command.spawn().expect("benchmark worker starts");
-        let endpoint = paneflow_home::serve_endpoint_path(home);
+        let endpoint = paneflow_home::host_endpoint_path(home);
         let pid = child.id();
         let give_up = Instant::now() + deadline;
         loop {
@@ -125,8 +110,16 @@ impl WorkerProcess {
 }
 
 fn answers_worker_status(endpoint: &Path) -> bool {
-    HostControl::connect_with_deadline(endpoint, "persistent-bench", Duration::from_millis(500))
-        .is_ok_and(|mut control| control.request("worker.status", json!({})).is_ok())
+    HostClient::connect_within(
+        endpoint,
+        &ClientHello::control("persistent-bench"),
+        Duration::from_millis(500),
+    )
+    .is_ok_and(|mut control| {
+        control
+            .call_within("worker.status", json!({}), Duration::from_millis(500))
+            .is_ok()
+    })
 }
 
 impl Drop for WorkerProcess {
@@ -134,13 +127,6 @@ impl Drop for WorkerProcess {
         let Some(child) = self.child.as_mut() else {
             return;
         };
-        if let Ok(mut control) = HostControl::connect_with_deadline(
-            &self.endpoint,
-            "persistent-bench",
-            Duration::from_secs(2),
-        ) {
-            let _ = control.request("worker.shutdown", json!({}));
-        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));

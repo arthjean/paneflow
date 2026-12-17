@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, SessionGeneration, SessionId, bootstrap};
-use paneflow_ipc_client::host_control::HostControl;
 use paneflow_ipc_client::{IpcClient, IpcTransport};
 use serde_json::{Value, json};
 
@@ -228,7 +227,7 @@ fn persistent_session_baseline() {
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let mut worker = WorkerProcess::start(home.path(), host_pid);
+    let worker = WorkerProcess::start(home.path(), host_pid);
     let topology = topology_label(worker.as_ref());
     let worker_pid = separate_worker_pid(worker.as_ref());
     let runner_pid = std::process::id();
@@ -331,16 +330,7 @@ fn persistent_session_baseline() {
     }
 
     let paused_follower = paused_follower_probe(&mut client, &endpoint);
-    let w04_worker = workloads::workload_worker_replacement(
-        home.path(),
-        &mut worker,
-        &mut client,
-        &endpoint,
-        &open,
-        &ledger,
-        &protocol,
-        &mut decisions,
-    );
+    let w04_worker = json!({"status":"pending","reason":workloads::IN_SERVER_WORKER_CYCLES,"planned_cycles":protocol.worker_cycles});
     for follower in &followers {
         follower.stop.store(true, Ordering::Release);
     }
@@ -641,7 +631,7 @@ fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_av
 fn worker_start_failure(command: Command, deadline: Duration) -> (String, String) {
     let home = tempfile::tempdir().unwrap();
     let home_path = home.path().to_path_buf();
-    let endpoint = paneflow_home::serve_endpoint_path(&home_path)
+    let endpoint = paneflow_home::host_endpoint_path(&home_path)
         .display()
         .to_string();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -695,8 +685,9 @@ fn a_server_serving_the_worker_endpoint_is_measured_through_server_status_withou
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::local("in-server-worker")).unwrap();
     let worker = WorkerProcess::start(home.path(), adoption.identity.pid)
-        .expect("the server serves the worker endpoint");
+        .expect("the server serves the worker API");
     assert!(worker.runs_in_server());
+    assert_eq!(worker.endpoint, endpoint);
     assert_eq!(separate_worker_pid(Some(&worker)), None);
     assert_eq!(worker.pid, adoption.identity.pid);
     assert!(
@@ -1376,7 +1367,7 @@ fn persistent_session_endurance() {
         HostClient::connect(&endpoint, &ClientHello::local("persistent-endurance-idle")).unwrap();
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let mut worker = WorkerProcess::start(home.path(), host_pid);
+    let worker = WorkerProcess::start(home.path(), host_pid);
     let topology = topology_label(worker.as_ref());
     let worker_executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER");
     let replacement = std::env::var_os("PANEFLOW_BENCH_CONTROLLER_REPLACEMENT");
@@ -1539,30 +1530,8 @@ fn persistent_session_endurance() {
             && worker_index < plan.worker_cycles
             && now >= slot(plan.worker_cycles, worker_index)
         {
-            let record = match (worker.take(), worker_executable.as_deref()) {
-                (Some(live), _) if live.runs_in_server() => {
-                    worker = Some(live);
-                    json!({"cycle": worker_index, "pending": workloads::IN_SERVER_WORKER_CYCLES})
-                }
-                (Some(live), Some(executable)) => {
-                    let (next, mut record) = workloads::cycle_worker(
-                        home.path(),
-                        live,
-                        worker_index,
-                        executable,
-                        replacement.as_deref(),
-                    );
-                    worker = Some(next);
-                    record["elapsed_s"] = json!(started.elapsed().as_secs());
-                    record["identities_unchanged"] =
-                        json!(identities_unchanged(&mut client, &identities));
-                    record
-                }
-                _ => {
-                    json!({"cycle": worker_index, "pending": "PANEFLOW_BENCH_CONTROLLER was not supplied; worker cycles need the existing worker"})
-                }
-            };
-            worker_cycles.push(record);
+            worker_cycles
+                .push(json!({"cycle": worker_index,"pending": workloads::IN_SERVER_WORKER_CYCLES}));
             worker_index += 1;
         }
         if !in_idle

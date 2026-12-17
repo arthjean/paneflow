@@ -9,7 +9,6 @@ use paneflow_agent_config::delivery::{
     confirm_turn_start, delivery_refusal, reduce_row,
 };
 use paneflow_config::schema::{SessionGeneration, SessionId};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 use crate::control::{
@@ -29,8 +28,6 @@ pub const WRITE_BURST: u32 = 3;
 
 const MAX_LABEL_CHARS: usize = 64;
 const WATCHER_QUEUE_SLOTS: usize = 64;
-const WORKER_DEADLINE: Duration = Duration::from_secs(2);
-const WORKER_CLIENT: &str = "paneflow-host";
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
@@ -427,15 +424,6 @@ pub fn provenance_line(summary: &SessionSummary) -> String {
     )
 }
 
-fn worker_projections(host: &SessionHost) -> Option<Vec<Value>> {
-    let endpoint = paneflow_home::serve_endpoint_path(host.home());
-    let mut worker = HostControl::open(&endpoint, WORKER_CLIENT, WORKER_DEADLINE).ok()?;
-    let answered = worker
-        .request_with_deadline("agent.snapshot", json!({}), WORKER_DEADLINE)
-        .ok()?;
-    answered["sessions"].as_array().cloned()
-}
-
 fn reduced_status(host: &SessionHost, session: &SessionId, now_ms: u64) -> Option<Value> {
     let summary = host.inspect(session).ok()?;
     let mut status = agent_status_value(
@@ -447,7 +435,7 @@ fn reduced_status(host: &SessionHost, session: &SessionId, now_ms: u64) -> Optio
         now_ms,
     );
     status[FOREGROUND_RUNTIME] = foreground_runtime(&summary);
-    if let Some(projections) = worker_projections(host) {
+    if let Some(projections) = host.worker_projections() {
         reduce_row(&mut status, &projections);
     }
     Some(status)

@@ -252,6 +252,8 @@ pub struct SessionHost {
     policy: crate::policy::PolicySource,
     pane_grants: crate::pane_grants::GrantMirror,
     shared_grants: std::sync::OnceLock<Arc<dyn crate::pane_grants::GrantSource>>,
+    #[cfg(test)]
+    pub(crate) test_projections: std::sync::OnceLock<Vec<serde_json::Value>>,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
     pane_endpoints: crate::pane_endpoint::PaneEndpoints,
@@ -434,6 +436,8 @@ impl SessionHost {
             policy: crate::policy::PolicySource::for_home(home),
             pane_grants: crate::pane_grants::GrantMirror::for_home(home),
             shared_grants: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            test_projections: Default::default(),
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
@@ -727,6 +731,14 @@ impl SessionHost {
         shared: Arc<crate::server::api_lane::ControlShared>,
     ) -> bool {
         self.control_shared.set(shared).is_ok()
+    }
+
+    pub(crate) fn worker_projections(&self) -> Option<Vec<serde_json::Value>> {
+        #[cfg(test)]
+        if let Some(rows) = self.test_projections.get() {
+            return Some(rows.clone());
+        }
+        self.worker_lane()?.agent_projections()
     }
 
     pub fn worker_lane(&self) -> Option<&Arc<dyn crate::worker_lane::WorkerLane>> {

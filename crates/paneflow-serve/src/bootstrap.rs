@@ -2,17 +2,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use paneflow_host::bootstrap::{
-    BootstrapError, MAX_INSTANCE_RECORD_BYTES, RefusedConnect, after_refused_connect,
-    read_json_record,
+    BootstrapError, MAX_INSTANCE_RECORD_BYTES, Probe as HostProbe, read_json_record,
 };
-use paneflow_ipc_client::host_control::{
-    ControlProbeError, FIRST_ANSWER_WINDOW, HostControl, REQUEST_DEADLINE, SHORTEST_PROBE,
-    answer_windows,
-};
+use paneflow_host::protocol::ClientHello;
+use paneflow_ipc_client::host_control::{FIRST_ANSWER_WINDOW, REQUEST_DEADLINE, SHORTEST_PROBE};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::protocol::{METHOD_WORKER_SHUTDOWN, WorkerIdentity};
+use crate::protocol::WorkerIdentity;
 
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 pub const DRAIN_WAIT: Duration = Duration::from_secs(5);
@@ -42,59 +39,51 @@ fn probe_within_windows(
     deadline: Instant,
     first_window: Duration,
 ) -> Probe {
-    let mut windows = answer_windows(
+    match paneflow_host::bootstrap::probe_within_windows(
+        home,
+        endpoint,
+        &ClientHello::control(CLIENT_NAME),
+        deadline,
         first_window,
-        deadline.saturating_duration_since(Instant::now()),
-    )
-    .peekable();
-    loop {
-        let window = windows.next().unwrap_or(SHORTEST_PROBE);
-        match HostControl::probe_open(endpoint, CLIENT_NAME, window) {
-            Ok(control) => return identify(home, endpoint, &control),
-            Err(ControlProbeError::Absent(error)) => match after_refused_connect(
-                &paneflow_home::serve_instance_record_path_in(home),
-                endpoint,
-                &error,
-                deadline,
+        |mut client| {
+            let timeout = deadline
+                .saturating_duration_since(Instant::now())
+                .max(SHORTEST_PROBE);
+            let reply = match client.call_within(
+                crate::protocol::METHOD_WORKER_HELLO,
+                json!({}),
+                timeout,
             ) {
-                RefusedConnect::RetryNow => {
-                    windows = answer_windows(
-                        first_window,
-                        deadline.saturating_duration_since(Instant::now()),
-                    )
-                    .peekable();
-                }
-                RefusedConnect::QueueFull(message) => return Probe::Busy(message),
-                RefusedConnect::Absent => return Probe::Unreachable(error.to_string()),
-            },
-            Err(ControlProbeError::Unanswered(reason)) if windows.peek().is_some() => {
-                log::debug!(
-                    "paneflow-serve: {} gave no answer within {} ms ({reason}); probing again",
-                    endpoint.display(),
-                    window.as_millis()
-                );
-            }
-            Err(ControlProbeError::Busy(reason)) => return Probe::Busy(reason),
-            Err(ControlProbeError::Unanswered(reason) | ControlProbeError::Faulted(reason)) => {
-                return Probe::Faulted(format!(
-                    "the endpoint {} is not answering as a worker: {reason}",
-                    endpoint.display()
-                ));
-            }
-        }
+                Ok(reply) => reply,
+                Err(error) if error.is_capacity_refusal() => return Probe::Busy(error.to_string()),
+                Err(error) => return Probe::Faulted(error.to_string()),
+            };
+            identify(home, endpoint, client.identity().pid, reply)
+        },
+    ) {
+        HostProbe::Running(probe) => probe,
+        HostProbe::Busy(reason) => Probe::Busy(reason),
+        HostProbe::Unreachable(error) => Probe::Unreachable(error.to_string()),
+        HostProbe::Faulted(reason) | HostProbe::Incompatible(reason) => Probe::Faulted(reason),
     }
 }
 
-fn identify(home: &Path, endpoint: &Path, control: &HostControl) -> Probe {
-    let identity: WorkerIdentity = match serde_json::from_value(control.identity().clone()) {
+fn identify(home: &Path, endpoint: &Path, pid: u32, reply: serde_json::Value) -> Probe {
+    let identity: WorkerIdentity = match serde_json::from_value(reply) {
         Ok(identity) => identity,
         Err(error) => {
             return Probe::Faulted(format!(
-                "the endpoint {} did not answer with a worker identity: {error}",
+                "invalid worker identity on {}: {error}",
                 endpoint.display()
             ));
         }
     };
+    if !identity.in_server || identity.pid != pid {
+        return Probe::Faulted(format!(
+            "worker (pid {}) does not belong to the server (pid {pid})",
+            identity.pid
+        ));
+    }
     if paneflow_home::home_fingerprint(Path::new(&identity.home))
         != paneflow_home::home_fingerprint(home)
     {
@@ -157,33 +146,14 @@ pub fn ensure_worker_with(
     home: &Path,
     start: impl FnOnce(&str) -> Result<paneflow_host::bootstrap::HostAdoption, BootstrapError>,
 ) -> Result<WorkerAdoption, WorkerBootstrapError> {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
-    let mut replaced = None;
+    let endpoint = paneflow_home::host_endpoint_path(home);
     match probe(home, &endpoint) {
-        Probe::Running(identity) if identity.in_server => {
+        Probe::Running(identity) => {
             return Ok(WorkerAdoption {
                 identity: *identity,
                 started: false,
                 replaced: None,
             });
-        }
-        Probe::Running(identity) => {
-            log::info!(
-                "paneflow-serve: stopping the standalone worker {} (pid {}) so the Paneflow server serves {}",
-                identity.version,
-                identity.pid,
-                home.display()
-            );
-            if !stop_worker(home, DRAIN_WAIT) {
-                return Err(WorkerBootstrapError::EndpointFaulted {
-                    endpoint,
-                    reason: format!(
-                        "the standalone worker {} still answers after a {DRAIN_WAIT:?} drain",
-                        identity.version
-                    ),
-                });
-            }
-            replaced = Some(identity.version.clone());
         }
         Probe::Busy(reason) => {
             return Err(WorkerBootstrapError::EndpointBusy { endpoint, reason });
@@ -197,18 +167,18 @@ pub fn ensure_worker_with(
     let started = Instant::now();
     loop {
         match probe_within(home, &endpoint, started + STARTUP_WAIT) {
-            Probe::Running(identity) if identity.in_server => {
+            Probe::Running(identity) if identity.pid == server.identity.pid => {
                 return Ok(WorkerAdoption {
                     identity: *identity,
                     started: server.started,
-                    replaced,
+                    replaced: None,
                 });
             }
             Probe::Running(identity) => {
                 return Err(WorkerBootstrapError::EndpointFaulted {
                     endpoint,
                     reason: format!(
-                        "a standalone worker (pid {}) took the endpoint instead of the Paneflow server (pid {})",
+                        "a different server (pid {}) took the endpoint instead of the started server (pid {})",
                         identity.pid, server.identity.pid
                     ),
                 });
@@ -234,32 +204,6 @@ pub fn ensure_worker_with(
     }
 }
 
-pub fn stop_worker(home: &Path, drain: Duration) -> bool {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
-    let deadline = Instant::now() + drain;
-    if let Ok(mut control) = HostControl::connect_with_deadline(&endpoint, CLIENT_NAME, drain) {
-        let _ = control.request_with_deadline(
-            METHOD_WORKER_SHUTDOWN,
-            json!({}),
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(SHORTEST_PROBE),
-        );
-    }
-    loop {
-        if matches!(
-            probe_within(home, &endpoint, deadline),
-            Probe::Unreachable(_)
-        ) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(STARTUP_POLL);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,7 +211,7 @@ mod tests {
     #[test]
     fn an_unserved_endpoint_probes_as_unreachable_and_a_missing_record_reads_as_none() {
         let home = tempfile::tempdir().unwrap();
-        let endpoint = paneflow_home::serve_endpoint_path(home.path());
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
         assert!(matches!(
             probe(home.path(), &endpoint),
             Probe::Unreachable(_)
@@ -284,7 +228,7 @@ mod tests {
     #[cfg(unix)]
     impl SilentWorker {
         fn bind(home: &Path) -> Self {
-            let endpoint = paneflow_home::serve_endpoint_path(home);
+            let endpoint = paneflow_home::host_endpoint_path(home);
             if let Some(parent) = endpoint.parent() {
                 std::fs::create_dir_all(parent).unwrap();
             }
@@ -306,11 +250,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn stopping_a_worker_that_never_answers_reports_it_still_running() {
+    fn a_silent_server_is_not_mistaken_for_a_stopped_worker() {
         let home = tempfile::tempdir().unwrap();
-        let _worker = SilentWorker::bind(home.path());
+        let worker = SilentWorker::bind(home.path());
         assert!(
-            !stop_worker(home.path(), Duration::from_millis(300)),
+            !matches!(
+                probe_within(
+                    home.path(),
+                    &worker.endpoint,
+                    Instant::now() + Duration::from_millis(300)
+                ),
+                Probe::Unreachable(_)
+            ),
             "a worker that accepts connections but never answers was reported stopped"
         );
     }
@@ -319,11 +270,18 @@ mod tests {
     #[test]
     fn a_worker_with_every_connection_slot_taken_probes_as_busy() {
         let home = tempfile::tempdir().unwrap();
-        let worker = crate::open(home.path()).unwrap();
-        let endpoint = paneflow_home::serve_endpoint_path(home.path());
-        let held: Vec<_> = (0..crate::server::MAX_CONNECTIONS)
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let host =
+            paneflow_host::SessionHost::open(home.path(), &endpoint, Default::default()).unwrap();
+        let worker = paneflow_host::ServerHandle::spawn(host, endpoint.clone()).unwrap();
+        let held: Vec<_> = (0..paneflow_host::server::MAX_CONNECTIONS)
             .map(|_| std::os::unix::net::UnixStream::connect(&endpoint).unwrap())
             .collect();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while worker.active_connections() < held.len() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let outcome = probe_within(
             home.path(),
             &endpoint,
@@ -331,13 +289,13 @@ mod tests {
         );
         match outcome {
             Probe::Busy(message) => assert!(
-                message.contains("worker busy") || message.contains("connection queue is full"),
+                message.contains("host busy") || message.contains("connection queue is full"),
                 "{message}"
             ),
             other => panic!("a full worker must probe as busy, got {other:?}"),
         }
         drop(held);
-        worker.stop();
+        worker.stop().unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -346,7 +304,9 @@ mod tests {
         loop {
             match std::os::unix::net::UnixStream::connect(endpoint) {
                 Ok(stream) => queued.push(stream),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => return queued,
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    return queued;
+                }
                 Err(error) => panic!("cannot queue on {}: {error}", endpoint.display()),
             }
             assert!(queued.len() <= 4096, "the accept backlog never filled");
@@ -357,10 +317,13 @@ mod tests {
     #[test]
     fn a_live_worker_whose_accept_backlog_is_full_probes_as_busy_rather_than_absent() {
         let home = tempfile::tempdir().unwrap();
-        let record = paneflow_home::serve_instance_record_path_in(home.path());
-        let worker = crate::open(home.path()).unwrap();
+        let record = paneflow_home::host_instance_record_path_in(home.path());
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let host =
+            paneflow_host::SessionHost::open(home.path(), &endpoint, Default::default()).unwrap();
+        let worker = paneflow_host::ServerHandle::spawn(host, endpoint).unwrap();
         let written = std::fs::read(&record).unwrap();
-        worker.stop();
+        worker.stop().unwrap();
         std::fs::write(&record, written).unwrap();
         let stalled = SilentWorker::bind(home.path());
         let queued = fill_accept_backlog(&stalled.endpoint);
@@ -396,7 +359,7 @@ mod tests {
     #[test]
     fn a_refused_endpoint_left_by_a_dead_or_replaced_worker_probes_as_unreachable() {
         let home = tempfile::tempdir().unwrap();
-        let endpoint = paneflow_home::serve_endpoint_path(home.path());
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
         std::fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
         drop(std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
         assert!(
@@ -407,7 +370,7 @@ mod tests {
             probe(home.path(), &endpoint),
             Probe::Unreachable(_)
         ));
-        let record = paneflow_home::serve_instance_record_path_in(home.path());
+        let record = paneflow_home::host_instance_record_path_in(home.path());
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let this_process = std::process::id();
         let (dead, dead_started) = exited_process();

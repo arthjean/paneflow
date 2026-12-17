@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use paneflow_host::HostClient;
 use paneflow_host::protocol::ClientHello;
-use paneflow_ipc_client::host_control::HostControl;
 use paneflow_wire::client::{Control, Opened};
 use serde_json::json;
 
@@ -80,7 +79,7 @@ fn host_identity(home: &Path) -> paneflow_host::protocol::HostIdentity {
 }
 
 fn worker_identity(home: &Path) -> paneflow_serve::protocol::WorkerIdentity {
-    let endpoint = paneflow_home::serve_endpoint_path(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
     let deadline = Instant::now() + PATIENCE;
     loop {
         match paneflow_serve::bootstrap::probe(home, &endpoint) {
@@ -89,7 +88,7 @@ fn worker_identity(home: &Path) -> paneflow_serve::protocol::WorkerIdentity {
                 let _ = other;
                 std::thread::sleep(Duration::from_millis(50));
             }
-            other => panic!("the worker endpoint never answered: {other:?}"),
+            other => panic!("the worker API never answered: {other:?}"),
         }
     }
 }
@@ -151,12 +150,17 @@ fn stop_child(home: &Path, mut server: Child) -> bool {
 }
 
 #[test]
-fn one_server_process_serves_the_host_endpoint_the_worker_endpoint_and_api_control() {
+fn one_server_process_serves_host_and_worker_on_api_control() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
 
     let host = host_identity(home.path());
     let worker = worker_identity(home.path());
+    assert_eq!(worker.endpoint, host.endpoint);
+    let foreign = tempfile::tempdir().unwrap();
+    assert!(
+        matches!(paneflow_serve::bootstrap::probe(foreign.path(), &paneflow_home::host_endpoint_path(home.path())),paneflow_serve::bootstrap::Probe::Faulted(message) if message.contains("instead of"))
+    );
     assert!(paneflow_host::bootstrap::legacy_host(home.path()).is_none());
     let response = control(home.path())
         .call("session.list", json!({}))
@@ -170,7 +174,7 @@ fn one_server_process_serves_the_host_endpoint_the_worker_endpoint_and_api_contr
     assert_eq!(
         worker.pid,
         server.id(),
-        "the worker endpoint is served by the server"
+        "the worker API is served by the server"
     );
     assert!(
         worker.in_server,
@@ -210,11 +214,13 @@ fn the_worker_part_of_a_server_refuses_to_stop_alone() {
     let server = start_server(home.path());
     let worker = worker_identity(home.path());
 
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
-    let mut control = HostControl::connect(&endpoint, "one-server-test").expect("worker hello");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut control = HostClient::connect(&endpoint, &ClientHello::control("one-server-test"))
+        .expect("worker hello");
     let refused = control
-        .request(paneflow_serve::protocol::METHOD_WORKER_SHUTDOWN, json!({}))
-        .expect_err("the worker part refuses worker.shutdown");
+        .call(paneflow_serve::protocol::METHOD_WORKER_SHUTDOWN, json!({}))
+        .expect_err("the worker part refuses worker.shutdown")
+        .to_string();
     drop(control);
 
     assert!(
@@ -258,10 +264,13 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
     for name in ["alpha", "beta"] {
         let cwd = home.join(name);
         std::fs::create_dir(&cwd).unwrap();
-        HostControl::connect(&paneflow_home::serve_endpoint_path(home), "one-server-test")
-            .unwrap()
-            .request("workspace.create", json!({"name": name, "cwd": cwd}))
-            .unwrap();
+        HostClient::connect(
+            &paneflow_home::host_endpoint_path(home),
+            &ClientHello::control("one-server-test"),
+        )
+        .unwrap()
+        .call("workspace.create", json!({"name": name, "cwd": cwd}))
+        .unwrap();
     }
     let before = window.list(None).unwrap();
     assert_eq!(before.len(), 2);
@@ -364,10 +373,11 @@ fn a_layout_launch_creates_its_terminal_without_the_server_connecting_to_itself(
     let server = start_server(home.path());
     worker_identity(home.path());
 
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
-    let mut control = HostControl::connect(&endpoint, "one-server-test").expect("worker hello");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut control = HostClient::connect(&endpoint, &ClientHello::control("one-server-test"))
+        .expect("worker hello");
     let created = control
-        .request(
+        .call(
             "workspace.create",
             json!({"name": "launched", "cwd": work.path().display().to_string()}),
         )
@@ -399,16 +409,16 @@ fn a_layout_launch_creates_its_terminal_without_the_server_connecting_to_itself(
 }
 
 #[test]
-fn callers_on_both_endpoints_are_classified_in_process_with_no_peer_classify_request() {
+fn callers_on_both_public_connections_are_classified_in_process_with_no_peer_classify_request() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
     worker_identity(home.path());
 
-    let endpoint = paneflow_home::serve_endpoint_path(home.path());
-    let on_worker = HostControl::connect(&endpoint, "one-server-test")
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let on_worker = HostClient::connect(&endpoint, &ClientHello::control("one-server-test"))
         .expect("worker hello")
-        .request("system.whoami", json!({}))
-        .expect("system.whoami answers on the worker endpoint");
+        .call("system.whoami", json!({}))
+        .expect("system.whoami answers on the worker API");
     let on_control = control(home.path())
         .call("system.whoami", json!({}))
         .expect("system.whoami answers on /api/control");
@@ -445,16 +455,6 @@ const CONTROL_ONLY: &[&str] = &[
     "layout.adopt",
 ];
 
-fn line_outcome(answer: Result<serde_json::Value, String>) -> Result<(), String> {
-    answer.map(drop).map_err(|text| {
-        let message = text
-            .strip_prefix("paneflow error ")
-            .and_then(|rest| rest.split_once(": "))
-            .map_or(text.as_str(), |(_, message)| message);
-        message.to_string()
-    })
-}
-
 fn control_outcome(response: &serde_json::Value) -> Result<(), String> {
     match response.get("error") {
         Some(error) => Err(error["message"].as_str().unwrap_or_default().to_string()),
@@ -476,7 +476,7 @@ fn one_shot_outcome(home: &Path, method: &str) -> Result<(), String> {
 }
 
 #[test]
-fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_endpoint() {
+fn every_host_and_worker_request_agrees_on_api_control_and_api_call() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());
     worker_identity(home.path());
@@ -495,19 +495,9 @@ fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_e
         {
             continue;
         }
-        let endpoint = match owner {
-            paneflow_api::Owner::Host => paneflow_home::host_endpoint_path(home.path()),
-            _ => paneflow_home::serve_endpoint_path(home.path()),
-        };
-        let expected = line_outcome(
-            HostControl::connect(&endpoint, "one-server-test")
-                .expect("endpoint hello")
-                .request(method, json!({})),
-        );
         let over_control = control_outcome(&lane.call(method, json!({})).expect("a reply"));
         let over_call = one_shot_outcome(home.path(), method);
         if method == "server.status" {
-            assert_eq!(expected, Err(format!("method not found: {method}")));
             assert_eq!(over_control, Ok(()));
             assert_eq!(over_call, Ok(()));
             continue;
@@ -522,14 +512,15 @@ fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_e
                 | "server.pairing.reject"
                 | "server.pairing.remove"
         ) {
-            assert_eq!(expected, Err(format!("method not found: {method}")));
-            assert_ne!(over_control, expected);
+            assert_ne!(over_control, Err(format!("method not found: {method}")));
             assert!(over_control.is_err());
             assert_eq!(over_call, over_control);
             continue;
         }
-        assert_eq!(over_control, expected, "{method} on /api/control");
-        assert_eq!(over_call, expected, "{method} on POST /api/call");
+        if let Err(message) = &over_control {
+            assert_ne!(message, &format!("method not found: {method}"));
+        }
+        assert_eq!(over_call, over_control, "{method} on POST /api/call");
         compared.push(method);
     }
 
@@ -710,12 +701,12 @@ fn with_no_window_open_the_server_answers_every_read_from_its_own_state() {
     .unwrap();
     let server = start_server(home.path());
     worker_identity(home.path());
-    HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home.path()),
-        "one-server-test",
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home.path()),
+        &ClientHello::control("one-server-test"),
     )
     .expect("worker hello")
-    .request(
+    .call(
         "workspace.create",
         json!({"name": "served", "cwd": work.path().display().to_string()}),
     )
@@ -811,12 +802,12 @@ fn server_with_a_terminal(scripting: bool) -> (tempfile::TempDir, Server, String
     .unwrap();
     let server = start_server(home.path());
     worker_identity(home.path());
-    HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home.path()),
-        "one-server-test",
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home.path()),
+        &ClientHello::control("one-server-test"),
     )
     .expect("worker hello")
-    .request(
+    .call(
         "workspace.create",
         json!({"name": "typed", "cwd": std::env::temp_dir().display().to_string()}),
     )
@@ -1142,12 +1133,12 @@ fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
     let server = start_server(home.path());
     worker_identity(home.path());
     let endpoint = paneflow_home::host_endpoint_path(home.path());
-    HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home.path()),
-        "one-server-test",
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home.path()),
+        &ClientHello::control("one-server-test"),
     )
     .expect("worker hello")
-    .request(
+    .call(
         "workspace.create",
         json!({"name": "team", "cwd": std::env::temp_dir().display().to_string()}),
     )
@@ -1391,15 +1382,15 @@ fn installed_controller() {
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::local("paneflow-desktop")).unwrap();
     let host = client.call("system.whoami", json!({})).unwrap();
-    let mut worker = HostControl::connect(
-        &paneflow_home::serve_endpoint_path(&home),
-        "paneflow-desktop",
+    let mut worker = HostClient::connect(
+        &paneflow_home::host_endpoint_path(&home),
+        &ClientHello::local("paneflow-desktop"),
     )
     .unwrap();
     worker
-        .request("layout.attach", json!({"client":"window"}))
+        .call("layout.attach", json!({"client":"window"}))
         .unwrap();
-    let layout = worker.request("system.whoami", json!({})).unwrap();
+    let layout = worker.call("system.whoami", json!({})).unwrap();
     assert_eq!(
         (&host["principal"], &layout["principal"]),
         (&json!("window"), &json!("window"))

@@ -22,7 +22,10 @@ fn spawn_worker(home: &Path) -> std::process::Child {
             command.env_remove(name);
         }
     }
-    command.spawn().expect("the worker binary starts")
+    command
+        .env(paneflow_home::HOME_ENV, home)
+        .spawn()
+        .expect("the worker binary starts")
 }
 
 fn connect(home: &Path) -> HostControl {
@@ -52,9 +55,7 @@ fn a_killed_worker_frees_its_owner_lock_and_its_successor_never_grants_a_leased_
     let home = tempfile::tempdir().expect("a home");
     let mut child = spawn_worker(home.path());
     let mut control = connect(home.path());
-    assert!(paneflow_serve::layout_authority::owner_lock_held(
-        home.path()
-    ));
+    assert!(paneflow_serve::layout_authority::owner_lock_held(home.path()).unwrap());
     let (_, first_end) = lease(&mut control);
     child
         .kill()
@@ -62,7 +63,7 @@ fn a_killed_worker_frees_its_owner_lock_and_its_successor_never_grants_a_leased_
     child.wait().expect("the killed worker is reaped");
     drop(control);
     assert!(
-        !paneflow_serve::layout_authority::owner_lock_held(home.path()),
+        !paneflow_serve::layout_authority::owner_lock_held(home.path()).unwrap(),
         "the owner lock of a killed worker is free"
     );
     let successor = paneflow_serve::open(home.path()).expect("a new worker takes the home");

@@ -30,6 +30,46 @@ fn paneflow(home: &Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn serve_stop_fails_if_it_cannot_check_the_worker_lock() {
+    let home = isolated_home();
+    #[cfg(unix)]
+    std::fs::write(paneflow_home::serve_dir_in(home.path()), b"not a directory").unwrap();
+    #[cfg(windows)]
+    std::fs::create_dir_all(paneflow_home::serve_owner_lock_path_in(home.path())).unwrap();
+    let output = paneflow(home.path(), &["serve", "stop"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot check the worker lock"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn serve_stop_reports_absence_only_when_the_worker_lock_is_free() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let stop = |expected: bool, state: &str| {
+        let output = paneflow(home, &["serve", "stop"]);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("unexpected serve stop output: {output:?}"));
+        assert_eq!(report["stopped"], expected, "{report}");
+        assert_eq!(output.status.success(), expected, "{output:?}");
+        assert_eq!(report["state"], state, "{report}");
+    };
+
+    let worker = paneflow_serve::open(home).expect("a standalone worker");
+    stop(false, "worker lock held");
+    assert!(paneflow_serve::layout_authority::owner_lock_held(home).unwrap());
+    worker.stop();
+    stop(true, "not running");
+
+    let _stops = StopsTheServer(home);
+    assert!(paneflow(home, &["ls"]).status.success());
+    stop(false, "in server");
+    assert!(paneflow(home, &["server", "status"]).status.success());
+}
+
+#[test]
 fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_server() {
     let temp = isolated_home();
     let home = temp.path();
