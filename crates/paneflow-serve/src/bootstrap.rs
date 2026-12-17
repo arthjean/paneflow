@@ -148,6 +148,15 @@ pub fn ensure_worker_running(
     home: &Path,
     controller_exe: &Path,
 ) -> Result<WorkerAdoption, WorkerBootstrapError> {
+    ensure_worker_with(home, |client| {
+        paneflow_host::ensure_host_running(home, controller_exe, client)
+    })
+}
+
+pub fn ensure_worker_with(
+    home: &Path,
+    start: impl FnOnce(&str) -> Result<paneflow_host::bootstrap::HostAdoption, BootstrapError>,
+) -> Result<WorkerAdoption, WorkerBootstrapError> {
     let endpoint = paneflow_home::serve_endpoint_path(home);
     let mut replaced = None;
     match probe(home, &endpoint) {
@@ -184,7 +193,7 @@ pub fn ensure_worker_running(
         }
         Probe::Unreachable(_) => {}
     }
-    let server = paneflow_host::bootstrap::ensure_host_running(home, controller_exe, CLIENT_NAME)?;
+    let server = start(CLIENT_NAME)?;
     let started = Instant::now();
     loop {
         match probe_within(home, &endpoint, started + STARTUP_WAIT) {

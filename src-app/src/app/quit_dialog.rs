@@ -277,8 +277,7 @@ impl PaneFlowApp {
                         .ok()
                         .zip(paneflow_home::paneflow_home())
                         .is_some_and(|(controller, home)| {
-                            paneflow_host::bootstrap::preflight_replacement(&controller, &home)
-                                .is_ok()
+                            crate::host_bootstrap::prepare(&controller, &home).is_ok()
                         });
                     UpdatePreflight {
                         replacement_ready: artifacts_ready

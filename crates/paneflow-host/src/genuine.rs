@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use paneflow_peer::PeerIdentity;
+use paneflow_peer::{LeaderStamp, Lineage, LineageReader, LiveLineage, PeerIdentity};
 
 pub const WINDOW_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
     "paneflow.exe"
@@ -70,7 +70,46 @@ pub struct GenuineCallers {
     refusals_logged: Mutex<HashSet<String>>,
 }
 
+fn installed_controller(server: &Path, spawner: (u32, u64)) -> Option<PathBuf> {
+    let (pid, started_at) = spawner;
+    let Lineage::ToLeader(chain) =
+        LiveLineage.lineage(pid, started_at, LeaderStamp { pid, started_at })
+    else {
+        return None;
+    };
+    let parent = chain.first()?.executable.as_deref()?;
+    if paneflow_peer::parent_process() != Some(spawner) {
+        return None;
+    }
+    verified_controller(server, parent)
+}
+
+fn verified_controller(server: &Path, parent: &Path) -> Option<PathBuf> {
+    let parent = parent.canonicalize().ok()?;
+    if parent.file_name()? != WINDOW_EXECUTABLE_FILE_NAME {
+        return None;
+    }
+    let packaged = parent.with_file_name(crate::bootstrap::HOST_EXECUTABLE_FILE_NAME);
+    let metadata = packaged.symlink_metadata().ok()?;
+    if !metadata.is_file() || !same_contents(server, &packaged, metadata.len()).ok()? {
+        return None;
+    }
+    Some(parent)
+}
+
 impl GenuineCallers {
+    pub fn for_home(home: &Path) -> Self {
+        if let Ok(own) = std::env::current_exe().and_then(|path| path.canonicalize())
+            && let Ok(root) = paneflow_home::server_dir_in(home).canonicalize()
+            && own.parent().and_then(Path::parent) == Some(root.as_path())
+        {
+            let spawner = paneflow_peer::parent_process();
+            let controller = spawner.and_then(|parent| installed_controller(&own, parent));
+            return Self::of(std::iter::once(own).chain(controller), spawner);
+        }
+        Self::of_this_installation()
+    }
+
     pub fn of_this_installation() -> Self {
         let own = std::env::current_exe().ok();
         let beside = own
@@ -260,6 +299,35 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn only_a_matching_installation_can_supply_the_controller_path_across_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = write(dir.path(), "copy", b"server");
+        let parent = write(dir.path(), WINDOW_EXECUTABLE_FILE_NAME, b"controller");
+        let other = write(dir.path(), "other", b"unrelated");
+        assert!(verified_controller(&server, &parent).is_none());
+        let host = crate::bootstrap::HOST_EXECUTABLE_FILE_NAME;
+        write(dir.path(), host, b"edited");
+        assert!(verified_controller(&server, &parent).is_none());
+        write(dir.path(), host, b"server");
+        assert!(verified_controller(&server, &other).is_none());
+        let callers = GenuineCallers::of(verified_controller(&server, &parent), None);
+        write(dir.path(), host, b"updated server");
+        write(
+            dir.path(),
+            WINDOW_EXECUTABLE_FILE_NAME,
+            b"updated controller",
+        );
+        assert_eq!(
+            callers.provenance_of_executable(Some(&parent)),
+            Provenance::SamePath
+        );
+        assert_eq!(
+            callers.provenance_of_executable(Some(&other)),
+            Provenance::Foreign
+        );
     }
 
     #[test]

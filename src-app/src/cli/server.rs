@@ -78,7 +78,7 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     })?;
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
-    paneflow_host::ensure_host_running(&home, &controller, CLIENT_NAME)
+    crate::host_bootstrap::ensure(&home, &controller, CLIENT_NAME)
         .map_err(|error| unreachable(error.to_string()))?;
     open(endpoint).map_err(|error| unreachable(error.message))
 }

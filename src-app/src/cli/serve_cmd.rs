@@ -106,8 +106,10 @@ fn start(home: &Path) -> Result<i32, CliError> {
     }
     let controller = std::env::current_exe()
         .map_err(|e| CliError::runtime(format!("cannot locate the paneflow executable: {e}")))?;
-    let adoption = bootstrap::ensure_worker_running(home, &controller)
-        .map_err(|e| CliError::runtime(e.to_string()))?;
+    let adoption = bootstrap::ensure_worker_with(home, |client| {
+        crate::host_bootstrap::ensure(home, &controller, client)
+    })
+    .map_err(|e| CliError::runtime(e.to_string()))?;
     super::print_json(&json!({
         "home": home.display().to_string(),
         "started": adoption.started,

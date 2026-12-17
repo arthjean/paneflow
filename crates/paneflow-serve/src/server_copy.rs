@@ -1,0 +1,331 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use paneflow_host::bootstrap::HOST_EXECUTABLE_FILE_NAME;
+use paneflow_host::helpers::{AI_HOOK_STEM, file_name};
+use sha2::{Digest, Sha256};
+
+use crate::protocol::executable_build_id;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const LEASE: &str = "server.lock";
+const SHIM: &str = "paneflow-shim";
+
+fn shim_names() -> impl Iterator<Item = String> {
+    paneflow_agent_config::RUNTIMES
+        .iter()
+        .filter(|runtime| runtime.has_launch_shim())
+        .filter_map(|runtime| runtime.detection.command_aliases.first())
+        .map(|name| file_name(name))
+}
+
+fn at(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |error| format!("{}: {error}", path.display())
+}
+
+fn check_directory(path: &Path) -> Result<(), String> {
+    if !path.symlink_metadata().map_err(at(path))?.is_dir() {
+        return Err(format!("{} is not a directory", path.display()));
+    }
+    Ok(())
+}
+
+fn fingerprint(path: &Path) -> Result<String, String> {
+    let metadata = path.symlink_metadata().map_err(at(path))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(format!("{} is not a nonempty executable", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(format!("{} is not executable", path.display()));
+        }
+    }
+    executable_build_id(path).map_err(at(path))
+}
+
+fn verify(path: &Path, expected: &str) -> Result<(), String> {
+    if fingerprint(path)? != expected {
+        return Err(format!("{} differs from the package", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(path)
+            .output()
+            .map_err(at(path))?;
+        if !output.status.success() {
+            return Err(format!(
+                "invalid signature at {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn publication_lock(root: &Path) -> Result<fs::File, String> {
+    let path = root.join("publish.lock");
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(at(&path))?;
+    file.lock().map_err(at(&path))?;
+    Ok(file)
+}
+
+pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf, String> {
+    let shim = helpers.join(
+        shim_names()
+            .next()
+            .ok_or("missing launch shim in the runtime catalog")?,
+    );
+    let bin = Path::new("bin");
+    let sources = [
+        (
+            executable.to_path_buf(),
+            PathBuf::from(HOST_EXECUTABLE_FILE_NAME),
+        ),
+        (
+            helpers.join(file_name(AI_HOOK_STEM)),
+            bin.join(file_name(AI_HOOK_STEM)),
+        ),
+        (
+            helpers.join(file_name("paneflow-resume")),
+            bin.join(file_name("paneflow-resume")),
+        ),
+        (shim, bin.join(file_name(SHIM))),
+    ];
+    let mut files = Vec::new();
+    let mut digest = Sha256::new();
+    for (source, relative) in sources {
+        let hash = fingerprint(&source)?;
+        digest.update(hash.as_bytes());
+        files.push((source, relative, hash));
+    }
+    let aliases: Vec<_> = shim_names().collect();
+    for alias in &aliases {
+        digest.update(alias.as_bytes());
+        digest.update([0]);
+    }
+    let root = paneflow_home::server_dir_in(home);
+    fs::create_dir_all(&root).map_err(at(&root))?;
+    check_directory(&root)?;
+    let _publication = publication_lock(&root)?;
+    let target =
+        paneflow_home::server_build_dir_in(home, VERSION, &format!("{:x}", digest.finalize()));
+    let stage = if target.try_exists().map_err(at(&target))? {
+        None
+    } else {
+        Some(tempfile::tempdir_in(&root).map_err(at(&root))?)
+    };
+    let dir = stage
+        .as_ref()
+        .map_or(target.as_path(), tempfile::TempDir::path);
+    check_directory(dir)?;
+    let helpers = dir.join(bin);
+    if stage.is_some() {
+        fs::create_dir(&helpers).map_err(at(&helpers))?;
+    }
+    check_directory(&helpers)?;
+    for (source, relative, hash) in &files {
+        let path = dir.join(relative);
+        if stage.is_some() {
+            fs::copy(source, &path).map_err(at(&path))?;
+        }
+        verify(&path, hash)?;
+    }
+    let shim = helpers.join(file_name(SHIM));
+    let shim_hash = fingerprint(&shim)?;
+    for name in &aliases {
+        let alias = helpers.join(name);
+        if stage.is_some() {
+            fs::hard_link(&shim, &alias)
+                .or_else(|_| fs::copy(&shim, &alias).map(|_| ()))
+                .map_err(at(&alias))?;
+        }
+        if fingerprint(&alias)? != shim_hash {
+            return Err(format!(
+                "{} differs from {}",
+                alias.display(),
+                shim.display()
+            ));
+        }
+    }
+    if fs::read_dir(&helpers).map_err(at(&helpers))?.count() != aliases.len() + 3 {
+        return Err(format!("unexpected files in {}", helpers.display()));
+    }
+    if stage.is_some() {
+        let lease = dir.join(LEASE);
+        fs::File::create_new(&lease).map_err(at(&lease))?;
+        fs::rename(dir, &target).map_err(at(&target))?;
+    }
+    let lock = target.join(LEASE);
+    if !lock.symlink_metadata().map_err(at(&lock))?.is_file() {
+        return Err(format!("invalid server lock at {}", lock.display()));
+    }
+    Ok(target.join(HOST_EXECUTABLE_FILE_NAME))
+}
+
+pub fn retain_running_copy(home: &Path) -> Option<fs::File> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let active = exe.parent()?;
+    let lease = fs::File::open(active.join(LEASE)).ok()?;
+    lease.try_lock_shared().ok()?;
+    prune_inactive(home, active);
+    Some(lease)
+}
+
+fn prune_inactive(home: &Path, active: &Path) {
+    let root = paneflow_home::server_dir_in(home);
+    if check_directory(&root).is_err() || active.parent() != root.canonicalize().ok().as_deref() {
+        return;
+    }
+    let Ok(_publication) = publication_lock(&root) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((version, hash)) = name.to_str().and_then(|name| name.rsplit_once('-')) else {
+            continue;
+        };
+        if active.file_name() == Some(&name)
+            || !version.starts_with(|c: char| c.is_ascii_digit())
+            || hash.len() != 64
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !entry.path().join(HOST_EXECUTABLE_FILE_NAME).is_file()
+        {
+            continue;
+        }
+        let Ok(lock) = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(entry.path().join(LEASE))
+        else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(entry.path()) {
+            log::warn!("cannot retire {}: {error}", entry.path().display());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn executable(path: &Path, updated: bool) {
+        #[cfg(target_os = "macos")]
+        fs::copy(if updated { "/bin/echo" } else { "/bin/cat" }, path).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        fs::write(path, if updated { "changed" } else { "current" }).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn package(root: &Path) -> PathBuf {
+        let host = root.join(HOST_EXECUTABLE_FILE_NAME);
+        executable(&host, false);
+        executable(&root.join(file_name(AI_HOOK_STEM)), false);
+        executable(&root.join(file_name("paneflow-resume")), false);
+        executable(&root.join(shim_names().next().unwrap()), false);
+        host
+    }
+
+    #[test]
+    fn concurrent_publishers_reuse_one_verified_copy_and_reject_a_changed_alias() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let prepare = || publish(root, &host, root).unwrap();
+        let copy = std::thread::scope(|scope| {
+            let other = scope.spawn(prepare);
+            let copy = prepare();
+            assert_eq!(copy, other.join().unwrap());
+            copy
+        });
+        let dir = copy.parent().unwrap();
+        let alias = dir.join("bin").join(shim_names().next().unwrap());
+        assert_eq!(
+            fingerprint(&alias).unwrap(),
+            fingerprint(&dir.join("bin").join(file_name(SHIM))).unwrap()
+        );
+        let marker = dir.join("reuse");
+        fs::write(&marker, b"").unwrap();
+        assert_eq!(prepare(), copy);
+        assert!(marker.exists());
+        fs::remove_file(&alias).unwrap();
+        fs::write(&alias, b"bad").unwrap();
+        assert!(
+            publish(root, &host, root)
+                .unwrap_err()
+                .contains(&alias.display().to_string())
+        );
+    }
+
+    #[test]
+    fn a_helper_only_update_retains_a_locked_copy_until_a_later_start() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let old = publish(root, &host, root).unwrap();
+        let lease = fs::File::open(old.parent().unwrap().join(LEASE)).unwrap();
+        lease.lock_shared().unwrap();
+        executable(&root.join(file_name(AI_HOOK_STEM)), true);
+        let current = publish(root, &host, root).unwrap();
+        assert_ne!(old, current);
+        let active = current.parent().unwrap().canonicalize().unwrap();
+        prune_inactive(root, &active);
+        assert!(old.is_file());
+        drop(lease);
+        prune_inactive(root, &active);
+        assert!(!old.exists());
+        assert!(current.is_file());
+    }
+
+    #[test]
+    fn failed_publication_names_the_path_and_starts_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let server = paneflow_home::server_dir_in(root);
+        fs::write(&server, b"occupied").unwrap();
+        let error = paneflow_host::bootstrap::ensure_host_with(
+            root,
+            "copy-test",
+            paneflow_host::HostLifetime::EndsWithCaller,
+            || publish(root, &host, root).map_err(paneflow_host::BootstrapError::Prepare),
+        )
+        .unwrap_err();
+        assert!(matches!(error, paneflow_host::BootstrapError::Prepare(_)));
+        assert!(error.to_string().contains(&server.display().to_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_code_signature_prevents_publication() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        fs::write(&host, b"not a signed binary").unwrap();
+        let error = publish(root, &host, root).unwrap_err();
+        assert!(error.contains("invalid signature"));
+        assert!(error.contains(HOST_EXECUTABLE_FILE_NAME));
+    }
+}

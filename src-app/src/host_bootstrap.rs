@@ -1,3 +1,24 @@
+use paneflow_host::bootstrap::{BootstrapError, HostAdoption, HostLifetime};
+use std::path::{Path, PathBuf};
+
+pub fn prepare(controller: &Path, home: &Path) -> Result<PathBuf, BootstrapError> {
+    let executable = paneflow_host::bootstrap::resolve_host_executable(controller)?;
+    let helpers = crate::ai_hooks::extract::ensure_binaries_extracted_uncached()
+        .map_err(|error| BootstrapError::Prepare(format!("{}: {error:#}", controller.display())))?;
+    paneflow_serve::server_copy::publish(home, &executable, &helpers)
+        .map_err(BootstrapError::Prepare)
+}
+
+pub fn ensure(
+    home: &Path,
+    controller: &Path,
+    client: &str,
+) -> Result<HostAdoption, BootstrapError> {
+    paneflow_host::bootstrap::ensure_host_with(home, client, HostLifetime::OutlivesCaller, || {
+        prepare(controller, home)
+    })
+}
+
 const CLIENT_NAME: &str = "paneflow-desktop";
 
 fn prune_retired_helpers(home: &std::path::Path, live_host_version: &str) {
@@ -26,26 +47,24 @@ pub fn start_in_background() {
     };
     let spawned = std::thread::Builder::new()
         .name("paneflow-host-bootstrap".into())
-        .spawn(
-            move || match paneflow_host::ensure_host_running(&home, &controller, CLIENT_NAME) {
-                Ok(adoption) => {
-                    log::info!(
-                        "paneflow: local host {} {} for {} (pid {}, endpoint {})",
-                        adoption.identity.host_instance,
-                        if adoption.started {
-                            "started"
-                        } else {
-                            "adopted"
-                        },
-                        home.display(),
-                        adoption.identity.pid,
-                        adoption.identity.endpoint
-                    );
-                    prune_retired_helpers(&home, &adoption.identity.version);
-                }
-                Err(error) => log::warn!("paneflow: local host bootstrap failed: {error}"),
-            },
-        );
+        .spawn(move || match ensure(&home, &controller, CLIENT_NAME) {
+            Ok(adoption) => {
+                log::info!(
+                    "paneflow: local host {} {} for {} (pid {}, endpoint {})",
+                    adoption.identity.host_instance,
+                    if adoption.started {
+                        "started"
+                    } else {
+                        "adopted"
+                    },
+                    home.display(),
+                    adoption.identity.pid,
+                    adoption.identity.endpoint
+                );
+                prune_retired_helpers(&home, &adoption.identity.version);
+            }
+            Err(error) => log::warn!("paneflow: local host bootstrap failed: {error}"),
+        });
     if let Err(error) = spawned {
         log::warn!("paneflow: cannot start the host bootstrap thread: {error}");
     }

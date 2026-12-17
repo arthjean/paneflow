@@ -317,6 +317,8 @@ fn socket_file_present(_endpoint: &Path) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("cannot prepare the Paneflow server: {0}")]
+    Prepare(String),
     #[error("the host bootstrap lock {0} stayed busy; another controller is still starting a host")]
     BootstrapBusy(PathBuf),
     #[error("cannot take the host bootstrap lock: {0}")]
@@ -467,6 +469,17 @@ pub fn ensure_host_running_for(
     client_name: &str,
     lifetime: HostLifetime,
 ) -> Result<HostAdoption, BootstrapError> {
+    ensure_host_with(home, client_name, lifetime, || {
+        resolve_host_executable(controller_exe)
+    })
+}
+
+pub fn ensure_host_with(
+    home: &Path,
+    client_name: &str,
+    lifetime: HostLifetime,
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
     let _lock = BootstrapLock::acquire(home)?;
@@ -489,7 +502,7 @@ pub fn ensure_host_running_for(
         Probe::Faulted(message) => return Err(BootstrapError::EndpointFaulted(endpoint, message)),
         Probe::Unreachable(_) => {}
     }
-    let executable = resolve_host_executable(controller_exe)?;
+    let executable = prepare()?;
     let log = paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME);
     let mut child = spawn_detached_host(&executable, home, &log, lifetime)?;
     let started = Instant::now();
