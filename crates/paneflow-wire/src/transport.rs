@@ -66,6 +66,17 @@ struct Shared {
     transport: Transport,
 }
 
+#[cfg(windows)]
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if *self.broken.get_mut()
+            && let Transport::Local(Pipe::Connected(pipe)) = &self.transport
+        {
+            pipe.assume_flushed();
+        }
+    }
+}
+
 impl Shared {
     fn break_off(&self) {
         if self.broken.swap(true, Ordering::AcqRel) {
