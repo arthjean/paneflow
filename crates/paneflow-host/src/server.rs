@@ -5427,21 +5427,25 @@ mod tests {
         let control = PipeListenerOptions::new()
             .path(control_path.as_str())
             .accept_remote(true)
+            .nonblocking(true)
             .create_duplex::<pipe_mode::Bytes>()
             .unwrap();
-        let accepting = std::thread::spawn(move || control.accept().map(drop));
         let over_smb = |pipe: &str| {
             DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(
                 format!(r"\\localhost\pipe\{pipe}").as_str(),
             )
         };
-        if let Err(error) = over_smb(&format!("{name}-smb-control")) {
-            eprintln!(
-                "SKIPPED: this machine does not serve named pipes over SMB on localhost ({error}); the refusal is unproven here"
-            );
-            return;
-        }
-        let _ = accepting.join();
+        let client = match over_smb(&format!("{name}-smb-control")) {
+            Ok(client) => client,
+            Err(error) => {
+                eprintln!(
+                    "SKIPPED: this machine does not serve named pipes over SMB on localhost ({error}); the refusal is unproven here"
+                );
+                return;
+            }
+        };
+        control.accept().expect("accept the SMB control connection");
+        drop(client);
         let refused = over_smb(&name);
         assert!(
             refused.is_err(),
