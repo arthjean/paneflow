@@ -147,6 +147,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.remote_hosts.local();
         if idx >= self.workspaces.len() {
             return false;
         }

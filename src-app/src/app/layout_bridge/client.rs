@@ -45,6 +45,10 @@ pub(crate) enum Incoming {
     HostsChanged,
     Hosts(HostList),
     RemoteError(String),
+    RemoteAction {
+        target: u64,
+        action: String,
+    },
     Connected(Box<Connected>),
     Disconnected,
     Resumed,
@@ -165,10 +169,13 @@ impl LayoutLink {
     }
 
     pub(crate) fn remote(
-        addresses: Vec<String>,
         connection: Arc<Mutex<()>>,
         wake: AppWake,
-        resolve: impl Fn(&str) -> Result<paneflow_wire::Endpoint, String> + Send + 'static,
+        connect: impl FnOnce(
+            &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
+        ) -> Result<Link, String>
+        + Send
+        + 'static,
     ) -> Result<Self, String> {
         use paneflow_wire::link::{LinkEvent, LinkHello};
         let shared = Arc::new(Shared::default());
@@ -182,10 +189,9 @@ impl LayoutLink {
             .name("paneflow-remote-layout".into())
             .spawn(move || {
                 let _connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut failures = Vec::new();
-                for address in addresses {
+                let result = connect(&mut |endpoint| {
                     if serving.closed() {
-                        return;
+                        return Err("Connection cancelled".into());
                     }
                     let events = inbox.clone();
                     let hello = LinkHello::new(
@@ -193,67 +199,81 @@ impl LayoutLink {
                         crate::terminal::host_link::CLIENT_NAME,
                         env!("CARGO_PKG_VERSION"),
                     );
-                    let result = resolve(&address).and_then(|endpoint| {
-                        Link::open(endpoint, hello, move |_, event| match event {
-                            LinkEvent::Event {
-                                event_type,
-                                payload,
-                            } if matches!(
-                                event_type.as_str(),
-                                "workspace_view_changed" | "workspaces_changed"
-                            ) =>
+
+                    Link::open(endpoint, hello, move |_, event| match event {
+                        LinkEvent::Event {
+                            event_type,
+                            payload,
+                        } if matches!(
+                            event_type.as_str(),
+                            "workspace_view_changed" | "workspaces_changed"
+                        ) =>
+                        {
+                            if let Some(change) =
+                                relayed(&json!({"event": event_type, "payload": payload}))
                             {
-                                if let Some(change) =
-                                    relayed(&json!({"event": event_type, "payload": payload}))
-                                {
-                                    events.send(change);
-                                }
+                                events.send(change);
                             }
-                            LinkEvent::Disconnected => {
-                                events.send(Incoming::Disconnected);
-                            }
-                            _ => {}
-                        })
-                        .map_err(|error| error.message)
-                    });
-                    let link = match result {
-                        Ok(link) => link,
-                        Err(error) => {
-                            failures.push(format!("{address}: {error}"));
-                            continue;
                         }
-                    };
-                    {
-                        let mut outbox = serving.lock();
-                        if outbox.closed {
-                            drop(outbox);
-                            link.close();
-                            return;
-                        }
-                        outbox.remote = Some(link.clone());
-                    }
-                    let id = link.client_id();
-                    match bootstrap(&link, None, &serving) {
-                        Ok(connected) => {
-                            serving.relaying.store(true, Ordering::Release);
-                            if inbox.send(Incoming::Connected(Box::new(connected)))
-                                && drain(&serving, &link, &id, &inbox)
+                        LinkEvent::Event {
+                            event_type,
+                            payload,
+                        } if event_type == "client_action" => {
+                            if let (Some(target), Some(action)) =
+                                (payload["window_id"].as_u64(), payload["action"].as_str())
                             {
-                                inbox.send(Incoming::Disconnected);
+                                events.send(Incoming::RemoteAction {
+                                    target,
+                                    action: action.to_owned(),
+                                });
                             }
                         }
-                        Err(error) => {
-                            inbox.send(Incoming::RemoteError(error.message));
+                        LinkEvent::Disconnected => {
+                            events.send(Incoming::Disconnected);
                         }
+                        _ => {}
+                    })
+                    .map_err(|error| error.message)
+                });
+                let link = match result {
+                    Ok(link) => link,
+                    Err(error) => {
+                        inbox.send(Incoming::RemoteError(error));
+                        return;
                     }
-                    link.close();
-                    serving.lock().remote = None;
-                    return;
+                };
+                {
+                    let mut outbox = serving.lock();
+                    if outbox.closed {
+                        drop(outbox);
+                        link.close();
+                        return;
+                    }
+                    outbox.remote = Some(link.clone());
                 }
-                inbox.send(Incoming::RemoteError(failures.join("; ")));
+                let id = link.client_id();
+                match bootstrap(&link, None, &serving) {
+                    Ok(connected) => {
+                        serving.relaying.store(true, Ordering::Release);
+                        if inbox.send(Incoming::Connected(Box::new(connected)))
+                            && drain(&serving, &link, &id, &inbox)
+                        {
+                            inbox.send(Incoming::Disconnected);
+                        }
+                    }
+                    Err(error) => {
+                        inbox.send(Incoming::RemoteError(error.message));
+                    }
+                }
+                link.close();
+                serving.lock().remote = None;
             })
             .map_err(|error| error.to_string())?;
         Ok(Self { shared, incoming })
+    }
+
+    pub(crate) fn control(&self) -> Option<Link> {
+        self.shared.lock().remote.clone()
     }
 
     pub(crate) fn send(&self, request: Request) {

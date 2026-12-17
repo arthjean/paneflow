@@ -370,6 +370,56 @@ impl Render for PaneFlowApp {
             cx,
         );
 
+        if let Some(page) = self.remote_hosts.render(window, cx) {
+            self.sync_window_title(window, cx);
+            let width = self.sidebar_width();
+            self.title_bar.update(cx, |bar, _| {
+                bar.workspace_name = None;
+                bar.sidebar_visible = self.primary_sidebar_visible;
+                bar.diff_dock_open = Some(false);
+            });
+            let mut content = div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .font_family("Geist")
+                .child(
+                    div()
+                        .h(content_top)
+                        .flex_none()
+                        .child(self.title_bar.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .when(self.primary_sidebar_visible, |row| {
+                            row.child(SidebarView::faded_column(
+                                sidebar_view.into(),
+                                width,
+                                width,
+                                1.,
+                                px(0.),
+                            ))
+                        })
+                        .child(page),
+                );
+            if self.quit_dialog.is_some() {
+                content = content.child(self.render_quit_dialog(window, cx));
+            }
+            if self.unsaved_dialog.is_some() {
+                content = content.child(self.render_unsaved_dialog(window, cx));
+            }
+            return crate::window_chrome::csd::client_side_window_shell(
+                content,
+                window,
+                app_backdrop_bg,
+                ui.divider_color,
+            )
+            .into_any_element();
+        }
         self.settle_dock_restore_focus(window, cx);
         self.settle_diff_dock_picker_focus(window, cx);
         self.settle_layout_focus(window, cx);
@@ -1192,6 +1242,6 @@ impl Render for PaneFlowApp {
             ui.divider_color,
         );
         startup_trace::on_app_render_built();
-        shell
+        shell.into_any_element()
     }
 }

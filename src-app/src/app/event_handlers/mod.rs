@@ -57,7 +57,12 @@ impl PaneFlowApp {
                 }
             }
             title_bar::TitleBarEvent::ToggleDiffDock => {
-                self.toggle_diff_dock(cx);
+                if self.remote_hosts.active() {
+                    self.remote_hosts.notice(true);
+                    cx.notify();
+                } else {
+                    self.toggle_diff_dock(cx);
+                }
             }
             title_bar::TitleBarEvent::ToggleMainMenu { anchor, was_open } => {
                 self.dismiss_transient_surfaces();

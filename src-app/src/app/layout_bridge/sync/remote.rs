@@ -7,11 +7,17 @@ use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase};
 use crate::app::wake::AppWake;
 
 #[derive(Default)]
-pub(crate) struct RemoteHosts(Vec<RemoteHost>);
+pub(crate) struct RemoteHosts {
+    hosts: Vec<RemoteHost>,
+    current: Option<view::Route>,
+}
+
+mod view;
 
 pub(crate) struct RemoteHost {
     pub(crate) host: Host,
     sync: LayoutSync,
+    page: view::Page,
     connection: Arc<Mutex<()>>,
     pub(crate) error: Option<String>,
 }
@@ -32,6 +38,7 @@ impl RemoteHost {
 
     fn fail(&mut self, message: String) {
         self.sync = LayoutSync::default();
+        self.page = Default::default();
         self.error = Some(message);
     }
 
@@ -66,6 +73,28 @@ impl RemoteHost {
                 sync.forget_view(workspace);
                 sync.list_wanted = true;
             }
+            Incoming::Applied { token, .. } => {
+                if let Some(request) = sync.settle(token)
+                    && let Some(id) = request.workspace
+                {
+                    sync.wanted.insert(id);
+                }
+            }
+            Incoming::Refused {
+                token,
+                not_found,
+                message,
+                ..
+            } => {
+                if let Some(request) = sync.settle(token) {
+                    if not_found && let Some(id) = request.workspace {
+                        sync.wanted.insert(id);
+                    } else {
+                        self.error = Some(message);
+                    }
+                }
+            }
+            Incoming::RemoteAction { target, action } => self.page.action(target, &action, sync),
             _ => {}
         }
     }
@@ -73,22 +102,23 @@ impl RemoteHost {
 
 impl RemoteHosts {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &RemoteHost> {
-        self.0.iter()
+        self.hosts.iter()
     }
 
     pub(super) fn replace(&mut self, list: HostList) {
         let mut previous: std::collections::HashMap<_, _> = self
-            .0
+            .hosts
             .drain(..)
             .map(|item| (item.host.id.clone(), item))
             .collect();
-        self.0 = list
+        self.hosts = list
             .hosts
             .into_iter()
             .map(|host| {
                 if let Some(mut item) = previous.remove(&host.id) {
                     if item.host.endpoints != host.endpoints {
                         item.sync = LayoutSync::default();
+                        item.page = Default::default();
                         item.error = None;
                     }
                     item.host = host;
@@ -97,6 +127,7 @@ impl RemoteHosts {
                 RemoteHost {
                     host,
                     sync: LayoutSync::default(),
+                    page: Default::default(),
                     connection: Arc::default(),
                     error: None,
                 }
@@ -105,29 +136,36 @@ impl RemoteHosts {
     }
 
     pub(crate) fn toggle(&mut self, id: &str, wake: AppWake) {
-        self.toggle_with(id, wake, crate::cli::remote);
+        self.toggle_with(id, wake, |host, open| {
+            let home = paneflow_home::paneflow_home().ok_or("Missing Paneflow home")?;
+            paneflow_host::remote::connect(&host, &home, open).map(|(link, _, _)| link)
+        });
     }
 
     fn toggle_with(
         &mut self,
         id: &str,
         wake: AppWake,
-        resolve: impl Fn(&str) -> Result<paneflow_wire::Endpoint, String> + Send + 'static,
+        connect: impl FnOnce(
+            Host,
+            &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<paneflow_wire::link::Link, String>,
+        ) -> Result<paneflow_wire::link::Link, String>
+        + Send
+        + 'static,
     ) {
-        let Some(item) = self.0.iter_mut().find(|item| item.host.id == id) else {
+        let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) else {
             return;
         };
         if item.sync.link.is_some() {
             item.sync = LayoutSync::default();
+            item.page = Default::default();
             return;
         }
         item.error = None;
-        match LayoutLink::remote(
-            item.host.endpoints.clone(),
-            Arc::clone(&item.connection),
-            wake,
-            resolve,
-        ) {
+        let host = item.host.clone();
+        match LayoutLink::remote(Arc::clone(&item.connection), wake, move |open| {
+            connect(host, open)
+        }) {
             Ok(link) => item.sync.attach_link(link),
             Err(error) => item.fail(error),
         }
@@ -135,7 +173,7 @@ impl RemoteHosts {
 
     pub(super) fn process(&mut self, wake: &AppWake) -> bool {
         let mut changed = false;
-        for item in &mut self.0 {
+        for item in &mut self.hosts {
             for i in 0..DRAIN_MAX_PER_TICK {
                 let Some(incoming) = item.sync.link.as_ref().and_then(LayoutLink::try_recv) else {
                     break;
@@ -161,11 +199,15 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    fn wait_for(hosts: &mut RemoteHosts, wake: &AppWake, ready: impl Fn(&[RemoteHost]) -> bool) {
+    pub(super) fn wait_for(
+        hosts: &mut RemoteHosts,
+        wake: &AppWake,
+        ready: impl Fn(&[RemoteHost]) -> bool,
+    ) {
         let until = Instant::now() + PATIENCE;
         loop {
             hosts.process(wake);
-            if ready(&hosts.0) {
+            if ready(&hosts.hosts) {
                 return;
             }
             assert!(
@@ -256,15 +298,15 @@ mod tests {
             })
         })
         .unwrap();
-        hosts.toggle_with("lab", wake.clone(), move |_| Ok(paused.clone()));
+        hosts.toggle_with("lab", wake.clone(), move |_, open| open(paused.clone()));
         assert_eq!(seen.recv_timeout(PATIENCE).unwrap(), "reading");
-        assert_eq!(hosts.0[0].action(), "Cancel");
+        assert_eq!(hosts.hosts[0].action(), "Cancel");
         hosts.toggle("lab", wake.clone());
-        assert_eq!(hosts.0[0].action(), "Connect");
+        assert_eq!(hosts.hosts[0].action(), "Connect");
         let path = server.endpoint.clone();
-        hosts.toggle_with("lab", wake.clone(), move |_| {
+        hosts.toggle_with("lab", wake.clone(), move |_, open| {
             events.send("reopening").unwrap();
-            Ok((&path).into())
+            open((&path).into())
         });
         let first = seen.recv_timeout(PATIENCE).unwrap();
         drop(release);
@@ -273,7 +315,7 @@ mod tests {
             "the cancelled host still owns a control link when Connect dials again"
         );
         wait_for(&mut hosts, &wake, |items| items[0].action() == "Disconnect");
-        assert_eq!(hosts.0[0].rows()[0].title, "Original");
+        assert_eq!(hosts.hosts[0].rows()[0].title, "Original");
     }
 
     #[test]
@@ -294,7 +336,7 @@ mod tests {
         };
         hosts.replace(saved.clone());
         for (index, server) in servers.iter().enumerate() {
-            let id = hosts.0[index].host.id.clone();
+            let id = hosts.hosts[index].host.id.clone();
             call(
                 &server.endpoint,
                 "workspace.create",
@@ -302,9 +344,9 @@ mod tests {
                 PATIENCE,
             );
             let endpoint = server.endpoint.clone();
-            hosts.toggle_with(&id, wake.clone(), move |_| Ok((&endpoint).into()));
+            hosts.toggle_with(&id, wake.clone(), move |_, open| open((&endpoint).into()));
         }
-        hosts.0[2].host.endpoints = vec!["invalid".into()];
+        hosts.hosts[2].host.endpoints = vec!["invalid".into()];
         hosts.toggle("Offline", wake.clone());
         wait_for(&mut hosts, &wake, |items| {
             items[..2]
@@ -313,26 +355,61 @@ mod tests {
                 && items[2].error.is_some()
         });
         assert!(
-            hosts.0[2]
+            hosts.hosts[2]
                 .error
                 .as_ref()
                 .unwrap()
                 .contains("invalid remote server address")
         );
-        let id = hosts.0[0].rows()[0].workspace_id;
+        let id = hosts.hosts[0].rows()[0].workspace_id;
         for (index, item) in hosts.iter().take(2).enumerate() {
             assert_eq!(item.rows()[0].workspace_id, id);
             assert_eq!(item.sync.views[&id].title, format!("Project {index}"));
             assert_eq!(item.action(), "Disconnect");
         }
+        let pane = hosts.hosts[0].sync.views[&id].tabs[0].panes[0].pane_id;
+        assert_eq!(
+            pane,
+            hosts.hosts[1].sync.views[&id].tabs[0].panes[0].pane_id
+        );
+        let split = || {
+            view::split(
+                paneflow_layout::PaneId(pane),
+                paneflow_layout::Direction::Vertical,
+            )
+        };
+        hosts.select("East", id);
+        let east = hosts.current.clone().unwrap();
+        hosts.select("West", id);
+        let west = hosts.current.clone().unwrap();
+        east.apply(&mut hosts, split());
+        west.apply(&mut hosts, split());
+        wait_for(&mut hosts, &wake, |items| {
+            items[..2].iter().all(|item| item.sync.is_settled())
+                && items[1].sync.views[&id].tabs[0].panes.len() == 2
+        });
+        assert_eq!(hosts.hosts[0].sync.views[&id].tabs[0].panes.len(), 1);
+        let before = hosts.hosts[1].sync.requests_sent();
+        west.apply(
+            &mut hosts,
+            paneflow_layout::Op::FocusPane {
+                pane: paneflow_layout::PaneId(123456),
+            },
+        );
+        wait_for(&mut hosts, &wake, |items| items[1].sync.is_settled());
+        assert_eq!(
+            hosts.hosts[1].sync.requests_sent() - before,
+            2,
+            "one refused action, one workspace read"
+        );
         saved.hosts[1].label = "Renamed".into();
         saved.hosts.swap(0, 1);
         hosts.replace(saved);
         hosts.toggle("East", wake.clone());
-        assert_eq!(hosts.0[0].host.label, "Renamed");
-        assert_eq!(hosts.0[0].rows()[0].title, "Project 1");
-        assert!(hosts.0[1].rows().is_empty());
-        assert!(hosts.0[1].sync.link.is_none());
+        assert_eq!(hosts.hosts[0].host.label, "Renamed");
+        assert_eq!(hosts.hosts[0].rows()[0].title, "Project 1");
+        assert!(hosts.hosts[1].rows().is_empty());
+        assert!(hosts.hosts[1].sync.link.is_none());
         call(
             &servers[1].endpoint,
             "workspace.create",

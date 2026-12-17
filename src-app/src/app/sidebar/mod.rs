@@ -610,12 +610,29 @@ impl PaneFlowApp {
                         .child(message.clone())
                 }))
                 .children(item.rows().iter().map(|row| {
+                    let server = item.host.id.clone();
+                    let workspace = row.workspace_id;
+                    let selected = self.remote_hosts.selected(&server, workspace);
                     div()
                         .id(SharedString::from(format!(
                             "remote-{}-{}",
                             item.host.id, row.workspace_id
                         )))
                         .role(Role::TreeItem)
+                        .aria_level(1)
+                        .aria_selected(selected)
+                        .cursor_pointer()
+                        .rounded(rail_row_radius())
+                        .when(selected, |row| {
+                            row.bg(crate::app::constants::sidebar_tab_hover_background())
+                        })
+                        .hover(|style| {
+                            style.bg(crate::app::constants::sidebar_tab_hover_background())
+                        })
+                        .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.remote_hosts.select(&server, workspace);
+                            cx.notify();
+                        }))
                         .aria_label(SharedString::from(format!("{label}: {}", row.title)))
                         .py(px(SIDEBAR_ROW_PADDING_Y))
                         .truncate()

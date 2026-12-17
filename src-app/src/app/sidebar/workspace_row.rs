@@ -39,7 +39,7 @@ impl PaneFlowApp {
             .aria_level(1)
             .aria_label(row_name)
             .aria_expanded(is_expanded)
-            .aria_selected(self.shown_workspace_idx() == Some(i))
+            .aria_selected(!self.remote_hosts.active() && self.shown_workspace_idx() == Some(i))
             .aria_description(SIDEBAR_ROW_MENU_HINT)
             .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
             .when_some(title_tooltip, |shell, title| {

@@ -366,6 +366,7 @@ pub struct TerminalView {
     pub(super) color_emoji_enabled: bool,
     pub(super) minimum_contrast: f32,
     was_focused: bool,
+    action_origin: gpui::EntityId,
     focus_subscriptions: Option<(gpui::WindowId, gpui::Subscription, gpui::Subscription)>,
     pub(super) ghostty_pressed_keys:
         std::collections::HashMap<String, paneflow_terminal_ghostty::KeyInput>,
@@ -960,6 +961,7 @@ impl TerminalView {
             color_emoji_enabled,
             minimum_contrast,
             was_focused: false,
+            action_origin: cx.entity_id(),
             focus_subscriptions: None,
             ghostty_pressed_keys: std::collections::HashMap::new(),
             ghostty_pending_text_key: None,
@@ -1162,6 +1164,16 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub(crate) fn client_action_target(&self) -> Option<u64> {
+        if self.terminal.remote {
+            Some(self.action_origin.as_u64())
+        } else {
+            self.focus_subscriptions
+                .as_ref()
+                .map(|(window, _, _)| window.as_u64())
+        }
+    }
+
     pub(super) fn write_client_key(
         &self,
         input: paneflow_terminal_ghostty::KeyInput,
@@ -1169,9 +1181,7 @@ impl TerminalView {
         self.terminal.write_ghostty_key(
             self.launch.workspace_id,
             self.launch.surface_id,
-            self.focus_subscriptions
-                .as_ref()
-                .map(|(id, _, _)| id.as_u64()),
+            self.client_action_target(),
             input,
             self.option_as_meta,
         )
