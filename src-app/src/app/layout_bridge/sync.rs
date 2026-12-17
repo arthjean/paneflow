@@ -1,3 +1,6 @@
+mod remote;
+pub(crate) use remote::RemoteHosts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -516,6 +519,9 @@ impl PaneFlowApp {
         for incoming in received {
             self.handle_layout_incoming(incoming, cx);
         }
+        if self.remote_hosts.process(&self.app_wake) {
+            cx.notify();
+        }
         self.layout.sync.converge();
         if self.layout.sync.render_due && !self.layout.sync.rendering_waits() {
             self.layout.sync.render_due = false;
@@ -531,13 +537,25 @@ impl PaneFlowApp {
                 }
                 self.host_agents_disconnected("the server link dropped", cx);
             }
+            Incoming::RemoteError(_) => unreachable!(),
+            Incoming::HostsChanged => {
+                self.layout.sync.push(Request::Hosts);
+            }
+            Incoming::Hosts(list) => {
+                self.remote_hosts.replace(list);
+                cx.notify();
+            }
             Incoming::Resumed => {
+                self.layout.sync.push(Request::Hosts);
                 self.layout.sync.phase = Phase::Live;
                 self.layout.sync.list_wanted = true;
                 self.layout.sync.status_reread = true;
                 self.reread_surface_states(cx);
             }
-            Incoming::Connected(connected) => self.layout_connected(*connected, cx),
+            Incoming::Connected(connected) => {
+                self.layout.sync.push(Request::Hosts);
+                self.layout_connected(*connected, cx);
+            }
             Incoming::Applied { token, ids } => {
                 let Some(pending) = self.layout.sync.settle(token) else {
                     return;

@@ -321,6 +321,7 @@ struct PaneFlowApp {
     space_integrations: crate::settings::tabs::spaces::SpaceIntegrations,
     space_avatar_import: crate::settings::tabs::spaces::SpaceAvatarImport,
     agent_profile_args_input: gpui::Entity<crate::widgets::text_input::TextInput>,
+    remote_hosts: crate::app::layout_bridge::sync::RemoteHosts,
     sidebar_scroll: gpui::ScrollHandle,
     effective_shortcuts: Vec<keybindings::ShortcutEntry>,
     recording_shortcut: Option<&'static str>,

@@ -140,7 +140,7 @@ pub(super) fn find_host(server: &Server, label: &str) -> Result<Host, CliError> 
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
 
-fn remote(address: &str) -> Result<Endpoint, String> {
+pub(crate) fn remote(address: &str) -> Result<Endpoint, String> {
     if address.starts_with("ssh://") {
         return Endpoint::ssh(address).map_err(|error| error.to_string());
     }

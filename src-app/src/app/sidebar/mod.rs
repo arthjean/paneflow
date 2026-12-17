@@ -553,6 +553,76 @@ impl PaneFlowApp {
 
         let edge_fade = EdgeFadeLine::default();
         list = self.render_workspace_rows(list, &edge_fade, ui, window, cx);
+        list = list.children(self.remote_hosts.iter().map(|item| {
+            let id = item.host.id.clone();
+            let action = item.action();
+            let label = &item.host.label;
+            let toggle = div()
+                .id(SharedString::from(format!("remote-{id}")))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{action} {label}")))
+                .flex_none()
+                .rounded(rail_row_radius())
+                .px(px(6.))
+                .py(px(3.))
+                .text_color(ui.text_muted_color)
+                .hover(|style| {
+                    style
+                        .bg(crate::app::constants::sidebar_tab_hover_background())
+                        .text_color(ui.text_color)
+                })
+                .cursor_pointer()
+                .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.remote_hosts.toggle(&id, this.app_wake.clone());
+                    cx.notify();
+                }))
+                .child(action);
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .mx(px(SIDEBAR_ROW_MARGIN_X))
+                .px(px(SIDEBAR_ROW_PADDING_X))
+                .mt(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .text_color(ui.text_muted_color)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label.clone()),
+                        )
+                        .child(toggle),
+                )
+                .children(item.error.iter().map(|message| {
+                    div()
+                        .id(SharedString::from(format!("remote-error-{}", item.host.id)))
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(format!("{label}: {message}")))
+                        .text_size(px(11.))
+                        .text_color(ui.danger_color)
+                        .child(message.clone())
+                }))
+                .children(item.rows().iter().map(|row| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "remote-{}-{}",
+                            item.host.id, row.workspace_id
+                        )))
+                        .role(Role::TreeItem)
+                        .aria_label(SharedString::from(format!("{label}: {}", row.title)))
+                        .py(px(SIDEBAR_ROW_PADDING_Y))
+                        .truncate()
+                        .text_color(ui.text_color)
+                        .child(row.title.clone())
+                }))
+        }));
         let fade = scroll_edge_fades(
             self.sidebar_scroll.clone(),
             self.sidebar_edge_fade_surface(window),

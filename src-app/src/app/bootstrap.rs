@@ -445,6 +445,7 @@ impl PaneFlowApp {
             space_integrations: Default::default(),
             space_avatar_import: Default::default(),
             agent_profile_args_input,
+            remote_hosts: Default::default(),
             sidebar_scroll: gpui::ScrollHandle::new(),
             effective_shortcuts: Vec::new(),
             recording_shortcut: None,
