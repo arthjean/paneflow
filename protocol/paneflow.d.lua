@@ -537,6 +537,7 @@ paneflow.data = {}
 
 ---@class paneflow.data.connect.result
 ---@field ticket string
+---@field workspace_id? integer
 
 ---Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.
 ---@param params paneflow.data.connect.params?
@@ -960,6 +961,23 @@ paneflow.surface.focus = function(params) end
 ---@return integer? code
 paneflow.surface.list = function(params) end
 
+---@class paneflow.surface.own.params
+---@field generation? integer
+---@field mode? string
+---@field preferred_size? table
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.surface.own.result
+
+---Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff.
+---@param params paneflow.surface.own.params?
+---@return paneflow.surface.own.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.own = function(params) end
+
 ---@class paneflow.surface.read.params
 ---@field fenced? boolean Wrap the text in an untrusted-output fence; the ai_injection_fence setting decides when absent
 ---@field lines? integer Trailing lines to return, clamped to 1..4000
@@ -1214,6 +1232,27 @@ paneflow.system.ping = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.system.whoami = function(params) end
+
+---@class paneflow.terminal
+paneflow.terminal = {}
+
+---@class paneflow.terminal.resize.params
+---@field cell? table
+---@field cols integer
+---@field generation? integer
+---@field rows integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.resize.result
+
+---Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias.
+---@param params paneflow.terminal.resize.params
+---@return paneflow.terminal.resize.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.resize = function(params) end
 
 ---@class paneflow.tmux
 paneflow.tmux = {}

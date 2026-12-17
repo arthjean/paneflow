@@ -83,6 +83,19 @@ impl ControlLink {
         let spawned = std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
+                let session = control.attachment.session.clone();
+                let generation = control.attachment.generation;
+                let size = inner.resize.lock().unwrap_or_else(std::sync::PoisonError::into_inner).requested;
+                if let Some(client) = control.client(&link)
+                    && let Err(error) = client.call("surface.own", serde_json::json!({
+                        "session": session, "generation": generation, "mode": "request",
+                        "preferred_size": {
+                            "cols":size.cols, "rows":size.rows,
+                            "cell":{"width":size.cell_width.max(1),"height":size.cell_height.max(1)}
+                        }
+                    })) {
+                    log::warn!("Could not request ownership of {session}: {error}");
+                }
                 while let Ok(request) = rx.recv() {
                     match request {
                         ControlRequest::Input(bytes, origin) => {
@@ -822,12 +835,7 @@ pub(super) fn run_attached_runtime(
                 let size = command.size;
                 let resized = window_size(size)
                     .map_err(|error| error.to_string())
-                    .and_then(|ghostty_size| {
-                        terminal
-                            .resize(ghostty_size)
-                            .map_err(|error| error.to_string())
-                    })
-                    .and_then(|()| {
+                    .and_then(|_| {
                         let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX)))
                             .unwrap_or(u16::MAX);
                         let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX)))
@@ -840,8 +848,7 @@ pub(super) fn run_attached_runtime(
                                 height: size.cell_height.max(1),
                             },
                         )
-                    })
-                    .and_then(|()| publish_gate.publish_now(&inner, &mut terminal));
+                    });
                 let resize_succeeded = match resized {
                     Ok(()) => true,
                     Err(error) => {
@@ -947,9 +954,6 @@ fn apply_host_stream_message(
             target: "paneflow::terminal::ghostty",
             "the mirror could not publish a host stream message: {error}"
         );
-    }
-    if matches!(message, data_stream::StreamMessage::Resize { .. }) {
-        record_host_size(inner, terminal);
     }
 }
 
@@ -1776,6 +1780,106 @@ mod tests {
         assert!(final_output.contains("AFTER_CLEAR"), "{final_output:?}");
         assert!(!final_output.contains("SECRET_"), "{final_output:?}");
         server.stop().expect("server stop");
+    }
+
+    #[test]
+    fn two_attached_views_display_the_owner_grid_then_the_requested_grid() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::client::{Control, Opened, hello};
+        use serde_json::json;
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).unwrap();
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .unwrap();
+        let session = created.manifest.session;
+        let Opened::Welcome(mut owner) =
+            Control::open(&endpoint, &hello(1, 1, None), Duration::from_secs(10)).unwrap()
+        else {
+            panic!("no control connection")
+        };
+        let issued = owner
+            .call("data.connect", json!({"session":session}))
+            .unwrap();
+        let ticket =
+            data_stream::Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+        let _owner_stream = data_stream::DataStream::hello(
+            &endpoint,
+            data_stream::TERMINAL_SUBPROTOCOL,
+            ticket,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let taken = owner
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], owner.client_id());
+        let size = TerminalWindowSize::new(95, 29, 9, 17);
+        let mut attach = || {
+            let attachment = client.attach(&session, None).unwrap();
+            let (target, stream) = test_attachment(&endpoint, &greeting, &session, attachment);
+            let (mirror, pending, events) = GhosttySession::pending(size);
+            mirror
+                .start_attached(pending, target, stream, 1000)
+                .unwrap();
+            mirror.promote();
+            mirror.resize(size);
+            (mirror, events)
+        };
+        let (first, _events1) = attach();
+        let (second, _events2) = attach();
+        let changed = owner
+            .call(
+                "terminal.resize",
+                json!({"session":session,"cols":110,"rows":31}),
+            )
+            .unwrap();
+        assert_eq!(changed["payload"]["cols"], 110);
+        let wait_for = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let grids = [&first, &second].map(|view| {
+                    let grid = view.render_content(size, 0, 29, false).0;
+                    (grid.cols, grid.rows)
+                });
+                if grids == [expected; 2] {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {expected:?}, saw {grids:?}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        wait_for((110, 31));
+        owner.close();
+        wait_for((95, 29));
+        first.shutdown();
+        second.shutdown();
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
     }
 
     #[test]

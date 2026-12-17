@@ -443,8 +443,24 @@ impl HostClient {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostClientError> {
+        let method = if let Transport::Control(link) = &self.transport {
+            let client = link.client_id();
+            let claim = self.call(
+                "surface.own",
+                json!({
+                    "session": session, "generation": generation, "mode": "request",
+                    "preferred_size": {"cols": cols, "rows": rows, "cell": cell},
+                }),
+            )?;
+            if claim["owner"] != client {
+                return Ok(());
+            }
+            "terminal.resize"
+        } else {
+            "session.resize"
+        };
         self.call(
-            "session.resize",
+            method,
             json!({
                 "session": session,
                 "generation": generation,

@@ -307,6 +307,8 @@ const CONTROL_ONLY: &[&str] = &[
     "client.perform",
     "client.reply",
     "data.connect",
+    "surface.own",
+    "terminal.resize",
     "client.follow",
     "client.unfollow",
     "client.bootstrap",

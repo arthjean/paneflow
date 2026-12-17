@@ -141,6 +141,21 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
+        self.worker.upgrade()?.layout.terminal_address(session)
+    }
+
+    fn surface_session(
+        &self,
+        workspace: u64,
+        surface: u64,
+    ) -> Option<paneflow_config::schema::SessionId> {
+        self.worker
+            .upgrade()?
+            .layout
+            .surface_session(workspace, paneflow_layout::SurfaceId(surface))
+    }
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

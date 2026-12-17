@@ -67,6 +67,8 @@ pub struct DataConnectParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DataTicket {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<u64>,
     #[schemars(
         description = "One-time ticket: 16 bytes as 22 base64url characters, valid for 60 s"
     )]
