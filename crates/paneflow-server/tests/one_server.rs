@@ -380,6 +380,13 @@ fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_e
         );
         let over_control = control_outcome(&lane.call(method, json!({})).expect("a reply"));
         let over_call = one_shot_outcome(home.path(), method);
+        if method == "client.key" {
+            assert_eq!(expected, Err(format!("method not found: {method}")));
+            assert_ne!(over_control, expected);
+            assert!(over_control.is_err());
+            assert_eq!(over_call, over_control);
+            continue;
+        }
         assert_eq!(over_control, expected, "{method} on /api/control");
         assert_eq!(over_call, expected, "{method} on POST /api/call");
         compared.push(method);

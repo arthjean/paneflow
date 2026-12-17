@@ -12,6 +12,7 @@ pub mod agent;
 pub mod agent_write;
 pub mod bootstrap;
 pub mod client;
+pub mod client_key;
 pub mod cold_text;
 pub mod control;
 pub mod data_stream;
