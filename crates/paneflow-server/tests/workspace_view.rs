@@ -999,6 +999,94 @@ fn shown_sessions(link: &Link, workspace: u64) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
+#[test]
+fn surface_event_writes_reports_to_the_program_in_order_as_modes_change() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(
+        &link,
+        "reports",
+        Some(format!("{} input-reports", fixture())),
+    );
+    let surface = first_surface(&view(&link, workspace));
+    let session = surface_session(&link, workspace, surface);
+    let send = |kind: &str, payload: Value| {
+        let params = json!({"workspace_id":workspace,"surface_id":surface,"event":{"type":kind,"payload":payload}});
+        assert_eq!(call(&link, "surface.event", params)["sent"], true);
+    };
+    let click = |x: u32, y: u32| {
+        send(
+            "mouse",
+            json!({"action":"press","button":"left","x_px":x,"y_px":y,"mods":""}),
+        )
+    };
+    wait_for_input_marker(&link, &session, "reports ready");
+    click(1, 1);
+    send(
+        "wheel",
+        json!({"delta_x":0,"delta_y":1,"unit":"lines","x_px":1,"y_px":1,"mods":""}),
+    );
+    send("focus", json!({"action":"in"}));
+    send("paste", json!({"text":"a\nb"}));
+    wait_for_input_marker(&link, &session, "pixel mode");
+    click(22, 35);
+    send("paste", json!({"text":"one\r\ntwo\n"}));
+    wait_for_input_marker(&link, &session, "reports received");
+}
+
+fn wait_for_input_marker(link: &Link, session: &str, marker: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let read = call(link, "surface.read", json!({"session":session}));
+        if read["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(marker))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing {marker}: {read}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "input", Some(format!("{} echo", fixture())));
+    let initial = view(&link, workspace);
+    let pane = first_pane(&initial);
+    let surface = first_surface(&initial);
+    let session = surface_session(&link, workspace, surface);
+    wait_for_input_marker(&link, &session, "fixture echo");
+    let params = |kind: &str, payload: Value| json!({"workspace_id":workspace,"surface_id":surface,"event":{"type":kind,"payload":payload}});
+    for bad in [
+        params("unknown", json!({})),
+        params(
+            "mouse",
+            json!({"action":"press","button":"left","y_px":15,"mods":""}),
+        ),
+    ] {
+        assert_eq!(refusal(&link, "surface.event", bad).code, "bad_request");
+    }
+    let paste = params("paste", json!({"text":"pf-event-test\n"}));
+    let mut wrong = paste.clone();
+    wrong["workspace_id"] = json!(workspace + 1);
+    assert_eq!(refusal(&link, "surface.event", wrong).code, "not_found");
+    assert_eq!(call(&link, "surface.event", paste.clone())["sent"], true);
+    wait_for_input_marker(&link, &session, "pf-event-test");
+    split_running(&link, pane, PLACEHOLDER + 20, format!("{} idle", fixture()));
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(refusal(&link, "surface.event", paste).code, "not_found");
+}
+
 #[test]
 fn undo_skips_a_close_whose_program_ended_and_a_held_session_shows_nowhere_else() {
     let home = configured_home();

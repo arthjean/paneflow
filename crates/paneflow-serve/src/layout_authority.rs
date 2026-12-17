@@ -599,6 +599,22 @@ impl LayoutAuthority {
         );
     }
 
+    pub fn surface_session(&self, workspace: u64, surface: SurfaceId) -> Option<SessionId> {
+        let core = self.lock();
+        let state = core.model.state();
+        let location = state.find_surface(surface)?;
+        if location.workspace.get() != workspace {
+            return None;
+        }
+        state
+            .pane(location.pane)?
+            .surfaces
+            .get(location.index)?
+            .definition
+            .session
+            .clone()
+    }
+
     pub fn current_state(&self) -> paneflow_layout::State {
         let mut core = self.lock();
         self.reload_if_rewritten_unattached(&mut core);

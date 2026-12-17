@@ -178,6 +178,10 @@ pub enum RuntimeError {
 pub struct SpawnError(pub String);
 
 enum Command {
+    SurfaceEvent(
+        crate::surface_event::Event,
+        SyncSender<Result<usize, RuntimeError>>,
+    ),
     Checkpoint(SyncSender<Result<Checkpoint, RuntimeError>>),
     CheckpointSize(SyncSender<Result<usize, RuntimeError>>),
     Text(SyncSender<Result<String, RuntimeError>>),
@@ -742,6 +746,13 @@ impl SessionRuntime {
 
     pub fn viewport_scan(&self, budget: Duration) -> Result<ViewportScan, RuntimeError> {
         self.ask_within(budget, Command::Viewport)
+    }
+
+    pub(crate) fn surface_event(
+        &self,
+        event: crate::surface_event::Event,
+    ) -> Result<usize, RuntimeError> {
+        self.ask(|reply| Command::SurfaceEvent(event, reply))
     }
 
     pub fn encode_key(&self, input: ghostty::KeyInput) -> Result<Vec<u8>, RuntimeError> {
@@ -1801,20 +1812,21 @@ impl Session {
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(usage);
             }
-            Command::Input(bytes, _origin, reply) => {
-                let typed = is_user_input(&bytes);
-                let result = if self.exit.is_some() || self.writer.is_none() {
-                    Err(RuntimeError::NotLive)
-                } else {
-                    write_pty(&mut self.writer, &self.shared, bytes)
-                        .map_err(|e| RuntimeError::Pty(e.to_string()))
-                };
-                if result.is_ok() && typed {
-                    self.shared
-                        .input_at_ms
-                        .store(crate::manifest::now_ms(), Ordering::Release);
-                }
+            Command::SurfaceEvent(event, reply) => {
+                let result = event
+                    .encode(terminal, self.cols, self.rows, self.cell)
+                    .map_err(|error| RuntimeError::Engine(error.to_string()))
+                    .and_then(|bytes| {
+                        if bytes.is_empty() {
+                            Ok(0)
+                        } else {
+                            self.send_input(bytes)
+                        }
+                    });
                 let _ = reply.send(result);
+            }
+            Command::Input(bytes, _origin, reply) => {
+                let _ = reply.send(self.send_input(bytes));
             }
             Command::Resize {
                 cols,
@@ -1882,6 +1894,21 @@ impl Session {
     #[cfg(not(unix))]
     fn foreground_process_group(&self) -> Option<i32> {
         None
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>) -> Result<usize, RuntimeError> {
+        let typed = is_user_input(&bytes);
+        if self.exit.is_some() || self.writer.is_none() {
+            return Err(RuntimeError::NotLive);
+        }
+        let count = write_pty(&mut self.writer, &self.shared, bytes)
+            .map_err(|e| RuntimeError::Pty(e.to_string()))?;
+        if typed {
+            self.shared
+                .input_at_ms
+                .store(crate::manifest::now_ms(), Ordering::Release);
+        }
+        Ok(count)
     }
 
     fn resize(&mut self, cols: u16, rows: u16, cell: Option<CellSize>) -> Result<(), RuntimeError> {
@@ -2252,7 +2279,7 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::MemoryUsage(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::Input(_, _, reply) => {
+        Command::SurfaceEvent(_, reply) | Command::Input(_, _, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::CheckpointSize(reply) => {

@@ -34,6 +34,8 @@ fn main() -> ExitCode {
         "declare" => declare(),
         "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
+        #[cfg(unix)]
+        "input-reports" => input_reports(),
         "replay" => replay(args.get(1).map(String::as_str).unwrap_or("")),
         "query" => query(),
         "flood" => flood(arg_u64(&args, 1).unwrap_or(1 << 20)),
@@ -253,6 +255,38 @@ fn emit_sequences(args: &[String]) -> Result<(), u8> {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
+}
+
+#[cfg(unix)]
+fn input_reports() -> Result<(), u8> {
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut termios) != 0 {
+            return Err(3);
+        }
+        libc::cfmakeraw(&mut termios);
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios) != 0 {
+            return Err(3);
+        }
+    }
+    announce("\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004hreports ready")?;
+    let mut input = std::io::stdin().lock();
+    for (modes, expected) in [
+        (
+            "\x1b[?1016h\x1b[?2004lpixel mode",
+            b"\x1b[<0;1;1M\x1b[<64;1;1M\x1b[I\x1b[200~a\nb\x1b[201~".as_slice(),
+        ),
+        ("reports received", b"\x1b[<0;22;35Mone\rtwo\r".as_slice()),
+    ] {
+        let mut received = vec![0; expected.len()];
+        input.read_exact(&mut received).map_err(|_| 3_u8)?;
+        if received != expected {
+            announce(&format!("unexpected report {received:?}"))?;
+            return Err(4);
+        }
+        announce(modes)?;
+    }
+    idle()
 }
 
 fn echo() -> Result<(), u8> {

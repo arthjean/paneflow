@@ -1130,6 +1130,67 @@ impl Service for HostApi {
         let mut params = std::mem::take(&mut call.payload);
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        if method == "surface.event" {
+            if !permissions.scripting {
+                return Err(api_error(&super::refusal_envelope(
+                    &id,
+                    method,
+                    principal,
+                    paneflow_api::Refusal::GateClosed {
+                        refusal: "surface.event disabled; enable scripting to use",
+                    },
+                )));
+            }
+            let mut scope = serde_json::json!({});
+            if let Some(session) = params.get("scope_session") {
+                scope["scope_session"] = session.clone();
+            }
+            let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+            let event = crate::surface_event::Event::try_from(asked.event)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+            let missing = || {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no live terminal on surface {} in workspace {}",
+                        asked.surface_id, asked.workspace_id
+                    ),
+                )
+            };
+            let session = host
+                .worker_lane()
+                .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
+                .ok_or_else(missing)?;
+            crate::control::authorize_write_scope(host, &scope, permissions, &session)
+                .map_err(|error| api_error(&super::control_error_to_envelope(&id, error)))?;
+            let origin = if matches!(principal, Principal::Window) {
+                crate::protocol::InputOrigin::Typed
+            } else {
+                crate::protocol::InputOrigin::Program
+            };
+            let count =
+                host.surface_event(&session, event, origin)
+                    .map_err(|error| match error {
+                        crate::HostError::SessionNotFound(_)
+                        | crate::HostError::SessionNotLive(_)
+                        | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => {
+                            missing()
+                        }
+                        other => api_error(&error_to_envelope(&id, other.into())),
+                    })?;
+            if origin == crate::protocol::InputOrigin::Program && count != 0 {
+                log::info!(
+                    "paneflow-host: {}",
+                    crate::control::control_input_audit(
+                        &call.principal.client,
+                        &session,
+                        count as u64
+                    )
+                );
+            }
+            return Ok(serde_json::json!({"sent": count != 0}));
+        }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);
         }
