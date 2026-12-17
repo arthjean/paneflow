@@ -1461,11 +1461,19 @@ impl Service for HostApi {
             return Ok(serde_json::json!({"link":link}));
         }
         if method == "server.status" {
+            let mut counters = host.work_counters();
+            if let (Value::Object(all), Some(Value::Object(worker))) = (
+                &mut counters,
+                host.worker_lane().and_then(|lane| lane.work_counters()),
+            ) {
+                all.extend(worker);
+            }
             let identity = host.identity();
             let history = History::shipped();
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
                     pairing: local_owner.then(|| self.shared.pairing.pending()).flatten(),
+                    counters,
                     pid: identity.pid,
                     version: identity.version.clone(),
                     build_id: host

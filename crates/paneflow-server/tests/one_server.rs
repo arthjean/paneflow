@@ -1286,6 +1286,10 @@ fn the_versioned_server_keeps_its_helpers_after_the_package_is_replaced() {
     let identity = &response["payload"];
     let history = paneflow_api::history::History::shipped();
     assert_eq!(identity["pid"], server.id(), "{response}");
+    use paneflow_host::work_counters::{HOST_COUNTERS, WORKER_COUNTERS};
+    for name in HOST_COUNTERS.iter().chain(WORKER_COUNTERS) {
+        assert!(identity["counters"][*name].is_u64(), "{name}: {identity}");
+    }
     assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(identity["api_revision"], history.newest());
     assert_eq!(identity["api_min_revision"], history.min());

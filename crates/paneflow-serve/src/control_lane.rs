@@ -256,6 +256,10 @@ impl WorkerLane for ControlLane {
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
     }
 
+    fn work_counters(&self) -> Option<Value> {
+        self.worker.upgrade().map(|worker| worker.work_counters())
+    }
+
     fn server_build_id(&self) -> &str {
         &self.build_id
     }

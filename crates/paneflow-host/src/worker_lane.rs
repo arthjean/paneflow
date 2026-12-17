@@ -69,6 +69,8 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
 
+    fn work_counters(&self) -> Option<Value>;
+
     fn server_build_id(&self) -> &str;
 
     fn follow(

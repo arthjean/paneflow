@@ -229,7 +229,8 @@ fn persistent_session_baseline() {
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
     let mut worker = WorkerProcess::start(home.path(), host_pid);
-    let worker_pid = worker.as_ref().map(|worker| worker.pid);
+    let topology = topology_label(worker.as_ref());
+    let worker_pid = separate_worker_pid(worker.as_ref());
     let runner_pid = std::process::id();
     let protocol = workloads::protocol();
     let ledger = FixtureLedger::new();
@@ -305,6 +306,7 @@ fn persistent_session_baseline() {
             "host": process_sample(host_pid, &before, &after, window),
             "worker": match (worker_pid, &worker_before, &worker_after) {
                 (Some(pid), Some(before), Some(after)) => process_sample(pid, before, after, window),
+                _ if worker.is_some() => json!({"included_in": "host"}),
                 _ => json!({"pending": "PANEFLOW_BENCH_CONTROLLER was not supplied; build paneflow and pass its executable"}),
             },
             "headless_followers": process_sample(runner_pid, &runner_before, &runner_after, window),
@@ -351,7 +353,7 @@ fn persistent_session_baseline() {
     let w02 = workloads::workload_history(&mut client, &endpoint, &ledger, &mut decisions);
     let baseline_topology = json!({
         "schema_version": SCHEMA_VERSION,
-        "topology": topology_label(worker_pid.is_some()),
+        "topology": topology,
         "machine": machine(),
         "toolchain": toolchain(),
     });
@@ -384,7 +386,7 @@ fn persistent_session_baseline() {
     seed_failure(&mut decisions);
     let prior = workloads::prior_failures();
     let workloads_json = json!({
-        "W01": {"status": "measured", "scenarios": "see scenarios[]", "topology": topology_label(worker_pid.is_some()), "note": "short-window CPU and memory samples; this window decides NFR-01"},
+        "W01": {"status": "measured", "scenarios": "see scenarios[]", "topology": topology, "note": "short-window CPU and memory samples; this window decides NFR-01"},
         "W02": w02,
         "W03": w03,
         "W04": {
@@ -440,7 +442,7 @@ fn persistent_session_baseline() {
         "retry_policy": "none: the scripts never retry; a rerun passes PANEFLOW_BENCH_PRIOR_RESULT so the first failure stays in the evidence",
         "fixtures": fixtures,
         "allocator": "no custom global allocator in the host or the fixture; native memory comes from OS counters",
-        "topology": topology_label(worker_pid.is_some()),
+        "topology": topology,
         "controller": std::env::var_os("PANEFLOW_BENCH_CONTROLLER").map(|path| executable_identity(Path::new(&path))),
         "native_environments": {"windows": cfg!(windows), "linux": cfg!(target_os = "linux"), "macos": cfg!(target_os = "macos"), "note": "false means pending, not passed"},
         "unmeasured": [
@@ -485,7 +487,6 @@ fn persistent_session_active() {
     let hello = ClientHello::local("persistent-bench");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
-    let worker = WorkerProcess::start(home.path(), adoption.identity.pid);
     let desktop_enabled = std::env::var_os("PANEFLOW_BENCH_DESKTOP").is_some();
     let ledger = FixtureLedger::new();
     let echo = workloads::EchoProbe::start(&mut client, &endpoint, &ledger);
@@ -503,7 +504,6 @@ fn persistent_session_active() {
         };
         let processes = active::ActiveProcesses {
             host_pid: adoption.identity.pid,
-            worker: worker.as_ref(),
             desktop_home: desktop_enabled.then_some(home.path()),
             echo: Some(&echo),
         };
@@ -518,7 +518,6 @@ fn persistent_session_active() {
     }
     let elapsed = started.elapsed();
     echo.finish(&mut client);
-    drop(worker);
     let mut decisions = Vec::new();
     let fixtures = shutdown_host(
         &mut decisions,
@@ -544,12 +543,7 @@ fn persistent_session_active() {
         "engine": adoption.identity.engine,
         "host": {"version": adoption.identity.version, "protocol": adoption.identity.protocol, "build_id": adoption.identity.build_id},
         "executables": {"host": executable_identity(&host_executable()), "fixture": executable_identity(&fixture_executable())},
-        "controller": std::env::var_os("PANEFLOW_BENCH_CONTROLLER").map(|path| executable_identity(Path::new(&path))),
-        "topology": match (desktop_enabled, std::env::var_os("PANEFLOW_BENCH_CONTROLLER").is_some()) {
-            (true, _) => "host-worker-native-desktop",
-            (false, true) => "host-worker",
-            (false, false) => "host-only",
-        },
+        "topology": if desktop_enabled { "server-native-desktop" } else { "server" },
         "invocation": {
             "test": "persistent_session_active",
             "stream": active::STREAM_ARGS,
@@ -606,7 +600,6 @@ fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_av
     let ledger = FixtureLedger::new();
     let processes = active::ActiveProcesses {
         host_pid: adoption.identity.pid,
-        worker: None,
         desktop_home: None,
         echo: None,
     };
@@ -691,8 +684,7 @@ fn a_benchmark_worker_that_never_answers_fails_naming_the_worker_endpoint() {
 }
 
 #[test]
-fn a_server_serving_the_worker_endpoint_is_measured_through_its_worker_status_without_a_serve_run()
-{
+fn a_server_serving_the_worker_endpoint_is_measured_through_server_status_without_a_serve_run() {
     allow_breakaway_like_the_desktop_does();
     let home = tempfile::tempdir().unwrap();
     seed_home(home.path());
@@ -705,18 +697,19 @@ fn a_server_serving_the_worker_endpoint_is_measured_through_its_worker_status_wi
     let worker = WorkerProcess::start(home.path(), adoption.identity.pid)
         .expect("the server serves the worker endpoint");
     assert!(worker.runs_in_server());
+    assert_eq!(separate_worker_pid(Some(&worker)), None);
     assert_eq!(worker.pid, adoption.identity.pid);
     assert!(
         !home.path().join("worker-benchmark.log").exists(),
         "no serve run was spawned"
     );
-    let counters = active::worker_counters(&worker);
+    let counters = active::server_counters(&endpoint, worker.pid);
     assert!(
         matches!(
             counters.readings.get("sweeps"),
             Some(paneflow_host::work_counters::Reading::Measured(_))
         ),
-        "the server's worker.status reports its counters: {counters:?}"
+        "server.status reports its counters: {counters:?}"
     );
     drop(worker);
     let _ = client.call("host.shutdown", json!({}));
@@ -726,14 +719,14 @@ fn a_server_serving_the_worker_endpoint_is_measured_through_its_worker_status_wi
 fn a_pending_counter_stays_pending_and_never_reads_as_an_improvement() {
     let document = json!({
         "schema_version": SCHEMA_VERSION,
-        "scenarios": [{"sessions": 8, "host": {"work_counters": {
+        "scenarios": [{"sessions": 8, "server": {"work_counters": {
             "process_listings": {"pending": "counters unavailable: host 0.17.5 reports no counters object"},
             "foreground_observations": 3,
         }}}],
     });
     let baseline = json!({
         "schema_version": SCHEMA_VERSION,
-        "scenarios": [{"sessions": 8, "host": {"work_counters": {
+        "scenarios": [{"sessions": 8, "server": {"work_counters": {
             "process_listings": 480,
             "foreground_observations": 9,
         }}}],
@@ -1184,6 +1177,91 @@ fn desktop_tab_badges_cpu() {
     );
 }
 
+fn live_gate_scenarios(
+    executable: &Path,
+    values: &mut BTreeMap<String, gates::Measurement>,
+    measurements: &mut Value,
+    decisions: &mut Vec<Decision>,
+) -> Result<Value, String> {
+    let home =
+        tempfile::tempdir().map_err(|error| format!("cannot create the server home: {error}"))?;
+    seed_home(home.path());
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let adoption =
+        bootstrap::ensure_host_running(home.path(), executable, "perf-gates").map_err(|error| {
+            format!(
+                "server startup failed for {}: {error}",
+                executable.display()
+            )
+        })?;
+    let hello = ClientHello::local("perf-gates");
+    let mut client = HostClient::connect(&endpoint, &hello)
+        .map_err(|error| format!("server connection failed: {error}"))?;
+    let host_pid = adoption.identity.pid;
+    let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
+    let ledger = FixtureLedger::new();
+    measurements["server_idle"] = gate_runs::server_idle(&mut client, &ledger, host_pid, values);
+    measurements["server_active"] =
+        gate_runs::server_active(&mut client, &ledger, host_pid, values);
+    measurements["desktop"] =
+        gate_runs::desktop_idle_and_thinking(&mut client, &ledger, home.path(), &endpoint, values);
+    measurements["desktop_diff_stat"] =
+        gate_runs::desktop_diff_stat(&mut client, &ledger, home.path(), values);
+    measurements["desktop_tui_30_workspaces"] =
+        gate_runs::desktop_tui_30_workspaces(&mut client, &ledger, home.path(), values);
+    Ok(shutdown_host(
+        decisions,
+        client,
+        &host_identity,
+        home.path(),
+        &endpoint,
+        &hello,
+        &ledger,
+    ))
+}
+
+fn measure_live_gates(
+    executable: &Path,
+    values: &mut BTreeMap<String, gates::Measurement>,
+    measurements: &mut Value,
+    decisions: &mut Vec<Decision>,
+) -> Value {
+    live_gate_scenarios(executable, values, measurements, decisions).unwrap_or_else(|reason| {
+        for budget in gates::BUDGETS {
+            values
+                .entry(budget.counter.to_string())
+                .or_insert_with(|| gates::Measurement::Missing(reason.clone()));
+        }
+        json!({"failed":reason})
+    })
+}
+
+#[test]
+fn a_missing_server_is_reported_with_its_startup_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut values = BTreeMap::new();
+    measure_live_gates(
+        &dir.path().join("missing-server"),
+        &mut values,
+        &mut json!({}),
+        &mut Vec::new(),
+    );
+    let report = gates::failure_report(&gates::verify(gates::BUDGETS, &values)).unwrap();
+    for name in [
+        "server.idle.cpu_ms",
+        "server.active.resident_mib",
+        "desktop.idle.root_renders",
+    ] {
+        assert!(
+            report.lines().any(|line| line.starts_with(name)
+                && line.contains("missing")
+                && line.contains("server startup failed")
+                && line.contains("missing-server")),
+            "{report}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "performance gates; run through benchmarks/gates.sh"]
 fn perf_gates() {
@@ -1193,34 +1271,8 @@ fn perf_gates() {
     let inputs = std::env::var_os("PANEFLOW_PERF_GATES_DIR")
         .map(PathBuf::from)
         .expect("PANEFLOW_PERF_GATES_DIR names the directory of the suite results; run benchmarks/gates.sh");
-    let home = tempfile::tempdir().unwrap();
-    seed_home(home.path());
-    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
-    let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "perf-gates")
-        .expect("the detached host starts");
-    let hello = ClientHello::local("perf-gates");
-    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
-    let host_pid = adoption.identity.pid;
-    let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let worker = WorkerProcess::start(home.path(), host_pid);
-    let ledger = FixtureLedger::new();
     let mut values = BTreeMap::new();
     let mut measurements = json!({});
-    measurements["host_worker_idle"] =
-        gate_runs::host_worker_idle(&mut client, &ledger, host_pid, worker.as_ref(), &mut values);
-    measurements["host_worker_active"] =
-        gate_runs::host_worker_active(&mut client, &ledger, host_pid, worker.as_ref(), &mut values);
-    measurements["desktop"] = gate_runs::desktop_idle_and_thinking(
-        &mut client,
-        &ledger,
-        home.path(),
-        &endpoint,
-        &mut values,
-    );
-    measurements["desktop_diff_stat"] =
-        gate_runs::desktop_diff_stat(&mut client, &ledger, home.path(), &mut values);
-    measurements["desktop_tui_30_workspaces"] =
-        gate_runs::desktop_tui_30_workspaces(&mut client, &ledger, home.path(), &mut values);
     measurements["hook_burst"] = gate_runs::hook_burst(&inputs, &mut values);
     measurements["host_status_fanout"] = gate_runs::host_status(&inputs, &mut values);
     measurements["worker_stop"] = gate_runs::worker_stop(&inputs, &mut values);
@@ -1229,16 +1281,12 @@ fn perf_gates() {
     measurements["terminal_trickle"] = gate_runs::trickle(&inputs, &mut values);
     measurements["editor_layer1"] = gate_runs::editor_layer1(&inputs, &mut values);
     measurements["terminal_user_scroll"] = gate_runs::terminal_user_scroll(&inputs, &mut values);
-    drop(worker);
     let mut decisions = Vec::new();
-    let fixtures = shutdown_host(
+    let fixtures = measure_live_gates(
+        &host_executable(),
+        &mut values,
+        &mut measurements,
         &mut decisions,
-        client,
-        &host_identity,
-        home.path(),
-        &endpoint,
-        &hello,
-        &ledger,
     );
     let mut verdicts = gates::verify(gates::BUDGETS, &values);
     verdicts.extend(gate_runs::allocations(&inputs));
@@ -1280,7 +1328,23 @@ fn perf_gates() {
     }
 }
 
-fn topology_label(worker: bool) -> &'static str {
+fn separate_worker_pid(worker: Option<&WorkerProcess>) -> Option<u32> {
+    worker
+        .filter(|worker| !worker.runs_in_server())
+        .map(|worker| worker.pid)
+}
+
+fn topology_label(worker: Option<&WorkerProcess>) -> &'static str {
+    if worker.is_some_and(WorkerProcess::runs_in_server) {
+        return if std::env::var_os("PANEFLOW_BENCH_DESKTOP").is_some() {
+            "server-native-desktop"
+        } else if std::env::var_os("PANEFLOW_BENCH_NO_FOLLOWERS").is_some() {
+            "server"
+        } else {
+            "server-headless-followers"
+        };
+    }
+    let worker = worker.is_some();
     if std::env::var_os("PANEFLOW_BENCH_DESKTOP").is_some() {
         "host-worker-native-desktop"
     } else if std::env::var_os("PANEFLOW_BENCH_NO_FOLLOWERS").is_some() {
@@ -1313,6 +1377,7 @@ fn persistent_session_endurance() {
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
     let mut worker = WorkerProcess::start(home.path(), host_pid);
+    let topology = topology_label(worker.as_ref());
     let worker_executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER");
     let replacement = std::env::var_os("PANEFLOW_BENCH_CONTROLLER_REPLACEMENT");
     let ledger = FixtureLedger::new();
@@ -1340,7 +1405,7 @@ fn persistent_session_endurance() {
     let mut samples = vec![endurance_sample(
         &mut client,
         host_pid,
-        worker.as_ref().map(|w| w.pid),
+        separate_worker_pid(worker.as_ref()),
         &retained,
         Duration::ZERO,
         "start",
@@ -1383,7 +1448,7 @@ fn persistent_session_endurance() {
             "controller": worker_executable.as_ref().map(|path| executable_identity(Path::new(path))),
             "controller_replacement": replacement.as_ref().map(|path| executable_identity(Path::new(path))),
             "pty": if cfg!(windows) { "ConPTY via portable-pty 0.9" } else { "posix openpty via portable-pty 0.9" },
-            "topology": topology_label(worker_executable.is_some()),
+            "topology": topology,
             "invocation": {"test": "persistent_session_endurance", "fixture": fixture_executable().display().to_string(), "args": std::env::args().collect::<Vec<_>>()},
             "retained": retained,
             "workloads": {"W08": {
@@ -1434,7 +1499,7 @@ fn persistent_session_endurance() {
             samples.push(endurance_sample(
                 &mut client,
                 host_pid,
-                worker.as_ref().map(|w| w.pid),
+                separate_worker_pid(worker.as_ref()),
                 &retained,
                 started.elapsed(),
                 if in_idle { "idle-control" } else { "active" },
@@ -1521,7 +1586,7 @@ fn persistent_session_endurance() {
     samples.push(endurance_sample(
         &mut client,
         host_pid,
-        worker.as_ref().map(|w| w.pid),
+        separate_worker_pid(worker.as_ref()),
         &retained,
         started.elapsed(),
         "end",

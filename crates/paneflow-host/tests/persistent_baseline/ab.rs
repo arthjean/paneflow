@@ -131,7 +131,6 @@ fn perf_ab_active_samples() {
     };
     let processes = active::ActiveProcesses {
         host_pid: adoption.identity.pid,
-        worker: None,
         desktop_home: None,
         echo: Some(&echo),
     };

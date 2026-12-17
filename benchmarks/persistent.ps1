@@ -67,7 +67,7 @@ if (-not $harness -or -not (Test-Path $harness)) {
 }
 $env:PANEFLOW_BENCH_HOST = Join-Path $root "target/release/paneflow-host.exe"
 $env:PANEFLOW_BENCH_FIXTURE = Join-Path $root "target/release/paneflow-session-fixture.exe"
-if ($Active -or $WithWorker -or $WithDesktop -or $WorkerReplacement) {
+if ($WithWorker -or $WithDesktop -or $WorkerReplacement) {
     $env:PANEFLOW_BENCH_CONTROLLER = Join-Path $root "target/release/paneflow.exe"
 } else {
     Remove-Item Env:PANEFLOW_BENCH_CONTROLLER -ErrorAction SilentlyContinue
