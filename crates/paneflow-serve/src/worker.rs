@@ -159,7 +159,13 @@ fn open_with_owner_wait(
         required_core_protocol: REQUIRED_CORE_PROTOCOL,
         pid: std::process::id(),
         home: home.display().to_string(),
-        endpoint: endpoint.display().to_string(),
+        endpoint: if launching.in_server {
+            paneflow_home::host_endpoint_path(home)
+                .display()
+                .to_string()
+        } else {
+            endpoint.display().to_string()
+        },
         started_at_ms: now_ms(),
         capabilities: advertised_capabilities(),
         in_server: launching.in_server,

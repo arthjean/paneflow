@@ -1715,17 +1715,16 @@ impl LayoutAuthority {
     }
 }
 
-pub fn owner_lock_held(home: &Path) -> bool {
+pub fn owner_lock_held(home: &Path) -> std::io::Result<bool> {
     let path = paneflow_home::serve_owner_lock_path_in(home);
-    let Ok(file) = std::fs::OpenOptions::new().read(true).open(&path) else {
-        return false;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     };
     match file.try_lock_shared() {
-        Ok(()) => {
-            let _ = file.unlock();
-            false
-        }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(std::fs::TryLockError::Error(_)) => false,
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }

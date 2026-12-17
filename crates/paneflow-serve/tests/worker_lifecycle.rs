@@ -464,10 +464,24 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let sessions_before = owner
         .call("session.list", json!({}))
         .expect("the core lists its sessions before the replacement");
-    assert!(
-        paneflow_serve::stop_worker(home.path(), paneflow_serve::DRAIN_WAIT),
-        "the running worker drains and stops inside its budget"
-    );
+    let deadline = Instant::now() + paneflow_serve::DRAIN_WAIT;
+    controller(&worker_endpoint)
+        .request_with_deadline("worker.shutdown", json!({}), paneflow_serve::DRAIN_WAIT)
+        .expect("the worker drains");
+    while !matches!(
+        HostControl::probe_open(
+            &worker_endpoint,
+            "worker-lifecycle-test",
+            paneflow_ipc_client::host_control::SHORTEST_PROBE
+        ),
+        Err(paneflow_ipc_client::host_control::ControlProbeError::Absent(_))
+    ) {
+        assert!(
+            Instant::now() < deadline,
+            "the running worker drains and stops inside its budget"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     worker.stop();
     let (replacement, _) = reopen_once_the_endpoint_is_released(home.path());
     let sessions_after = owner

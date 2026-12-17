@@ -46,7 +46,7 @@ pub mod worker;
 pub mod workspace_views;
 mod worktrees;
 
-pub use bootstrap::{DRAIN_WAIT, ensure_worker_running, stop_worker};
+pub use bootstrap::{DRAIN_WAIT, ensure_worker_running};
 pub use controller::Bootstrap;
 pub use protocol::{RESTART_RECOMMENDED, WORKER_PROTOCOL_VERSION, advertised_capabilities};
 pub use state::ActivitySource;

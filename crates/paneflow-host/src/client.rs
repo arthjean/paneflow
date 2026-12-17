@@ -303,7 +303,7 @@ impl HostClient {
         self.call_within(method, params, REQUEST_DEADLINE)
     }
 
-    fn call_within(
+    pub fn call_within(
         &mut self,
         method: &str,
         params: Value,

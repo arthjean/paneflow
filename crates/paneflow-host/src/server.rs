@@ -49,7 +49,7 @@ const CONTROL_CONNECTIONS_PER_PANE: usize = 2;
 const PANES_A_HEAVY_WORKSPACE_ATTACHES: usize = 48;
 const CONTROL_CALLS_IN_FLIGHT: usize = 8;
 
-const MAX_CONNECTIONS: usize = 128;
+pub const MAX_CONNECTIONS: usize = 128;
 pub const RESERVED_CONTROL_CONNECTIONS: usize = 8;
 const MAX_STREAMING_CONNECTIONS: usize = MAX_CONNECTIONS - RESERVED_CONTROL_CONNECTIONS;
 
@@ -4880,33 +4880,6 @@ mod tests {
         server.stop().unwrap();
     }
 
-    fn fake_worker(home: &Path, sessions: Value) {
-        let endpoint = paneflow_home::serve_endpoint_path(home);
-        let listener = bind_owner_only(&endpoint, "fake-worker").unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let Ok(mut wire) = Wire::new(stream, protocol::MAX_CONTROL_FRAME_BYTES) else {
-                    continue;
-                };
-                while let Ok(LineRead::Line(line)) = wire.read_line(Duration::from_secs(5)) {
-                    let request: Value = serde_json::from_str(&line).unwrap_or_default();
-                    let result = match request["method"].as_str() {
-                        Some("agent.snapshot") => json!({"sessions": sessions.clone()}),
-                        _ => json!({"name": "paneflow-serve", "capabilities": ["agent.snapshot"]}),
-                    };
-                    if wire
-                        .write_json(
-                            &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
-                        )
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }
-        });
-    }
-
     fn pane_write(
         agent: &impl paneflow_ipc_client::IpcTransport,
         source: &SessionId,
@@ -5018,7 +4991,7 @@ mod tests {
     fn a_blocked_target_receives_nothing_and_the_error_names_the_human_decision() {
         use paneflow_ipc_client::host_control::HostTransport;
 
-        let (home, host, server) = start();
+        let (_home, host, server) = start();
         let workspace = WorkspaceId::new();
         let source = host
             .create(serde_json::from_value(shell_in(&workspace)).unwrap())
@@ -5029,16 +5002,15 @@ mod tests {
             .create(serde_json::from_value(shell_in(&workspace)).unwrap())
             .unwrap();
         let target = created.manifest.session;
-        fake_worker(
-            home.path(),
-            json!([{
+        host.test_projections
+            .set(vec![json!({
                 "session": target,
                 "generation": created.manifest.generation,
                 "state_seq": 3,
                 "runtime_id": "com.anthropic.claude-code",
                 "activity": {"state": "waiting_for_input", "message": "Allow Bash?"}
-            }]),
-        );
+            })])
+            .unwrap();
         let agent = HostTransport::connect(server.endpoint(), "paneflow-write-test").unwrap();
 
         let refused = pane_write(&agent, &source, &target, "echo pf-should-not-land")

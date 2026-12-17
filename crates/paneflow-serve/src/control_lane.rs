@@ -148,6 +148,10 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn agent_projections(&self) -> Option<Vec<Value>> {
+        Some(self.worker.upgrade()?.lock_state().snapshot())
+    }
+
     fn save_layout(&self) -> Result<(), String> {
         self.worker()
             .map_err(|error| error.message)?
