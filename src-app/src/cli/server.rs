@@ -110,6 +110,9 @@ fn remote(address: &str) -> Result<Endpoint, String> {
     {
         return Endpoint::websocket(&socket.to_string(), socket).map_err(|error| error.to_string());
     }
+    if let Some(authority) = address.strip_prefix("ws://") {
+        return paneflow_wire::tailnet::endpoint(authority).map_err(|error| error.to_string());
+    }
     Err("remote transport unavailable in this build".into())
 }
 
@@ -384,6 +387,10 @@ mod tests {
             assert!(endpoint.local_path().is_none());
         }
         assert!(remote("ws://127.0.0.1").is_err());
+        assert_eq!(
+            remote("ws://Lab.tail.ts.net:8080").unwrap().to_string(),
+            "lab.tail.ts.net:8080"
+        );
         assert!(remote("tcp://127.0.0.1:8080").is_err());
     }
 

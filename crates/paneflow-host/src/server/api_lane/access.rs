@@ -33,9 +33,14 @@ impl Origin {
     }
 }
 
+enum Role {
+    Fixed(Principal),
+    ByClientKind,
+}
+
 struct Grant {
     identity: Option<String>,
-    principal: Principal,
+    role: Role,
     control_key: String,
     revoked: AtomicBool,
     controls: Mutex<Vec<Weak<Peer>>>,
@@ -46,29 +51,37 @@ pub struct RemoteAccess(Arc<Grant>);
 
 impl RemoteAccess {
     pub fn authenticated_app(identity: String) -> Self {
-        Self::new(Some(identity), Principal::Window)
+        Self::new(Some(identity), Role::Fixed(Principal::Window))
     }
 
     pub fn authenticated(identity: String) -> Self {
-        Self::new(Some(identity), Principal::External)
+        Self::new(Some(identity), Role::Fixed(Principal::External))
     }
 
     pub fn anonymous() -> Self {
-        Self::new(None, Principal::External)
+        Self::new(None, Role::Fixed(Principal::External))
     }
 
-    fn new(identity: Option<String>, principal: Principal) -> Self {
+    pub(in crate::server) fn tailnet(node: &str) -> Self {
+        Self::new(Some(format!("tailnet:{node}")), Role::ByClientKind)
+    }
+
+    fn new(identity: Option<String>, role: Role) -> Self {
         Self(Arc::new(Grant {
             identity,
-            principal,
+            role,
             control_key: paneflow_wire::data::Ticket::random().encode(),
             revoked: AtomicBool::new(false),
             controls: Mutex::default(),
         }))
     }
 
-    pub(super) fn principal(&self) -> Principal {
-        self.0.principal.clone()
+    pub(super) fn principal(&self, app: bool) -> Principal {
+        match &self.0.role {
+            Role::Fixed(principal) => principal.clone(),
+            Role::ByClientKind if app => Principal::Window,
+            Role::ByClientKind => Principal::External,
+        }
     }
 
     pub(super) fn control_key(&self) -> String {

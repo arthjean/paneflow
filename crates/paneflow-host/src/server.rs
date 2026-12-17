@@ -42,7 +42,7 @@ use paneflow_wire::Opening;
 pub(crate) mod api_lane;
 pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
-mod loopback;
+mod tcp;
 
 const METHOD_WHOAMI: &str =
     <paneflow_api::methods::system::WhoAmI as paneflow_api::Method>::SPEC.name;
@@ -178,7 +178,7 @@ pub fn end_with_owner(
 
 pub fn serve(host: Arc<SessionHost>, endpoint: &Path, shutdown: Arc<AtomicBool>) -> io::Result<()> {
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
-    let loopback = loopback::start(&host, &shutdown);
+    let tcp = tcp::start(&host, &shutdown);
     let result = accept_loop(
         listener,
         endpoint,
@@ -187,7 +187,7 @@ pub fn serve(host: Arc<SessionHost>, endpoint: &Path, shutdown: Arc<AtomicBool>)
         Arc::new(AtomicUsize::new(0)),
     );
     shutdown.store(true, Ordering::Release);
-    for (_, handle) in loopback {
+    for (_, handle) in tcp {
         handle.thread().unpark();
         let _ = handle.join();
     }

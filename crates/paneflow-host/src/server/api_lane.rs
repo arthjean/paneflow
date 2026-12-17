@@ -1108,15 +1108,16 @@ impl Service for HostApi {
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
+        let app = client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND);
         if let Origin::Remote(access) = &self.origin {
             return Caller {
-                principal: access.principal(),
+                principal: access.principal(app),
                 client: name,
                 peer: None,
                 _control: Some(access.register(peer)),
             };
         }
-        let claim = if client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND) {
+        let claim = if app {
             crate::peer::WINDOW_CLIENT_PREFIX
         } else {
             CONTROL_CLAIM
@@ -1139,7 +1140,11 @@ impl Service for HostApi {
 
     fn caller_key(&self, caller: &Caller) -> String {
         if let Origin::Remote(access) = &self.origin {
-            return access.control_key();
+            return format!(
+                "{}:{}",
+                access.control_key(),
+                caller.principal.whoami_value()
+            );
         }
         caller.principal.whoami_value().to_string()
     }
