@@ -41,8 +41,10 @@ pub fn start_in_background() {
     };
     let spawned = std::thread::Builder::new()
         .name("paneflow-worker-bootstrap".into())
-        .spawn(
-            move || match paneflow_serve::ensure_worker_running(&home, &controller) {
+        .spawn(move || {
+            match paneflow_serve::bootstrap::ensure_worker_with(&home, |client| {
+                crate::host_bootstrap::ensure(&home, &controller, client)
+            }) {
                 Ok(adoption) => {
                     log::info!(
                         "paneflow: worker {} {} for {} (pid {}, protocol {})",
@@ -62,8 +64,8 @@ pub fn start_in_background() {
                     log::warn!("paneflow: worker bootstrap failed: {error}");
                     record(WorkerBoot::Failed(error.to_string()));
                 }
-            },
-        );
+            }
+        });
     if let Err(error) = spawned {
         record(WorkerBoot::Failed(format!(
             "cannot start the worker bootstrap thread: {error}"

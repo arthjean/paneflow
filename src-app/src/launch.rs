@@ -291,6 +291,10 @@ pub(crate) fn run() {
     }
     startup_trace::mark("login_shell_env_loaded");
 
+    if args[1..] == ["__internal", "dial-stdio"] {
+        std::process::exit(cli::dial_stdio());
+    }
+
     runtime_paths::augment_path_for_gui_launch();
 
     if is_update_and_exit {

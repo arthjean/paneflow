@@ -437,7 +437,7 @@ impl SessionHost {
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
-            genuine_callers: crate::genuine::GenuineCallers::of_this_installation(),
+            genuine_callers: crate::genuine::GenuineCallers::for_home(home),
             sandbox_helper: Mutex::new(None),
             submit_paste_delay,
             spawn_settings: Mutex::new(SpawnSettings::default()),

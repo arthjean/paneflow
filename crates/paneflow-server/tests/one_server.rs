@@ -40,7 +40,11 @@ impl Drop for Server {
 }
 
 fn start_server(home: &Path) -> Server {
-    let child = Command::new(server_executable())
+    start_from(home, &server_executable())
+}
+
+fn start_from(home: &Path, executable: &Path) -> Server {
+    let child = Command::new(executable)
         .arg("--home")
         .arg(home)
         .arg("serve")
@@ -314,6 +318,9 @@ const CONTROL_ONLY: &[&str] = &[
     "terminal.resize",
     "client.follow",
     "client.unfollow",
+    "hosts.list",
+    "hosts.put",
+    "hosts.remove",
     "client.bootstrap",
     "workspace.attach",
     "workspace.attach_all",
@@ -1132,4 +1139,157 @@ fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
         );
     }
     stop_server(server);
+}
+
+#[test]
+fn the_versioned_server_keeps_its_helpers_after_the_package_is_replaced() {
+    use paneflow_host::helpers::file_name;
+
+    let home = tempfile::tempdir().unwrap();
+    let package = tempfile::tempdir().unwrap();
+    let copy = package_copy(home.path(), package.path());
+    let dir = copy.parent().unwrap();
+    assert_eq!(
+        dir.parent().unwrap(),
+        paneflow_home::server_dir_in(home.path())
+    );
+    let old = paneflow_home::server_build_dir_in(home.path(), "0.1.0", &"1".repeat(64));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join(file_name("paneflow-host")), b"retired").unwrap();
+    std::fs::write(old.join("server.lock"), b"").unwrap();
+    let server = start_from(home.path(), &copy);
+    assert_eq!(host_identity(home.path()).pid, server.id());
+    assert!(!old.exists());
+    package.close().unwrap();
+
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
+    let status = client.call("host.status", json!({})).unwrap();
+    let helpers = dir.join("bin").canonicalize().unwrap();
+    assert_eq!(
+        Path::new(status["helpers"]["ai_hook_dir"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        helpers
+    );
+    let work = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let command = {
+        std::fs::write(
+            work.path().join("probe.cmd"),
+            "paneflow-shim.exe argv-dump \"%PANEFLOW_BIN_DIR%\"\r\n",
+        )
+        .unwrap();
+        ("cmd.exe", vec!["/d", "/c", "probe.cmd"])
+    };
+    #[cfg(unix)]
+    let command = (
+        "/bin/sh",
+        vec!["-c", "exec paneflow-shim argv-dump \"$PANEFLOW_BIN_DIR\""],
+    );
+    client
+        .create(&paneflow_host::CreateSession {
+            shell: Some(command.0.into()),
+            args: command.1.into_iter().map(String::from).collect(),
+            cwd: Some(work.path().display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let dump = work.path().join("argv.dump");
+    let deadline = Instant::now() + PATIENCE;
+    while !dump.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let argv = std::fs::read_to_string(dump).unwrap();
+    assert_eq!(
+        Path::new(argv.split('\0').nth(2).unwrap())
+            .canonicalize()
+            .unwrap(),
+        helpers
+    );
+    stop_server(server);
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn installed_controller() {
+    let home = std::env::current_dir().unwrap();
+    if let Some(copy) = std::env::var_os("PANEFLOW_TEST_COPY") {
+        let server = start_from(&home, Path::new(&copy));
+        assert_eq!(host_identity(&home).pid, server.id());
+        let next = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "installed_controller",
+                "--nocapture",
+            ])
+            .env_remove("PANEFLOW_TEST_COPY")
+            .output()
+            .unwrap();
+        stop_server(server);
+        assert!(next.status.success(), "{next:?}");
+        return;
+    }
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("paneflow-desktop")).unwrap();
+    let host = client.call("system.whoami", json!({})).unwrap();
+    let mut worker = HostControl::connect(
+        &paneflow_home::serve_endpoint_path(&home),
+        "paneflow-desktop",
+    )
+    .unwrap();
+    worker
+        .request("layout.attach", json!({"client":"window"}))
+        .unwrap();
+    let layout = worker.request("system.whoami", json!({})).unwrap();
+    assert_eq!(
+        (&host["principal"], &layout["principal"]),
+        (&json!("window"), &json!("window"))
+    );
+}
+
+#[test]
+fn the_versioned_server_recognizes_the_next_window_of_its_installation() {
+    let home = tempfile::tempdir().unwrap();
+    let package = tempfile::tempdir().unwrap();
+    let controller = package
+        .path()
+        .join(paneflow_host::genuine::WINDOW_EXECUTABLE_FILE_NAME);
+    std::fs::copy(std::env::current_exe().unwrap(), &controller).unwrap();
+    let copy = package_copy(home.path(), package.path());
+    let first = Command::new(&controller)
+        .args([
+            "--ignored",
+            "--exact",
+            "installed_controller",
+            "--nocapture",
+        ])
+        .current_dir(home.path())
+        .envs([("PANEFLOW_TEST_COPY", copy)])
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{first:?}");
+}
+
+fn package_copy(home: &Path, package: &Path) -> PathBuf {
+    use paneflow_host::helpers::file_name;
+    let host = package.join(file_name("paneflow-host"));
+    std::fs::copy(server_executable(), &host).unwrap();
+    let alias = paneflow_agent_config::RUNTIMES
+        .iter()
+        .find(|r| r.has_launch_shim())
+        .unwrap()
+        .detection
+        .command_aliases[0];
+    for helper in ["paneflow-ai-hook", "paneflow-resume", alias] {
+        std::fs::copy(
+            env!("CARGO_BIN_EXE_paneflow-session-fixture"),
+            package.join(file_name(helper)),
+        )
+        .unwrap();
+    }
+    paneflow_serve::server_copy::publish(home, &host, package).unwrap()
 }

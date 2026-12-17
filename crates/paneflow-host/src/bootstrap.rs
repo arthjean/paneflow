@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
@@ -317,6 +317,8 @@ fn socket_file_present(_endpoint: &Path) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("cannot prepare the Paneflow server: {0}")]
+    Prepare(String),
     #[error("the host bootstrap lock {0} stayed busy; another controller is still starting a host")]
     BootstrapBusy(PathBuf),
     #[error("cannot take the host bootstrap lock: {0}")]
@@ -342,16 +344,18 @@ pub enum BootstrapError {
         "the host on {0} is running but refused the connection because every slot is taken ({1}); retry once other clients disconnect"
     )]
     EndpointBusy(PathBuf, String),
-    #[error("the host exited with {status} before serving {endpoint}; see {log}")]
+    #[error("the host failed before serving {endpoint} ({reason}); see {log}{tail}")]
     ExitedEarly {
-        status: ExitStatus,
+        reason: String,
+        tail: String,
         endpoint: PathBuf,
         log: PathBuf,
     },
-    #[error("the host did not serve {endpoint} within {waited:?}; see {log}")]
+    #[error("the host did not serve {endpoint} within {waited:?}; see {log}{tail}")]
     StartupTimeout {
         endpoint: PathBuf,
         waited: Duration,
+        tail: String,
         log: PathBuf,
     },
 }
@@ -467,6 +471,17 @@ pub fn ensure_host_running_for(
     client_name: &str,
     lifetime: HostLifetime,
 ) -> Result<HostAdoption, BootstrapError> {
+    ensure_host_with(home, client_name, lifetime, || {
+        resolve_host_executable(controller_exe)
+    })
+}
+
+pub fn ensure_host_with(
+    home: &Path,
+    client_name: &str,
+    lifetime: HostLifetime,
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
     let _lock = BootstrapLock::acquire(home)?;
@@ -489,52 +504,92 @@ pub fn ensure_host_running_for(
         Probe::Faulted(message) => return Err(BootstrapError::EndpointFaulted(endpoint, message)),
         Probe::Unreachable(_) => {}
     }
-    let executable = resolve_host_executable(controller_exe)?;
+    let executable = prepare()?;
     let log = paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME);
-    let mut child = spawn_detached_host(&executable, home, &log, lifetime)?;
-    let started = Instant::now();
-    loop {
-        match probe_within(home, &endpoint, &hello, started + STARTUP_WAIT) {
-            Probe::Running(identity) => {
-                release_child(child);
-                return Ok(HostAdoption {
-                    identity: *identity,
-                    started: true,
-                    executable: Some(executable.display().to_string()),
+    let offset = log.metadata().map_or(0, |info| info.len());
+    let (reader, writer) = io::pipe().map_err(|source| BootstrapError::SpawnFailed {
+        executable: executable.clone(),
+        source,
+    })?;
+    let mut child = spawn_detached_host(&executable, home, &log, lifetime, writer)?;
+    let deadline = Instant::now() + STARTUP_WAIT;
+    let instance = match await_ready(reader, deadline) {
+        Ok(instance) => instance,
+        Err(error) => {
+            let reason = match child.try_wait() {
+                Ok(Some(status)) => format!("{status}, {error}"),
+                _ => {
+                    let _ = child.kill();
+                    release_child(child);
+                    error.to_string()
+                }
+            };
+            let tail = log_tail(&log, offset).unwrap_or_default();
+            if error.kind() == io::ErrorKind::TimedOut {
+                return Err(BootstrapError::StartupTimeout {
+                    endpoint,
+                    waited: STARTUP_WAIT,
+                    log,
+                    tail,
                 });
             }
-            Probe::Incompatible(message) => {
-                release_child(child);
-                return Err(BootstrapError::Incompatible(endpoint, message));
-            }
-            Probe::Busy(message) => {
-                release_child(child);
-                return Err(BootstrapError::EndpointBusy(endpoint, message));
-            }
-            Probe::Faulted(message) => {
-                release_child(child);
-                return Err(BootstrapError::EndpointFaulted(endpoint, message));
-            }
-            Probe::Unreachable(_) => {}
-        }
-        if let Ok(Some(status)) = child.try_wait() {
             return Err(BootstrapError::ExitedEarly {
-                status,
+                reason,
                 endpoint,
                 log,
+                tail,
             });
         }
-        if started.elapsed() >= STARTUP_WAIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(BootstrapError::StartupTimeout {
-                endpoint,
-                waited: STARTUP_WAIT,
-                log,
-            });
+    };
+    release_child(child);
+    match probe_within(home, &endpoint, &hello, deadline) {
+        Probe::Running(identity) if identity.host_instance == instance => Ok(HostAdoption {
+            identity: *identity,
+            started: true,
+            executable: Some(executable.display().to_string()),
+        }),
+        Probe::Running(_) => Err(BootstrapError::EndpointFaulted(
+            endpoint,
+            "another server answered after startup".into(),
+        )),
+        Probe::Incompatible(message) => Err(BootstrapError::Incompatible(endpoint, message)),
+        Probe::Busy(message) => Err(BootstrapError::EndpointBusy(endpoint, message)),
+        Probe::Faulted(message) => Err(BootstrapError::EndpointFaulted(endpoint, message)),
+        Probe::Unreachable(error) => {
+            Err(BootstrapError::EndpointFaulted(endpoint, error.to_string()))
         }
-        std::thread::sleep(STARTUP_POLL);
     }
+}
+
+fn await_ready(
+    mut reader: io::PipeReader,
+    deadline: Instant,
+) -> io::Result<paneflow_config::schema::HostInstanceToken> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("paneflow-host-ready".into())
+        .spawn(move || {
+            let mut token = [0; 36];
+            let _ = send.send(reader.read_exact(&mut token).map(|()| token));
+        })?;
+    let token = receive
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+    paneflow_config::schema::HostInstanceToken::parse(&String::from_utf8_lossy(&token))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn log_tail(path: &Path, offset: u64) -> io::Result<String> {
+    const LIMIT: u64 = 4096;
+    let mut file = File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(LIMIT).max(offset);
+    file.seek(io::SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("\n{}", String::from_utf8_lossy(&bytes).trim_end()))
 }
 
 #[cfg(unix)]
@@ -573,11 +628,20 @@ impl DetachedChild {
     }
 }
 
-#[cfg(unix)]
 pub fn spawn_detached(
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
     log: &Path,
+) -> Result<DetachedChild, BootstrapError> {
+    spawn_with_output(executable, arguments, log, None)
+}
+
+#[cfg(unix)]
+fn spawn_with_output(
+    executable: &Path,
+    arguments: &[&std::ffi::OsStr],
+    log: &Path,
+    output: Option<io::PipeWriter>,
 ) -> Result<DetachedChild, BootstrapError> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -588,7 +652,7 @@ pub fn spawn_detached(
     command
         .args(arguments)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(output.map_or_else(Stdio::null, Stdio::from))
         .stderr(stderr);
     let descriptor_limit = open_descriptor_limit();
     unsafe {
@@ -644,6 +708,7 @@ fn spawn_detached_host(
     home: &Path,
     log: &Path,
     lifetime: HostLifetime,
+    output: io::PipeWriter,
 ) -> Result<DetachedChild, BootstrapError> {
     let caller = std::process::id().to_string();
     let mut arguments = vec![
@@ -651,12 +716,13 @@ fn spawn_detached_host(
         home.as_os_str(),
         std::ffi::OsStr::new("serve"),
         std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG),
+        std::ffi::OsStr::new("--ready-stdout"),
     ];
     if lifetime == HostLifetime::EndsWithCaller {
         arguments.push(std::ffi::OsStr::new("--exit-with"));
         arguments.push(std::ffi::OsStr::new(&caller));
     }
-    spawn_detached(executable, &arguments, log)
+    spawn_with_output(executable, &arguments, log, Some(output))
 }
 
 #[cfg(windows)]
@@ -811,10 +877,11 @@ fn quote_windows_argument(argument: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-pub fn spawn_detached(
+fn spawn_with_output(
     executable: &Path,
     arguments: &[&std::ffi::OsStr],
     log: &Path,
+    output: Option<io::PipeWriter>,
 ) -> Result<DetachedChild, BootstrapError> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -827,7 +894,10 @@ pub fn spawn_detached(
         source,
     };
     let stdin = File::open("NUL").map_err(spawn_failed)?;
-    let stdout = File::create("NUL").map_err(spawn_failed)?;
+    let stdout = match output {
+        Some(writer) => File::from(std::os::windows::io::OwnedHandle::from(writer)),
+        None => File::create("NUL").map_err(spawn_failed)?,
+    };
     let stderr = detached_log_file(log)
         .or_else(|_| File::create("NUL"))
         .map_err(spawn_failed)?;

@@ -156,6 +156,14 @@ pub const HOST_SESSION_DATA_DIR_NAME: &str = "session-data";
 
 pub const HOST_INSTANCE_FILE_NAME: &str = "instance.json";
 
+pub fn server_dir_in(home: &Path) -> PathBuf {
+    home.join("server")
+}
+
+pub fn server_build_dir_in(home: &Path, version: &str, build_id: &str) -> PathBuf {
+    server_dir_in(home).join(format!("{version}-{build_id}"))
+}
+
 pub fn host_dir_in(home: &Path) -> PathBuf {
     home.join(HOST_DIR_NAME)
 }
@@ -269,6 +277,10 @@ pub fn serve_owner_lock_path_in(home: &Path) -> PathBuf {
 
 pub fn serve_instance_record_path_in(home: &Path) -> PathBuf {
     serve_dir_in(home).join(SERVE_INSTANCE_FILE_NAME)
+}
+
+pub fn hosts_path_in(home: &Path) -> PathBuf {
+    home.join("hosts.json")
 }
 
 pub fn serve_grants_path_in(home: &Path) -> PathBuf {

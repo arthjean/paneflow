@@ -53,6 +53,8 @@ enum Command {
             help = "Refresh the installed agent integrations and import usage history once serving, as a server the app starts does"
         )]
         maintain_integrations: bool,
+        #[arg(long, hide = true)]
+        ready_stdout: bool,
     },
     #[command(about = "Print the protocol and terminal engine identity this executable offers")]
     Identity,
@@ -163,7 +165,14 @@ fn main() {
             endpoint,
             exit_with,
             maintain_integrations,
-        } => serve(&home, endpoint, exit_with, maintain_integrations),
+            ready_stdout,
+        } => serve(
+            &home,
+            endpoint,
+            exit_with,
+            maintain_integrations,
+            ready_stdout,
+        ),
         Command::Session(command) => session(&home, command),
     };
     std::process::exit(code);
@@ -186,6 +195,7 @@ fn serve(
     endpoint: Option<PathBuf>,
     exit_with: Option<u32>,
     maintain_integrations: bool,
+    ready_stdout: bool,
 ) -> i32 {
     cap_malloc_arenas();
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
@@ -205,6 +215,7 @@ fn serve(
             return EXIT_RUNTIME;
         }
     };
+    let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Some(owner) = owner
         && let Err(error) =
@@ -222,10 +233,18 @@ fn serve(
             return EXIT_UNREACHABLE;
         }
     };
-    if maintain_integrations {
-        worker.start_maintenance();
-    }
-    let served = paneflow_host::serve(Arc::clone(&host), &endpoint, shutdown);
+    let served = paneflow_host::serve(Arc::clone(&host), &endpoint, shutdown, || {
+        if ready_stdout {
+            use std::io::Write;
+            let mut output = std::io::stdout().lock();
+            output.write_all(host.identity().host_instance.as_str().as_bytes())?;
+            output.flush()?;
+        }
+        if maintain_integrations {
+            worker.start_maintenance();
+        }
+        Ok(())
+    });
     worker.stop();
     host.retire();
     match served {

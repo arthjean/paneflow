@@ -60,7 +60,7 @@ pub fn ensure_binaries_extracted() -> Result<PathBuf> {
     memoized_verified_path(&VERIFIED_BIN_DIR, ensure_binaries_extracted_uncached)
 }
 
-fn ensure_binaries_extracted_uncached() -> Result<PathBuf> {
+pub(crate) fn ensure_binaries_extracted_uncached() -> Result<PathBuf> {
     #[cfg(windows)]
     if let Some(dir) = packaged_bin_dir_if_complete() {
         return Ok(dir);
@@ -69,7 +69,8 @@ fn ensure_binaries_extracted_uncached() -> Result<PathBuf> {
     #[cfg(all(windows, not(debug_assertions)))]
     {
         Err(anyhow!(
-            "US-008: packaged Windows helper dir missing or incomplete; refusing to execute helper binaries from the per-user cache"
+            "US-008: packaged Windows helper dir missing or incomplete at {}; refusing to execute helper binaries from the per-user cache",
+            std::env::current_exe()?.with_file_name("bin").display()
         ))
     }
 

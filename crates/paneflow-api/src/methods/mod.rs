@@ -77,6 +77,7 @@ pub mod debug;
 pub mod events;
 pub mod grant;
 pub mod host;
+pub mod hosts;
 pub mod layout;
 pub mod prompt;
 pub mod session;
@@ -282,6 +283,9 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::ClientAction>(),
         Descriptor::of::<host::ClientFollow>(),
         Descriptor::of::<host::ClientUnfollow>(),
+        Descriptor::of::<hosts::HostsList>(),
+        Descriptor::of::<hosts::HostsPut>(),
+        Descriptor::of::<hosts::HostsRemove>(),
         Descriptor::of::<host::DataConnect>(),
         Descriptor::of::<surface::Event>(),
         Descriptor::of::<session::SurfaceOwn>(),

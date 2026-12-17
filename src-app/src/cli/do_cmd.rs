@@ -212,6 +212,9 @@ pub(super) fn error_code(message: &str) -> i64 {
 }
 
 fn window_socket() -> Option<PathBuf> {
+    if super::server::selected_elsewhere() {
+        return None;
+    }
     match paneflow_ipc_client::host_control::resolve_control_target(
         paneflow_home::ipc_endpoint(),
         paneflow_host::endpoint::host_endpoint_path_for_current_home(),

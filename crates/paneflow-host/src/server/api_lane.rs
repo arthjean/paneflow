@@ -1,5 +1,6 @@
 mod attach;
 mod data;
+mod hosts;
 mod ownership;
 mod tmux;
 
@@ -103,6 +104,7 @@ impl PerformWaits {
 
 pub(crate) struct ControlShared {
     owners: Mutex<ownership::Owners>,
+    hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -122,6 +124,7 @@ impl ControlShared {
         Self {
             owners: Mutex::default(),
             hub: Hub::new(History::shipped()),
+            hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -437,14 +440,22 @@ fn door(api: HostApi) -> FrontDoor {
         )
 }
 
+fn remote_peer() -> PeerRead {
+    PeerRead::Unverified {
+        reason: "remote stream has no local process identity".into(),
+    }
+}
+
 #[cfg(windows)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_pipe_peer(peer.pipe_handle())
+    peer.pipe_handle()
+        .map_or_else(remote_peer, paneflow_peer::read_pipe_peer)
 }
 
 #[cfg(unix)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_unix_peer(peer.socket_fd())
+    peer.socket_fd()
+        .map_or_else(remote_peer, paneflow_peer::read_unix_peer)
 }
 
 fn performed_method(action: &str) -> Option<&'static str> {
@@ -950,13 +961,17 @@ impl HostApi {
             .host
             .worker_lane()
             .and_then(|lane| lane.terminal_address(session.as_str()));
-        let ticket = self.shared.data.issue(
-            session,
-            generation,
-            subprotocol,
-            data::LOCAL_USER,
-            client_id,
-        );
+        let ticket = self
+            .shared
+            .data
+            .issue(
+                session,
+                generation,
+                subprotocol,
+                data::LOCAL_USER,
+                (principal, client_id),
+            )
+            .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
         let mut reply = serde_json::json!({"ticket": ticket.encode()});
         if let Some((workspace, _)) = address {
             reply["workspace_id"] = Value::from(workspace);
@@ -1365,6 +1380,9 @@ impl Service for HostApi {
                 );
             }
             return Ok(serde_json::json!({"sent": count != 0}));
+        }
+        if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
+            return self.shared.hosts(host.home(), method, params);
         }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);

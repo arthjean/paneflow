@@ -84,6 +84,72 @@ fn shell_params() -> serde_json::Value {
 }
 
 #[test]
+fn simultaneous_clients_join_one_ready_server() {
+    allow_breakaway_like_the_desktop_does();
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let barrier = std::sync::Barrier::new(2);
+    let start = || {
+        barrier.wait();
+        bootstrap::ensure_host_running_for(
+            home.path(),
+            &host_executable(),
+            "race",
+            bootstrap::HostLifetime::EndsWithCaller,
+        )
+        .unwrap()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let other = scope.spawn(start);
+        (start(), other.join().unwrap())
+    });
+    let hello = ClientHello::local("race");
+    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+    assert_ne!(a.started, b.started);
+    assert_eq!(a.identity.host_instance, b.identity.host_instance);
+    assert_eq!(client.identity().host_instance, a.identity.host_instance);
+    assert_eq!(client.identity().pid, b.identity.pid);
+    client.call("host.shutdown", json!({})).unwrap();
+    drop(client);
+    assert!(wait_unreachable(home.path(), &endpoint, &hello));
+}
+
+#[test]
+fn an_endpoint_claimed_during_startup_survives_and_the_caller_sees_the_new_log_tail() {
+    allow_breakaway_like_the_desktop_does();
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let dir = paneflow_home::host_dir_in(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(bootstrap::HOST_LOG_FILE_NAME),
+        "previous attempt\n",
+    )
+    .unwrap();
+    let mut held = None;
+    let error = bootstrap::ensure_host_with(
+        home.path(),
+        "race",
+        bootstrap::HostLifetime::EndsWithCaller,
+        || {
+            held = Some(paneflow_host::server::bind_owner_only(&endpoint, "other").unwrap());
+            Ok(host_executable())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, bootstrap::BootstrapError::ExitedEarly { .. }),
+        "{error}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("serve failed"), "{message}");
+    assert!(!message.contains("previous attempt"), "{message}");
+    assert!(message.contains(&endpoint.display().to_string()));
+    assert!(paneflow_host::server::bind_owner_only(&endpoint, "third").is_err());
+    drop(held);
+}
+
+#[test]
 fn a_detached_host_is_started_once_adopted_afterwards_and_stopped_only_when_idle() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
