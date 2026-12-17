@@ -18,7 +18,30 @@ use crate::runtime::RuntimeError;
 use crate::stream::{OutputStream, StreamWait};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 
-pub(crate) const LOCAL_USER: &str = "local";
+use super::Origin;
+
+const STREAM_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn permitted(
+    host: &SessionHost,
+    caller: &Principal,
+    session: &SessionId,
+    scope: Option<&str>,
+) -> bool {
+    let mut params = serde_json::json!({"session":session.as_str()});
+    if let Some(scope) = scope {
+        params["scope_session"] = scope.into();
+    }
+    super::authorize_request(
+        host,
+        caller,
+        &serde_json::Value::Null,
+        super::METHOD_DATA_CONNECT,
+        &mut params,
+    )
+    .is_ok()
+}
+
 const TICKETS_PER_CALLER: usize = 64;
 const MAX_TICKETS: usize = 256;
 const STREAMS_PER_CALLER: usize = 128;
@@ -29,7 +52,8 @@ struct Issued {
     session: SessionId,
     generation: SessionGeneration,
     subprotocol: Option<String>,
-    user: String,
+    origin: Origin,
+    scope: Option<String>,
     issued: Instant,
 }
 
@@ -53,15 +77,23 @@ struct StreamRecord {
     caller: Principal,
     session: SessionId,
     generation: SessionGeneration,
+    opened: Instant,
     runtime_id: Option<u64>,
     nonce: u64,
-    user: String,
+    origin: Origin,
+    scope: Option<String>,
     subprotocol: String,
     stream: Option<Arc<OutputStream>>,
     state: Mutex<RecordState>,
 }
 
 impl StreamRecord {
+    fn allowed(&self, host: &SessionHost) -> bool {
+        self.opened.elapsed() < STREAM_LIFETIME
+            && self.origin.active()
+            && permitted(host, &self.caller, &self.session, self.scope.as_deref())
+    }
+
     fn state(&self) -> MutexGuard<'_, RecordState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -92,17 +124,20 @@ impl DataBook {
         session: SessionId,
         generation: SessionGeneration,
         subprotocol: Option<String>,
-        user: &str,
+        origin: &Origin,
+        scope: Option<&str>,
         caller: &Principal,
     ) -> Option<Ticket> {
         let lifetime = self.ticket_lifetime();
         let mut tickets = lock(&self.tickets);
         let now = Instant::now();
-        tickets.retain(|_, issued| now.duration_since(issued.issued) <= lifetime);
+        tickets.retain(|_, issued| {
+            issued.origin.active() && now.duration_since(issued.issued) <= lifetime
+        });
         if tickets.len() >= MAX_TICKETS
             || tickets
                 .values()
-                .filter(|issued| &issued.caller == caller)
+                .filter(|issued| issued.origin.same_quota(origin, &issued.caller, caller))
                 .count()
                 >= TICKETS_PER_CALLER
         {
@@ -119,18 +154,31 @@ impl DataBook {
                 session,
                 generation,
                 subprotocol,
-                user: user.to_string(),
+                origin: origin.clone(),
+                scope: scope
+                    .filter(|value| SessionId::parse(value).is_ok())
+                    .map(str::to_owned),
                 issued: Instant::now(),
             },
         );
         Some(ticket)
     }
 
-    fn redeem(&self, ticket: &Ticket, user: &str, subprotocol: &str) -> Result<Issued, Reject> {
-        let issued = lock(&self.tickets).remove(ticket).ok_or(Reject::Unknown)?;
-        if issued.issued.elapsed() > self.ticket_lifetime() || issued.user != user {
+    fn redeem(
+        &self,
+        ticket: &Ticket,
+        origin: &Origin,
+        subprotocol: &str,
+    ) -> Result<Issued, Reject> {
+        let mut tickets = lock(&self.tickets);
+        let issued = tickets.get(ticket).ok_or(Reject::Unknown)?;
+        if issued.issued.elapsed() > self.ticket_lifetime()
+            || !origin.active()
+            || !issued.origin.same_grant(origin)
+        {
             return Err(Reject::Unknown);
         }
+        let issued = tickets.remove(ticket).ok_or(Reject::Unknown)?;
         if issued
             .subprotocol
             .as_deref()
@@ -144,6 +192,9 @@ impl DataBook {
     fn sweep(&self) {
         let window = self.resume_window();
         lock(&self.streams).retain(|_, record| {
+            if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
+                return false;
+            }
             let state = record.state();
             state.connected
                 || state
@@ -158,7 +209,11 @@ impl DataBook {
         if streams.len() >= MAX_STREAMS
             || streams
                 .values()
-                .filter(|stream| stream.caller == record.caller)
+                .filter(|stream| {
+                    stream
+                        .origin
+                        .same_quota(&record.origin, &stream.caller, &record.caller)
+                })
                 .count()
                 >= STREAMS_PER_CALLER
         {
@@ -192,7 +247,7 @@ impl DataBook {
 pub(crate) struct HostData {
     pub(crate) host: Arc<SessionHost>,
     pub(crate) book: Arc<DataBook>,
-    pub(crate) user: String,
+    pub(super) origin: Origin,
     pub(crate) shutdown: Arc<AtomicBool>,
 }
 
@@ -218,7 +273,15 @@ impl HostData {
     }
 
     fn hello(&self, ticket: &Ticket, subprotocol: &str) -> Result<Opening, Reject> {
-        let issued = self.book.redeem(ticket, &self.user, subprotocol)?;
+        let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
+        if !permitted(
+            &self.host,
+            &issued.caller,
+            &issued.session,
+            issued.scope.as_deref(),
+        ) {
+            return Err(Reject::Unknown);
+        }
         let source = self
             .host
             .data_source(&issued.session, Some(issued.generation))
@@ -229,7 +292,9 @@ impl HostData {
             generation: issued.generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
             nonce: paneflow_wire::data::random_nonce(),
-            user: issued.user,
+            origin: issued.origin,
+            scope: issued.scope,
+            opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
             stream: source.map(|(_, _, stream)| stream),
             state: Mutex::new(RecordState {
@@ -260,7 +325,7 @@ impl HostData {
         count: u64,
         subprotocol: &str,
     ) -> Result<Opening, Reject> {
-        if record.user != self.user {
+        if !record.origin.same_grant(&self.origin) || !record.allowed(&self.host) {
             return Err(Reject::Unknown);
         }
         if record.subprotocol != subprotocol {
@@ -314,10 +379,35 @@ impl HostData {
 impl DataProvider for HostData {
     fn open(
         &self,
-        _peer: &Peer,
+        peer: &Peer,
         subprotocol: &str,
         handshake: Handshake,
     ) -> Result<Opening, Reject> {
+        if matches!(self.origin, Origin::Local) {
+            let caller = match &handshake {
+                Handshake::Hello { ticket } => lock(&self.book.tickets)
+                    .get(ticket)
+                    .map(|issued| issued.caller.clone()),
+                Handshake::Resume { token, .. } => lock(&self.book.streams)
+                    .get(token)
+                    .map(|record| record.caller.clone()),
+            }
+            .ok_or(Reject::Unknown)?;
+            let claim = if caller == Principal::Window {
+                crate::peer::WINDOW_CLIENT_PREFIX
+            } else {
+                super::CONTROL_CLAIM
+            };
+            let actual = super::classify_read(
+                &self.host,
+                &super::read_peer(peer),
+                &super::ClientHello::control(claim),
+                Instant::now(),
+            );
+            if actual != caller {
+                return Err(Reject::Unknown);
+            }
+        }
         self.open_stream(subprotocol, handshake)
     }
 }
@@ -400,6 +490,9 @@ impl Source {
 
 impl StreamSource for Source {
     fn pull(&mut self, buffer: &mut Vec<u8>, max: usize, wait: Duration) -> Pull {
+        if !self.record.allowed(&self.host) {
+            return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+        }
         if self.shutdown.load(Ordering::Acquire) || self.host.is_shutting_down() {
             return self.close(CLOSE_GOING_AWAY, PROVIDER_CANCELED);
         }
@@ -420,6 +513,9 @@ impl StreamSource for Source {
             };
             let start = usize::try_from(self.position).unwrap_or(usize::MAX);
             let end = prefix.len().min(start.saturating_add(max));
+            if !self.record.allowed(&self.host) {
+                return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+            }
             buffer.extend_from_slice(&prefix[start..end]);
             return Pull::Bytes(end - start);
         }
@@ -431,6 +527,9 @@ impl StreamSource for Source {
         loop {
             match stream.read_sealed(offset, max, self.record.nonce) {
                 Ok(slice) if !slice.data.is_empty() => {
+                    if !self.record.allowed(&self.host) {
+                        return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+                    }
                     let count = slice.data.len();
                     buffer.extend_from_slice(&slice.data);
                     return Pull::Bytes(count);
@@ -493,7 +592,7 @@ mod tests {
         HostData {
             host: Arc::clone(host),
             book: Arc::new(book),
-            user: LOCAL_USER.to_string(),
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -503,7 +602,8 @@ mod tests {
             session(),
             SessionGeneration::FIRST,
             None,
-            LOCAL_USER,
+            &Origin::Local,
+            None,
             caller,
         )
     }
@@ -546,7 +646,7 @@ mod tests {
         assert_eq!(first.len() + others.len(), MAX_TICKETS);
         assert!(issue(&Principal::Window).is_none());
         assert_eq!(lock(&book.tickets).len(), MAX_TICKETS);
-        book.redeem(&first[0], LOCAL_USER, TERMINAL_SUBPROTOCOL)
+        book.redeem(&first[0], &Origin::Local, TERMINAL_SUBPROTOCOL)
             .unwrap();
         assert!(issue(&Principal::External).is_some());
         lock(&book.tickets).get_mut(&first[1]).unwrap().issued -=
@@ -554,11 +654,53 @@ mod tests {
         assert!(issue(&Principal::External).is_some());
         assert!(issue(&Principal::Window).is_none());
         for ticket in first[2..].iter().chain(&others) {
-            book.redeem(ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL)
+            book.redeem(ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .unwrap();
         }
     }
 
+    #[test]
+    fn repeated_resumes_never_extend_the_stream_lifetime() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("absolute"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let data = host_data(&host, DataBook::default());
+        let hello = || {
+            data.hello(
+                &local_ticket(&data.book, &Principal::External).unwrap(),
+                TERMINAL_SUBPROTOCOL,
+            )
+            .unwrap()
+        };
+        let mut opening = hello();
+        let opened = lock(&data.book.streams)[&opening.welcome.token].opened;
+        for _ in 0..3 {
+            opening.source.disconnected(false);
+            opening = data
+                .resume(&opening.welcome.token, 0, TERMINAL_SUBPROTOCOL)
+                .unwrap();
+            assert_eq!(
+                lock(&data.book.streams)[&opening.welcome.token].opened,
+                opened
+            );
+        }
+        let token = opening.welcome.token;
+        opening.source.disconnected(false);
+        drop(opening);
+        Arc::get_mut(lock(&data.book.streams).get_mut(&token).unwrap())
+            .unwrap()
+            .opened -= STREAM_LIFETIME;
+        assert_eq!(
+            data.resume(&token, 0, TERMINAL_SUBPROTOCOL).err(),
+            Some(Reject::Unknown)
+        );
+        assert_ne!(hello().welcome.token, token);
+        let _ = host.request_shutdown(true);
+    }
     #[test]
     fn a_stale_concurrent_resume_leaves_the_new_token_usable() {
         let home = tempfile::tempdir().unwrap();
@@ -696,16 +838,18 @@ mod tests {
                 session(),
                 generation,
                 Some(TERMINAL_SUBPROTOCOL.to_string()),
-                LOCAL_USER,
+                &Origin::Local,
+                None,
                 &Principal::External,
             )
             .unwrap();
         assert!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL)
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .is_ok()
         );
         assert_eq!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::Unknown),
             "a used ticket is unknown"
         );
@@ -714,12 +858,13 @@ mod tests {
                 session(),
                 generation,
                 None,
-                "someone-else",
+                &Origin::Remote(super::super::RemoteAccess::anonymous()),
+                None,
                 &Principal::External,
             )
             .unwrap();
         assert_eq!(
-            book.redeem(&foreign, LOCAL_USER, TERMINAL_SUBPROTOCOL)
+            book.redeem(&foreign, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .err(),
             Some(Reject::Unknown),
             "a ticket issued to another user is refused"
@@ -729,12 +874,14 @@ mod tests {
                 session(),
                 generation,
                 Some("paneflow.data.bytes.v1".to_string()),
-                LOCAL_USER,
+                &Origin::Local,
+                None,
                 &Principal::External,
             )
             .unwrap();
         assert_eq!(
-            book.redeem(&other, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&other, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::WrongSubprotocol)
         );
     }
@@ -745,7 +892,8 @@ mod tests {
         let ticket = local_ticket(&book, &Principal::External).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::Unknown)
         );
     }

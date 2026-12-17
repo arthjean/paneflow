@@ -40,6 +40,7 @@ use paneflow_peer::{Membership, PeerRead};
 use paneflow_wire::Opening;
 
 pub(crate) mod api_lane;
+pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
 
 const METHOD_WHOAMI: &str =
@@ -4485,7 +4486,7 @@ mod tests {
         }
     }
 
-    fn shell_in(workspace: &WorkspaceId) -> Value {
+    pub(super) fn shell_in(workspace: &WorkspaceId) -> Value {
         let mut params = shell_create_params();
         params["workspace"] = json!(workspace);
         params

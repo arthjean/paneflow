@@ -1,6 +1,10 @@
+mod access;
 mod attach;
 mod data;
 mod tmux;
+
+use access::Origin;
+pub use access::RemoteAccess;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,6 +62,7 @@ pub(super) struct Caller {
     principal: Principal,
     client: String,
     peer: Option<paneflow_peer::PeerIdentity>,
+    _control: Option<Arc<Peer>>,
 }
 
 struct Pending {
@@ -351,7 +356,7 @@ impl ControlShared {
 pub(super) struct HostApi {
     host: Arc<SessionHost>,
     shared: Arc<ControlShared>,
-    pane: Option<Principal>,
+    origin: Origin,
     shutdown: Arc<AtomicBool>,
     aliases: Mutex<HashMap<String, Arc<Mutex<ConnectionAliases>>>>,
 }
@@ -360,7 +365,7 @@ pub(super) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> F
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: None,
+        origin: Origin::Local,
         shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
@@ -370,8 +375,22 @@ pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontD
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: Some(pane),
+        origin: Origin::Pane(pane),
         shutdown: Arc::new(AtomicBool::new(false)),
+        aliases: Mutex::new(HashMap::new()),
+    })
+}
+
+pub fn remote_front_door(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    access: RemoteAccess,
+) -> FrontDoor {
+    door(HostApi {
+        shared: host.control_shared(),
+        host,
+        origin: Origin::Remote(access),
+        shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
 }
@@ -381,7 +400,7 @@ fn door(api: HostApi) -> FrontDoor {
     let provider = Arc::new(data::HostData {
         host: Arc::clone(&api.host),
         book: Arc::clone(&api.shared.data),
-        user: data::LOCAL_USER.to_string(),
+        origin: api.origin.clone(),
         shutdown: Arc::clone(&api.shutdown),
     });
     let service = Arc::new(api);
@@ -795,7 +814,8 @@ impl HostApi {
                 session,
                 generation,
                 subprotocol,
-                data::LOCAL_USER,
+                &self.origin,
+                params.get("scope_session").and_then(Value::as_str),
                 principal,
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
@@ -1077,18 +1097,27 @@ impl Service for HostApi {
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
+        if let Origin::Remote(access) = &self.origin {
+            return Caller {
+                principal: access.principal(),
+                client: name,
+                peer: None,
+                _control: Some(access.register(peer)),
+            };
+        }
         let claim = if client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND) {
             crate::peer::WINDOW_CLIENT_PREFIX
         } else {
             CONTROL_CLAIM
         };
         let read = read_peer(peer);
-        let principal = match &self.pane {
-            Some(pane) => pane.clone(),
-            None => classify_read(&self.host, &read, &ClientHello::control(claim), started),
+        let principal = match &self.origin {
+            Origin::Pane(pane) => pane.clone(),
+            _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
         };
         Caller {
             principal,
+            _control: None,
             client: name,
             peer: match read {
                 PeerRead::Identified(identity) => Some(identity),
@@ -1098,6 +1127,9 @@ impl Service for HostApi {
     }
 
     fn caller_key(&self, caller: &Caller) -> String {
+        if let Origin::Remote(access) = &self.origin {
+            return access.control_key();
+        }
         caller.principal.whoami_value().to_string()
     }
 
@@ -1109,6 +1141,9 @@ impl Service for HostApi {
     }
 
     fn call(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        if !self.origin.active() {
+            return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
+        }
         let host = &*self.host;
         let principal = &call.principal.principal;
         let method = call.method;
@@ -1344,7 +1379,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1352,6 +1387,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-test".to_string(),
             peer: None,
+            _control: None,
         };
         let perform = |action: &str| {
             api.call(Call {
@@ -1388,7 +1424,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1396,6 +1432,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-scope".to_string(),
             peer: None,
+            _control: None,
         };
         let replay_everywhere = || {
             api.call(Call {
@@ -1443,7 +1480,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1467,6 +1504,7 @@ mod tests {
                     principal: table_principal(kind).expect("a known principal"),
                     client: "decision-table".to_string(),
                     peer: None,
+                    _control: None,
                 };
                 let answer = api.call(Call {
                     client_id: "decision-table",
@@ -1525,7 +1563,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1533,6 +1571,7 @@ mod tests {
             principal: Principal::Window,
             client: "perform-waits".to_string(),
             peer: None,
+            _control: None,
         };
         let attached_by = std::time::Instant::now() + Duration::from_secs(10);
         while !api

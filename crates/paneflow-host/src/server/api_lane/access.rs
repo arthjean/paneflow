@@ -1,0 +1,269 @@
+use paneflow_api::Principal;
+use paneflow_wire::Peer;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+#[derive(Clone)]
+pub(super) enum Origin {
+    Local,
+    Pane(Principal),
+    Remote(RemoteAccess),
+}
+
+impl Origin {
+    pub(super) fn active(&self) -> bool {
+        !matches!(self, Self::Remote(access) if access.0.revoked.load(Ordering::Acquire))
+    }
+
+    pub(super) fn same_grant(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local, Self::Local) => true,
+            (Self::Pane(a), Self::Pane(b)) => a == b,
+            (Self::Remote(a), Self::Remote(b)) => Arc::ptr_eq(&a.0, &b.0),
+            _ => false,
+        }
+    }
+
+    pub(super) fn same_quota(&self, other: &Self, caller: &Principal, peer: &Principal) -> bool {
+        match (self, other) {
+            (Self::Remote(a), Self::Remote(b)) => a.0.identity == b.0.identity,
+            (Self::Remote(_), _) | (_, Self::Remote(_)) => false,
+            _ => caller == peer,
+        }
+    }
+}
+
+struct Grant {
+    identity: Option<String>,
+    principal: Principal,
+    control_key: String,
+    revoked: AtomicBool,
+    controls: Mutex<Vec<Weak<Peer>>>,
+}
+
+#[derive(Clone)]
+pub struct RemoteAccess(Arc<Grant>);
+
+impl RemoteAccess {
+    pub fn authenticated_app(identity: String) -> Self {
+        Self::new(Some(identity), Principal::Window)
+    }
+
+    pub fn authenticated(identity: String) -> Self {
+        Self::new(Some(identity), Principal::External)
+    }
+
+    pub fn anonymous() -> Self {
+        Self::new(None, Principal::External)
+    }
+
+    fn new(identity: Option<String>, principal: Principal) -> Self {
+        Self(Arc::new(Grant {
+            identity,
+            principal,
+            control_key: paneflow_wire::data::Ticket::random().encode(),
+            revoked: AtomicBool::new(false),
+            controls: Mutex::default(),
+        }))
+    }
+
+    pub(super) fn principal(&self) -> Principal {
+        self.0.principal.clone()
+    }
+
+    pub(super) fn control_key(&self) -> String {
+        self.0.control_key.clone()
+    }
+
+    pub(super) fn register(&self, peer: &Peer) -> Arc<Peer> {
+        let peer = Arc::new(peer.clone());
+        let mut controls = self
+            .0
+            .controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.0.revoked.load(Ordering::Acquire) {
+            peer.break_off();
+        } else {
+            controls.retain(|entry| entry.strong_count() > 0);
+            controls.push(Arc::downgrade(&peer));
+        }
+        peer
+    }
+
+    pub fn revoke(&self) {
+        self.0.revoked.store(true, Ordering::Release);
+        let mut controls = self
+            .0
+            .controls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for peer in controls.drain(..).filter_map(|entry| entry.upgrade()) {
+            peer.break_off();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::tests::{shell_in, test_endpoint};
+    use crate::server::{METHOD_WHOAMI, bind_owner_only, remote_front_door};
+    use interprocess::local_socket::traits::Listener;
+    use paneflow_wire::client::{Control, Opened, call_once, hello};
+    use paneflow_wire::data::{
+        DataStream, OpenError, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
+    };
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn public_routes_bind_reconnects_tickets_and_reads_to_the_authenticated_grant() {
+        let home = tempfile::tempdir().unwrap();
+        let host = crate::SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let door =
+            |access| remote_front_door(host.clone(), Arc::new(AtomicBool::new(false)), access);
+        let endpoint = |access: &paneflow_wire::FrontDoor| {
+            let path = test_endpoint(home.path());
+            let listener = bind_owner_only(&path, "paneflow-host").unwrap();
+            let door = access.clone();
+            std::thread::spawn(move || {
+                let stream = listener.accept().unwrap();
+                door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
+            });
+            path
+        };
+        let wait = Duration::from_secs(10);
+        let connect = |access: &paneflow_wire::FrontDoor, token: Option<&str>| {
+            let mut request = hello(1, 1, token);
+            request["client"]["kind"] = json!("app");
+            let Opened::Welcome(control) =
+                Control::open(&endpoint(access), &request, wait).unwrap()
+            else {
+                panic!("expected welcome")
+            };
+            *control
+        };
+        let grant = RemoteAccess::authenticated_app("device-a".into());
+        let a = door(grant.clone());
+        let b = door(RemoteAccess::authenticated_app("device-b".into()));
+        for (access, principal) in [
+            (&a, "window"),
+            (
+                &door(RemoteAccess::authenticated("device-c".into())),
+                "external",
+            ),
+            (&door(RemoteAccess::anonymous()), "external"),
+        ] {
+            let mut control = connect(access, None);
+            let who = control.call(METHOD_WHOAMI, json!({})).unwrap();
+            assert_eq!(who["payload"]["principal"], principal);
+            let post = call_once(
+                &endpoint(access),
+                &json!({"api_revision":1,"method":METHOD_WHOAMI,"payload":{}}),
+                wait,
+            )
+            .unwrap();
+            assert_eq!(post.json().unwrap()["payload"], who["payload"]);
+        }
+        let mut first = connect(&a, None);
+        let mut second = connect(&b, Some(first.reconnect_token()));
+        assert_eq!(second.welcome["client"]["resumed"], false);
+        let workspace = paneflow_config::schema::WorkspaceId::new();
+        let created = first.call("session.create", shell_in(&workspace)).unwrap();
+        let session = created["payload"]["session"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{created}"));
+        let target = json!({"session":session});
+        let denied = first
+            .call(
+                "pane.write",
+                json!({"source_session":session,"session":session,"text":"blocked"}),
+            )
+            .unwrap();
+        assert!(
+            denied["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("its own pane"),
+            "{denied}"
+        );
+        let foreign = first
+            .call(
+                "session.create",
+                shell_in(&paneflow_config::schema::WorkspaceId::new()),
+            )
+            .unwrap();
+        let outside = first.call("pane.write",json!({"source_session":session,"session":foreign["payload"]["session"],"text":"blocked"})).unwrap();
+        assert!(
+            outside["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("ipc.orchestration"),
+            "{outside}"
+        );
+        let other = first.call("session.create", shell_in(&workspace)).unwrap();
+        let write = json!({"source_session":session,"session":other["payload"]["session"],"text":"blocked"});
+        let approval = first.call("pane.write", write).unwrap();
+        assert_eq!(approval["payload"]["status"], "no_window", "{approval}");
+        assert_eq!(
+            host.write_approvals().snapshot(Instant::now())["pending"][0]["source_session"],
+            session
+        );
+        let issue = |client: &mut Control| {
+            let answer = client.call("data.connect", target.clone()).unwrap();
+            Ticket::decode(answer["payload"]["ticket"].as_str().unwrap()).unwrap()
+        };
+        let ticket = issue(&mut first);
+        for _ in 1..64 {
+            issue(&mut first);
+        }
+        let mut resumed = connect(&a, Some(first.reconnect_token()));
+        assert_eq!(resumed.welcome["client"]["resumed"], true);
+        assert_eq!(
+            resumed.call("data.connect", target.clone()).unwrap()["error"]["code"],
+            "refused"
+        );
+        issue(&mut second);
+        let open = |access: &paneflow_wire::FrontDoor| {
+            DataStream::hello(&endpoint(access), TERMINAL_SUBPROTOCOL, ticket, wait)
+        };
+        assert!(matches!(
+            open(&b),
+            Err(OpenError::Rejected(Reject::Unknown, Some(1)))
+        ));
+        let mut stream = open(&a).unwrap();
+        assert!(matches!(stream.read(wait), StreamRead::Bytes(_)));
+        let token = stream.token();
+        let count = stream.received();
+        let resume = |access: &paneflow_wire::FrontDoor| {
+            DataStream::resume(&endpoint(access), TERMINAL_SUBPROTOCOL, token, count, wait)
+        };
+        assert!(matches!(
+            resume(&b),
+            Err(OpenError::Rejected(Reject::Unknown, Some(1)))
+        ));
+        grant.revoke();
+        let deadline = Instant::now() + wait;
+        loop {
+            assert!(Instant::now() < deadline);
+            match stream.read(wait) {
+                StreamRead::Closed(_) => break,
+                StreamRead::Dropped => panic!("missing close"),
+                _ => {}
+            }
+        }
+        assert!(matches!(
+            resume(&a),
+            Err(OpenError::Rejected(Reject::Unknown, Some(1)))
+        ));
+        assert!(resumed.call(METHOD_WHOAMI, json!({})).is_err());
+        issue(&mut second);
+        let _ = host.request_shutdown(true);
+    }
+}
