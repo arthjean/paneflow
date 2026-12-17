@@ -725,7 +725,6 @@ impl PaneFlowApp {
         self.agent_update_menu_open = None;
         if self.recording_shortcut.is_some() {
             self.recording_shortcut = None;
-            crate::keybindings::apply_keybindings(cx, &self.cached_config.shortcuts);
         }
         self.shortcut_cursor = None;
         self.reset_shortcut_search(cx);
@@ -982,7 +981,7 @@ mod tests {
                 item.label
             );
         }
-        let shortcuts = crate::keybindings::effective_shortcuts(&std::collections::HashMap::new());
+        let shortcuts = crate::keybindings::effective_shortcuts(&Default::default());
         assert!(shortcuts.iter().all(|entry| {
             !entry.description.to_lowercase().contains("mcp") && !entry.action_name.contains("mcp")
         }));

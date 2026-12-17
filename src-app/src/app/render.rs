@@ -727,7 +727,6 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_toggle_diff_dock))
             .on_action(cx.listener(Self::handle_toggle_diff_dock_maximize))
             .on_action(cx.listener(Self::handle_open_command_palette))
-            .on_action(cx.listener(Self::handle_run_lua_action))
             .on_action(cx.listener(Self::handle_clone_repository))
             .on_action(cx.listener(Self::handle_diff_new_file_tab))
             .on_action(cx.listener(Self::handle_open_file_finder))
@@ -737,6 +736,8 @@ impl Render for PaneFlowApp {
                     this.cancel_sidebar_tab_drag(cx);
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
+                } else {
+                    this.handle_lua_shortcut(e, window, cx);
                 }
             }))
             .capture_any_mouse_down(

@@ -40,12 +40,10 @@ impl PaneFlowApp {
 
     fn follow_keyboard_layout(cx: &mut Context<Self>) {
         let mut layout_id = cx.keyboard_layout().id().to_string();
-        let this = cx.weak_entity();
         cx.on_keyboard_layout_change(move |cx| {
             if keybindings::keyboard_layout_changed(&mut layout_id, cx) {
-                let _ = this.update(cx, |app, cx| {
-                    keybindings::apply_keybindings(cx, &app.cached_config.shortcuts);
-                });
+                cx.clear_key_bindings();
+                keybindings::register_editing_keys(cx);
             }
         })
         .detach();
@@ -345,7 +343,6 @@ impl PaneFlowApp {
         .detach();
 
         crate::workspace::worktree::set_worktrees_root(cached_config.worktrees.dir_path());
-        let effective_shortcuts = keybindings::effective_shortcuts(&cached_config.shortcuts);
         let theme_mode = crate::ThemeMode::from_config(
             cached_config.theme_mode.as_deref(),
             cached_config.theme.as_deref(),
@@ -449,7 +446,7 @@ impl PaneFlowApp {
             space_avatar_import: Default::default(),
             agent_profile_args_input,
             sidebar_scroll: gpui::ScrollHandle::new(),
-            effective_shortcuts,
+            effective_shortcuts: Vec::new(),
             recording_shortcut: None,
             pending_settings: std::collections::HashMap::new(),
             background_style_save_sequence: 0,

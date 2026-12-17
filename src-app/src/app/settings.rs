@@ -85,7 +85,6 @@ impl PaneFlowApp {
         self.clear_settings_search(cx);
         if self.recording_shortcut.is_some() {
             self.cancel_shortcut_recording();
-            keybindings::apply_keybindings(cx, &self.cached_config.shortcuts);
         }
     }
 
@@ -125,8 +124,6 @@ impl PaneFlowApp {
         config: paneflow_config::schema::PaneFlowConfig,
         cx: &mut Context<Self>,
     ) {
-        keybindings::apply_keybindings(cx, &config.shortcuts);
-        self.effective_shortcuts = keybindings::effective_shortcuts(&config.shortcuts);
         self.cached_config.shortcuts = config.shortcuts;
         crate::config_snapshot::publish(&self.cached_config, cx);
         self.rebuild_shortcut_rows(cx);
@@ -626,8 +623,6 @@ impl PaneFlowApp {
                 config.theme_mode.as_deref(),
                 config.theme.as_deref(),
             );
-            keybindings::apply_keybindings(cx, &config.shortcuts);
-            self.effective_shortcuts = keybindings::effective_shortcuts(&config.shortcuts);
             crate::theme::set_active_theme(config.theme.as_deref());
             self.reconcile_telemetry_consent(&config, cx);
             crate::workspace::worktree::set_worktrees_root(config.worktrees.dir_path());

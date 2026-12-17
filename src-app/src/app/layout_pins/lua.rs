@@ -15,7 +15,7 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 3;
+pub(super) const PINS: usize = 4;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -225,7 +225,11 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     pump_until(&app, cx, "the bound action reachable", |app, _| {
         app.lua_config_reachable() && !app.lua_config.actions.is_empty()
     });
-    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx)
+        })
+    });
     cx.simulate_keystrokes("ctrl-alt-shift-k");
     let deadline = Instant::now() + PATIENCE;
     while seen(&home)["origin"] != "key" {
@@ -250,6 +254,7 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
     let recorded = seen(&home);
     assert_eq!(recorded["origin"], "key");
     assert_eq!(recorded["file"], "app.log");
+    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
 
     worker.stop();
     pump_until(&app, cx, "the window noticing the outage", |app, _| {
@@ -262,7 +267,11 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
         "an unreachable worker leaves the built-in entries"
     );
     close_palette(&app, cx);
-    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx)
+        })
+    });
     cx.simulate_keystrokes("ctrl-alt-shift-k");
     cx.simulate_keystrokes("ctrl-alt-shift-k");
     cx.run_until_parked();
@@ -424,4 +433,65 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
             .is_some_and(|message| message.contains("no_such_action")),
         "{refused}"
     );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the_terminal(
+    cx: &mut TestAppContext,
+) {
+    let home = paneflow_home::paneflow_home().unwrap();
+    let path = paneflow_home::config_path_in(&home);
+    let original = std::fs::read(&path).ok();
+    cx.update(crate::keybindings::register_editing_keys);
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "initial shortcuts", |app, _| {
+        app.shortcut_for_action("new_tab").is_some()
+    });
+    let key = "ctrl-alt-shift-y";
+    std::fs::write(&path, json!({"shortcuts": {(key): "new_tab"}}).to_string()).unwrap();
+    let expected = crate::keybindings::format_keystroke(key);
+    pump_until(
+        &app,
+        cx,
+        "the menu shortcut after keymap_changed",
+        |app, _| app.shortcut_for_action("new_tab") == Some(expected.as_str()),
+    );
+    open_palette(&app, cx, "new tab");
+    assert!(
+        cx.update(|_, cx| app.read(cx).command_palette_exposed_options(cx))
+            .iter()
+            .any(|node| node.label() == Some("New tab")
+                && node.keyboard_shortcut() == Some(expected.as_str()))
+    );
+    let failed = crate::app::lua_config::fetch_keymap(|method| {
+        assert_eq!(method, "client.keymap");
+        Err("unavailable".into())
+    });
+    cx.update(|_, cx| app.update(cx, |app, cx| app.apply_lua_config_frame(failed, cx)));
+    assert!(
+        cx.update(|_, cx| app.read(cx).command_palette_exposed_options(cx))
+            .iter()
+            .all(|node| node.keyboard_shortcut().is_none())
+    );
+    close_palette(&app, cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let view = app.read(cx).focused_terminal(cx).unwrap();
+        let keys = view.read(cx).terminal.queued_key_input_for_test();
+        assert!(
+            keys.iter()
+                .any(|input| paneflow_host::client_key::Chord::from_input(input)
+                    == paneflow_host::client_key::Chord::parse(key))
+        );
+    });
+    worker.stop();
+    match original {
+        Some(bytes) => std::fs::write(path, bytes).unwrap(),
+        None => std::fs::remove_file(path).unwrap(),
+    }
 }

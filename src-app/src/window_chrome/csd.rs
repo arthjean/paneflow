@@ -660,12 +660,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_dock_chord_reaches_focus_held_by_a_view_without_a_key_context(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            crate::keybindings::apply_keybindings(cx, &std::collections::HashMap::new())
-        });
+    fn gpui_does_not_dispatch_dock_chords_locally(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::keybindings::register_editing_keys);
         let (probe, cx) = cx.add_window_view(|_, cx| ShellProbe {
             content_focus: cx.focus_handle(),
             new_file_tabs: 0,
@@ -674,11 +670,21 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("secondary-g");
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, cx| probe.read(cx).new_file_tabs),
-            1,
-            "a chord scoped to !Terminal && !TextInput && !CodeEditor fires from a files tree"
-        );
+        assert_eq!(cx.update(|_, cx| probe.read(cx).new_file_tabs), 0);
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-g"
+                } else {
+                    "ctrl-g"
+                },
+                crate::DiffNewFileTab,
+                Some("!Terminal && !TextInput && !CodeEditor"),
+            )]);
+        });
+        cx.simulate_keystrokes("secondary-g");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| probe.read(cx).new_file_tabs), 1);
     }
 
     #[test]
