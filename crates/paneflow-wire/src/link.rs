@@ -142,6 +142,7 @@ struct State {
 }
 
 struct Inner {
+    reconnect: bool,
     endpoint: Endpoint,
     hello: LinkHello,
     state: Mutex<State>,
@@ -185,10 +186,28 @@ impl Link {
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
+        Self::connect(endpoint.into(), hello, handler, true)
+    }
+
+    pub fn open_once(
+        endpoint: impl Into<Endpoint>,
+        hello: LinkHello,
+        handler: impl Fn(&Link, LinkEvent) + Send + 'static,
+    ) -> Result<Self, LinkError> {
+        Self::connect(endpoint.into(), hello, handler, false)
+    }
+
+    fn connect(
+        endpoint: Endpoint,
+        hello: LinkHello,
+        handler: impl Fn(&Link, LinkEvent) + Send + 'static,
+        reconnect: bool,
+    ) -> Result<Self, LinkError> {
         let (events, received) = channel();
         let link = Self {
             inner: Arc::new(Inner {
-                endpoint: endpoint.into(),
+                endpoint,
+                reconnect,
                 hello,
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
@@ -359,11 +378,15 @@ impl Link {
             }
         }
         let closed = state.closed;
+        if !self.inner.reconnect {
+            state.closed = true;
+            self.inner.changed.notify_all();
+        }
         drop(state);
         if !closed {
             self.emit(LinkEvent::Disconnected);
         }
-        !closed
+        !closed && self.inner.reconnect
     }
 
     fn reconnect(self) {

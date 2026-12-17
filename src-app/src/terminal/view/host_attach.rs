@@ -82,6 +82,13 @@ enum AttachOutcome {
 }
 
 impl TerminalView {
+    pub(crate) fn suspend_remote(&mut self, cx: &mut Context<Self>) {
+        if self.terminal.remote && self.terminal.host_link.accepts_input() {
+            self.terminal.mark_host_link(HostLinkState::Reconnecting);
+            cx.notify();
+        }
+    }
+
     pub(super) fn remote_missing(&self) -> bool {
         self.terminal.remote
             && matches!(&self.terminal.host_link, HostLinkState::Ended(end) if end.kind == host_link::HostLinkEndKind::Missing)

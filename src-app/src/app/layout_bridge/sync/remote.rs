@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
+use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase};
 use crate::app::wake::AppWake;
@@ -14,7 +16,16 @@ pub(crate) struct RemoteHosts {
 
 mod view;
 
+type Dial = dyn Fn(
+        Host,
+        &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
+    ) -> Result<Link, String>
+    + Send
+    + Sync;
+
 pub(crate) struct RemoteHost {
+    dial: Option<Arc<Dial>>,
+    delay: Duration,
     pub(crate) host: Host,
     sync: LayoutSync,
     page: view::Page,
@@ -23,10 +34,30 @@ pub(crate) struct RemoteHost {
 }
 
 impl RemoteHost {
+    pub(crate) fn reconnecting(&self) -> bool {
+        self.sync.phase == Phase::Away
+    }
+
+    fn start(&mut self, wake: AppWake) {
+        let Some(dial) = self.dial.clone() else {
+            return;
+        };
+        let host = self.host.clone();
+        match LayoutLink::remote(self.connection.clone(), self.delay, wake, move |open| {
+            dial(host, open)
+        }) {
+            Ok(link) => self.sync.link = Some(link),
+            Err(error) => {
+                self.reset();
+                self.error = Some(error);
+            }
+        }
+    }
+
     pub(crate) fn action(&self) -> &'static str {
         match self.sync.phase {
             Phase::Connecting => "Cancel",
-            Phase::Live => "Disconnect",
+            Phase::Live | Phase::Away => "Disconnect",
             _ if self.error.is_some() => "Retry",
             _ => "Connect",
         }
@@ -36,16 +67,36 @@ impl RemoteHost {
         &self.sync.rows
     }
 
-    fn fail(&mut self, message: String) {
+    fn reset(&mut self) {
+        self.dial = None;
+        self.delay = Duration::ZERO;
+        self.error = None;
         self.sync = LayoutSync::default();
         self.page = Default::default();
-        self.error = Some(message);
+    }
+
+    fn lost(&mut self, message: String) {
+        if self.sync.phase == Phase::Connecting {
+            self.reset();
+            self.error = Some(message);
+            return;
+        }
+        self.sync = LayoutSync {
+            phase: Phase::Away,
+            rows: std::mem::take(&mut self.sync.rows),
+            views: std::mem::take(&mut self.sync.views),
+            ..LayoutSync::default()
+        };
+        self.error = None;
+        self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
     }
 
     fn receive(&mut self, incoming: Incoming) {
         let sync = &mut self.sync;
         match incoming {
             Incoming::Connected(connected) => {
+                self.page = Default::default();
+                self.delay = Duration::ZERO;
                 sync.phase = Phase::Live;
                 sync.views = connected
                     .views
@@ -55,8 +106,8 @@ impl RemoteHost {
                 sync.absorb_list(connected.rows);
                 sync.list_wanted = true;
             }
-            Incoming::RemoteError(error) => self.fail(error),
-            Incoming::Disconnected => self.fail("Connection lost.".into()),
+            Incoming::RemoteError(error) => self.lost(error),
+            Incoming::Disconnected => self.lost("Connection lost.".into()),
             Incoming::ListChanged => sync.list_wanted = true,
             Incoming::ViewChanged {
                 workspace,
@@ -94,7 +145,9 @@ impl RemoteHost {
                     }
                 }
             }
-            Incoming::RemoteAction { target, action } => self.page.action(target, &action, sync),
+            Incoming::RemoteAction { target, action } if sync.phase == Phase::Live => {
+                self.page.action(target, &action, sync)
+            }
             _ => {}
         }
     }
@@ -117,9 +170,7 @@ impl RemoteHosts {
             .map(|host| {
                 if let Some(mut item) = previous.remove(&host.id) {
                     if item.host.endpoints != host.endpoints {
-                        item.sync = LayoutSync::default();
-                        item.page = Default::default();
-                        item.error = None;
+                        item.reset();
                     }
                     item.host = host;
                     return item;
@@ -129,6 +180,8 @@ impl RemoteHosts {
                     sync: LayoutSync::default(),
                     page: Default::default(),
                     connection: Arc::default(),
+                    dial: None,
+                    delay: Duration::ZERO,
                     error: None,
                 }
             })
@@ -146,29 +199,25 @@ impl RemoteHosts {
         &mut self,
         id: &str,
         wake: AppWake,
-        connect: impl FnOnce(
+        connect: impl Fn(
             Host,
             &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<paneflow_wire::link::Link, String>,
         ) -> Result<paneflow_wire::link::Link, String>
         + Send
+        + Sync
         + 'static,
     ) {
         let Some(item) = self.hosts.iter_mut().find(|item| item.host.id == id) else {
             return;
         };
-        if item.sync.link.is_some() {
-            item.sync = LayoutSync::default();
-            item.page = Default::default();
+        if item.dial.is_some() {
+            item.reset();
             return;
         }
         item.error = None;
-        let host = item.host.clone();
-        match LayoutLink::remote(Arc::clone(&item.connection), wake, move |open| {
-            connect(host, open)
-        }) {
-            Ok(link) => item.sync.attach_link(link),
-            Err(error) => item.fail(error),
-        }
+        item.dial = Some(Arc::new(connect));
+        item.sync.phase = Phase::Connecting;
+        item.start(wake);
     }
 
     pub(super) fn process(&mut self, wake: &AppWake) -> bool {
@@ -178,7 +227,15 @@ impl RemoteHosts {
                 let Some(incoming) = item.sync.link.as_ref().and_then(LayoutLink::try_recv) else {
                     break;
                 };
+                if matches!(incoming, Incoming::Connected(_))
+                    && let Some(route) = &mut self.current
+                {
+                    route.refresh(&item.host.id);
+                }
                 item.receive(incoming);
+                if item.sync.link.is_none() && item.reconnecting() {
+                    item.start(wake.clone());
+                }
                 changed = true;
                 if i + 1 == DRAIN_MAX_PER_TICK {
                     wake.notify();
@@ -220,6 +277,139 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn reconnect_keeps_the_view_and_discards_old_input_and_clicks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let servers = homes.each_ref().map(|dir| {
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            let config = json!({"default_shell":shell, "shell_integration":false});
+            std::fs::write(dir.path().join("paneflow.json"), config.to_string()).unwrap();
+            TestServer::start(dir.path())
+        });
+        let mut hosts = RemoteHosts::default();
+        hosts.replace(HostList {
+            hosts: vec![Host {
+                id: "lab".into(),
+                label: "Lab".into(),
+                endpoints: vec!["ssh://lab".into()],
+            }],
+            hash: String::new(),
+        });
+        let (wake, _rx) = AppWake::channel();
+        let create = |i: usize, title| {
+            call(
+                &servers[i].endpoint,
+                "workspace.create",
+                json!({"name":title,"cwd":homes[i].path()}),
+                PATIENCE,
+            );
+        };
+        create(0, "Original");
+        let endpoint = servers[0].endpoint.clone();
+        let offline = Arc::new(AtomicBool::new(false));
+        let blocked = offline.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let retried = failed.clone();
+        hosts.toggle_with("lab", wake.clone(), move |_, open| {
+            if blocked.load(Ordering::Acquire) {
+                retried.store(true, Ordering::Release);
+                return Err("unavailable".into());
+            }
+            open((&endpoint).into())
+        });
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        let id = hosts.hosts[0].rows()[0].workspace_id;
+        hosts.select("lab", id);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].sync.views[&id].tabs[0].panes[0].surfaces[0]
+                .session
+                .is_some()
+        });
+        let old = hosts.current.clone().unwrap();
+        let sync = &hosts.hosts[0].sync;
+        let pane = &sync.views[&id].tabs[0].panes[0];
+        let surface = pane.surfaces[0].surface_id;
+        let target = paneflow_layout::PaneId(pane.pane_id);
+        let split = || view::split(target, paneflow_layout::Direction::Vertical);
+        let link = sync.link.as_ref().unwrap().control().unwrap();
+        offline.store(true, Ordering::Release);
+        link.drop_connection_for_test();
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].reconnecting() && failed.load(Ordering::Acquire)
+        });
+        assert_eq!(hosts.title().unwrap(), "Lab / Original - Paneflow");
+        assert_eq!(hosts.hosts[0].sync.views[&id].title, "Original");
+        old.apply(&mut hosts, split());
+        assert!(hosts.hosts[0].sync.is_drained());
+        create(1, "Local");
+        wait_for(&mut hosts, &wake, |_| {
+            let local = call(
+                &servers[1].endpoint,
+                "workspace.view",
+                json!({"workspace_id":id}),
+                PATIENCE,
+            );
+            assert_eq!(local["title"], "Local");
+            local["tabs"][0]["panes"][0]["surfaces"][0]["session"].is_string()
+        });
+        create(0, "Added");
+        let stale = std::thread::spawn(move || {
+            for (method, payload) in [
+                (
+                    "client.key",
+                    json!({"key":{"key":"key_x","mods":"","text":"x","action":"press"}}),
+                ),
+                (
+                    "surface.event",
+                    json!({"event":{"type":"paste","payload":{"text":"stale"}}}),
+                ),
+            ] {
+                let mut params = payload;
+                params["workspace_id"] = json!(id);
+                params["surface_id"] = json!(surface);
+                assert!(
+                    link.call(method, params, PATIENCE)
+                        .unwrap_err()
+                        .is_transport()
+                );
+            }
+        });
+        offline.store(false, Ordering::Release);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        stale.join().unwrap();
+        assert_eq!(hosts.hosts[0].sync.views.len(), 2);
+        assert!(hosts.hosts[0].rows().iter().any(|row| row.title == "Added"));
+        old.apply(&mut hosts, split());
+        assert!(hosts.hosts[0].sync.is_drained());
+        hosts.current.clone().unwrap().apply(&mut hosts, split());
+        wait_for(&mut hosts, &wake, |items| {
+            let sync = &items[0].sync;
+            sync.is_settled()
+                && sync.views[&id].tabs[0].panes.len() == 2
+                && sync.views.values().all(|view| {
+                    view.tabs[0]
+                        .panes
+                        .iter()
+                        .all(|pane| pane.surfaces[0].session.is_some())
+                })
+        });
+        let link = hosts.hosts[0]
+            .sync
+            .link
+            .as_ref()
+            .unwrap()
+            .control()
+            .unwrap();
+        link.drop_connection_for_test();
+        wait_for(&mut hosts, &wake, |items| items[0].reconnecting());
+        hosts.toggle("lab", wake.clone());
+        assert!(hosts.hosts[0].sync.link.is_none());
+        assert_eq!(hosts.hosts[0].action(), "Connect");
+        assert!(hosts.hosts[0].rows().is_empty());
     }
 
     #[test]

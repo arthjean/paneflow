@@ -600,6 +600,17 @@ impl PaneFlowApp {
                         )
                         .child(toggle),
                 )
+                .when(item.reconnecting(), |list| {
+                    list.child(
+                        div()
+                            .id(SharedString::from(format!("reconnecting-{}", item.host.id)))
+                            .role(Role::Status)
+                            .aria_label("Reconnecting")
+                            .text_size(px(11.))
+                            .text_color(ui.text_muted_color)
+                            .child("Reconnecting"),
+                    )
+                })
                 .children(item.error.iter().map(|message| {
                     div()
                         .id(SharedString::from(format!("remote-error-{}", item.host.id)))
