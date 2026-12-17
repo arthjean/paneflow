@@ -188,11 +188,12 @@ fn text_that_is_not_utf8_closes_with_1007() {
 fn a_request_gets_a_response_carrying_its_id_seq_and_payload() {
     let server = default_server();
     let mut control = open(&server);
-    let response = control
-        .call("echo", json!({"text": "hi", "nested": [1, 2]}))
+    let id = control
+        .send_request("echo", json!({"text": "hi", "nested": [1, 2]}))
         .unwrap();
+    let response = control.response(&id).unwrap();
     assert_eq!(response["type"], "response");
-    assert_eq!(response["id"], "r1");
+    assert_eq!(response["id"], id);
     assert_eq!(response["seq"], 0);
     assert_eq!(response["payload"], json!({"text": "hi", "nested": [1, 2]}));
     assert!(response.get("error").is_none());
@@ -202,8 +203,9 @@ fn a_request_gets_a_response_carrying_its_id_seq_and_payload() {
 fn a_failing_request_answers_an_error_with_code_message_and_status() {
     let server = default_server();
     let mut control = open(&server);
-    let response = control.call("fail", json!({})).unwrap();
-    assert_eq!(response["id"], "r1");
+    let id = control.send_request("fail", json!({})).unwrap();
+    let response = control.response(&id).unwrap();
+    assert_eq!(response["id"], id);
     assert_eq!(
         response["error"],
         json!({"code": "conflict", "message": "this call always fails", "status": 409})
@@ -667,6 +669,27 @@ fn ordered_requests_run_one_at_a_time_in_arrival_order() {
     }
     assert_eq!(*server.probe.log.lock().unwrap(), vec!["a", "b", "c"]);
     assert_eq!(server.probe.ordered_most_running.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn consuming_a_response_frees_a_pending_request_slot() {
+    let server = default_server();
+    let mut control = open(&server);
+    control
+        .send_request_with_id("r1", "echo", json!({"n":1}))
+        .unwrap();
+    for _ in 1..64 {
+        control.send_request("echo", json!({})).unwrap();
+    }
+    assert_eq!(
+        control.send_request("echo", json!({})).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(control.response("r1").unwrap()["payload"]["n"], 1);
+    assert_eq!(
+        control.call("echo", json!({"n":2})).unwrap()["payload"]["n"],
+        2
+    );
 }
 
 #[test]
