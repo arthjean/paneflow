@@ -1,4 +1,6 @@
+mod registry;
 mod tls;
+use registry::Registry;
 mod transport;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
@@ -53,6 +55,7 @@ fn valid_name(name: &str) -> bool {
 pub(crate) struct Service(Mutex<Option<Listener>>);
 
 struct Listener {
+    registry: Arc<Mutex<Registry>>,
     configured: Vec<String>,
     stop: std::sync::mpsc::Sender<()>,
     accept: Option<std::thread::JoinHandle<()>>,
@@ -64,6 +67,10 @@ struct Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .revoke_all();
         let _ = self.stop.send(());
         if let Some(thread) = self.accept.take() {
             let _ = thread.join();
@@ -76,10 +83,15 @@ struct Window {
     expires: Instant,
     claimed: bool,
     pending: Option<PairingRequest>,
+    answer: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Service {
-    pub(crate) fn open(&self, home: &Path, name: &str) -> Result<String, ApiError> {
+    pub(crate) fn configure(
+        &self,
+        home: &Path,
+        target: Option<registry::Target>,
+    ) -> Result<(), ApiError> {
         let configured =
             paneflow_config::loader::read_config_string(&paneflow_home::config_path_in(home))
                 .ok()
@@ -105,15 +117,27 @@ impl Service {
                 "Set server.pairing.listen to enable pairing.",
             ));
         }
-        if !valid_name(name) {
-            return Err(ApiError::new(ErrorCode::BadRequest, "Invalid server name."));
-        }
-        let listener = match slot.as_ref() {
+        match slot.as_ref() {
             Some(listener) => listener,
-            None => slot.insert(Listener::bind(configured).map_err(|_| {
+            None => slot.insert(Listener::bind(configured, home, target).map_err(|_| {
                 ApiError::new(ErrorCode::Internal, "Could not bind server.pairing.listen.")
             })?),
         };
+        Ok(())
+    }
+
+    pub(crate) fn open(
+        &self,
+        home: &Path,
+        name: &str,
+        target: Option<registry::Target>,
+    ) -> Result<String, ApiError> {
+        self.configure(home, target)?;
+        if !valid_name(name) {
+            return Err(ApiError::new(ErrorCode::BadRequest, "Invalid server name."));
+        }
+        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let listener = slot.as_ref().ok_or_else(missing)?;
         let token = random()
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not issue pairing link."))?;
         *listener
@@ -124,6 +148,7 @@ impl Service {
             expires: Instant::now() + LIFETIME,
             claimed: false,
             pending: None,
+            answer: None,
         });
         let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
         Ok(format!(
@@ -132,6 +157,48 @@ impl Service {
             BASE64.encode(listener.pin),
             BASE64.encode(token)
         ))
+    }
+
+    pub(crate) fn stop(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+    pub(crate) fn decide(&self, home: &Path, method: &str, id: &str) -> Result<(), ApiError> {
+        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(listener) = slot.as_ref() else {
+            return if method == "server.pairing.remove" {
+                Registry::remove_offline(home, id)
+            } else {
+                Err(missing())
+            };
+        };
+        let mut state = listener
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut registry = listener
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if method == "server.pairing.remove" {
+            return registry.remove(id);
+        }
+        let window = state
+            .as_ref()
+            .filter(|w| Instant::now() < w.expires)
+            .ok_or_else(missing)?;
+        let request = window
+            .pending
+            .as_ref()
+            .filter(|r| r.device_id == id)
+            .ok_or_else(missing)?;
+        if method == "server.pairing.confirm" {
+            registry.add(request)?;
+            if let Some(answer) = &window.answer {
+                let _ = answer.send(());
+            }
+        }
+        *state = None;
+        Ok(())
     }
 
     pub(crate) fn pending(&self) -> Option<PairingRequest> {
@@ -164,6 +231,7 @@ enum Message {
         challenge: Hash,
     },
     Pending,
+    Confirmed,
     Conflict,
     Refused,
 }
@@ -188,7 +256,8 @@ fn send(stream: &mut impl Write, message: Message) -> io::Result<()> {
 }
 
 fn exchange(
-    stream: &mut (impl Read + Write),
+    stream: &mut rustls::StreamOwned<rustls::ServerConnection, transport::Socket>,
+    peer: Option<Hash>,
     state: &Mutex<Option<Window>>,
     pin: Hash,
 ) -> io::Result<()> {
@@ -201,6 +270,9 @@ fn exchange(
     else {
         return send(stream, Message::Refused);
     };
+    if peer != Some(key) {
+        return send(stream, Message::Refused);
+    }
     let admission = {
         let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         match guard.as_mut() {
@@ -230,10 +302,12 @@ fn exchange(
     if challenge != server || commitment(key, nonce) != claimed {
         return send(stream, Message::Refused);
     }
+    let (answer, decision) = std::sync::mpsc::channel();
     let reply = {
         let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
         match guard.as_mut() {
             Some(w) if Instant::now() < w.expires && bool::from(token.ct_eq(&w.token)) => {
+                w.answer = Some(answer);
                 w.pending = Some(PairingRequest {
                     device_id: device_id(key),
                     name,
@@ -244,7 +318,24 @@ fn exchange(
             _ => Message::Refused,
         }
     };
-    send(stream, reply)
+    if !matches!(reply, Message::Pending) {
+        return send(stream, reply);
+    }
+    send(stream, reply)?;
+    let confirmed = decision.recv_timeout(LIFETIME).is_ok();
+    stream.sock.extend();
+    send(
+        stream,
+        if confirmed {
+            Message::Confirmed
+        } else {
+            Message::Refused
+        },
+    )
+}
+
+fn missing() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "Unknown device or pairing request.")
 }
 
 fn device_id(key: Hash) -> String {
@@ -266,6 +357,10 @@ impl Device {
     }
 
     pub fn request(&self, link: &str, name: &str) -> io::Result<PairingRequest> {
+        Ok(self.begin(link, name)?.request)
+    }
+
+    pub fn begin(&self, link: &str, name: &str) -> io::Result<Pending> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
         let url = url::Url::parse(link).map_err(|_| invalid())?;
         if url.scheme() != "paneflow" || url.host_str() != Some("pair") || !valid_name(name) {
@@ -281,7 +376,12 @@ impl Device {
         let pin = decode("k")?.try_into().map_err(|_| invalid())?;
         let token = decode("t")?.try_into().map_err(|_| invalid())?;
         let key = self.0.public_key_raw().try_into().map_err(|_| invalid())?;
-        let mut stream = transport::connect(&field("a")?, pin)?;
+        let addresses = field("a")?;
+        let server_name = field("n")?;
+        if !valid_name(&server_name) {
+            return Err(invalid());
+        }
+        let mut stream = transport::connect(&addresses, pin, &self.0, true, LIFETIME)?;
         let nonce = random()?;
         send(
             &mut stream,
@@ -309,10 +409,75 @@ impl Device {
         if !matches!(receive(&mut stream)?, Message::Pending) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(PairingRequest {
-            device_id: device_id(key),
-            name: name.into(),
-            code: code(pin, key, nonce, server, token),
+        Ok(Pending {
+            stream,
+            entry: Credentials {
+                addresses,
+                pin,
+                name: server_name,
+                key: self.0.serialize_der(),
+            },
+            request: PairingRequest {
+                device_id: device_id(key),
+                name: name.into(),
+                code: code(pin, key, nonce, server, token),
+            },
+        })
+    }
+}
+
+pub struct Pending {
+    pub request: PairingRequest,
+    stream: rustls::StreamOwned<rustls::ClientConnection, transport::Socket>,
+    entry: Credentials,
+}
+
+impl Pending {
+    pub fn wait(mut self, home: &Path) -> io::Result<Entry> {
+        self.stream.sock.wait();
+        if !matches!(receive(&mut self.stream)?, Message::Confirmed) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        registry::save(home, &BASE64.encode(self.entry.pin), &self.entry)?;
+        Ok(Entry(self.entry))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Credentials {
+    addresses: String,
+    pin: Hash,
+    name: String,
+    key: Vec<u8>,
+}
+
+pub struct Entry(Credentials);
+
+impl Entry {
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+    pub fn fingerprint(&self) -> String {
+        BASE64.encode(self.0.pin)
+    }
+    pub fn load(home: &Path, fingerprint: &str) -> io::Result<Self> {
+        let pin: Hash = BASE64
+            .decode(fingerprint)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let entry: Credentials = registry::load(home, &BASE64.encode(pin))?;
+        if entry.pin != pin {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self(entry))
+    }
+    pub fn endpoint(&self) -> io::Result<paneflow_wire::Endpoint> {
+        let addresses = self.0.addresses.clone();
+        let pin = self.0.pin;
+        let key = rcgen::KeyPair::try_from(self.0.key.as_slice()).map_err(io::Error::other)?;
+        paneflow_wire::Endpoint::remote("pair.invalid", move |timeout| {
+            transport::api(&addresses, pin, &key, timeout)
         })
     }
 }

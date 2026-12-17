@@ -1361,3 +1361,152 @@ fn pairing_requires_local_configuration_and_reports_the_same_device_and_code() {
     drop(client);
     stop_server(server);
 }
+
+#[test]
+fn pairing_survives_restart_and_removal_cuts_off_live_and_resumed_control() {
+    use paneflow_host::pairing::{Device, Entry};
+    use paneflow_wire::client::{call_once, hello};
+    let home = tempfile::tempdir().unwrap();
+    let laptop = tempfile::tempdir().unwrap();
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        json!({"server":{"pairing":{"listen":[addr.to_string()]}}}).to_string(),
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    let open = || {
+        control(home.path())
+            .call("server.pairing.open", json!({"name":"Studio"}))
+            .unwrap()["payload"]["link"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let device = Device::generate().unwrap();
+    let pending = device.begin(&open(), "Laptop").unwrap();
+    let id = json!({"device_id":pending.request.device_id});
+    let mut local = control(home.path());
+    assert_eq!(
+        local.call("server.pairing.unknown", id.clone()).unwrap()["error"]["code"],
+        "method_not_found"
+    );
+    assert_eq!(
+        local.call("server.pairing.reject", id.clone()).unwrap()["payload"],
+        id
+    );
+    assert!(pending.wait(laptop.path()).is_err());
+    assert!(local.call("server.status", json!({})).unwrap()["payload"]["pairing"].is_null());
+    let link = open();
+    let pending = device.begin(&link, "Laptop").unwrap();
+    assert_eq!(
+        local
+            .call("server.pairing.confirm", json!({"device_id":"other"}))
+            .unwrap()["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        local.call("server.pairing.confirm", id.clone()).unwrap()["payload"],
+        id
+    );
+    let entry = pending.wait(laptop.path()).unwrap();
+    assert_eq!(entry.name(), "Studio");
+    assert_eq!(
+        Device::generate()
+            .unwrap()
+            .request(&link, "Other")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let fingerprint = entry.fingerprint();
+    drop(local);
+    stop_server(server);
+    let server = start_server(home.path());
+    let mut local = control(home.path());
+    let endpoint = Entry::load(laptop.path(), &fingerprint)
+        .unwrap()
+        .endpoint()
+        .unwrap();
+    let connect = |token| Control::open(endpoint.clone(), &hello(1, 1, token), PATIENCE).unwrap();
+    let Opened::Welcome(mut remote) = connect(None) else {
+        panic!("expected a paired client")
+    };
+    let token = remote.reconnect_token().to_owned();
+    let _other = Device::generate().unwrap().begin(&open(), "Other").unwrap();
+    assert!(local.call("server.status", json!({})).unwrap()["payload"]["pairing"].is_object());
+    let status = remote.call("server.status", json!({})).unwrap();
+    assert!(status["payload"]["pid"].is_number() && status["payload"].get("pairing").is_none());
+    for verb in ["open", "confirm", "reject", "remove"] {
+        let body = json!({"api_revision":1,"method":format!("server.pairing.{verb}"),"payload":id});
+        assert_eq!(
+            call_once(endpoint.clone(), &body, PATIENCE).unwrap().status,
+            403
+        );
+    }
+    assert_eq!(
+        local.call("server.pairing.remove", id.clone()).unwrap()["payload"],
+        id
+    );
+    assert!(remote.call("server.status", json!({})).is_err());
+    for resume in [None, Some(token.as_str())] {
+        assert!(matches!(connect(resume),Opened::Refused(r) if r.status==403));
+    }
+    drop(local);
+    stop_server(server);
+}
+
+#[test]
+fn pairing_removal_while_listening_is_disabled_survives_reactivation() {
+    use paneflow_host::pairing::Device;
+    use paneflow_wire::client::hello;
+    let home = tempfile::tempdir().unwrap();
+    let laptop = tempfile::tempdir().unwrap();
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let config = home.path().join("paneflow.json");
+    let enabled = json!({"server":{"pairing":{"listen":[addr.to_string()]}}}).to_string();
+    std::fs::write(&config, &enabled).unwrap();
+    let server = start_server(home.path());
+    let mut local = control(home.path());
+    let opened = local
+        .call("server.pairing.open", json!({"name":"Studio"}))
+        .unwrap();
+    let pending = Device::generate()
+        .unwrap()
+        .begin(opened["payload"]["link"].as_str().unwrap(), "Laptop")
+        .unwrap();
+    let id = json!({"device_id":pending.request.device_id});
+    assert_eq!(
+        local.call("server.pairing.confirm", id.clone()).unwrap()["payload"],
+        id
+    );
+    let endpoint = pending.wait(laptop.path()).unwrap().endpoint().unwrap();
+    let connect = || Control::open(endpoint.clone(), &hello(1, 1, None), PATIENCE).unwrap();
+    assert!(matches!(connect(), Opened::Welcome(_)));
+    drop(local);
+    stop_server(server);
+
+    std::fs::write(&config, "{}").unwrap();
+    let server = start_server(home.path());
+    let mut local = control(home.path());
+    assert!(std::net::TcpStream::connect(addr).is_err());
+    let removal = local.call("server.pairing.remove", id.clone()).unwrap();
+    drop(local);
+    stop_server(server);
+
+    std::fs::write(&config, &enabled).unwrap();
+    let server = start_server(home.path());
+    drop(control(home.path()));
+    assert!(
+        matches!(connect(),Opened::Refused(r) if r.status==403),
+        "expected HTTP 403 after removal, got {removal}"
+    );
+    assert_eq!(removal["payload"], id);
+    stop_server(server);
+}

@@ -973,6 +973,19 @@ paneflow.server = {}
 ---@class paneflow.server.pairing
 paneflow.server.pairing = {}
 
+---@class paneflow.server.pairing.confirm.params
+---@field device_id string
+
+---@class paneflow.server.pairing.confirm.result
+---@field device_id string
+
+---Approve the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.confirm.params
+---@return paneflow.server.pairing.confirm.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.confirm = function(params) end
+
 ---@class paneflow.server.pairing.open.params
 ---@field name string
 
@@ -985,6 +998,32 @@ paneflow.server.pairing = {}
 ---@return string? message
 ---@return integer? code
 paneflow.server.pairing.open = function(params) end
+
+---@class paneflow.server.pairing.reject.params
+---@field device_id string
+
+---@class paneflow.server.pairing.reject.result
+---@field device_id string
+
+---Reject the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.reject.params
+---@return paneflow.server.pairing.reject.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.reject = function(params) end
+
+---@class paneflow.server.pairing.remove.params
+---@field device_id string
+
+---@class paneflow.server.pairing.remove.result
+---@field device_id string
+
+---Revoke a paired device and disconnect its sessions.
+---@param params paneflow.server.pairing.remove.params
+---@return paneflow.server.pairing.remove.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.remove = function(params) end
 
 ---@class paneflow.server.status.params
 

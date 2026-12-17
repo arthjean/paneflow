@@ -62,6 +62,10 @@ impl RemoteAccess {
         Self::new(None, Role::Fixed(Principal::External))
     }
 
+    pub(crate) fn paired(id: String) -> Self {
+        Self::new(Some(id), Role::ByClientKind)
+    }
+
     pub(in crate::server) fn tailnet(node: &str) -> Self {
         Self::new(Some(format!("tailnet:{node}")), Role::ByClientKind)
     }
@@ -88,7 +92,7 @@ impl RemoteAccess {
         self.0.control_key.clone()
     }
 
-    pub(super) fn register(&self, peer: &Peer) -> Arc<Peer> {
+    pub(crate) fn register(&self, peer: &Peer) -> Arc<Peer> {
         let peer = Arc::new(peer.clone());
         let mut controls = self
             .0

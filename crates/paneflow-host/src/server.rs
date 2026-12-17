@@ -178,6 +178,14 @@ pub fn end_with_owner(
 
 pub fn serve(host: Arc<SessionHost>, endpoint: &Path, shutdown: Arc<AtomicBool>) -> io::Result<()> {
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
+    let shared = host.control_shared();
+    if let Err(error) = shared
+        .pairing
+        .configure(host.home(), Some((Arc::downgrade(&host), shutdown.clone())))
+        && error.code != paneflow_wire::ErrorCode::NotSupported
+    {
+        log::warn!("Could not start server.pairing.listen");
+    }
     let tcp = tcp::start(&host, &shutdown);
     let result = accept_loop(
         listener,
@@ -187,6 +195,7 @@ pub fn serve(host: Arc<SessionHost>, endpoint: &Path, shutdown: Arc<AtomicBool>)
         Arc::new(AtomicUsize::new(0)),
     );
     shutdown.store(true, Ordering::Release);
+    shared.pairing.stop();
     for (_, handle) in tcp {
         handle.thread().unpark();
         let _ = handle.join();

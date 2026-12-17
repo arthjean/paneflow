@@ -1,7 +1,9 @@
-use super::{Hash, Listener, exchange, tls};
+use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
+use paneflow_wire::transport::RemoteStream;
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::PoisonError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +13,12 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct Socket(TcpStream, Instant);
 
 impl Socket {
+    pub(super) fn extend(&mut self) {
+        self.1 = Instant::now() + TIMEOUT;
+    }
+    pub(super) fn wait(&mut self) {
+        self.1 = Instant::now() + super::LIFETIME + TIMEOUT;
+    }
     fn remaining(&self) -> io::Result<Duration> {
         self.1
             .checked_duration_since(Instant::now())
@@ -35,8 +43,15 @@ impl Write for Socket {
 }
 
 impl Listener {
-    pub(super) fn bind(configured: Vec<String>) -> io::Result<Self> {
-        let (pin, config) = tls::server()?;
+    pub(super) fn bind(
+        configured: Vec<String>,
+        home: &std::path::Path,
+        target: Option<Target>,
+    ) -> io::Result<Self> {
+        let (registry, key) = Registry::open(home, target)?;
+        let registry = Arc::new(Mutex::new(registry));
+        let devices = registry.clone();
+        let (pin, config) = tls::server(&key)?;
         let state = Arc::new(Mutex::new(None));
         let mut addresses = Vec::new();
         let mut sockets = Vec::new();
@@ -67,6 +82,7 @@ impl Listener {
                             continue;
                         }
                         let slot = Arc::clone(&slots);
+                        let devices = devices.clone();
                         let state = Arc::clone(&owner);
                         let config = Arc::clone(&config);
                         let _ = thread::Builder::new().name("pairing-request".into()).spawn(
@@ -78,7 +94,38 @@ impl Listener {
                                         conn,
                                         Socket(socket, Instant::now() + TIMEOUT),
                                     );
-                                    let _ = exchange(&mut stream, &state, pin);
+                                    if stream.conn.complete_io(&mut stream.sock).is_err() {
+                                        return;
+                                    }
+                                    let key = stream
+                                        .conn
+                                        .peer_certificates()
+                                        .and_then(|chain| chain.first())
+                                        .and_then(|cert| tls::public_key(cert, &[]).ok());
+                                    if stream.conn.alpn_protocol() == Some(tls::PAIR) {
+                                        let _ = exchange(&mut stream, key, &state, pin);
+                                    } else {
+                                        let door = key.and_then(|key| {
+                                            devices
+                                                .lock()
+                                                .unwrap_or_else(PoisonError::into_inner)
+                                                .door(key)
+                                        });
+                                        let duplex = paneflow_wire::Duplex::remote(Channel::new(
+                                            stream.conn.into(),
+                                            stream.sock.0,
+                                        ));
+                                        match door {
+                                            Some((door, grant)) => {
+                                                let _registered = grant.register(&duplex.peer());
+                                                door.serve(duplex)
+                                            }
+                                            None => {
+                                                paneflow_wire::FrontDoor::new(Default::default())
+                                                    .serve_if(duplex, |_| false)
+                                            }
+                                        }
+                                    }
                                 }
                             },
                         );
@@ -93,6 +140,7 @@ impl Listener {
             })?;
         Ok(Self {
             configured,
+            registry,
             stop,
             accept: Some(accept),
             addresses: addresses.join(","),
@@ -105,8 +153,11 @@ impl Listener {
 pub(super) fn connect(
     addresses: &str,
     pin: Hash,
+    key: &rcgen::KeyPair,
+    pairing: bool,
+    timeout: Duration,
 ) -> io::Result<StreamOwned<ClientConnection, Socket>> {
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + TIMEOUT.min(timeout);
     for addr in addresses.split(',') {
         let Ok(resolved) = addr.to_socket_addrs() else {
             continue;
@@ -119,11 +170,95 @@ pub(super) fn connect(
                 TcpStream::connect_timeout(&address, left.min(Duration::from_secs(3)))
             {
                 return Ok(StreamOwned::new(
-                    tls::client(pin)?,
+                    tls::client(pin, key, pairing)?,
                     Socket(socket, deadline),
                 ));
             }
         }
     }
     Err(io::ErrorKind::NotConnected.into())
+}
+
+pub(super) fn api(
+    addresses: &str,
+    pin: Hash,
+    key: &rcgen::KeyPair,
+    timeout: Duration,
+) -> io::Result<Channel> {
+    let mut stream = connect(addresses, pin, key, false, timeout)?;
+    stream.conn.complete_io(&mut stream.sock)?;
+    Ok(Channel::new(stream.conn.into(), stream.sock.0))
+}
+
+pub(super) struct Channel {
+    tls: Mutex<rustls::Connection>,
+    socket: TcpStream,
+}
+
+impl Channel {
+    fn new(conn: rustls::Connection, socket: TcpStream) -> Self {
+        Self {
+            tls: Mutex::new(conn),
+            socket,
+        }
+    }
+}
+
+impl RemoteStream for Channel {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self
+                .tls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reader()
+                .read(buffer)
+            {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                result => return result,
+            }
+            let mut chunk = [0; 4096];
+            let count = self.socket.recv(
+                &mut chunk,
+                deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or(io::ErrorKind::TimedOut)?,
+            )?;
+            if count == 0 {
+                return Ok(0);
+            }
+            let mut bytes = &chunk[..count];
+            let mut conn = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
+            while !bytes.is_empty() {
+                if conn.read_tls(&mut bytes)? == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                conn.process_new_packets().map_err(io::Error::other)?;
+            }
+        }
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        let mut conn = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
+        for chunk in payload.chunks(16384) {
+            conn.writer().write_all(chunk)?;
+            while conn.wants_write() {
+                self.socket.set_write_timeout(Some(
+                    deadline
+                        .checked_duration_since(Instant::now())
+                        .ok_or(io::ErrorKind::TimedOut)?,
+                ))?;
+                if conn.write_tls(&mut &self.socket)? == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn break_off(&self) {
+        self.socket.break_off();
+    }
 }

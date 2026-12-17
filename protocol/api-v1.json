@@ -4987,6 +4987,159 @@
       "examples": [
         {
           "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.confirm",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Approve the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.reject",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Reject the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.remove",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Revoke a paired device and disconnect its sessions."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
             "name": "Studio"
           },
           "result": {

@@ -29,7 +29,7 @@ fn setup() -> (Service, tempfile::TempDir, String) {
     )
     .unwrap();
     let service = Service::default();
-    let link = service.open(dir.path(), "Test").unwrap();
+    let link = service.open(dir.path(), "Test", None).unwrap();
     (service, dir, link)
 }
 
@@ -47,7 +47,7 @@ fn wrong_pin_never_presents_the_token_and_expiration_refuses_a_fresh_link() {
         io::ErrorKind::InvalidData
     );
     device.request(&link, "Test").unwrap();
-    let link = service.open(dir.path(), "Test").unwrap();
+    let link = service.open(dir.path(), "Test", None).unwrap();
     let state = service.0.lock().unwrap().as_ref().unwrap().state.clone();
     assert_eq!(LIFETIME, Duration::from_secs(300));
     state.lock().unwrap().as_mut().unwrap().expires -= LIFETIME;
@@ -62,13 +62,16 @@ fn wrong_pin_never_presents_the_token_and_expiration_refuses_a_fresh_link() {
 fn reveal_requires_a_commitment_and_the_live_challenge() {
     let (service, dir, _) = setup();
     for case in 0..4 {
-        service.open(dir.path(), "Test").unwrap();
+        service.open(dir.path(), "Test", None).unwrap();
+        let device = Device::generate().unwrap();
+        let key = device.0.public_key_raw().try_into().unwrap();
         let (mut stream, token) = {
             let slot = service.0.lock().unwrap();
             let listener = slot.as_ref().unwrap();
             let token = listener.state.lock().unwrap().as_ref().unwrap().token;
             (
-                transport::connect(&listener.addresses, listener.pin).unwrap(),
+                transport::connect(&listener.addresses, listener.pin, &device.0, true, LIFETIME)
+                    .unwrap(),
                 token,
             )
         };
@@ -78,9 +81,9 @@ fn reveal_requires_a_commitment_and_the_live_challenge() {
                 &mut stream,
                 Message::Commit {
                     token,
-                    key: [1; 32],
+                    key,
                     name: "Test".into(),
-                    commitment: commitment([1; 32], [2; 32]),
+                    commitment: commitment(key, [2; 32]),
                 },
             )
             .unwrap();
@@ -93,7 +96,7 @@ fn reveal_requires_a_commitment_and_the_live_challenge() {
         match case {
             2 => challenge[0] ^= 1,
             3 => {
-                service.open(dir.path(), "Test").unwrap();
+                service.open(dir.path(), "Test", None).unwrap();
             }
             _ => {}
         }
@@ -108,4 +111,40 @@ fn reveal_requires_a_commitment_and_the_live_challenge() {
         assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
         assert!(service.pending().is_none());
     }
+}
+
+#[test]
+fn an_unpaired_certificate_cannot_open_control_or_commit_a_different_key() {
+    let (service, _dir, _link) = setup();
+    let (addresses, pin, token) = {
+        let slot = service.0.lock().unwrap();
+        let listener = slot.as_ref().unwrap();
+        let token = listener.state.lock().unwrap().as_ref().unwrap().token;
+        (listener.addresses.clone(), listener.pin, token)
+    };
+    let device = Device::generate().unwrap();
+    let entry = Entry(Credentials {
+        addresses: addresses.clone(),
+        pin,
+        name: "Test".into(),
+        key: device.0.serialize_der(),
+    });
+    use paneflow_wire::client::{Control, Opened, hello};
+    assert!(
+        matches!(Control::open(entry.endpoint().unwrap(),&hello(1,1,None),LIFETIME).unwrap(),Opened::Refused(r) if r.status==403)
+    );
+    let mut stream = transport::connect(&addresses, pin, &device.0, true, LIFETIME).unwrap();
+    let key = [1; 32];
+    send(
+        &mut stream,
+        Message::Commit {
+            token,
+            key,
+            name: "Other".into(),
+            commitment: commitment(key, [2; 32]),
+        },
+    )
+    .unwrap();
+    assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
+    assert!(service.pending().is_none());
 }

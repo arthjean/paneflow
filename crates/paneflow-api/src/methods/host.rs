@@ -34,6 +34,56 @@ pub struct PairingOpenResult {
     pub link: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceId {
+    pub device_id: String,
+}
+
+method! {
+    PairingConfirm {
+        name: "server.pairing.confirm",
+        summary: "Approve the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingReject {
+        name: "server.pairing.reject",
+        summary: "Reject the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingRemove {
+        name: "server.pairing.remove",
+        summary: "Revoke a paired device and disconnect its sessions.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
 method! {
     PairingOpen {
         name: "server.pairing.open",

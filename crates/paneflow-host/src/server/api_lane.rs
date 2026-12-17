@@ -93,7 +93,7 @@ impl PerformWaits {
 
 pub(crate) struct ControlShared {
     started: Instant,
-    pairing: crate::pairing::Service,
+    pub(super) pairing: crate::pairing::Service,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
@@ -1193,14 +1193,35 @@ impl Service for HostApi {
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
         let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
-        if method == "server.pairing.open" {
+        if method.starts_with("server.pairing.") {
             if !local_owner {
                 return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+            }
+            if method != "server.pairing.open" {
+                if !matches!(
+                    method,
+                    "server.pairing.confirm" | "server.pairing.reject" | "server.pairing.remove"
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::MethodNotFound,
+                        "Unknown pairing method.",
+                    ));
+                }
+                let asked = serde_json::from_value::<paneflow_api::methods::host::DeviceId>(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a device ID."))?;
+                self.shared
+                    .pairing
+                    .decide(host.home(), method, &asked.device_id)?;
+                return Ok(serde_json::json!(asked));
             }
             let asked: paneflow_api::methods::host::PairingOpenParams =
                 serde_json::from_value(params)
                     .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a server name."))?;
-            let link = self.shared.pairing.open(host.home(), &asked.name)?;
+            let link = self.shared.pairing.open(
+                host.home(),
+                &asked.name,
+                Some((Arc::downgrade(&self.host), self.shutdown.clone())),
+            )?;
             return Ok(serde_json::json!({"link":link}));
         }
         if method == "server.status" {

@@ -327,6 +327,10 @@ mod tests {
             wrong_address,
             owner.clone(),
             owner.clone(),
+            owner.clone(),
+            owner.clone(),
+            owner.clone(),
+            owner.clone(),
             owner,
         ] {
             responses.push(("status?peers=false", status.clone()));
@@ -421,12 +425,33 @@ mod tests {
             else {
                 panic!("expected welcome")
             };
+            refuses_pairing(&mut client);
             let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
             assert_eq!(who["payload"]["principal"], principal);
         }
+        pairing_http_forbidden(|| Endpoint::websocket("desk:8080", connect()).unwrap());
         service.join().unwrap();
         refuse(DATA_PATH, "desk");
         policy.revoke();
+    }
+
+    fn pairing_http_forbidden(endpoint: impl Fn() -> Endpoint) {
+        for verb in ["open", "confirm", "reject", "remove"] {
+            let reply=paneflow_wire::client::call_once(endpoint(),&json!({"api_revision":1,"method":format!("server.pairing.{verb}"),"payload":{"device_id":"test","name":"Studio"}}),WAIT).unwrap();
+            assert_eq!(reply.status, 403);
+        }
+    }
+
+    fn refuses_pairing(client: &mut Control) {
+        for verb in ["open", "confirm", "reject", "remove"] {
+            let reply = client
+                .call(
+                    &format!("server.pairing.{verb}"),
+                    json!({"name":"Studio","device_id":"test"}),
+                )
+                .unwrap();
+            assert_eq!(reply["error"]["code"], "refused", "{reply}");
+        }
     }
 
     #[test]
@@ -495,10 +520,12 @@ mod tests {
         );
         let mut request = hello(1, 1, None);
         request["client"]["kind"] = json!("app");
+        pairing_http_forbidden(|| Endpoint::websocket(&addr.to_string(), addr).unwrap());
         let endpoint = Endpoint::websocket(&addr.to_string(), addr).unwrap();
         let Opened::Welcome(mut client) = Control::open(endpoint, &request, WAIT).unwrap() else {
             panic!("expected welcome");
         };
+        refuses_pairing(&mut client);
         let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
         assert_eq!(who["payload"]["principal"], "external");
         shutdown.store(true, Ordering::Release);
