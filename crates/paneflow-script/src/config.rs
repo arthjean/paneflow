@@ -21,6 +21,7 @@ use crate::json::{to_json, to_lua};
 use crate::runtime::{PaneContext, Shared, shared};
 
 pub const MAX_INVOKE_DEPTH: usize = 16;
+const KEY_TIME_LIMIT: Duration = Duration::from_secs(5);
 pub const ACTION_TIME_LIMIT: Duration = Duration::from_secs(30);
 pub const DEFAULT_CATEGORY: &str = "Actions";
 pub const ARGUMENT_TYPES: &[&str] = &[
@@ -193,6 +194,7 @@ pub(crate) struct TaskScope {
     pub client_id: Option<String>,
     pub grant: Option<String>,
     pub deadline: Option<Duration>,
+    key: bool,
     pub depth: usize,
     pub queue: Vec<String>,
     pub dispatches_at_once: bool,
@@ -243,13 +245,19 @@ pub(crate) fn current_grant(shared: &Shared) -> Option<String> {
         .and_then(|scope| scope.grant.clone())
 }
 
-pub(crate) fn current_deadline(shared: &Shared) -> Option<Duration> {
+pub(crate) fn expired_limit(shared: &Shared) -> Option<Duration> {
     let task = current_task(shared)?;
-    shared
-        .tasks
-        .borrow()
-        .get(&task)
-        .and_then(|scope| scope.deadline)
+    let tasks = shared.tasks.borrow();
+    let scope = tasks.get(&task)?;
+    (shared.executor.now() >= scope.deadline?).then_some(action_limit(scope.key))
+}
+
+fn action_limit(key: bool) -> Duration {
+    if key {
+        KEY_TIME_LIMIT
+    } else {
+        ACTION_TIME_LIMIT
+    }
 }
 
 pub(crate) fn at_load(shared: &Shared) -> bool {
@@ -948,7 +956,12 @@ pub(crate) struct PausedDeadline {
 impl PausedDeadline {
     pub(crate) fn pause(shared: &Rc<Shared>) -> Option<Self> {
         let task = current_task(shared)?;
-        let at = shared.tasks.borrow_mut().get_mut(&task)?.deadline.take()?;
+        let mut tasks = shared.tasks.borrow_mut();
+        let scope = tasks.get_mut(&task)?;
+        if scope.key {
+            return None;
+        }
+        let at = scope.deadline.take()?;
         Some(Self {
             shared: shared.clone(),
             task,
@@ -977,9 +990,13 @@ pub type ActionResult = Result<Option<Value>, ActionFailure>;
 pub type Reply = Box<dyn FnOnce(ActionResult) + Send>;
 
 pub fn timeout_message(name: &str) -> String {
+    timeout_after(name, ACTION_TIME_LIMIT)
+}
+
+fn timeout_after(name: &str, limit: Duration) -> String {
     format!(
         "timeout: the action {name} was stopped after {} s",
-        ACTION_TIME_LIMIT.as_secs()
+        limit.as_secs()
     )
 }
 
@@ -990,6 +1007,7 @@ pub(crate) fn spawn_action(
     args: Value,
     context: InvokeContext,
     reply: Reply,
+    key: bool,
 ) {
     let Some(action) = shared.config.action(&name) else {
         reply(Err(ActionFailure {
@@ -1007,7 +1025,8 @@ pub(crate) fn spawn_action(
         let Some(task) = current_task(&shared) else {
             return;
         };
-        let deadline = executor.now() + ACTION_TIME_LIMIT;
+        let limit = action_limit(key);
+        let deadline = executor.now() + limit;
         shared.tasks.borrow_mut().insert(
             task,
             TaskScope {
@@ -1022,6 +1041,7 @@ pub(crate) fn spawn_action(
                 client_id: context.client_id.clone(),
                 grant: context.grant.clone(),
                 deadline: Some(deadline),
+                key,
                 depth: 1,
                 queue: Vec::new(),
                 dispatches_at_once: false,
@@ -1044,6 +1064,11 @@ pub(crate) fn spawn_action(
         }
         .await;
         let scope = shared.tasks.borrow_mut().remove(&task);
+        let outcome = if key && executor.now() >= deadline {
+            None
+        } else {
+            outcome
+        };
         let result = match outcome {
             Some(Ok(value)) => {
                 for queued in scope.map(|scope| scope.queue).unwrap_or_default() {
@@ -1067,7 +1092,7 @@ pub(crate) fn spawn_action(
                 message,
             }),
             None => Err(ActionFailure {
-                message: timeout_message(&action.summary.name),
+                message: timeout_after(&action.summary.name, limit),
                 timeout: true,
             }),
         };
@@ -1076,10 +1101,14 @@ pub(crate) fn spawn_action(
 }
 
 pub fn deadline_error(lua: &Lua) -> mlua::Error {
+    deadline_error_after(lua, ACTION_TIME_LIMIT)
+}
+
+pub(crate) fn deadline_error_after(lua: &Lua, limit: Duration) -> mlua::Error {
     mlua::Error::RuntimeError(format!(
         "{}timeout: the action ran for more than {} s",
         error::location(lua),
-        ACTION_TIME_LIMIT.as_secs()
+        limit.as_secs()
     ))
 }
 

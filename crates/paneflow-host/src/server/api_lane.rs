@@ -432,6 +432,12 @@ fn performed_method(action: &str) -> Option<&'static str> {
         .map(|(_, method)| *method)
 }
 
+fn worker_error(error: crate::worker_lane::LaneError) -> ApiError {
+    api_error(&serde_json::json!({
+        "error": {"code": error.code, "message": error.message, "data": error.data}
+    }))
+}
+
 fn api_error(envelope: &Value) -> ApiError {
     let error = &envelope["error"];
     let message = error["message"]
@@ -696,11 +702,7 @@ impl HostApi {
             peer: call.principal.peer.as_ref(),
         };
         lane.call(&caller, method, call.payload.clone())
-            .map_err(|error| {
-                api_error(&serde_json::json!({
-                    "error": {"code": error.code, "message": error.message, "data": error.data}
-                }))
-            })
+            .map_err(worker_error)
     }
 
     fn answer_control(
@@ -733,7 +735,8 @@ impl HostApi {
         })
     }
 
-    fn client_key(&self, principal: &Principal, payload: Value) -> Result<Value, ApiError> {
+    fn client_key(&self, caller: &LaneCaller<'_>, payload: Value) -> Result<Value, ApiError> {
+        let principal = caller.principal;
         let host = &*self.host;
         let mut scope = serde_json::json!({});
         let permissions =
@@ -768,7 +771,9 @@ impl HostApi {
             .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
         let generation = host.current_generation(&session).ok_or_else(missing)?;
         if let Some(chord) = crate::client_key::Chord::from_input(&input)
-            && lane.key_binding(chord).is_some()
+            && lane
+                .handle_binding(caller, params.workspace_id, params.surface_id, chord)
+                .map_err(worker_error)?
         {
             return Ok(serde_json::json!({"handled": true}));
         }
@@ -1185,7 +1190,14 @@ impl Service for HostApi {
             };
         }
         if method == "client.key" {
-            return self.client_key(principal, call.payload);
+            return self.client_key(
+                &LaneCaller {
+                    client_id: call.client_id,
+                    principal,
+                    peer: call.principal.peer.as_ref(),
+                },
+                call.payload,
+            );
         }
         if method == METHOD_DATA_CONNECT {
             return self.data_connect(call.client_id, principal, call.payload);

@@ -19,6 +19,7 @@ struct Invocation {
     args: Value,
     context: InvokeContext,
     reply: Reply,
+    key: bool,
 }
 
 enum Request {
@@ -57,7 +58,16 @@ impl Mailbox {
     }
 
     pub fn invoke(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
+        self.enqueue(name, args, context, reply, false);
+    }
+
+    pub fn invoke_key(&self, name: String, args: Value, context: InvokeContext, reply: Reply) {
+        self.enqueue(name, args, context, reply, true);
+    }
+
+    fn enqueue(&self, name: String, args: Value, context: InvokeContext, reply: Reply, key: bool) {
         let request = Request::Invoke(Box::new(Invocation {
+            key,
             name,
             args,
             context,
@@ -155,9 +165,18 @@ impl Runtime {
                             args,
                             context,
                             reply,
+                            key,
                         } = *invocation;
                         let lua = lua.upgrade();
-                        crate::config::spawn_action(&lua, &pump_shared, name, args, context, reply);
+                        crate::config::spawn_action(
+                            &lua,
+                            &pump_shared,
+                            name,
+                            args,
+                            context,
+                            reply,
+                            key,
+                        );
                     }
                     Request::Retire => {
                         refuse(pump_shared.mailbox.close());
@@ -228,6 +247,7 @@ impl Runtime {
             Box::new(move |result| {
                 *filled.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             }),
+            false,
         );
         let stop_shared = self.shared.clone();
         let done = slot.clone();

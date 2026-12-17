@@ -4,7 +4,31 @@ pub const REGISTRY_KEY: &str = "paneflow.guard";
 pub const PLAIN_KEY: &str = "paneflow.plain";
 
 const GUARD_SOURCE: &str = r#"
-local clean = ...
+local clean, check_deadline = ...
+if check_deadline then
+  local set, rawget, type, error = setmetatable, rawget, type, error
+  getmetatable(io.stdout).__metatable = false
+  setmetatable = function(value, ...)
+    local meta = ...
+    if type(meta) == "table" and rawget(meta, "__gc") ~= nil then
+      error("__gc is unavailable in server scripts because Lua disables timeouts during finalization", 2)
+    end
+    return set(value, ...)
+  end
+  local function checked(...)
+    check_deadline()
+    return ...
+  end
+  local function protected(call)
+    return function(...)
+      return checked(call(...))
+    end
+  end
+  pcall = protected(pcall)
+  xpcall = protected(xpcall)
+  coroutine.resume = protected(coroutine.resume)
+  coroutine.close = protected(coroutine.close)
+end
 local create, wrap, running, isyieldable = coroutine.create, coroutine.wrap, coroutine.running, coroutine.isyieldable
 local error, type, pcall, pack, unpack = error, type, pcall, table.pack, table.unpack
 local created = setmetatable({}, { __mode = "k" })
@@ -96,9 +120,20 @@ fn clean(lua: &Lua, value: LuaValue) -> mlua::Result<(LuaValue, bool)> {
 
 pub fn install(lua: &Lua) -> mlua::Result<(Function, Function)> {
     let clean = lua.create_function(clean)?;
+    let check_deadline = if crate::runtime::shared(lua)?.serving {
+        Some(lua.create_function(|lua, ()| {
+            let shared = crate::runtime::shared(lua)?;
+            if let Some(limit) = crate::config::expired_limit(&shared) {
+                return Err(crate::config::deadline_error_after(lua, limit));
+            }
+            Ok(())
+        })?)
+    } else {
+        None
+    };
     lua.load(GUARD_SOURCE)
         .set_name(format!("={}", crate::error::INTERNAL_CHUNK))
-        .call(clean)
+        .call((clean, check_deadline))
 }
 
 pub fn guarded(guard: &Function, name: &str, function: Function) -> mlua::Result<Function> {

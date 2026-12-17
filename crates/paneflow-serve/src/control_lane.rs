@@ -141,11 +141,71 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
-    fn key_binding(
+    fn handle_binding(
         &self,
+        caller: &LaneCaller<'_>,
+        workspace: u64,
+        surface: u64,
         chord: paneflow_host::client_key::Chord,
-    ) -> Option<paneflow_api::methods::config::KeyBindingRow> {
-        self.worker.upgrade()?.config.key_binding(chord)
+    ) -> Result<bool, LaneError> {
+        use paneflow_api::methods::config::{
+            BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
+        };
+        use paneflow_api::methods::events::EventIds;
+        use serde_json::json;
+
+        let worker = self.worker()?;
+        let Some((revision, binding)) = worker.config.key_binding(chord) else {
+            return Ok(false);
+        };
+        if binding.target == BindingTarget::Builtin {
+            return Ok(true);
+        }
+        let connection = self.connection_of(&worker, caller);
+        let params = InvokeParams {
+            name: binding.action,
+            args: binding.args,
+            ctx: Some(InvokeContext {
+                origin: Some("key".into()),
+                workspace_id: Some(workspace),
+                surface_id: Some(surface),
+                client_id: Some(caller.client_id.into()),
+                ..InvokeContext::default()
+            }),
+            wait_ms: None,
+        };
+        match worker.run_action(
+            params,
+            &worker.principal_of(connection),
+            connection,
+            Some(revision),
+        ) {
+            Ok(result) if result.status == Some(RunStatus::RateLimited) => Err(LaneError {
+                code: crate::config_runtime::ERR_ACTION_FAILED,
+                message: "agent action rate limit reached".into(),
+                data: Some(json!({"reason":"rate_limited"})),
+            }),
+            Ok(_) => Ok(true),
+            Err(error) => {
+                let (file, line) = paneflow_script::config::split_location(&binding.source);
+                worker.events.append(
+                    CONFIG_ERROR,
+                    EventIds::default(),
+                    serde_json::Map::from_iter([
+                        ("source".into(), json!(binding.source)),
+                        ("file".into(), json!(file)),
+                        ("line".into(), json!(line)),
+                        ("key".into(), json!(binding.key)),
+                        ("message".into(), json!(error.message)),
+                    ]),
+                );
+                let mut error = lane_error(error);
+                if error.code == crate::config_runtime::ERR_ACTION_TIMEOUT {
+                    error.code = paneflow_host::protocol::ERR_DEADLINE;
+                }
+                Err(error)
+            }
+        }
     }
 
     fn surface_session(
