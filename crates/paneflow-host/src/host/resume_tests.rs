@@ -462,10 +462,26 @@ fn a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577() {
             .to_owned();
         !token.is_empty()
     })));
-    assert_eq!(token.len(), 43, "{token}");
-    let manifest =
-        std::fs::read_to_string(crate::manifest::manifest_path(home.path(), &session)).unwrap();
+    assert_eq!(token.len(), 43);
+    let path = crate::manifest::manifest_path(home.path(), &session);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains(&token));
+
+    host.input(
+        &session,
+        None,
+        b"title resume-%OSC7577_TOKEN%-probe\r\n".to_vec(),
+    )
+    .unwrap();
+    assert!(wait_until(|| host.inspect(&session).is_ok_and(|summary| {
+        summary
+            .manifest
+            .title
+            .is_some_and(|title| title.contains("resume-") && title.ends_with("-probe"))
+    })));
+    host.persist_record(&session, WriteClass::Critical).unwrap();
+    let manifest = std::fs::read_to_string(path).unwrap();
     assert!(!manifest.contains(&token));
+    assert!(manifest.contains("resume-[redacted]-probe"));
     host.stop(&session, None).unwrap();
 }
 
