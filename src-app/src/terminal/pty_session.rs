@@ -161,6 +161,7 @@ pub(crate) enum BackendInputResult {
 
 pub struct TerminalState {
     pub session_id: SessionId,
+    pub(crate) remote: bool,
     pub(crate) hosted: Option<HostedSession>,
     pub(crate) host_link: HostLinkState,
     ghostty: GhosttySession,
@@ -287,12 +288,14 @@ impl TerminalState {
 
     pub(super) fn promote_hosted(&mut self, hosted: HostedAttachment) {
         self.ghostty.promote();
-        self.child_pid = hosted.pid;
-        self.current_cwd = Some(hosted.cwd);
-        self.hosted = Some(HostedSession {
-            endpoint: hosted.attachment.endpoint,
-            generation: hosted.attachment.generation,
-        });
+        if let super::host_link::HostRoute::Local(endpoint) = hosted.attachment.route {
+            self.child_pid = hosted.pid;
+            self.current_cwd = Some(hosted.cwd);
+            self.hosted = Some(HostedSession {
+                endpoint,
+                generation: hosted.attachment.generation,
+            });
+        }
         self.host_link = HostLinkState::Attached;
         self.set_osc52_mode(self.promoted_osc52_mode());
         self.cursor_blinking = true;
@@ -500,6 +503,7 @@ impl TerminalState {
         let marks = ghostty.marks();
         let state = Self {
             session_id: SessionId::new(),
+            remote: false,
             hosted: None,
             host_link: HostLinkState::Attaching,
             ghostty,
@@ -657,7 +661,9 @@ impl TerminalState {
                 }
             }
             GhosttyUiEvent::WorkingDirectory(events) => {
-                if let Some(cwd) = events.take_working_directory() {
+                if let Some(cwd) = events.take_working_directory()
+                    && !self.remote
+                {
                     self.reported_cwd = Some(cwd.clone());
                     self.current_cwd = Some(cwd);
                 }

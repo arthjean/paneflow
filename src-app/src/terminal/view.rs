@@ -662,9 +662,15 @@ impl TerminalView {
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
         session: paneflow_config::schema::SessionId,
+        remote: Option<(u64, paneflow_wire::link::Link)>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::attach_restored(workspace_id, cwd, None, session, cx)
+        match remote {
+            Some((surface_id, link)) => {
+                Self::attach_remote(workspace_id, surface_id, session, link, cx)
+            }
+            None => Self::attach_restored(workspace_id, cwd, None, session, cx),
+        }
     }
 
     pub(crate) fn exit_closes_pane(&self) -> bool {
@@ -1350,6 +1356,9 @@ impl TerminalView {
     }
 
     pub(super) fn resolve_links_at_hover(&mut self, hover_point: Point, cx: &mut Context<Self>) {
+        if self.terminal.remote {
+            return;
+        }
         let Some((line, mut line_text, mut char_to_col)) = self.hovered_line_text() else {
             self.hover_link_cache = None;
             self.ctrl_hovered_link = None;
@@ -1446,6 +1455,7 @@ pub(crate) fn exit_closes_pane(
 pub enum TerminalEvent {
     ChildExited,
     HostLinkResolved,
+    RemoteSessionMissing,
     TitleChanged,
     CwdChanged(String),
     ShellPromptReady,
@@ -1670,6 +1680,9 @@ impl TerminalView {
 
 impl TerminalView {
     fn open_path_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.remote {
+            return;
+        }
         if let Some(slot) = &self.path_picker {
             let focus = slot.picker.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -1845,8 +1858,12 @@ fn spawn_event_pump_task(
                             if had_wakeup {
                                 view.terminal.process_backend_wakeup();
                             }
+                            let missing = view.remote_missing();
                             for event in batch {
                                 view.terminal.process_backend_event(event);
+                            }
+                            if !missing && view.remote_missing() {
+                                cx.emit(TerminalEvent::RemoteSessionMissing);
                             }
                             if let Some((point, link)) = view.terminal.take_resolved_hover_link() {
                                 view.apply_resolved_hover_link(point, link, cx);
@@ -1872,7 +1889,10 @@ fn spawn_event_pump_task(
                                 });
                             }
 
-                            if view.terminal.retains_final_view() && !view.exit_announced {
+                            if !view.terminal.remote
+                                && view.terminal.retains_final_view()
+                                && !view.exit_announced
+                            {
                                 view.exit_announced = true;
                                 view.exit_runtime = Some(view.attach_started_at.elapsed());
                                 cx.emit(TerminalEvent::ChildExited);

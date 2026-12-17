@@ -12,6 +12,7 @@ use paneflow_host::{
 };
 
 use super::pty_session::SpawnParams;
+use paneflow_wire::link::Link;
 
 pub(crate) const CLIENT_NAME: &str = "paneflow-desktop";
 
@@ -456,9 +457,41 @@ impl HostLinkState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
+pub(crate) enum HostRoute {
+    Local(PathBuf),
+    Remote(Link),
+}
+
+impl HostRoute {
+    pub(super) fn client(&self, hello: &ClientHello) -> Result<HostClient, HostClientError> {
+        match self {
+            Self::Local(path) => crate::control_link::client(path, hello),
+            Self::Remote(link) => HostClient::over_control(link.clone(), hello),
+        }
+    }
+
+    pub(super) fn endpoint(&self) -> paneflow_wire::Endpoint {
+        match self {
+            Self::Local(path) => path.as_path().into(),
+            Self::Remote(link) => link.endpoint().clone(),
+        }
+    }
+
+    pub(super) fn open_stream(
+        &self,
+        session: &SessionId,
+    ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
+        match self {
+            Self::Local(path) => open_host_stream(path, session),
+            Self::Remote(link) => open_stream_on(link, session),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct HostAttachment {
-    pub(crate) endpoint: PathBuf,
+    pub(crate) route: HostRoute,
     pub(crate) hello: ClientHello,
     pub(crate) session: SessionId,
     pub(crate) generation: SessionGeneration,
@@ -487,12 +520,19 @@ pub(crate) fn open_host_stream(
     endpoint: &Path,
     session: &SessionId,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
+    let link = crate::control_link::link(endpoint)
+        .map_err(|e| paneflow_host::data_stream::StreamOpenError::Io(e.to_string()))?;
+    open_stream_on(&link, session)
+}
+
+fn open_stream_on(
+    link: &Link,
+    session: &SessionId,
+) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
     use paneflow_host::data_stream::{
         DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, Ticket, read_snapshot,
     };
     use serde_json::json;
-    let link =
-        crate::control_link::link(endpoint).map_err(|e| StreamOpenError::Io(e.to_string()))?;
     let fail = |e: paneflow_wire::link::LinkError| {
         if e.code == "not_found" {
             StreamOpenError::SessionGone(e.to_string())
@@ -519,8 +559,12 @@ pub(crate) fn open_host_stream(
         .as_str()
         .and_then(Ticket::decode)
         .ok_or_else(|| StreamOpenError::Io("data.connect returned no ticket".into()))?;
-    let mut stream =
-        DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, STREAM_OPEN_DEADLINE)?;
+    let mut stream = DataStream::hello(
+        link.endpoint(),
+        TERMINAL_SUBPROTOCOL,
+        ticket,
+        STREAM_OPEN_DEADLINE,
+    )?;
     let (snapshot, pending) = read_snapshot(&mut stream, STREAM_OPEN_DEADLINE)?;
     Ok(HostStream {
         snapshot: CheckpointPayload::new(snapshot),
@@ -535,7 +579,7 @@ pub(crate) struct HostedSession {
     pub(crate) generation: SessionGeneration,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct HostedAttachment {
     pub(crate) attachment: HostAttachment,
     pub(crate) pid: u32,
@@ -698,18 +742,58 @@ fn resolve_at(
             request.session
         );
     }
+    attach_live(
+        HostRoute::Local(target.endpoint),
+        request.session,
+        &client,
+        live,
+    )
+}
+
+pub(super) fn resolve_remote(
+    link: Link,
+    session: SessionId,
+) -> Result<ResolveOutcome, HostLinkError> {
+    let route = HostRoute::Remote(link);
+    let mut client = route.client(&hello())?;
+    match inspect_optional(&mut client, &session) {
+        Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &client, live),
+        Ok(Some(summary)) => {
+            let end = end_of(&client, &summary);
+            Ok(ended_with_final_text(&mut client, &session, end))
+        }
+        Ok(None) => Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None)),
+        Err(error) if error.code() == Some(paneflow_host::worker_lane::ERR_NOT_FOUND) => {
+            Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn attach_live(
+    route: HostRoute,
+    session: SessionId,
+    client: &HostClient,
+    live: SessionSummary,
+) -> Result<ResolveOutcome, HostLinkError> {
     let generation = live.manifest.generation;
-    let stream = match open_host_stream(&target.endpoint, &request.session) {
+    let stream = match route.open_stream(&session) {
         Ok(stream) => stream,
-        Err(error) if error.surface_closed() => {
+        Err(error)
+            if error.surface_closed()
+                || matches!(
+                    error,
+                    paneflow_host::data_stream::StreamOpenError::SessionGone(_)
+                ) =>
+        {
             return Ok(ResolveOutcome::Ended(HostLinkEnd::missing(), None));
         }
         Err(error) => return Err(HostLinkError::Stream(error)),
     };
     let attachment = HostAttachment {
-        endpoint: target.endpoint,
+        route,
         hello: hello(),
-        session: request.session,
+        session,
         generation,
         host_instance: client.identity().host_instance.clone(),
     };
