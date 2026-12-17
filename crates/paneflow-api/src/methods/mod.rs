@@ -283,6 +283,8 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::ClientUnfollow>(),
         Descriptor::of::<host::DataConnect>(),
         Descriptor::of::<surface::Event>(),
+        Descriptor::of::<session::SurfaceOwn>(),
+        Descriptor::of::<session::TerminalResize>(),
     ]
 }
 

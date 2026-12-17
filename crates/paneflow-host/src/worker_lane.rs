@@ -35,6 +35,8 @@ pub struct TeamSplit<'a> {
 pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 
 pub trait WorkerLane: Send + Sync {
+    fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;
+
     fn surface_session(
         &self,
         workspace: u64,

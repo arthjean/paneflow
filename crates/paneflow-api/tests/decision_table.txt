@@ -163,6 +163,14 @@ surface.event host window allowed:claimed allowed:claimed allowed:instance works
 surface.event host pane refused:gate_closed allowed:instance refused:gate_closed workspace
 surface.event host external refused:gate_closed allowed:claimed refused:gate_closed workspace
 surface.event host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+surface.own host window allowed:claimed allowed:claimed allowed:instance workspace
+surface.own host pane allowed:pane allowed:instance allowed:pane workspace
+surface.own host external allowed:claimed allowed:claimed allowed:instance workspace
+surface.own host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+terminal.resize host window allowed:claimed allowed:claimed allowed:instance workspace
+terminal.resize host pane allowed:pane allowed:instance allowed:pane workspace
+terminal.resize host external allowed:claimed allowed:claimed allowed:instance workspace
+terminal.resize host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
 worker.hello worker window allowed:instance allowed:instance allowed:instance none
 worker.hello worker pane allowed:instance allowed:instance allowed:instance none
 worker.hello worker external allowed:instance allowed:instance allowed:instance none

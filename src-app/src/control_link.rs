@@ -406,10 +406,15 @@ mod tests {
             .expect("the terminal starts");
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
+        let stream = over_the_link(&link, "attach", || {
+            crate::terminal::host_link::open_host_stream(endpoint, &session)
+        })
+        .expect("the terminal attaches before claiming its size");
         over_the_link(&link, "resize", || {
             terminals.resize(&session, generation, 100, 30, None)
         })
         .expect("the terminal resizes");
+        drop(stream);
         over_the_link(&link, "clear", || {
             terminals.clear_history(&session, generation)
         })

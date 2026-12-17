@@ -141,6 +141,10 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
+        self.worker.upgrade()?.layout.terminal_address(session)
+    }
+
     fn surface_session(
         &self,
         workspace: u64,

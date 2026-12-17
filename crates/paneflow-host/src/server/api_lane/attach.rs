@@ -17,6 +17,10 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
+    pub(super) fn contains_workspace(&self, workspace: u64) -> bool {
+        self.workspaces.contains(&workspace)
+    }
+
     pub(super) fn add_workspace(&mut self, workspace: u64) {
         self.workspaces.insert(workspace);
     }

@@ -420,6 +420,61 @@ pub struct ResizeParams {
     pub cell: Option<Fields>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OwnParams {
+    pub workspace_id: Option<u64>,
+    pub session: Option<String>,
+    pub surface_id: Option<u64>,
+    pub generation: Option<u64>,
+    pub mode: Option<String>,
+    pub preferred_size: Option<Fields>,
+}
+
+method! {
+    SurfaceOwn {
+        name: "surface.own",
+        summary: "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: OwnParams,
+        result: Fields,
+        examples: [({"surface_id": 1, "mode": "request"} => {"owner": "client:1"})],
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalResizeParams {
+    pub workspace_id: Option<u64>,
+    pub session: Option<String>,
+    pub surface_id: Option<u64>,
+    pub generation: Option<u64>,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell: Option<Fields>,
+}
+
+method! {
+    TerminalResize {
+        name: "terminal.resize",
+        summary: "Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: TerminalResizeParams,
+        result: Fields,
+        examples: [({"surface_id": 1, "cols": 120, "rows": 40} => {"cols": 120, "rows": 40})],
+    }
+}
+
 method! {
     SessionResize {
         name: "session.resize",

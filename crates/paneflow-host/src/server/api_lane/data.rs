@@ -20,6 +20,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 pub(crate) const LOCAL_USER: &str = "local";
 
 struct Issued {
+    client: String,
     session: SessionId,
     generation: SessionGeneration,
     subprotocol: Option<String>,
@@ -44,6 +45,7 @@ struct RecordState {
 }
 
 struct StreamRecord {
+    client: String,
     session: SessionId,
     generation: SessionGeneration,
     runtime_id: Option<u64>,
@@ -72,6 +74,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DataBook {
+    pub(super) fn attached(
+        &self,
+        client: &str,
+        session: &SessionId,
+        generation: SessionGeneration,
+    ) -> bool {
+        lock(&self.streams).values().any(|r| {
+            r.client == client
+                && &r.session == session
+                && r.generation == generation
+                && r.subprotocol == TERMINAL_SUBPROTOCOL
+                && r.stream.is_some()
+                && r.state().connected
+        })
+    }
+
     fn ticket_lifetime(&self) -> Duration {
         self.lifetime.unwrap_or(TICKET_LIFETIME)
     }
@@ -86,6 +104,7 @@ impl DataBook {
         generation: SessionGeneration,
         subprotocol: Option<String>,
         user: &str,
+        client: &str,
     ) -> Ticket {
         let ticket = Ticket::random();
         let lifetime = self.ticket_lifetime();
@@ -94,6 +113,7 @@ impl DataBook {
         tickets.insert(
             ticket,
             Issued {
+                client: client.to_owned(),
                 session,
                 generation,
                 subprotocol,
@@ -190,6 +210,7 @@ impl HostData {
             .data_source(&issued.session, Some(issued.generation))
             .ok();
         let record = Arc::new(StreamRecord {
+            client: issued.client,
             session: issued.session,
             generation: issued.generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
@@ -251,6 +272,13 @@ impl HostData {
             state.token = fresh;
         }
         self.book.rekey(token, fresh, &record);
+        self.host.control_shared().terminal_changed(
+            &self.host,
+            &record.client,
+            &record.session,
+            record.generation,
+            "restore",
+        );
         Ok(self.welcome(&record, count))
     }
 
@@ -430,6 +458,13 @@ impl StreamSource for Source {
         if finished {
             self.book.forget(&self.record);
         }
+        self.host.control_shared().terminal_changed(
+            &self.host,
+            &self.record.client,
+            &self.record.session,
+            self.record.generation,
+            if finished { "disconnect" } else { "lost" },
+        );
     }
 }
 
@@ -468,9 +503,13 @@ mod tests {
         .unwrap();
         let shipped = host_data(&host, DataBook::default());
         let expired = host_data(&host, DataBook::with_lifetime(Duration::ZERO));
-        let ticket = shipped
-            .book
-            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let ticket = shipped.book.issue(
+            session(),
+            SessionGeneration::FIRST,
+            None,
+            LOCAL_USER,
+            "test",
+        );
         let mut opened = shipped
             .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
             .expect("a fresh ticket opens a stream");
@@ -481,9 +520,13 @@ mod tests {
             .cloned()
             .expect("a dropped stream waits for its resume");
         expired.book.insert(dropped);
-        let stale = expired
-            .book
-            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let stale = expired.book.issue(
+            session(),
+            SessionGeneration::FIRST,
+            None,
+            LOCAL_USER,
+            "test",
+        );
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
             expired
@@ -517,6 +560,7 @@ mod tests {
             generation,
             Some(TERMINAL_SUBPROTOCOL.to_string()),
             LOCAL_USER,
+            "test",
         );
         assert!(
             book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL)
@@ -527,7 +571,7 @@ mod tests {
             Some(Reject::Unknown),
             "a used ticket is unknown"
         );
-        let foreign = book.issue(session(), generation, None, "someone-else");
+        let foreign = book.issue(session(), generation, None, "someone-else", "test");
         assert_eq!(
             book.redeem(&foreign, LOCAL_USER, TERMINAL_SUBPROTOCOL)
                 .err(),
@@ -539,6 +583,7 @@ mod tests {
             generation,
             Some("paneflow.data.bytes.v1".to_string()),
             LOCAL_USER,
+            "test",
         );
         assert_eq!(
             book.redeem(&other, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
@@ -549,7 +594,13 @@ mod tests {
     #[test]
     fn a_ticket_past_its_lifetime_is_unknown() {
         let book = DataBook::with_lifetime(Duration::ZERO);
-        let ticket = book.issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let ticket = book.issue(
+            session(),
+            SessionGeneration::FIRST,
+            None,
+            LOCAL_USER,
+            "test",
+        );
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
             book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),

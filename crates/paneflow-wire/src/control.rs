@@ -141,6 +141,10 @@ pub trait Service: Send + Sync + 'static {
     fn call(&self, call: Call<'_, Self::Principal>) -> Result<Value, ApiError>;
 
     fn client_ended(&self, _client_id: &str) {}
+
+    fn client_dropped(&self, _client_id: &str) {}
+
+    fn client_resumed(&self, _client_id: &str) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,6 +359,12 @@ impl Hub {
                 )
             })
             .count()
+    }
+
+    pub fn close_clients(&self) {
+        for outbox in lock(&self.outboxes).values() {
+            outbox.close(CLOSE_GOING_AWAY, "server stopped");
+        }
     }
 
     pub fn connected_clients(&self) -> Vec<String> {
@@ -653,6 +663,7 @@ impl<S: Service> Api<S> {
                 Teardown::Dropped => {
                     record.live = None;
                     record.detached_at = Some(Instant::now());
+                    self.service.client_dropped(client_id);
                     false
                 }
             }
@@ -735,6 +746,9 @@ impl<S: Service> Api<S> {
         }
         let outbox = Arc::new(Outbox::new(revision, &limits));
         self.hub.attach(&opened.id, Arc::clone(&outbox));
+        if opened.resumed {
+            self.service.client_resumed(&opened.id);
+        }
         let writer_outbox = Arc::clone(&outbox);
         let written = std::thread::Builder::new()
             .name("paneflow-control-write".into())

@@ -487,16 +487,45 @@ pub(crate) fn open_host_stream(
     endpoint: &Path,
     session: &SessionId,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
-    let opened = paneflow_host::data_stream::open_terminal(
-        endpoint,
-        CLIENT_NAME,
-        session,
-        STREAM_OPEN_DEADLINE,
-    )?;
+    use paneflow_host::data_stream::{
+        DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, Ticket, read_snapshot,
+    };
+    use serde_json::json;
+    let link =
+        crate::control_link::link(endpoint).map_err(|e| StreamOpenError::Io(e.to_string()))?;
+    let fail = |e: paneflow_wire::link::LinkError| {
+        if e.code == "not_found" {
+            StreamOpenError::SessionGone(e.to_string())
+        } else {
+            StreamOpenError::Refused(e.to_string())
+        }
+    };
+    let reply = link
+        .call(
+            "data.connect",
+            json!({"session":session,"subprotocol":TERMINAL_SUBPROTOCOL}),
+            STREAM_OPEN_DEADLINE,
+        )
+        .map_err(fail)?;
+    if let Some(workspace) = reply["workspace_id"].as_u64() {
+        link.call(
+            "workspace.attach",
+            json!({"workspace_id":workspace}),
+            STREAM_OPEN_DEADLINE,
+        )
+        .map_err(fail)?;
+    }
+    let ticket = reply["ticket"]
+        .as_str()
+        .and_then(Ticket::decode)
+        .ok_or_else(|| StreamOpenError::Io("data.connect returned no ticket".into()))?;
+    let mut stream =
+        DataStream::hello(endpoint, TERMINAL_SUBPROTOCOL, ticket, STREAM_OPEN_DEADLINE)?;
+    let (snapshot, pending) = read_snapshot(&mut stream, STREAM_OPEN_DEADLINE)?;
     Ok(HostStream {
-        snapshot: CheckpointPayload::new(opened.snapshot),
-        stream: opened.stream,
-        pending: opened.pending,
+        snapshot: CheckpointPayload::new(snapshot),
+        stream,
+        pending,
     })
 }
 

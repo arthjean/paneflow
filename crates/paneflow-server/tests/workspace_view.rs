@@ -429,6 +429,74 @@ fn a_restarted_server_serves_revisions_above_every_revision_served_before() {
 }
 
 #[test]
+fn surface_ownership_does_not_follow_a_tab_to_an_unattached_workspace() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (a, _events) = open_link(&server, "app");
+    let (b, _other_events) = open_link(&server, "app");
+    let source = create_workspace(&a, "source", None);
+    let destination = create_workspace(&b, "destination", None);
+    let session = bound_session(&a, source);
+    let tab = view(&a, source)["tabs"][0]["tab_id"].clone();
+    call(&a, "workspace.attach", json!({"workspace_id":source}));
+    call(&b, "workspace.attach", json!({"workspace_id":destination}));
+    call(&a, "surface.own", json!({"session":session,"mode":"take"}));
+    call(
+        &a,
+        "layout.apply",
+        json!({"ops":[{"op":"move_tab","tab":tab,"workspace":destination}]}),
+    );
+    let resize = json!({"session":session,"cols":98,"rows":27});
+    assert_eq!(
+        refusal(&a, "terminal.resize", resize.clone()).code,
+        "refused"
+    );
+    assert_eq!(
+        call(
+            &b,
+            "surface.own",
+            json!({"session":session,"mode":"request"})
+        )["owner"],
+        b.client_id()
+    );
+    assert_eq!(call(&b, "terminal.resize", resize)["cols"], 98);
+}
+
+#[test]
+fn surface_ownership_needs_the_target_workspace_even_when_named_by_session() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "owned", None);
+    let session = bound_session(&link, workspace);
+    let surface = first_surface(&view(&link, workspace));
+    let target = json!({"workspace_id":workspace,"surface_id":surface,"mode":"take"});
+    call(&link, "workspace.attach_all", json!({"event_scope":"all"}));
+    assert_eq!(
+        refusal(&link, "surface.own", target.clone()).code,
+        "bad_request"
+    );
+    assert_eq!(
+        refusal(&link, "surface.own", json!({"session":session})).code,
+        "bad_request"
+    );
+    call(&link, "workspace.attach", json!({"workspace_id":workspace}));
+    assert_eq!(
+        call(&link, "surface.own", target.clone())["owner"],
+        link.client_id()
+    );
+    call(
+        &link,
+        "client.unfollow",
+        json!({"method":"workspace.attach"}),
+    );
+    assert_eq!(refusal(&link, "surface.own", target).code, "bad_request");
+    let resize = json!({"session":session, "cols":94, "rows":30});
+    assert_eq!(refusal(&link, "terminal.resize", resize).code, "refused");
+    link.close();
+}
+
+#[test]
 fn workspace_attach_delivers_one_workspace_and_attach_all_with_scope_all_adds_terminal_events() {
     let home = configured_home();
     let server = start_server(home.path());

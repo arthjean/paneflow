@@ -1,5 +1,6 @@
 mod attach;
 mod data;
+mod ownership;
 mod tmux;
 
 use std::collections::HashMap;
@@ -101,6 +102,7 @@ impl PerformWaits {
 }
 
 pub(crate) struct ControlShared {
+    owners: Mutex<ownership::Owners>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -112,8 +114,13 @@ pub(crate) struct ControlShared {
 }
 
 impl ControlShared {
+    pub(super) fn close_clients(&self) {
+        self.hub.close_clients();
+    }
+
     pub(crate) fn new() -> Self {
         Self {
+            owners: Mutex::default(),
             hub: Hub::new(History::shipped()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
@@ -858,11 +865,22 @@ impl HostApi {
                 format!("surface {session} has no terminal data to offer: {error}"),
             )
         })?;
-        let ticket = self
-            .shared
-            .data
-            .issue(session, generation, subprotocol, data::LOCAL_USER);
-        Ok(serde_json::json!({"ticket": ticket.encode()}))
+        let address = self
+            .host
+            .worker_lane()
+            .and_then(|lane| lane.terminal_address(session.as_str()));
+        let ticket = self.shared.data.issue(
+            session,
+            generation,
+            subprotocol,
+            data::LOCAL_USER,
+            client_id,
+        );
+        let mut reply = serde_json::json!({"ticket": ticket.encode()});
+        if let Some((workspace, _)) = address {
+            reply["workspace_id"] = Value::from(workspace);
+        }
+        Ok(reply)
     }
 
     fn follow(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
@@ -1201,6 +1219,9 @@ impl Service for HostApi {
             return self.data_connect(call.client_id, principal, call.payload);
         }
         let mut params = std::mem::take(&mut call.payload);
+        if matches!(method, "surface.own" | "terminal.resize" | "session.resize") {
+            return self.size_control(&call, params);
+        }
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
         if method == "surface.event" {
@@ -1276,6 +1297,10 @@ impl Service for HostApi {
                     )
                 })?;
             let followed = self.shared.stop_follow(call.client_id, &asked.method);
+            if asked.method == attach::ATTACH_FOLLOW {
+                self.shared.attachments().remove(call.client_id);
+                self.update_claims(call.client_id, "detach");
+            }
             return Ok(serde_json::json!({"followed": followed}));
         }
         if let Some(answer) = system_answer(method, &params, permissions) {
@@ -1418,7 +1443,16 @@ impl Service for HostApi {
         )
     }
 
+    fn client_dropped(&self, client_id: &str) {
+        self.update_claims(client_id, "lost");
+    }
+
+    fn client_resumed(&self, client_id: &str) {
+        self.update_claims(client_id, "restore");
+    }
+
     fn client_ended(&self, client_id: &str) {
+        self.update_claims(client_id, "disconnect");
         self.shared.client_ended(client_id);
         if let Some(lane) = self.host.worker_lane() {
             lane.client_ended(client_id);
