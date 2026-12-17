@@ -113,11 +113,21 @@ impl DisplayTerminal {
     }
 
     pub fn encode_mouse(&mut self, input: MouseInput) -> Result<Vec<u8>> {
+        let size = self.callbacks.size();
+        self.encode_mouse_with_cell_size(input, size.cell_width, size.cell_height)
+    }
+
+    pub fn encode_mouse_with_cell_size(
+        &mut self,
+        input: MouseInput,
+        cell_width: u32,
+        cell_height: u32,
+    ) -> Result<Vec<u8>> {
         let geometry = crate::engine::MouseEncoderSize {
             screen_width: input.screen_width,
             screen_height: input.screen_height,
-            cell_width: self.callbacks_size().cell_width,
-            cell_height: self.callbacks_size().cell_height,
+            cell_width,
+            cell_height,
             padding_top: input.padding_top,
             padding_bottom: input.padding_bottom,
             padding_right: input.padding_right,
@@ -231,10 +241,6 @@ impl DisplayTerminal {
                 sys::ghostty_focus_encode(event, buffer, len, written)
             },
         )
-    }
-
-    fn callbacks_size(&self) -> crate::WindowSize {
-        self.callbacks.size()
     }
 }
 

@@ -260,6 +260,29 @@ impl ControlShared {
 }
 
 impl HostApi {
+    pub(super) fn pointer_grid(
+        &self,
+        client: &str,
+        session: &SessionId,
+        generation: SessionGeneration,
+    ) -> Option<(u16, u16, CellSize)> {
+        let owners = self
+            .shared
+            .owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let surface = owners.get(session)?;
+        if surface.generation != generation || surface.owner.as_deref() == Some(client) {
+            return None;
+        }
+        let size = surface
+            .claims
+            .iter()
+            .find(|c| c.connected && c.client == client)?
+            .size?;
+        Some((size.cols, size.rows, size.cell?))
+    }
+
     pub(super) fn update_claims(&self, client: &str, reason: &str) {
         let mut owners = self
             .shared
