@@ -21,7 +21,6 @@ pub(super) struct ActivePlan<'a> {
 
 pub(super) struct ActiveProcesses<'a> {
     pub(super) host_pid: u32,
-    pub(super) worker: Option<&'a WorkerProcess>,
     pub(super) desktop_home: Option<&'a Path>,
     pub(super) echo: Option<&'a workloads::EchoProbe>,
 }
@@ -37,36 +36,26 @@ fn unavailable(process: &str, names: &[&str], reason: String) -> CounterSample {
     }
 }
 
-pub(super) fn host_counters(client: &mut HostClient) -> CounterSample {
-    match client.call("host.status", json!({})) {
-        Ok(status) => paneflow_host::work_counters::sample("host", &status, HOST_COUNTERS),
-        Err(error) => unavailable(
-            "host",
-            HOST_COUNTERS,
-            format!("host.status failed: {error}"),
+pub(super) fn server_counters(endpoint: &Path, pid: u32) -> CounterSample {
+    let names = [HOST_COUNTERS, WORKER_COUNTERS].concat();
+    match paneflow_ipc_client::call_lane::call_once(
+        endpoint,
+        "server.status",
+        &json!({}),
+        Duration::from_secs(5),
+    ) {
+        Ok(status) if status["pid"] == pid => {
+            paneflow_host::work_counters::sample("server", &status, &names)
+        }
+        Ok(status) => unavailable(
+            "server",
+            &names,
+            format!(
+                "server.status returned pid {}, expected {pid}",
+                status["pid"]
+            ),
         ),
-    }
-}
-
-pub(super) fn worker_counters(worker: &WorkerProcess) -> CounterSample {
-    let status = HostControl::connect_with_deadline(
-        &worker.endpoint,
-        "persistent-bench",
-        Duration::from_secs(2),
-    )
-    .map_err(|error| error.to_string())
-    .and_then(|mut control| {
-        control
-            .request("worker.status", json!({}))
-            .map_err(|error| error.to_string())
-    });
-    match status {
-        Ok(status) => paneflow_host::work_counters::sample("worker", &status, WORKER_COUNTERS),
-        Err(error) => unavailable(
-            "worker",
-            WORKER_COUNTERS,
-            format!("worker.status failed: {error}"),
-        ),
+        Err(error) => unavailable("server", &names, format!("server.status failed: {error}")),
     }
 }
 
@@ -145,13 +134,11 @@ pub(super) fn run_active_scenario(
         .map(|home| DesktopProcess::start_listing(home, &sessions));
     std::thread::sleep(plan.settle);
 
-    let worker_pid = processes.worker.map(|worker| worker.pid);
     let desktop_pid = desktop.as_ref().map(|desktop| desktop.child.id());
-    let host_counters_before = host_counters(client);
-    let worker_counters_before = processes.worker.map(worker_counters);
+    let host_counters_before =
+        server_counters(Path::new(&client.identity().endpoint), processes.host_pid);
     let desktop_counters_before = desktop.as_ref().map(desktop_counters);
     let host_cpu_before = thread_cpu(processes.host_pid);
-    let worker_cpu_before = worker_pid.map(thread_cpu);
     let desktop_cpu_before = desktop_pid.map(thread_cpu);
     let started = Instant::now();
     let mut slice_started = started;
@@ -170,10 +157,9 @@ pub(super) fn run_active_scenario(
         host_cpu_last = reading;
     }
     let host_cpu_after = host_cpu_last;
-    let worker_cpu_after = worker_pid.map(thread_cpu);
     let desktop_cpu_after = desktop_pid.map(thread_cpu);
-    let host_counters_after = host_counters(client);
-    let worker_counters_after = processes.worker.map(worker_counters);
+    let host_counters_after =
+        server_counters(Path::new(&client.identity().endpoint), processes.host_pid);
     let desktop_counters_after = desktop.as_ref().map(desktop_counters);
     let window = started.elapsed();
     let echo = match processes.echo {
@@ -209,20 +195,6 @@ pub(super) fn run_active_scenario(
         ));
     }
 
-    let worker = match (
-        worker_pid,
-        &worker_cpu_before,
-        &worker_cpu_after,
-        &worker_counters_before,
-        &worker_counters_after,
-    ) {
-        (Some(pid), Some(cpu_before), Some(cpu_after), Some(before), Some(after)) => {
-            process_window(pid, (cpu_before, cpu_after), (before, after), window)
-        }
-        _ => {
-            json!({"pending": "PANEFLOW_BENCH_CONTROLLER was not supplied; the worker is unmeasured"})
-        }
-    };
     let desktop = match (
         desktop_pid,
         &desktop_cpu_before,
@@ -244,7 +216,7 @@ pub(super) fn run_active_scenario(
         "flood_live_at_window_end": flood_live,
         "settle_s": plan.settle.as_secs_f64(),
         "window_s": window.as_secs_f64(),
-        "host": process_window(
+        "server": process_window(
             processes.host_pid,
             (&host_cpu_before, &host_cpu_after),
             (&host_counters_before, &host_counters_after),
@@ -252,7 +224,6 @@ pub(super) fn run_active_scenario(
         ),
         "host_cpu_ms_per_s_by_slice": host_cpu_slices,
         "echo_ms": echo,
-        "worker": worker,
         "desktop": desktop,
     }))
 }
@@ -328,7 +299,7 @@ pub(super) fn compare_active(document: &Value, baseline: Option<&Value>) -> Stri
                 (Some(now), Some(before)) => format!("{:+.1} %", (now / before - 1.0) * 100.0),
             },
         ));
-        for process in ["host", "worker", "desktop"] {
+        for process in ["server", "desktop"] {
             if let Some(invalid) = scenario[process]["work_counters"]["invalid"].as_str() {
                 text.push_str(&format!(
                     "{sessions} sessions {process}: invalid: {invalid}\n"

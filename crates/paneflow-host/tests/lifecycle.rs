@@ -114,6 +114,196 @@ fn simultaneous_clients_join_one_ready_server() {
     assert!(wait_unreachable(home.path(), &endpoint, &hello));
 }
 
+#[cfg(debug_assertions)]
+#[path = "../../test_support/child.rs"]
+mod child;
+
+#[cfg(debug_assertions)]
+#[test]
+fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
+    if std::env::var_os("PANEFLOW_TEST_RESTORE_WAIT_MS").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                child::name(restore_timeout_leaves_the_previous_generations_available_for_retry),
+                "--nocapture",
+            ])
+            .env("PANEFLOW_TEST_RESTORE_WAIT_MS", "1000")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    allow_breakaway_like_the_desktop_does();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let hello = ClientHello::local("lifecycle-test");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.join("paneflow.json"),
+        json!({
+            "default_shell":shell, "shell_integration":false, "ipc":{"orchestration":true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    bootstrap::ensure_host_running_for(
+        home,
+        &host_executable(),
+        "lifecycle-test",
+        bootstrap::HostLifetime::EndsWithCaller,
+    )
+    .unwrap();
+    let mut worker = paneflow_ipc_client::host_control::HostControl::connect(
+        &paneflow_home::serve_endpoint_path(home),
+        "lifecycle-test",
+    )
+    .unwrap();
+    worker
+        .request("workspace.create", json!({"cwd":home}))
+        .unwrap();
+    worker
+        .request(
+            "surface.split",
+            json!({"direction":"vertical","env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"2500"}}),
+        )
+        .unwrap();
+    drop(worker);
+    let rows = HostClient::connect(&endpoint, &hello)
+        .unwrap()
+        .list(None)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    let result = bootstrap::restart_host_with(home, "lifecycle-test", || Ok(host_executable()));
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, bootstrap::BootstrapError::ExitedEarly { .. }),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("session restore timed out"),
+        "{error}"
+    );
+    let output = std::process::Command::new(host_executable())
+        .arg("--home")
+        .arg(home)
+        .args(["serve", "--restore", "--ready-stdout"])
+        .env("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "100")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("session restore timed out"), "{error}");
+    let _owner = bootstrap::OwnerLock::acquire(home, Duration::from_secs(30)).unwrap();
+    for row in rows {
+        let path = paneflow_host::manifest::manifest_path(home, &row.session);
+        assert_eq!(
+            paneflow_host::manifest::read_manifest(&path)
+                .unwrap()
+                .generation,
+            row.generation
+        );
+    }
+}
+
+#[test]
+fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adoption() {
+    allow_breakaway_like_the_desktop_does();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let hello = ClientHello::local("lifecycle-test");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.join("paneflow.json"),
+        json!({
+            "default_shell": shell, "shell_integration": false, "ipc": {"orchestration": true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let first = bootstrap::ensure_host_running_for(
+        home,
+        &host_executable(),
+        "lifecycle-test",
+        bootstrap::HostLifetime::EndsWithCaller,
+    )
+    .unwrap();
+    paneflow_ipc_client::host_control::HostControl::connect(
+        &paneflow_home::serve_endpoint_path(home),
+        "lifecycle-test",
+    )
+    .unwrap()
+    .request("workspace.create", json!({"name":"project", "cwd":home}))
+    .unwrap();
+    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+    for _ in 0..12 {
+        paneflow_ipc_client::host_control::HostControl::connect(
+            &paneflow_home::serve_endpoint_path(home),
+            "lifecycle-test",
+        )
+        .unwrap()
+        .request(
+            "surface.split",
+            json!({"direction":"vertical", "env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
+        )
+        .unwrap();
+    }
+    let rows = client.list(None).unwrap();
+    assert_eq!(rows.len(), 13);
+    drop(client);
+    let next = bootstrap::restart_host_with(home, "lifecycle-test", || Ok(host_executable()));
+    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+    let restored = client.list(None);
+    client
+        .call("host.shutdown", json!({"force":true, "save":true}))
+        .unwrap();
+    drop(client);
+    assert!(wait_unreachable(home, &endpoint, &hello));
+    assert_ne!(
+        first.identity.host_instance,
+        next.unwrap().identity.host_instance
+    );
+    let restored = restored.unwrap();
+    for row in rows {
+        let current = restored.iter().find(|r| r.session == row.session).unwrap();
+        assert!(current.live);
+        assert_eq!(current.generation, row.generation.next());
+        assert_eq!(current.cwd, row.cwd);
+    }
+    let mut successor = std::process::Command::new(host_executable())
+        .arg("--home")
+        .arg(home)
+        .args(["serve", "--restore", "--ready-stdout"])
+        .env("PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS", "100")
+        .env("PANEFLOW_TEST_LAUNCH_ADMISSION_DEADLINE_MS", "100")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut token = [0; 36];
+    std::io::Read::read_exact(successor.stdout.as_mut().unwrap(), &mut token).unwrap();
+    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+    let after_pending = client.list(None);
+    client.call("host.shutdown", json!({"force":true})).unwrap();
+    drop(client);
+    assert!(successor.wait().unwrap().success());
+    let after_pending = after_pending.unwrap();
+    for row in restored {
+        let current = after_pending
+            .iter()
+            .find(|r| r.session == row.session)
+            .unwrap();
+        assert!(current.live, "{current:?}");
+        assert_eq!(current.generation, row.generation.next());
+    }
+}
+
 #[test]
 fn an_endpoint_claimed_during_startup_survives_and_the_caller_sees_the_new_log_tail() {
     allow_breakaway_like_the_desktop_does();

@@ -8,15 +8,15 @@ pub(super) struct Scenario {
     pub(super) reproduce: &'static str,
 }
 
-pub(super) const HOST_IDLE: Scenario = Scenario {
-    id: "host_worker_idle",
-    description: "8 idle fixture sessions, host and worker without a desktop, 30 s window",
+pub(super) const SERVER_IDLE: Scenario = Scenario {
+    id: "server_idle",
+    description: "8 idle fixture sessions, server without a desktop, 30 s window",
     reproduce: "benchmarks/gates.sh",
 };
 
-pub(super) const HOST_ACTIVE: Scenario = Scenario {
-    id: "host_worker_active",
-    description: "8 `stream 16384 60` fixture sessions, host and worker without a desktop, 30 s window",
+pub(super) const SERVER_ACTIVE: Scenario = Scenario {
+    id: "server_active",
+    description: "8 `stream 16384 60` fixture sessions, server without a desktop, 30 s window",
     reproduce: "benchmarks/gates.sh",
 };
 
@@ -116,66 +116,59 @@ pub(super) struct Budget {
 
 pub(super) const BUDGETS: &[Budget] = &[
     Budget {
-        counter: "host.idle.process_listings",
+        counter: "server.idle.process_listings",
         limit: Limit::Exactly(0.0),
         unit: "listings per window",
-        scenario: &HOST_IDLE,
+        scenario: &SERVER_IDLE,
         margin: "no margin: a session that prints nothing lists no process (FR-05); measured 0",
     },
     Budget {
-        counter: "host.idle.agent_bus_session_broadcasts",
+        counter: "server.idle.agent_bus_session_broadcasts",
         limit: Limit::Exactly(0.0),
         unit: "frames per window",
-        scenario: &HOST_IDLE,
+        scenario: &SERVER_IDLE,
         margin: "no margin: an unchanged session is not rebroadcast; measured 0",
     },
     Budget {
-        counter: "worker.idle.snapshot_broadcasts",
+        counter: "server.idle.snapshot_broadcasts",
         limit: Limit::Exactly(0.0),
         unit: "snapshots per window",
-        scenario: &HOST_IDLE,
+        scenario: &SERVER_IDLE,
         margin: "no margin: an unchanged snapshot is never broadcast (FR-06, US-008); measured 0",
     },
     Budget {
-        counter: "host.idle.cpu_ms",
-        limit: Limit::AtMost(30.0),
+        counter: "server.idle.cpu_ms",
+        limit: Limit::AtMost(60.0),
         unit: "ms of CPU per window",
-        scenario: &HOST_IDLE,
-        margin: "the PRD bound of 30 ms per 30 s; measured 0 to 20 ms over three runs, /proc/<pid>/stat counts 10 ms ticks",
+        scenario: &SERVER_IDLE,
+        margin: "one server process shares the former host and worker budgets of 30 ms each per 30 s",
     },
     Budget {
-        counter: "worker.idle.cpu_ms",
-        limit: Limit::AtMost(30.0),
-        unit: "ms of CPU per window",
-        scenario: &HOST_IDLE,
-        margin: "the PRD bound of 30 ms per 30 s; measured 0 to 20 ms over three runs, /proc/<pid>/stat counts 10 ms ticks",
-    },
-    Budget {
-        counter: "host.active.process_listings_per_s",
+        counter: "server.active.process_listings_per_s",
         limit: Limit::AtMost(2.0),
         unit: "listings per second",
-        scenario: &HOST_ACTIVE,
+        scenario: &SERVER_ACTIVE,
         margin: "the PRD bound (FR-05); one shared listing per 500 ms measured 1.87 and 1.90 per second, so a second lister fails it",
     },
     Budget {
-        counter: "host.active.foreground_observations_per_session",
+        counter: "server.active.foreground_observations_per_session",
         limit: Limit::AtMost(1.0),
         unit: "walks per session",
-        scenario: &HOST_ACTIVE,
+        scenario: &SERVER_ACTIVE,
         margin: "the PRD bound of 1 per session and per foreground group change, with no group change in the window; measured 0",
     },
     Budget {
-        counter: "host.active.agent_bus_session_broadcasts_per_s_per_session",
+        counter: "server.active.agent_bus_session_broadcasts_per_s_per_session",
         limit: Limit::AtMost(2.0),
         unit: "frames per second per session",
-        scenario: &HOST_ACTIVE,
+        scenario: &SERVER_ACTIVE,
         margin: "the PRD bound; one announcement per printing session per 500 ms scan tick, measured 1.97 (2.97 before the scan stopped announcing a session twice per tick)",
     },
     Budget {
-        counter: "host.active.resident_mib",
+        counter: "server.active.resident_mib",
         limit: Limit::AtMost(29.0),
         unit: "MiB",
-        scenario: &HOST_ACTIVE,
+        scenario: &SERVER_ACTIVE,
         margin: "the larger measure after EP-002, 23.2 MiB (20.7 MiB on the other run, Fedora, release build), plus 25 %",
     },
     Budget {
@@ -793,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn the_budgets_span_host_worker_and_desktop_with_a_margin_each() {
+    fn the_budgets_span_server_and_desktop_with_a_margin_each() {
         let count = |prefix: &str| {
             BUDGETS
                 .iter()
@@ -802,6 +795,25 @@ mod tests {
         };
         assert!(BUDGETS.len() >= 15, "{} budgets", BUDGETS.len());
         assert!(count("host.") >= 1 && count("worker.") >= 1 && count("desktop.") >= 1);
+        assert_eq!(count("host.idle."), 0);
+        assert_eq!(count("worker.idle."), 0);
+        let idle: Vec<_> = BUDGETS
+            .iter()
+            .filter(|budget| budget.counter.starts_with("server.idle."))
+            .map(|budget| (budget.counter, budget.limit))
+            .collect();
+        assert_eq!(
+            idle,
+            [
+                ("server.idle.process_listings", Limit::Exactly(0.0)),
+                (
+                    "server.idle.agent_bus_session_broadcasts",
+                    Limit::Exactly(0.0)
+                ),
+                ("server.idle.snapshot_broadcasts", Limit::Exactly(0.0)),
+                ("server.idle.cpu_ms", Limit::AtMost(60.0)),
+            ]
+        );
         let mut names: Vec<&str> = BUDGETS.iter().map(|budget| budget.counter).collect();
         names.sort_unstable();
         names.dedup();
@@ -821,28 +833,28 @@ mod tests {
     fn a_synthetic_overrun_fails_the_verifier_with_its_line() {
         let mut measurements = passing();
         measurements.insert(
-            "worker.idle.snapshot_broadcasts".to_string(),
+            "server.idle.snapshot_broadcasts".to_string(),
             Measurement::Value(15.0),
         );
         measurements.insert(
-            "host.active.process_listings_per_s".to_string(),
+            "server.active.process_listings_per_s".to_string(),
             Measurement::Value(14.4),
         );
         let verdicts = verify(BUDGETS, &measurements);
         let report = failure_report(&verdicts).expect("an overrun fails the verifier");
         assert!(
-            report.starts_with("2 of 35 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
+            report.starts_with("2 of 34 performance budgets failed\ncounter | measured | budget | excess | scenario\n"),
             "{report}"
         );
         assert!(
             report.contains(
-                "worker.idle.snapshot_broadcasts | 15 snapshots per window | = 0 snapshots per window | +15 | host_worker_idle: 8 idle fixture sessions, host and worker without a desktop, 30 s window\n"
+                "server.idle.snapshot_broadcasts | 15 snapshots per window | = 0 snapshots per window | +15 | server_idle: 8 idle fixture sessions, server without a desktop, 30 s window\n"
             ),
             "{report}"
         );
         assert!(
             report.contains(
-                "host.active.process_listings_per_s | 14.400 listings per second | <= 2 listings per second | +12.400 (+620.00 %) | host_worker_active:"
+                "server.active.process_listings_per_s | 14.400 listings per second | <= 2 listings per second | +12.400 (+620.00 %) | server_active:"
             ),
             "{report}"
         );
@@ -852,11 +864,11 @@ mod tests {
         );
         let summary = markdown(&verdicts);
         assert!(
-            summary.contains("35 budgets, 2 failed, 0 not measured."),
+            summary.contains("34 budgets, 2 failed, 0 not measured."),
             "{summary}"
         );
         assert!(
-            summary.contains("| FAIL | `worker.idle.snapshot_broadcasts` | 15 snapshots per window | = 0 snapshots per window | +15 |"),
+            summary.contains("| FAIL | `server.idle.snapshot_broadcasts` | 15 snapshots per window | = 0 snapshots per window | +15 |"),
             "{summary}"
         );
         assert_eq!(verdicts_json(&verdicts)["failed"], 2);
@@ -867,13 +879,13 @@ mod tests {
         let mut measurements = passing();
         measurements.remove("desktop.idle.root_renders");
         measurements.insert(
-            "host.idle.process_listings".to_string(),
+            "server.idle.process_listings".to_string(),
             Measurement::Missing("pending: counters unavailable: host 0.17.5".to_string()),
         );
         let verdicts = verify(BUDGETS, &measurements);
         let report = failure_report(&verdicts).expect("an absent measurement fails");
         assert!(
-            report.contains("host.idle.process_listings | missing | = 0 listings per window | no measurement: pending: counters unavailable: host 0.17.5 | host_worker_idle:"),
+            report.contains("server.idle.process_listings | missing | = 0 listings per window | no measurement: pending: counters unavailable: host 0.17.5 | server_idle:"),
             "{report}"
         );
         assert!(

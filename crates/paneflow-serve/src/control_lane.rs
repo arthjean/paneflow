@@ -148,6 +148,13 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn save_layout(&self) -> Result<(), String> {
+        self.worker()
+            .map_err(|error| error.message)?
+            .layout
+            .checkpoint()
+    }
+
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
         self.worker.upgrade()?.layout.terminal_address(session)
     }
@@ -247,6 +254,10 @@ impl WorkerLane for ControlLane {
             .upgrade()?
             .layout
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
+    }
+
+    fn work_counters(&self) -> Option<Value> {
+        self.worker.upgrade().map(|worker| worker.work_counters())
     }
 
     fn server_build_id(&self) -> &str {

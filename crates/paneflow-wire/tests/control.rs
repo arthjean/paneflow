@@ -966,3 +966,92 @@ fn an_older_client_has_its_arguments_rewritten_up_and_its_result_and_events_down
         json!({"name": "delta"})
     );
 }
+
+#[test]
+fn server_restart_notice_only_for_no_overlap_or_an_unsupported_call() {
+    use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+    let server = serve_api(
+        ControlLimits::default(),
+        History::new(1, 1, vec![]).unwrap(),
+    );
+    let mut hello = LinkHello::new("app", "test", "1");
+    hello.history = History::new(2, 2, vec![]).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    assert!(
+        Link::open(server.path(), hello.clone(), move |_, event| send
+            .send(event)
+            .unwrap())
+        .is_err()
+    );
+    assert_eq!(
+        receive.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::NoCommonRevision
+    );
+    hello.history = test_history();
+    let (link, events) = Link::open_with_channel(server.path(), hello).unwrap();
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
+    let sent = link.requests_sent();
+    assert_eq!(
+        link.call("demo.newer", json!({}), TIMEOUT)
+            .unwrap_err()
+            .code,
+        "revision_too_low"
+    );
+    assert_eq!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::RevisionTooLow
+    );
+    assert_eq!(
+        link.follow("demo.newer", json!({})).unwrap_err().code,
+        "revision_too_low"
+    );
+    assert_eq!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::RevisionTooLow
+    );
+    assert_eq!(link.requests_sent(), sent);
+    assert_eq!(
+        link.call("demo.rename", json!({"name":"still here"}), TIMEOUT)
+            .unwrap()["name"],
+        "still here"
+    );
+    link.close();
+}
+
+#[test]
+fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
+    use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+    let server = serve_api(
+        ControlLimits::default(),
+        History::new(1, 1, vec![]).unwrap(),
+    );
+    let mut hello = LinkHello::new("app", "test", "1");
+    hello.history = test_history();
+    let (link, events) = Link::open_with_channel(server.path(), hello).unwrap();
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
+    link.drop_connection_for_test();
+    assert_eq!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Disconnected
+    );
+    assert_eq!(
+        link.call("demo.newer", json!({}), TIMEOUT)
+            .unwrap_err()
+            .code,
+        "revision_too_low"
+    );
+    let first = events.recv_timeout(TIMEOUT).unwrap();
+    let second = events.recv_timeout(TIMEOUT).unwrap();
+    link.close();
+    assert!(
+        matches!(first, LinkEvent::Connected { .. }),
+        "{first:?} then {second:?}"
+    );
+    assert_eq!(second, LinkEvent::RevisionTooLow);
+}

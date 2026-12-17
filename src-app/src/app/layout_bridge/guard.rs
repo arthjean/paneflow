@@ -182,51 +182,20 @@ fn callers_of<'a>(sources: &'a [(String, String)], call: &str) -> Vec<(String, S
 }
 
 #[test]
-fn the_window_writes_session_json_only_when_no_worker_holds_the_layout() {
+fn the_window_never_writes_session_json_even_when_disconnected_or_quitting() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let sources: Vec<(String, String)> = rust_sources(&root)
         .into_iter()
         .filter(|(rel, _)| rel != "app/layout_bridge/guard.rs")
         .collect();
-    let names = |found: Vec<(String, String, &str)>| -> Vec<String> {
-        found
-            .into_iter()
-            .map(|(rel, name, _)| format!("{rel}::{name}"))
-            .collect()
-    };
-    assert_eq!(
-        names(callers_of(&sources, "session_file::write_session_file(")),
-        ["app/session.rs::write_session_json_inner"]
-    );
-    assert_eq!(
-        names(callers_of(&sources, "write_session_json_inner(")),
-        ["app/session.rs::write_session_json_if_current"]
-    );
-    let checked = callers_of(&sources, "write_session_json_if_current(");
-    assert_eq!(
-        names(checked.clone()),
-        ["app/session.rs::write_fallback_session"]
-    );
-    assert!(
-        checked[0].2.contains("owner_lock_held("),
-        "the fallback write must test serve/owner.lock first"
-    );
-    let writers = callers_of(&sources, "write_fallback_session(");
-    assert_eq!(
-        names(writers.clone()),
-        [
-            "app/session.rs::save_session",
-            "app/session.rs::save_session_before_exit_as"
-        ]
-    );
-    for (_, name, body) in writers {
-        let attached = body
-            .find("layout_is_attached()")
-            .unwrap_or_else(|| panic!("{name} never asks whether a worker holds the layout"));
-        let write = body.find("write_fallback_session(").unwrap_or_default();
+    for call in [
+        "session_file::write_session_file(",
+        "write_fallback_session(",
+        "write_session_json_if_current(",
+    ] {
         assert!(
-            attached < write,
-            "{name} writes session.json before asking whether a worker holds the layout"
+            callers_of(&sources, call).is_empty(),
+            "the window called {call}"
         );
     }
 }

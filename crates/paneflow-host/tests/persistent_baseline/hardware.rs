@@ -1,8 +1,6 @@
 use super::*;
 
-use paneflow_host::work_counters::{
-    CounterSample, DESKTOP_COUNTERS, HOST_COUNTERS, WORKER_COUNTERS,
-};
+use paneflow_host::work_counters::{CounterSample, DESKTOP_COUNTERS};
 
 pub(super) const HARDWARE_STATES: [&str; 5] = [
     "idle-4-panes",
@@ -283,7 +281,7 @@ fn role_pid(variable: &str) -> Option<u32> {
         .and_then(|pid| pid.trim().parse().ok())
 }
 
-fn counter_sample(role: &str) -> Option<CounterSample> {
+fn counter_sample(role: &str, pid: u32) -> Option<CounterSample> {
     match role {
         "desktop" => {
             let endpoint = std::env::var_os("PANEFLOW_HW_DESKTOP_ENDPOINT")
@@ -302,52 +300,11 @@ fn counter_sample(role: &str) -> Option<CounterSample> {
                 },
             )
         }
-        "host" => {
-            let endpoint = paneflow_home::host_endpoint_path_for_current_home()?;
-            Some(
-                match HostClient::connect(&endpoint, &ClientHello::control("perf-hardware"))
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut client| {
-                        client
-                            .call("host.status", json!({}))
-                            .map_err(|error| error.to_string())
-                    }) {
-                    Ok(status) => {
-                        paneflow_host::work_counters::sample("host", &status, HOST_COUNTERS)
-                    }
-                    Err(error) => pending_sample(
-                        "host",
-                        HOST_COUNTERS,
-                        format!("host.status failed: {error}"),
-                    ),
-                },
-            )
-        }
-        _ => {
-            let endpoint = paneflow_home::serve_endpoint_path_for_current_home()?;
-            Some(
-                match HostControl::connect_with_deadline(
-                    &endpoint,
-                    "perf-hardware",
-                    Duration::from_secs(2),
-                )
-                .map_err(|error| error.to_string())
-                .and_then(|mut control| {
-                    control
-                        .request("worker.status", json!({}))
-                        .map_err(|error| error.to_string())
-                }) {
-                    Ok(status) => {
-                        paneflow_host::work_counters::sample("worker", &status, WORKER_COUNTERS)
-                    }
-                    Err(error) => pending_sample(
-                        "worker",
-                        WORKER_COUNTERS,
-                        format!("worker.status failed: {error}"),
-                    ),
-                },
-            )
-        }
+        "server" => Some(active::server_counters(
+            &paneflow_home::host_endpoint_path_for_current_home()?,
+            pid,
+        )),
+        _ => None,
     }
 }
 
@@ -401,15 +358,14 @@ pub(super) fn session_type() -> String {
 pub(super) fn measure(state: &str, label: &str, window: Duration) -> Value {
     let roles = [
         ("desktop", role_pid("PANEFLOW_HW_DESKTOP_PID")),
-        ("host", role_pid("PANEFLOW_HW_HOST_PID")),
-        ("worker", role_pid("PANEFLOW_HW_WORKER_PID")),
+        ("server", role_pid("PANEFLOW_HW_SERVER_PID")),
     ];
     let desktop_pid = roles[0]
         .1
         .expect("PANEFLOW_HW_DESKTOP_PID names the desktop to measure");
     let counters_before: Vec<Option<CounterSample>> = roles
         .iter()
-        .map(|(role, pid)| pid.and_then(|_| counter_sample(role)))
+        .map(|(role, pid)| pid.and_then(|pid| counter_sample(role, pid)))
         .collect();
     let cpu_before: Vec<Option<Attribution>> =
         roles.iter().map(|(_, pid)| pid.map(thread_cpu)).collect();
@@ -435,7 +391,7 @@ pub(super) fn measure(state: &str, label: &str, window: Duration) -> Value {
             &after,
             elapsed,
         );
-        let counters_after = counter_sample(role);
+        let counters_after = counter_sample(role, *pid);
         sample["work_counters"] = match (&counters_before[index], &counters_after) {
             (Some(before), Some(after)) => active::window_json(before, after),
             _ => not_measured(format!("no {role} endpoint for the current PANEFLOW_HOME")),

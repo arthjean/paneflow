@@ -21,6 +21,8 @@ pub const BOOTSTRAP_LOCK_FILE_NAME: &str = "bootstrap.lock";
 pub const HOST_LOG_FILE_NAME: &str = "host.log";
 pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
+const RESTORE_WAIT: Duration = Duration::from_secs(120);
+pub const RESTORE_LAUNCH_DRAIN: Duration = Duration::from_secs(30);
 pub const RETIRE_WAIT: Duration = Duration::from_secs(10);
 const BOOTSTRAP_LOCK_WAIT: Duration = Duration::from_secs(15);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -390,7 +392,10 @@ pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String
         return Err("the endpoint belongs to another state home; its host was left running".into());
     }
     client
-        .call("host.shutdown", serde_json::json!({"force": true}))
+        .call(
+            "host.shutdown",
+            serde_json::json!({"force": true, "save": true}),
+        )
         .map_err(|error| format!("host.shutdown: {error}"))?;
     drop(client);
     let deadline = Instant::now() + RETIRE_WAIT;
@@ -504,22 +509,126 @@ pub fn ensure_host_with(
         Probe::Faulted(message) => return Err(BootstrapError::EndpointFaulted(endpoint, message)),
         Probe::Unreachable(_) => {}
     }
+    start_host(home, client_name, lifetime, prepare()?, false)
+}
+
+pub fn restore_wait() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PANEFLOW_TEST_RESTORE_WAIT_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        return Duration::from_millis(ms).min(RESTORE_WAIT);
+    }
+    RESTORE_WAIT
+}
+
+fn legacy_client(home: &Path) -> Option<HostClient> {
+    let recorded = read_instance_record(home)?;
+    let endpoint = host_endpoint_path(home);
+    if recorded.name != "paneflow-host"
+        || Path::new(&recorded.endpoint) != endpoint
+        || paneflow_home::home_fingerprint(Path::new(&recorded.home))
+            != paneflow_home::home_fingerprint(home)
+    {
+        return None;
+    }
+    let client = HostClient::legacy(&endpoint)?;
+    (client.identity() == &recorded).then_some(client)
+}
+
+pub fn legacy_host(home: &Path) -> Option<HostIdentity> {
+    legacy_client(home).map(|client| client.identity().clone())
+}
+
+pub fn migrate_legacy_host(
+    home: &Path,
+    confirmed: &HostIdentity,
+    client_name: &str,
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
+    let _lock = BootstrapLock::acquire(home)?;
     let executable = prepare()?;
+    let mut client = legacy_client(home)
+        .filter(|client| client.identity() == confirmed)
+        .ok_or_else(|| {
+            BootstrapError::Prepare(
+                "The previous host changed or stopped responding. Open Paneflow again.".into(),
+            )
+        })?;
+    let reply = client
+        .call(
+            "host.shutdown",
+            serde_json::json!({"force": true, "save": true}),
+        )
+        .map_err(|error| BootstrapError::Prepare(format!("host.shutdown: {error}")))?;
+    if reply["stopping"] != true || reply["host_instance"] != confirmed.host_instance.as_str() {
+        return Err(BootstrapError::Prepare(
+            "The previous host did not confirm shutdown.".into(),
+        ));
+    }
+    drop(client);
+    drop(
+        OwnerLock::acquire(home, RETIRE_WAIT)
+            .map_err(|error| BootstrapError::Prepare(error.to_string()))?,
+    );
+    start_host(
+        home,
+        client_name,
+        HostLifetime::OutlivesCaller,
+        executable,
+        true,
+    )
+}
+
+pub fn restart_host_with(
+    home: &Path,
+    client_name: &str,
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
+    let _lock = BootstrapLock::acquire(home)?;
+    let executable = prepare()?;
+    stop_incompatible_host(home, &host_endpoint_path(home)).map_err(BootstrapError::Prepare)?;
+    start_host(
+        home,
+        client_name,
+        HostLifetime::OutlivesCaller,
+        executable,
+        true,
+    )
+}
+
+fn start_host(
+    home: &Path,
+    client_name: &str,
+    lifetime: HostLifetime,
+    executable: PathBuf,
+    restore: bool,
+) -> Result<HostAdoption, BootstrapError> {
+    let endpoint = host_endpoint_path(home);
+    let hello = ClientHello::local(client_name);
     let log = paneflow_home::host_dir_in(home).join(HOST_LOG_FILE_NAME);
     let offset = log.metadata().map_or(0, |info| info.len());
     let (reader, writer) = io::pipe().map_err(|source| BootstrapError::SpawnFailed {
         executable: executable.clone(),
         source,
     })?;
-    let mut child = spawn_detached_host(&executable, home, &log, lifetime, writer)?;
-    let deadline = Instant::now() + STARTUP_WAIT;
+    let mut child = spawn_detached_host(&executable, home, &log, lifetime, writer, restore)?;
+    let ready_wait = if restore {
+        STARTUP_WAIT + restore_wait() + RESTORE_LAUNCH_DRAIN + RETIRE_WAIT
+    } else {
+        STARTUP_WAIT
+    };
+    let deadline = Instant::now() + ready_wait;
     let instance = match await_ready(reader, deadline) {
         Ok(instance) => instance,
         Err(error) => {
             let reason = match child.try_wait() {
                 Ok(Some(status)) => format!("{status}, {error}"),
                 _ => {
-                    let _ = child.kill();
+                    if !restore {
+                        let _ = child.kill();
+                    }
                     release_child(child);
                     error.to_string()
                 }
@@ -528,7 +637,7 @@ pub fn ensure_host_with(
             if error.kind() == io::ErrorKind::TimedOut {
                 return Err(BootstrapError::StartupTimeout {
                     endpoint,
-                    waited: STARTUP_WAIT,
+                    waited: ready_wait,
                     log,
                     tail,
                 });
@@ -542,6 +651,11 @@ pub fn ensure_host_with(
         }
     };
     release_child(child);
+    let deadline = if restore {
+        Instant::now() + PROBE_PATIENCE
+    } else {
+        deadline
+    };
     match probe_within(home, &endpoint, &hello, deadline) {
         Probe::Running(identity) if identity.host_instance == instance => Ok(HostAdoption {
             identity: *identity,
@@ -709,6 +823,7 @@ fn spawn_detached_host(
     log: &Path,
     lifetime: HostLifetime,
     output: io::PipeWriter,
+    restore: bool,
 ) -> Result<DetachedChild, BootstrapError> {
     let caller = std::process::id().to_string();
     let mut arguments = vec![
@@ -718,6 +833,9 @@ fn spawn_detached_host(
         std::ffi::OsStr::new(MAINTAIN_INTEGRATIONS_FLAG),
         std::ffi::OsStr::new("--ready-stdout"),
     ];
+    if restore {
+        arguments.push(std::ffi::OsStr::new("--restore"));
+    }
     if lifetime == HostLifetime::EndsWithCaller {
         arguments.push(std::ffi::OsStr::new("--exit-with"));
         arguments.push(std::ffi::OsStr::new(&caller));
@@ -975,6 +1093,84 @@ fn classify_spawn_error(executable: &Path, source: io::Error) -> BootstrapError 
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_migration_requires_the_same_line_only_host_before_and_after_consent() {
+        use interprocess::local_socket::prelude::*;
+        use paneflow_ipc_client::line_wire::{LineRead, Wire};
+        use serde_json::{Value, json};
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let endpoint = host_endpoint_path(home);
+        let host =
+            crate::SessionHost::open(home, &endpoint, crate::HostTimings::default()).unwrap();
+        let identity = host.identity().clone();
+        let listener = crate::server::bind_owner_only(&endpoint, "legacy-test").unwrap();
+        let fixture = std::thread::spawn(move || {
+            for attempt in 0..4 {
+                let mut wire = Wire::new(
+                    listener.accept().unwrap(),
+                    crate::protocol::MAX_CONTROL_FRAME_BYTES,
+                )
+                .unwrap();
+                let mut read = || wire.read_line(PROBE_PATIENCE).unwrap();
+                assert!(
+                    matches!(read(), LineRead::Line(line) if line.starts_with("GET /api/control "))
+                );
+                assert!(matches!(read(), LineRead::Line(line) if line.trim().is_empty()));
+                if attempt == 0 {
+                    continue;
+                }
+                wire.write_json(&json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32700}}))
+                    .unwrap();
+                let LineRead::Line(line) = wire.read_line(PROBE_PATIENCE).unwrap() else {
+                    panic!("no hello")
+                };
+                let hello: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(hello["method"], "host.hello");
+                assert_eq!(hello["params"]["client"], "paneflow-desktop-bootstrap");
+                wire.write_json(&crate::protocol::result_envelope(
+                    &hello["id"],
+                    json!(identity),
+                ))
+                .unwrap();
+                if attempt < 3 {
+                    assert!(matches!(
+                        wire.read_line(PROBE_PATIENCE),
+                        Ok(LineRead::Eof) | Err(_)
+                    ));
+                    continue;
+                }
+                let LineRead::Line(line) = wire.read_line(PROBE_PATIENCE).unwrap() else {
+                    panic!("no shutdown")
+                };
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], "host.shutdown");
+                assert_eq!(request["params"]["force"], true);
+                wire.write_json(&crate::protocol::error_envelope(
+                    &request["id"],
+                    -32035,
+                    "cannot save",
+                    None,
+                ))
+                .unwrap();
+            }
+        });
+        assert!(legacy_host(home).is_none());
+        let confirmed = legacy_host(home).unwrap();
+        let mut stale = confirmed.clone();
+        stale.host_instance = crate::HostInstanceToken::new();
+        let migrate =
+            |identity| migrate_legacy_host(home, identity, "test", || Ok(home.join("missing")));
+        assert!(migrate(&stale).unwrap_err().to_string().contains("changed"));
+        assert!(
+            migrate(&confirmed)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot save")
+        );
+        fixture.join().unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_connection_left_unanswered_does_not_hide_that_the_host_went_away() {
@@ -1117,7 +1313,7 @@ mod tests {
         for build in ["0.0.0-old", "999.0.0-new", env!("CARGO_PKG_VERSION")] {
             let mut hello = ClientHello::local("compatibility-live");
             hello.build = Some(build.into());
-            let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+            let mut client = HostClient::connect_legacy_line(&endpoint, &hello).unwrap();
             let attached = client
                 .attach(session, Some(created.manifest.generation))
                 .unwrap();

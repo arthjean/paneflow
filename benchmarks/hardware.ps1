@@ -13,17 +13,14 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
-$paneflow = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow.exe'")
-$workerArgs = '\s"?serve"?\s+"?run"?(\s|$)'
-$workers = @($paneflow | Where-Object { $_.CommandLine -match $workerArgs })
-$desktops = @($paneflow | Where-Object { $_.CommandLine -notmatch $workerArgs })
+$desktops = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow.exe'")
 $hosts = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow-host.exe'")
 if ($desktops.Count -ne 1) {
     Write-Error "expected exactly one running paneflow desktop, found $($desktops.Count): quit every other Paneflow instance and run this script from a terminal outside Paneflow"
     exit 1
 }
-if ($hosts.Count -gt 1 -or $workers.Count -gt 1) {
-    Write-Error "more than one paneflow-host or worker is running: stop the other instances' hosts and workers first"
+if ($hosts.Count -ne 1) {
+    Write-Error "expected exactly one running paneflow-host, found $($hosts.Count)"
     exit 1
 }
 
@@ -59,8 +56,7 @@ $env:PANEFLOW_HW_STATE = $State
 $env:PANEFLOW_HW_LABEL = $Label
 $env:PANEFLOW_HW_VERSION = if ($version) { "$version" } else { "unknown ($exe)" }
 $env:PANEFLOW_HW_DESKTOP_PID = "$($desktops[0].ProcessId)"
-$env:PANEFLOW_HW_HOST_PID = if ($hosts.Count -eq 1) { "$($hosts[0].ProcessId)" } else { "" }
-$env:PANEFLOW_HW_WORKER_PID = if ($workers.Count -eq 1) { "$($workers[0].ProcessId)" } else { "" }
+$env:PANEFLOW_HW_SERVER_PID = "$($hosts[0].ProcessId)"
 if ($FrameLog) {
     $env:PANEFLOW_HW_FRAME_LOG = (Resolve-Path $FrameLog).Path
 } else {
@@ -71,6 +67,6 @@ if ($Window -gt 0) {
 } else {
     Remove-Item Env:PANEFLOW_HW_WINDOW_S -ErrorAction SilentlyContinue
 }
-Write-Host "measuring desktop $($env:PANEFLOW_HW_DESKTOP_PID), host $($env:PANEFLOW_HW_HOST_PID), worker $($env:PANEFLOW_HW_WORKER_PID) ($($env:PANEFLOW_HW_VERSION)) in state $State; leave the machine alone for the window"
+Write-Host "measuring desktop $($env:PANEFLOW_HW_DESKTOP_PID), server $($env:PANEFLOW_HW_SERVER_PID) ($($env:PANEFLOW_HW_VERSION)) in state $State; leave the machine alone for the window"
 & $harness hardware_protocol --ignored --exact --nocapture --test-threads=1
 exit $LASTEXITCODE

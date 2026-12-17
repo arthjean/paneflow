@@ -14,6 +14,8 @@ use crate::protocol::{
 use crate::runtime::Checkpoint;
 use paneflow_ipc_client::host_control::SHORTEST_PROBE;
 use paneflow_ipc_client::line_wire::{LineRead, Wire};
+use paneflow_wire::client::{Control, Opened};
+use paneflow_wire::link::{LinkError, LinkHello};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostClientError {
@@ -98,6 +100,7 @@ pub struct OutputEnd {
 
 enum Transport {
     Wire(Wire),
+    Direct(Box<Control>),
     InProcess(Box<crate::server::in_process::InProcess>),
     Control(paneflow_wire::link::Link),
 }
@@ -109,6 +112,29 @@ pub struct HostClient {
 }
 
 impl HostClient {
+    pub(crate) fn legacy(endpoint: &Path) -> Option<Self> {
+        let mut wire =
+            Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE).ok()?;
+        wire.write_raw_with_timeout(b"GET /api/control HTTP/1.0\r\n\r\n", REQUEST_DEADLINE)
+            .ok()?;
+        let LineRead::Line(line) = wire.read_line(REQUEST_DEADLINE).ok()? else {
+            return None;
+        };
+        let response: Value = serde_json::from_str(&line).ok()?;
+        if response["jsonrpc"] != "2.0"
+            || response.get("id") != Some(&Value::Null)
+            || response["error"]["code"] != protocol::ERR_PARSE
+        {
+            return None;
+        }
+        Self::greet(
+            Transport::Wire(wire),
+            &ClientHello::control("paneflow-desktop-bootstrap"),
+            REQUEST_DEADLINE,
+        )
+        .ok()
+    }
+
     pub fn connect(endpoint: &Path, hello: &ClientHello) -> Result<Self, HostClientError> {
         Self::connect_within(endpoint, hello, REQUEST_DEADLINE)
     }
@@ -118,6 +144,51 @@ impl HostClient {
         hello: &ClientHello,
         handshake_deadline: Duration,
     ) -> Result<Self, HostClientError> {
+        let kind =
+            if hello.attaches() || hello.client.starts_with(crate::peer::WINDOW_CLIENT_PREFIX) {
+                "app"
+            } else {
+                "cli"
+            };
+        let request = LinkHello::new(kind, &hello.client, env!("CARGO_PKG_VERSION")).message(None);
+        let opened = Control::open(endpoint, &request, handshake_deadline).map_err(|source| {
+            HostClientError::Unreachable {
+                endpoint: endpoint.display().to_string(),
+                source,
+            }
+        })?;
+        let control = match opened {
+            Opened::Welcome(control) => control,
+            Opened::Closed(Some((_, reason))) if reason.starts_with("no common API revision:") => {
+                return Err(HostClientError::Incompatible(reason));
+            }
+            Opened::Refused(response) if response.status == 503 => {
+                return Err(HostClientError::Rpc {
+                    code: protocol::ERR_BUSY,
+                    message: "host busy: too many concurrent connections".into(),
+                    data: None,
+                });
+            }
+            Opened::Refused(response) => {
+                return Err(HostClientError::Protocol(format!(
+                    "control upgrade refused with HTTP {}",
+                    response.status
+                )));
+            }
+            Opened::Closed(_) | Opened::Dropped => {
+                return Err(HostClientError::Protocol(
+                    "the server closed the control connection".into(),
+                ));
+            }
+        };
+        Self::greet_control(Transport::Direct(control), hello, handshake_deadline)
+    }
+
+    pub fn connect_legacy_line(
+        endpoint: &Path,
+        hello: &ClientHello,
+    ) -> Result<Self, HostClientError> {
+        let handshake_deadline = REQUEST_DEADLINE;
         let wire =
             Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, handshake_deadline)
                 .map_err(|source| HostClientError::Unreachable {
@@ -131,7 +202,15 @@ impl HostClient {
         link: paneflow_wire::link::Link,
         hello: &ClientHello,
     ) -> Result<Self, HostClientError> {
-        match Self::greet(Transport::Control(link), hello, REQUEST_DEADLINE) {
+        Self::greet_control(Transport::Control(link), hello, REQUEST_DEADLINE)
+    }
+
+    fn greet_control(
+        transport: Transport,
+        hello: &ClientHello,
+        deadline: Duration,
+    ) -> Result<Self, HostClientError> {
+        match Self::greet(transport, hello, deadline) {
             Err(HostClientError::Rpc { code, message, .. })
                 if code == protocol::ERR_INVALID_PARAMS =>
             {
@@ -241,6 +320,19 @@ impl HostClient {
         self.next_id += 1;
         let wire = match &mut self.transport {
             Transport::InProcess(caller) => return result_or_error(caller.call(method, params)),
+            Transport::Direct(control) => {
+                control.set_timeout(deadline);
+                let mut reply = control.call(method, params)?;
+                if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
+                    let error = LinkError::of_response(error);
+                    return Err(HostClientError::Rpc {
+                        code: legacy_code(&error),
+                        message: error.message,
+                        data: error.data.map(|data| *data),
+                    });
+                }
+                return Ok(reply["payload"].take());
+            }
             Transport::Control(link) => {
                 return link
                     .call(method, params, deadline)
@@ -443,8 +535,12 @@ impl HostClient {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostClientError> {
-        let method = if let Transport::Control(link) = &self.transport {
-            let client = link.client_id();
+        let client = match &self.transport {
+            Transport::Control(link) => Some(link.client_id()),
+            Transport::Direct(control) => Some(control.client_id().to_owned()),
+            _ => None,
+        };
+        let method = if let Some(client) = client {
             let claim = self.call(
                 "surface.own",
                 json!({

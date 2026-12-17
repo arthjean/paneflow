@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use interprocess::local_socket::ListenerNonblockingMode;
@@ -511,13 +509,17 @@ fn refuse_streaming(wire: &mut Wire, id: &Value) -> Flow {
 }
 
 fn reject_busy(stream: Stream) {
-    if let Ok(mut wire) = Wire::new(stream, protocol::MAX_CONTROL_FRAME_BYTES) {
-        let _ = wire.write_json(&error_envelope(
-            &Value::Null,
-            ERR_BUSY,
-            "host busy: too many concurrent connections",
-            None,
-        ));
+    if let Ok(duplex) = paneflow_wire::Duplex::accepted(stream, Vec::new()) {
+        let (mut recv, mut send) = duplex.split();
+        let limit = Duration::from_millis(50);
+        let _ = paneflow_wire::http::read_head(&mut recv, 4096, Instant::now() + limit);
+        let _ = paneflow_wire::http::write_response(
+            &mut send,
+            503,
+            &[],
+            b"host busy: too many concurrent connections",
+            limit,
+        );
     }
 }
 
@@ -829,7 +831,12 @@ fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
         .get("force")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    match host.request_shutdown(force) {
+    let saved = if force && params.get("save").and_then(Value::as_bool) == Some(true) {
+        host.save_for_shutdown()
+    } else {
+        Ok(())
+    };
+    match saved.and_then(|()| host.request_shutdown(force)) {
         Ok(report) => result_envelope(
             id,
             json!({
@@ -2031,6 +2038,36 @@ mod tests {
         (home, host, server)
     }
 
+    #[test]
+    fn host_client_controls_a_server_with_only_the_public_front_door() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let listener = bind_owner_only(&endpoint, "public-only").unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let door = api_lane::front_door(Arc::clone(&host), Arc::clone(&stopped));
+        let serving = std::thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            drop(listener);
+            door.serve(paneflow_wire::Duplex::accepted(stream, Vec::new()).unwrap());
+        });
+        let mut client =
+            HostClient::connect(&endpoint, &ClientHello::local("public-only")).unwrap();
+        assert_eq!(&client.identity().host_instance, host.instance());
+        assert_eq!(
+            client.call("system.whoami", json!({})).unwrap()["principal"],
+            "window"
+        );
+        assert_eq!(
+            client.call("host.shutdown", json!({})).unwrap()["stopping"],
+            true
+        );
+        drop(client);
+        serving.join().unwrap();
+        assert!(stopped.load(Ordering::Acquire));
+    }
+
     pub(super) const DECISION_TABLE: &str =
         include_str!("../../paneflow-api/tests/decision_table.txt");
 
@@ -2149,7 +2186,10 @@ mod tests {
             before.identity,
             Some(crate::process::ProcessIdentity::capture(std::process::id()))
         );
-        client.call(METHOD_AGENT_SNAPSHOT, json!({})).unwrap();
+        HostClient::connect_legacy_line(server.endpoint(), &hello)
+            .unwrap()
+            .call(METHOD_AGENT_SNAPSHOT, json!({}))
+            .unwrap();
         let after = read(&mut client);
         let crate::work_counters::Window::Deltas(deltas) =
             crate::work_counters::window(&before, &after)
@@ -2225,7 +2265,7 @@ mod tests {
         let first = host.checkpoint(&session, None).unwrap();
         let second = host.checkpoint(&session, None).unwrap();
         let hello = ClientHello::local("oversized-attach");
-        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         for estimate in [
             protocol::MAX_CHECKPOINT_BYTES + 1,
             crate::host::CHECKPOINT_STAGING_BUDGET_BYTES + 1,
@@ -2296,7 +2336,7 @@ mod tests {
             let stop = Arc::clone(&stop);
             followers.push(std::thread::spawn(move || {
                 let hello = ClientHello::local(format!("follower-{index}"));
-                let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+                let mut client = HostClient::connect_legacy_line(&endpoint, &hello).unwrap();
                 client
                     .output(
                         &session,
@@ -2315,7 +2355,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let hello = ClientHello::local("control");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let refused = control.output(&session, None, 0, true, |_, _| true, || true);
         assert_eq!(refused.err().and_then(|e| e.code()), Some(ERR_BUSY));
         let summary = control.inspect(&session).unwrap();
@@ -2563,7 +2603,8 @@ mod tests {
         )
         .unwrap();
         let mut second =
-            HostClient::connect(server.endpoint(), &ClientHello::control("next-ack")).unwrap();
+            HostClient::connect_legacy_line(server.endpoint(), &ClientHello::control("next-ack"))
+                .unwrap();
         let params = json!({
             "session": session,
             "runtime_generation": 1,
@@ -2606,7 +2647,7 @@ mod tests {
     fn a_client_handshakes_creates_attaches_streams_and_stops_over_the_endpoint() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         assert_eq!(client.identity().host_instance, *host.instance());
         assert_eq!(client.identity().protocol, HOST_PROTOCOL_VERSION);
 
@@ -2743,7 +2784,7 @@ mod tests {
         };
         let (_home, _host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let created = control
             .create(&serde_json::from_value(shell_create_params()).unwrap())
             .unwrap();
@@ -2793,7 +2834,7 @@ mod tests {
         let follower_hello = hello.clone();
         let (echoed, after_echoed) = mpsc::channel();
         let follower = std::thread::spawn(move || {
-            let mut client = HostClient::connect(&endpoint, &follower_hello).unwrap();
+            let mut client = HostClient::connect_legacy_line(&endpoint, &follower_hello).unwrap();
             let mut streamed = Vec::new();
             let mut offsets = Vec::new();
             let end = client
@@ -2888,6 +2929,7 @@ mod tests {
         let stopping = client.call("host.shutdown", json!({})).unwrap();
         assert_eq!(stopping["stopping"], true);
         assert_eq!(stopping["host_instance"], json!(host.instance()));
+        drop(client);
         let endpoint = server.endpoint().to_path_buf();
         server.stop().unwrap();
         assert!(
@@ -2913,6 +2955,7 @@ mod tests {
         assert_eq!(stopping["ended_sessions"], json!(1));
         assert_eq!(host.live_sessions().len(), 0);
 
+        drop(client);
         let endpoint = server.endpoint().to_path_buf();
         server.stop().unwrap();
         assert!(
@@ -3260,7 +3303,7 @@ mod tests {
     fn an_output_flood_reaches_every_follower_and_a_paused_follower_never_stalls_control() {
         let (_home, _host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3288,7 +3331,7 @@ mod tests {
             .into_iter()
             .map(|pause| {
                 spawn_follower(
-                    HostClient::connect(server.endpoint(), &hello).unwrap(),
+                    HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap(),
                     session.clone(),
                     generation,
                     from,
@@ -3366,7 +3409,7 @@ mod tests {
         });
         let hello = ClientHello::local("paneflow-host-test");
         let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
-        let follower_client = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let follower_client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q", "/D", "/C", "pause >nul"]);
         #[cfg(unix)]
@@ -3453,7 +3496,7 @@ mod tests {
     fn a_natural_exit_keeps_a_cold_record_releases_the_runtime_and_removal_drops_the_text() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3551,7 +3594,7 @@ mod tests {
     fn a_stop_racing_a_natural_exit_settles_on_a_single_confirmed_exit() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let mut stopper = HostClient::connect(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
@@ -3608,7 +3651,7 @@ mod tests {
             ..crate::HostTimings::DEFAULT
         });
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3687,7 +3730,7 @@ mod tests {
     fn a_lost_data_directory_reports_unavailable_text_without_blocking_retirement() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3743,7 +3786,7 @@ mod tests {
     fn records_past_their_retention_release_their_cold_text_under_an_injected_clock() {
         let (home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let mut sessions = Vec::new();
         for index in 0..3 {
             let (session, generation) = create_shell(&mut control);
@@ -3812,7 +3855,7 @@ mod tests {
     ) {
         let (_home, host, server) = start_with(timings);
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3836,7 +3879,7 @@ mod tests {
             .checkpoint
             .offset;
         let follower = spawn_follower(
-            HostClient::connect(server.endpoint(), &hello).unwrap(),
+            HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap(),
             session.clone(),
             generation,
             from,
@@ -3884,7 +3927,7 @@ mod tests {
     fn repeated_disconnects_deliver_each_input_once_and_release_every_connection_thread() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3949,7 +3992,7 @@ mod tests {
     fn a_connection_lost_before_the_input_ack_reports_unknown_delivery_without_a_resend() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut control = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let (session, generation) = create_shell(&mut control);
         let mut offset = 0;
         control
@@ -3967,7 +4010,7 @@ mod tests {
             "PASTE-READY",
             Duration::from_secs(15),
         );
-        let mut pasting = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut pasting = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let paste = shell_line("echo PASTE-DELIV^ERED", "echo PASTE-DELIV''ERED");
         *DROP_CONNECTION_AFTER_INPUT.lock().unwrap() = Some(session.to_string());
         let error = pasting
@@ -4541,7 +4584,7 @@ mod tests {
     fn a_program_querying_the_background_receives_the_theme_background() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
-        let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let mut client = HostClient::connect_legacy_line(server.endpoint(), &hello).unwrap();
         let mut create = shell_create_params();
         create["appearance"] = light_appearance(256);
         let created = client.call("session.create", create).unwrap();
@@ -5074,13 +5117,25 @@ mod tests {
             panic!("a first write asks the human");
         };
 
-        let mut control =
-            HostClient::connect(server.endpoint(), &ClientHello::control("hostile-agent")).unwrap();
+        let mut control = HostClient::connect_legacy_line(
+            server.endpoint(),
+            &ClientHello::control("hostile-agent"),
+        )
+        .unwrap();
         let allow = json!({"id": id, "decision": "allow"});
         for method in [METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW] {
             let refused = control.call(method, allow.clone()).unwrap_err();
             assert_eq!(refused.code(), Some(ERR_ENGINE_REQUIRED), "{method}");
         }
+        let mut control =
+            HostClient::connect(server.endpoint(), &ClientHello::control("hostile-agent")).unwrap();
+        assert_eq!(
+            control
+                .call(METHOD_APPROVAL_DECIDE, allow.clone())
+                .unwrap_err()
+                .code(),
+            Some(paneflow_api::principal::ERR_PRINCIPAL_REFUSED)
+        );
         for method in crate::control::CONTROL_METHODS
             .iter()
             .chain(crate::control::CONTROLLER_ONLY_METHODS)
@@ -5364,7 +5419,7 @@ mod tests {
     #[test]
     fn the_host_endpoint_serves_the_line_protocol_and_both_api_lanes_side_by_side() {
         let (_home, _host, server) = start();
-        let mut line = HostClient::connect(
+        let mut line = HostClient::connect_legacy_line(
             server.endpoint(),
             &ClientHello::control("paneflow-host-test"),
         )
@@ -5400,7 +5455,7 @@ mod tests {
         let (_home, _host, server) = start();
         let mut params = shell_create_params();
         params["resume"] = json!({"program": "claude", "args": []});
-        let mut line = HostClient::connect(
+        let mut line = HostClient::connect_legacy_line(
             server.endpoint(),
             &ClientHello::control("paneflow-host-test"),
         )

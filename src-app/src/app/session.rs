@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,8 +20,6 @@ use crate::workspace::{
 
 const MAX_CORRUPTION_BACKUPS: usize = 5;
 
-const SAVE_DEBOUNCE_MS: u64 = 150;
-
 const ATTACHED_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 const ATTACHED_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -33,28 +31,6 @@ const RESTORE_REPROBE_INTERVAL: std::time::Duration = std::time::Duration::from_
 static SESSION_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SESSION_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static SESSION_CORRUPTION_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-static SESSION_WRITES_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-
-struct SessionWriteInFlight;
-
-impl SessionWriteInFlight {
-    fn begin() -> Self {
-        SESSION_WRITES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for SessionWriteInFlight {
-    fn drop(&mut self) {
-        SESSION_WRITES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn session_writes_in_flight() -> usize {
-    SESSION_WRITES_IN_FLIGHT.load(Ordering::SeqCst)
-}
 
 fn session_write_guard() -> MutexGuard<'static, ()> {
     SESSION_WRITE_LOCK
@@ -71,6 +47,7 @@ pub(crate) struct SessionCorruptionInfo {
 }
 
 impl PaneFlowApp {
+    #[cfg(test)]
     pub(crate) fn build_session_state(&self, cx: &App) -> paneflow_config::schema::SessionState {
         paneflow_config::schema::SessionState {
             next_layout_id: Some(self.next_layout_id()),
@@ -133,51 +110,13 @@ impl PaneFlowApp {
 
     pub(crate) fn save_session(&mut self, cx: &mut Context<Self>) {
         self.publish_space_directories();
-        let seq = self.save_seq.fetch_add(1, Ordering::SeqCst) + 1;
         if self.session_restore_failed || self.session_exit_pending {
             return;
         }
         self.record_window_layout(cx);
         if self.layout_is_attached() {
             self.adopt_layout(cx);
-            return;
         }
-        let state = shared_session_state(self.build_session_state(cx));
-        let revision = state.layout_revision.unwrap_or_default();
-        let owner = FallbackOwner::of(self);
-        let restore_failed = self.session_restore_failed;
-        let save_seq = self.save_seq.clone();
-        cx.spawn(async move |this, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
-            if save_seq.load(Ordering::SeqCst) != seq {
-                return;
-            }
-            let in_flight = SessionWriteInFlight::begin();
-            let result = smol::unblock(move || {
-                let _in_flight = in_flight;
-                let path = paneflow_config::loader::session_path()
-                    .ok_or_else(|| anyhow::anyhow!("Could not locate the session directory"))?;
-                write_fallback_session(&path, &state, owner, restore_failed, &save_seq, seq)
-            }).await;
-            let _ = this.update(cx, |app, cx| {
-                if app.save_seq.load(Ordering::SeqCst) != seq {
-                    return;
-                }
-                match result {
-                    Ok(written) => {
-                        app.session_save_error_shown = false;
-                        let _ = (written, revision);
-                    }
-                    Err(error) => {
-                        log::warn!("session save failed: {error:#}");
-                        if !app.session_save_error_shown {
-                            app.session_save_error_shown = true;
-                            show_session_message("Your session could not be saved", &format!("Your open panes are still available. Paneflow will try again when your session changes.\n\n{error:#}"), cx);
-                        }
-                    }
-                }
-            });
-        }).detach();
     }
 
     pub(crate) fn window_layout_state(&self, cx: &App) -> crate::window_state::WindowLayoutState {
@@ -258,73 +197,23 @@ impl PaneFlowApp {
             }
         }
         cx.spawn(async move |this, cx| {
-            let mut on_saved = Some(on_saved);
             let deadline = std::time::Instant::now() + ATTACHED_EXIT_WAIT;
-            loop {
-                let Ok(attached) = this.update(cx, |app, _| app.layout_is_attached()) else {
-                    return;
-                };
-                if !attached {
-                    break;
-                }
+            while std::time::Instant::now() < deadline {
                 let Ok(drained) = this.update(cx, |app, _| app.layout_sync_drained()) else {
                     return;
                 };
-                if drained || std::time::Instant::now() >= deadline {
-                    smol::unblock(crate::window_state::save).await;
-                    let _ = this.update(cx, |app, cx| {
-                        app.session_exit_pending = false;
-                        if let Some(on_saved) = on_saved.take() {
-                            on_saved(app, cx);
-                        }
-                    });
-                    return;
+                if drained {
+                    break;
                 }
                 smol::Timer::after(ATTACHED_EXIT_POLL).await;
             }
-            loop {
-                let Ok((mut state, owner, restore_failed, save_seq, seq)) = this.update(cx, |app, cx| {
-                    let seq = app.save_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                    (app.build_session_state(cx), FallbackOwner::QuittingWindow, app.session_restore_failed, app.save_seq.clone(), seq)
-                }) else { return };
-                if forget_sessions {
-                    forget_terminal_sessions(&mut state);
-                }
-                let state = shared_session_state(state);
-                let in_flight = SessionWriteInFlight::begin();
-                let result = smol::unblock(move || {
-                    let _in_flight = in_flight;
-                    let path = paneflow_config::loader::session_path()
-                        .ok_or_else(|| anyhow::anyhow!("Could not locate the session directory"))?;
-                    let saved = write_fallback_session(&path, &state, owner, restore_failed, &save_seq, seq)? != FallbackWrite::Stale;
-                    if saved {
-                        crate::window_state::save();
-                    }
-                    Ok::<_, anyhow::Error>(saved)
-                }).await;
-                let done = this.update(cx, |app, cx| {
-                    match result {
-                        Ok(saved) if !saved || app.save_seq.load(Ordering::SeqCst) != seq => false,
-                        Ok(_) => {
-                            app.session_exit_pending = false;
-                            if let Some(on_saved) = on_saved.take() {
-                                on_saved(app, cx);
-                            }
-                            true
-                        }
-                        Err(error) => {
-                            app.session_exit_pending = false;
-                            app.quit_dialog = None;
-                            cx.notify();
-                            log::warn!("session save prevented exit: {error:#}");
-                            show_session_message("Paneflow stayed open because your session could not be saved", &format!("Your panes are still available. Try closing Paneflow again after resolving the error.\n\n{error:#}"), cx);
-                            true
-                        }
-                    }
-                }).unwrap_or(true);
-                if done { break; }
-            }
-        }).detach();
+            smol::unblock(crate::window_state::save).await;
+            let _ = this.update(cx, |app, cx| {
+                app.session_exit_pending = false;
+                on_saved(app, cx);
+            });
+        })
+        .detach();
     }
 
     fn defer_session_recovery(&self, cx: &mut Context<Self>) {
@@ -1185,6 +1074,7 @@ fn without_persisted_scrollback(mut layout: LayoutNode) -> LayoutNode {
     layout
 }
 
+#[cfg(test)]
 pub(crate) fn shared_session_state(
     mut state: paneflow_config::schema::SessionState,
 ) -> paneflow_config::schema::SessionState {
@@ -1199,6 +1089,7 @@ pub(crate) fn shared_session_state(
     state
 }
 
+#[cfg(test)]
 fn forget_terminal_sessions(state: &mut paneflow_config::schema::SessionState) {
     fn forget(node: &mut LayoutNode) {
         match node {
@@ -1376,76 +1267,6 @@ fn archive_session_file(path: &Path) -> anyhow::Result<Option<PathBuf>> {
     Ok(Some(backup))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FallbackOwner {
-    Window,
-    QuittingWindow,
-}
-
-impl FallbackOwner {
-    fn of(_: &PaneFlowApp) -> Self {
-        Self::Window
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FallbackWrite {
-    Written,
-    OwnedByWorker,
-    Stale,
-}
-
-pub(crate) fn write_fallback_session(
-    path: &Path,
-    state: &paneflow_config::schema::SessionState,
-    owner: FallbackOwner,
-    restore_failed: bool,
-    save_seq: &AtomicU64,
-    seq: u64,
-) -> anyhow::Result<FallbackWrite> {
-    if owner == FallbackOwner::Window
-        && let Some(home) = path.parent()
-        && paneflow_serve::layout_authority::owner_lock_held(home)
-    {
-        log::debug!(
-            "session save: the background process holds serve/owner.lock, so it writes session.json"
-        );
-        return Ok(FallbackWrite::OwnedByWorker);
-    }
-    if write_session_json_if_current(path, state, restore_failed, save_seq, seq)? {
-        Ok(FallbackWrite::Written)
-    } else {
-        Ok(FallbackWrite::Stale)
-    }
-}
-
-fn write_session_json_if_current(
-    path: &Path,
-    state: &paneflow_config::schema::SessionState,
-    restore_failed: bool,
-    save_seq: &AtomicU64,
-    seq: u64,
-) -> anyhow::Result<bool> {
-    let _guard = session_write_guard();
-    anyhow::ensure!(
-        !restore_failed,
-        "The previous session has not been restored; its file is protected"
-    );
-    if save_seq.load(Ordering::SeqCst) != seq {
-        return Ok(false);
-    }
-    write_session_json_inner(path, state)?;
-    Ok(true)
-}
-
-fn write_session_json_inner(
-    path: &Path,
-    state: &paneflow_config::schema::SessionState,
-) -> anyhow::Result<()> {
-    paneflow_config::session_file::write_session_file(path, state)?;
-    Ok(())
-}
-
 fn pending_session_path(path: &Path) -> PathBuf {
     paneflow_config::session_file::pending_session_path(path)
 }
@@ -1558,6 +1379,32 @@ fn corruption_backup_timestamp(suffix: &str) -> Option<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn write_session_json_if_current(
+        path: &Path,
+        state: &paneflow_config::schema::SessionState,
+        restore_failed: bool,
+        save_seq: &AtomicU64,
+        seq: u64,
+    ) -> anyhow::Result<bool> {
+        let _guard = session_write_guard();
+        anyhow::ensure!(
+            !restore_failed,
+            "The previous session has not been restored; its file is protected"
+        );
+        if save_seq.load(Ordering::SeqCst) != seq {
+            return Ok(false);
+        }
+        write_session_json_inner(path, state)?;
+        Ok(true)
+    }
+
+    fn write_session_json_inner(
+        path: &Path,
+        state: &paneflow_config::schema::SessionState,
+    ) -> anyhow::Result<()> {
+        paneflow_config::session_file::write_session_file(path, state)?;
+        Ok(())
+    }
 
     #[cfg(unix)]
     fn mkfifo(path: &std::path::Path) {
@@ -3046,62 +2893,5 @@ mod tests {
         assert_eq!(shared.workspaces[0].tabs.len(), 2);
         assert_eq!(shared.layout_revision, Some(4));
         assert_eq!(shared.next_layout_id, Some(9));
-    }
-
-    #[test]
-    fn the_fallback_write_yields_to_a_worker_with_the_layout_and_not_to_an_older_one() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = paneflow_home::session_path_in(home.path());
-        let state = session_with_tabs(1);
-        let lock_path = paneflow_home::serve_owner_lock_path_in(home.path());
-        std::fs::create_dir_all(lock_path.parent().expect("the serve directory"))
-            .expect("serve dir");
-        let worker = std::fs::File::create(&lock_path).expect("serve/owner.lock");
-        worker.lock().expect("a worker holds serve/owner.lock");
-        let _ = std::fs::remove_file(&path);
-
-        let owned = write_fallback_session(
-            &path,
-            &state,
-            FallbackOwner::Window,
-            false,
-            &AtomicU64::new(1),
-            1,
-        )
-        .expect("the write is decided");
-        assert_eq!(owned, FallbackWrite::OwnedByWorker);
-        assert!(
-            !path.exists(),
-            "the window wrote while a worker holds the lock"
-        );
-
-        let quitting = write_fallback_session(
-            &path,
-            &state,
-            FallbackOwner::QuittingWindow,
-            false,
-            &AtomicU64::new(1),
-            1,
-        )
-        .expect("the write succeeds");
-        assert_eq!(
-            quitting,
-            FallbackWrite::Written,
-            "a window that quits unattached leaves its model on disk even while a worker holds the lock"
-        );
-        assert!(path.exists());
-
-        drop(worker);
-        let _ = std::fs::remove_file(&path);
-        let free = write_fallback_session(
-            &path,
-            &state,
-            FallbackOwner::Window,
-            false,
-            &AtomicU64::new(1),
-            1,
-        )
-        .expect("the write succeeds");
-        assert_eq!(free, FallbackWrite::Written);
     }
 }

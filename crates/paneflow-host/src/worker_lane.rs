@@ -51,6 +51,8 @@ pub enum BindingRequest<'a> {
 }
 
 pub trait WorkerLane: Send + Sync {
+    fn save_layout(&self) -> Result<(), String>;
+
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;
 
     fn handle_binding(
@@ -66,6 +68,8 @@ pub trait WorkerLane: Send + Sync {
         workspace: u64,
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
+
+    fn work_counters(&self) -> Option<Value>;
 
     fn server_build_id(&self) -> &str;
 

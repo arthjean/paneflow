@@ -147,14 +147,6 @@ pub(super) fn forget_the_previous_pin() {
     #[cfg(target_os = "linux")]
     crate::window_chrome::csd::override_decorations_for_test(None);
     crate::layout_ids::restart_below_the_placeholders();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while crate::app::session::session_writes_in_flight() > 0 {
-        assert!(
-            Instant::now() < deadline,
-            "a session write of an earlier pin never finished"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
     if let Some(ledger) = paneflow_home::kept_worktrees_path() {
         let _ = std::fs::remove_file(ledger);
     }
@@ -170,7 +162,7 @@ pub(super) fn forget_the_previous_pin() {
     let _ = std::fs::remove_file(&session);
 }
 
-pub(super) fn assert_isolated_home() {
+pub(crate) fn assert_isolated_home() {
     assert_eq!(
         std::env::var(CHILD_ENV).as_deref(),
         Ok("1"),

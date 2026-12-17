@@ -171,7 +171,12 @@ fn a_caller_outside_every_pane_is_named_by_its_hello() {
         (ClientHello::control("paneflow-cli"), "external"),
     ];
     for (hello, expected) in cases {
-        let answer = whoami(&mut host.client(&hello));
+        let mut client = if expected == "worker" {
+            HostClient::connect_legacy_line(&host.endpoint, &hello).unwrap()
+        } else {
+            host.client(&hello)
+        };
+        let answer = whoami(&mut client);
         assert_eq!(answer, json!({"principal": expected}), "{}", hello.client);
     }
 }
@@ -181,7 +186,11 @@ fn peer_classify_names_the_pane_of_a_leader_and_flags_a_stale_start_time() {
     let host = Host::start();
     let (session, workspace) = host.pane("idle", &[]);
     host.screen_until(&session, "fixture idle");
-    let mut client = host.client(&ClientHello::control("paneflow-serve-classify"));
+    let mut client = HostClient::connect_legacy_line(
+        &host.endpoint,
+        &ClientHello::control("paneflow-serve-classify"),
+    )
+    .unwrap();
     let summary = client.inspect(&session).unwrap();
     let process = summary.manifest.process.expect("the leader is recorded");
     let started_at = process.started_at.expect("its start time is recorded");

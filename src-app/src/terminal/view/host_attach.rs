@@ -409,41 +409,6 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(crate) fn stop_incompatible_host_and_restart(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            &self.terminal.host_link,
-            HostLinkState::Ended(end) if end.kind == crate::terminal::host_link::HostLinkEndKind::Incompatible
-        ) {
-            return;
-        }
-        self.terminal.mark_host_link(HostLinkState::Unavailable(
-            "Stopping the incompatible local host".to_string(),
-        ));
-        cx.notify();
-        let executor = cx.background_executor().clone();
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let stopped = executor
-                    .spawn(async move { host_link::stop_incompatible_host() })
-                    .await;
-                let _ = this.update(cx, |view, cx| match stopped {
-                    Ok(()) => {
-                        view.session_intent = SessionIntent::Reattach;
-                        view.resume_hosted_session(cx);
-                    }
-                    Err(error) => {
-                        view.terminal
-                            .mark_host_link(HostLinkState::Unavailable(format!(
-                                "The incompatible local host could not be stopped: {error}"
-                            )));
-                        cx.notify();
-                    }
-                });
-            },
-        )
-        .detach();
-    }
-
     pub(super) fn render_host_link_bar(
         &self,
         ui: crate::theme::ColorPalette,
@@ -492,8 +457,8 @@ impl TerminalView {
                 "host-link-secondary-action",
                 label,
                 ui,
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                    this.stop_incompatible_host_and_restart(cx);
+                cx.listener(|_, _: &gpui::ClickEvent, _, _| {
+                    crate::app::server_restart::notify(true);
                 }),
             ));
         }

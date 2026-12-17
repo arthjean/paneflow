@@ -150,7 +150,11 @@ impl Harness {
 
     fn ticket_for(&mut self, session: &SessionId, subprotocol: &str) -> Ticket {
         let reply = self.connect_reply(json!({"session": session, "subprotocol": subprotocol}));
-        let text = reply["payload"]["ticket"]
+        Self::decode_ticket(&reply["payload"])
+    }
+
+    fn decode_ticket(reply: &Value) -> Ticket {
+        let text = reply["ticket"]
             .as_str()
             .unwrap_or_else(|| panic!("data.connect answered {reply}"));
         assert_eq!(text.len(), 22, "{text}");
@@ -167,7 +171,14 @@ impl Harness {
     }
 
     fn open(&mut self, session: &SessionId) -> Reader {
-        let ticket = self.ticket(session);
+        let reply = self
+            .client
+            .call(
+                "data.connect",
+                json!({"session":session,"subprotocol":TERMINAL_SUBPROTOCOL}),
+            )
+            .expect("the controller opens the stream");
+        let ticket = Self::decode_ticket(&reply);
         Reader::new(
             DataStream::hello(&self.endpoint, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
                 .expect("the server welcomes the ticket"),
@@ -175,10 +186,11 @@ impl Harness {
     }
 
     fn server_screen(&mut self, session: &SessionId) -> Screen {
-        let attachment = self
-            .client
-            .attach(session, None)
-            .expect("the server checkpoint");
+        let attachment =
+            HostClient::connect_legacy_line(&self.endpoint, &ClientHello::local("data-checkpoint"))
+                .unwrap()
+                .attach(session, None)
+                .expect("the server checkpoint");
         let mut terminal = restore_snapshot(
             &attachment.checkpoint.snapshot,
             CELL,
@@ -552,8 +564,8 @@ fn a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_anothe
 
     let app_marker = format!("\x1b_paneflow1;{};", app.stream().nonce());
     let mut legacy = Vec::new();
-    harness
-        .client
+    HostClient::connect_legacy_line(&harness.endpoint, &ClientHello::local("data-output"))
+        .unwrap()
         .output(
             &session,
             Some(generation),

@@ -465,6 +465,10 @@ impl Control {
         Ok(response)
     }
 
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
     pub fn call(&mut self, method: &str, payload: Value) -> io::Result<Value> {
         let id = self.send_request(method, payload)?;
         let result = self.wait_for(Some(&id));

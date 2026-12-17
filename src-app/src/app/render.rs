@@ -1117,6 +1117,10 @@ impl Render for PaneFlowApp {
             app_content = app_content.child(self.render_quit_dialog(window, cx));
         }
 
+        if self.server_restart.is_some() {
+            app_content = app_content.child(self.render_server_restart(window, cx));
+        }
+
         if self.unsaved_dialog.is_some() {
             app_content = app_content.child(self.render_unsaved_dialog(window, cx));
         }

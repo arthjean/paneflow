@@ -5929,6 +5929,10 @@
             "api_min_revision": 1,
             "api_revision": 1,
             "build_id": "abc123",
+            "counters": {
+              "process_listings": 0,
+              "snapshot_broadcasts": 0
+            },
             "endpoint": "paneflow.sock",
             "pid": 4242,
             "uptime_ms": 60000,
@@ -5986,6 +5990,7 @@
           "build_id": {
             "type": "string"
           },
+          "counters": true,
           "endpoint": {
             "type": "string"
           },
@@ -6020,7 +6025,8 @@
           "api_revision",
           "api_min_revision",
           "endpoint",
-          "uptime_ms"
+          "uptime_ms",
+          "counters"
         ],
         "title": "ServerStatusResult",
         "type": "object"
@@ -6028,7 +6034,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Report the running server's identity, supported API revisions, endpoint, and uptime."
+      "summary": "Report the running server's identity, supported API revisions, endpoint, uptime, and work counters."
     },
     {
       "audience": "anyone",

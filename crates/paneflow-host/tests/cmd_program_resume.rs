@@ -400,6 +400,77 @@ fn assert_cmd_ran_the_attempt_script(
 }
 
 #[test]
+fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
+    let mut bench = Bench::new();
+    let first = bench.create_cmd();
+    let second = bench.create_cmd();
+    let record = bench.lose_with_record(&first, &bench.trusted_argv());
+    bench.kill_host();
+    let layout = serde_json::json!({
+        "version":3, "active_workspace":0,
+        "workspaces":[{"title":"restore","cwd":bench.work,"tabs":[
+            {"layout":{"type":"pane","surfaces":[{"surface_type":"terminal","session":first}]}},
+            {"layout":{"type":"pane","surfaces":[{"surface_type":"terminal","session":second}]}}
+        ]}]
+    });
+    std::fs::write(
+        paneflow_home::session_path_in(&bench.home),
+        layout.to_string(),
+    )
+    .unwrap();
+    let path_a = manifest_path(&bench.home, &first);
+    let path_b = manifest_path(&bench.home, &second);
+    let repaired = read_manifest(&path_b).unwrap();
+    let mut broken = repaired.clone();
+    broken.launch.shell = bench.work.join("missing-shell.exe").display().to_string();
+    broken
+        .launch
+        .env
+        .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "1500".into());
+    write_manifest(&bench.home, &broken).unwrap();
+    let saved_a = std::fs::read(&path_a).unwrap();
+    let saved_b = std::fs::read(&path_b).unwrap();
+    paneflow_host::cold_text::write(&bench.home, &first, "prior output").unwrap();
+    let mut restore = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+    restore
+        .arg("--home")
+        .arg(&bench.home)
+        .args(["serve", "--restore"])
+        .stdin(std::process::Stdio::null());
+    bench.host = Some(restore.spawn().unwrap());
+    let status = wait_for("the partial restore to fail", || {
+        bench.host.as_mut().unwrap().try_wait().unwrap()
+    });
+    assert!(!status.success());
+    bench.host.take();
+    assert!(
+        read_manifest(&path_a)
+            .unwrap()
+            .program_resume
+            .get(record)
+            .unwrap()
+            .settled()
+    );
+    assert!(std::fs::read(&path_a).unwrap() == saved_a);
+    assert!(std::fs::read(&path_b).unwrap() == saved_b);
+    assert_eq!(
+        paneflow_host::cold_text::read(&bench.home, &first).as_deref(),
+        Some("prior output")
+    );
+    if let Ok(pid) = std::fs::read_to_string(bench.work.join("argv.pid")) {
+        assert!(paneflow_peer::process_start_time(pid.parse().unwrap()).is_none());
+        std::fs::remove_file(bench.work.join("argv.pid")).unwrap();
+        std::fs::remove_file(bench.work.join("argv.dump")).unwrap();
+    }
+    write_manifest(&bench.home, &repaired).unwrap();
+    bench.host = Some(restore.spawn().unwrap());
+    assert!(bench.summary(&first).live);
+    assert!(bench.summary(&second).live);
+    let (dump, _) = bench.dump();
+    assert_exact_dump(&dump, &bench.trusted_argv());
+}
+
+#[test]
 fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
     let mut bench = Bench::new();
     let session = bench.create_cmd();

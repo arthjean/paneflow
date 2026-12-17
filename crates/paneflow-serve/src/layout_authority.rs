@@ -1534,6 +1534,7 @@ impl LayoutAuthority {
         let outcome = paneflow_config::session_file::write_session_file(&self.path, session);
         let mut core = self.lock();
         core.writing = false;
+        self.wake.notify_all();
         match outcome {
             Ok(()) => {
                 core.file_stamp = file_stamp(&self.path);
@@ -1557,8 +1558,35 @@ impl LayoutAuthority {
         }
     }
 
+    fn wait_for_writer(&self) -> MutexGuard<'_, Core> {
+        self.wake
+            .wait_while(self.lock(), |core| core.writing)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<(), String> {
+        let mut core = self.wait_for_writer();
+        if core.aside_pending {
+            return Err(format!(
+                "cannot replace the unreadable layout at {}",
+                self.path.display()
+            ));
+        }
+        paneflow_config::session_file::write_session_file(
+            &self.path,
+            &export_for_file(&core.model),
+        )
+        .map_err(|error| format!("cannot save {}: {error}", self.path.display()))?;
+        core.file_stamp = file_stamp(&self.path);
+        core.written_revision = Some(core.model.revision());
+        core.dirty_since = None;
+        core.write_failure = None;
+        core.writes += 1;
+        Ok(())
+    }
+
     pub fn flush(&self) {
-        let taken = self.take_write(&mut self.lock());
+        let taken = self.take_write(&mut self.wait_for_writer());
         if let Some((session, revision, aside)) = taken {
             self.write(&session, revision, aside);
         }
@@ -1648,7 +1676,7 @@ impl LayoutAuthority {
                     if !expired.is_empty() {
                         Self::mark_dirty(&mut core);
                     }
-                    if due || !core.host_work.is_empty() {
+                    if !core.writing && (due || !core.host_work.is_empty()) {
                         break;
                     }
                     let wait = Self::next_deadline(&core).max(Duration::from_millis(1));

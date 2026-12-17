@@ -243,7 +243,8 @@ fn skipped_by_environment() -> bool {
 fn approvals(owner_endpoint: &Path) -> Receiver<Value> {
     let (frames, received) = channel();
     let mut watcher =
-        HostClient::connect(owner_endpoint, &ClientHello::local("cli-relay-window")).unwrap();
+        HostClient::connect_legacy_line(owner_endpoint, &ClientHello::local("cli-relay-window"))
+            .unwrap();
     std::thread::spawn(move || {
         let _ = watcher.follow_approvals(|frame| frames.send(frame.clone()).is_ok());
     });

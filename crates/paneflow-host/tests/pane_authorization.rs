@@ -277,7 +277,11 @@ fn a_pane_cannot_shut_the_host_down() {
 fn the_window_and_the_worker_reach_any_workspace_as_before() {
     let host = Host::start(closed_gates());
     let target = host.idle(&WorkspaceId::new());
-    let mut worker = host.client(&ClientHello::control("paneflow-serve-authorization"));
+    let mut worker = HostClient::connect_legacy_line(
+        &host.endpoint,
+        &ClientHello::control("paneflow-serve-authorization"),
+    )
+    .unwrap();
     let mut window = host.client(&ClientHello::local("paneflow-desktop"));
     let generation = worker.inspect(&target).unwrap().manifest.generation;
     window
@@ -296,7 +300,11 @@ fn a_claimed_scope_session_confines_a_session_write_to_the_claimed_workspace() {
     let here = WorkspaceId::new();
     let caller = host.idle(&here);
     let foreign = host.idle(&WorkspaceId::new());
-    let mut worker = host.client(&ClientHello::control("paneflow-serve-forward"));
+    let mut worker = HostClient::connect_legacy_line(
+        &host.endpoint,
+        &ClientHello::control("paneflow-serve-forward"),
+    )
+    .unwrap();
     let refused = worker
         .call(
             "session.stop",

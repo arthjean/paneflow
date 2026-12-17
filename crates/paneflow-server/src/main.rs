@@ -37,7 +37,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Serve the host and worker endpoints in the foreground until `paneflow host stop`"
+        about = "Serve the host and worker endpoints in the foreground until `paneflow server stop`"
     )]
     Serve {
         #[arg(long, help = "Override the local endpoint derived from the state home")]
@@ -55,6 +55,8 @@ enum Command {
         maintain_integrations: bool,
         #[arg(long, hide = true)]
         ready_stdout: bool,
+        #[arg(long, hide = true)]
+        restore: bool,
     },
     #[command(about = "Print the protocol and terminal engine identity this executable offers")]
     Identity,
@@ -166,12 +168,14 @@ fn main() {
             exit_with,
             maintain_integrations,
             ready_stdout,
+            restore,
         } => serve(
             &home,
             endpoint,
             exit_with,
             maintain_integrations,
             ready_stdout,
+            restore,
         ),
         Command::Session(command) => session(&home, command),
     };
@@ -196,8 +200,10 @@ fn serve(
     exit_with: Option<u32>,
     maintain_integrations: bool,
     ready_stdout: bool,
+    restore: bool,
 ) -> i32 {
     cap_malloc_arenas();
+    let startup_deadline = std::time::Instant::now() + paneflow_host::bootstrap::STARTUP_WAIT;
     let owner = exit_with.map(paneflow_host::owner_watch::OwnerWatch::arm);
     let endpoint = endpoint.unwrap_or_else(|| paneflow_host::endpoint::host_endpoint_path(home));
     let host = match paneflow_host::SessionHost::open(
@@ -234,6 +240,15 @@ fn serve(
         }
     };
     let served = paneflow_host::serve(Arc::clone(&host), &endpoint, shutdown, || {
+        if restore {
+            if std::time::Instant::now() >= startup_deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "server startup timed out before restore",
+                ));
+            }
+            server::restore(&worker, &host)?;
+        }
         if ready_stdout {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
