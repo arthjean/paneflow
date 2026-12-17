@@ -18,6 +18,14 @@ enum Target {
 }
 
 impl Endpoint {
+    pub fn websocket(authority: &str, address: std::net::SocketAddr) -> io::Result<Self> {
+        Self::remote(authority, move |timeout| {
+            let stream = std::net::TcpStream::connect_timeout(&address, timeout)?;
+            stream.set_nodelay(true)?;
+            Ok(stream)
+        })
+    }
+
     pub fn local_path(&self) -> Option<&Path> {
         match self.0.as_ref() {
             Target::Local(path) => Some(path),

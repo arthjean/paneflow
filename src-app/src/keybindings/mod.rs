@@ -5,8 +5,7 @@ mod display;
 mod registry;
 
 pub use apply::{
-    LuaKeymap, LuaKeymapWarnings, RunLuaAction, apply_keybindings, host_os,
-    keyboard_layout_changed, keystrokes_conflict, parse_keystroke,
+    host_os, keyboard_layout_changed, keystrokes_conflict, parse_keystroke, register_editing_keys,
 };
 pub use chord_query::{ChordFit, ChordPattern};
 pub use display::{

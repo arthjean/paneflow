@@ -513,6 +513,134 @@ fn ordered_server(pool_threads: usize) -> Server {
 }
 
 #[test]
+fn a_connection_with_two_blocking_calls_leaves_another_client_a_worker() {
+    let server = ordered_server(2);
+    let mut client = open(&server);
+    let first = client
+        .send_request("block", json!({"gate": "one"}))
+        .unwrap();
+    let second = client
+        .send_request("block", json!({"gate": "two"}))
+        .unwrap();
+    client.call("ordered.append", json!({})).unwrap();
+    wait_until("a worker starts", || server.probe.running() > 0);
+    let mut other = open(&server);
+    let result = other.call("echo", json!({"ok": true}));
+    server.probe.open("one");
+    server.probe.open("two");
+    assert_eq!(result.unwrap()["payload"]["ok"], true);
+    assert_eq!(client.response(&first).unwrap()["payload"]["gate"], "one");
+    assert_eq!(client.response(&second).unwrap()["payload"]["gate"], "two");
+}
+
+#[test]
+fn pending_limits_cover_both_lanes_and_preserve_accepted_order() {
+    let server = serve_api(
+        ControlLimits {
+            pool_threads: 2,
+            max_pending_per_connection: 3,
+            max_pending_total: 4,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut client = open(&server);
+    let first = client
+        .send_request("ordered.append", json!({"value": "a", "gate": "first"}))
+        .unwrap();
+    let second = client
+        .send_request("ordered.append", json!({"value": "b"}))
+        .unwrap();
+    let slow = client
+        .send_request("block", json!({"gate": "slow"}))
+        .unwrap();
+    let excess = client.send_request("echo", json!({})).unwrap();
+    let extra_ordered = client
+        .send_request("ordered.append", json!({"value": "unexpected"}))
+        .unwrap();
+    for id in [excess, extra_ordered] {
+        assert_eq!(client.response(&id).unwrap()["error"]["code"], "refused");
+    }
+    let mut other = open(&server);
+    assert_eq!(
+        other.call("echo", json!({"ok": true})).unwrap()["payload"]["ok"],
+        true
+    );
+    server.probe.open("first");
+    for id in [first, second] {
+        assert!(client.response(&id).unwrap().get("error").is_none());
+    }
+    assert_eq!(*server.probe.log.lock().unwrap(), vec!["a", "b"]);
+    server.probe.open("slow");
+    assert_eq!(client.response(&slow).unwrap()["payload"]["gate"], "slow");
+    assert!(
+        client
+            .call("echo", json!({}))
+            .unwrap()
+            .get("error")
+            .is_none()
+    );
+}
+
+#[test]
+fn pending_limits_bound_the_shared_queue_across_connections() {
+    let server = serve_api(
+        ControlLimits {
+            pool_threads: 1,
+            max_pending_per_connection: 2,
+            max_pending_total: 3,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut a = open(&server);
+    let mut b = open(&server);
+    let active = a.send_request("block", json!({"gate": "pool"})).unwrap();
+    wait_until("the pool fills", || server.probe.running() == 1);
+    let queued = a.send_request("echo", json!({"queued": true})).unwrap();
+    assert_eq!(
+        a.call("ordered.append", json!({})).unwrap()["error"]["code"],
+        "refused"
+    );
+    let third = b.send_request("echo", json!({"third": true})).unwrap();
+    assert_eq!(
+        b.call("echo", json!({})).unwrap()["error"]["code"],
+        "refused"
+    );
+    server.probe.open("pool");
+    assert!(a.response(&active).unwrap().get("error").is_none());
+    assert_eq!(a.response(&queued).unwrap()["payload"]["queued"], true);
+    assert_eq!(b.response(&third).unwrap()["payload"]["third"], true);
+    assert!(b.call("echo", json!({})).unwrap().get("error").is_none());
+}
+
+#[test]
+fn pending_limits_charge_disconnected_work_until_it_finishes() {
+    let server = serve_api(
+        ControlLimits {
+            max_pending_total: 1,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut client = open(&server);
+    client
+        .send_request("block", json!({"gate": "slow"}))
+        .unwrap();
+    wait_until("the call starts", || server.probe.running() == 1);
+    drop_and_wait(&server, client);
+    let mut other = open(&server);
+    assert_eq!(
+        other.call("echo", json!({})).unwrap()["error"]["code"],
+        "refused"
+    );
+    server.probe.open("slow");
+    wait_until("the slot returns", || {
+        other.call("echo", json!({"ok": true})).unwrap()["payload"]["ok"] == true
+    });
+}
+
+#[test]
 fn ordered_requests_run_one_at_a_time_in_arrival_order() {
     let server = ordered_server(4);
     let mut control = open(&server);

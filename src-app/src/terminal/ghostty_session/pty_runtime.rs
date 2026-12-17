@@ -599,7 +599,7 @@ pub(super) fn run_runtime(
                     RuntimeMessage::Input(_)
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
-                        | RuntimeMessage::MouseInput { .. }
+                        | RuntimeMessage::Surface(_)
                         | RuntimeMessage::PasteInput { .. }
                 ) {
                     publish_gate.interactive_until =
@@ -664,45 +664,14 @@ pub(super) fn run_runtime(
                 write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed);
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::KeyInput(input))) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::KeyInput>().saturating_add(input.text.len()),
-                );
-                match terminal.encode_key(&input) {
-                    Ok(bytes) => {
-                        write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed)
-                    }
-                    Err(error) => reject_input(&inner, "key", error),
-                }
+            Ok(Some(RuntimeMessage::KeyInput(params))) => {
+                release_queued_input_bytes(&inner, key_input_bytes(&params));
+                reject_input(&inner, "key", "no server attachment");
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::MouseInput { input, repeat })) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::MouseInput>().saturating_add(repeat),
-                );
-                for _ in 0..repeat {
-                    match terminal.encode_mouse(input) {
-                        Ok(bytes) => {
-                            write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed)
-                        }
-                        Err(error) => {
-                            reject_input(&inner, "mouse", error);
-                            break;
-                        }
-                    }
-                }
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::FocusInput(event))) => {
-                release_queued_input_bytes(&inner, std::mem::size_of::<ghostty::FocusEvent>());
-                match terminal.encode_focus(event) {
-                    Ok(bytes) => {
-                        write_input_bytes(&inner, &mut writer, &bytes, &mut runtime_failed)
-                    }
-                    Err(error) => reject_input(&inner, "focus", error),
-                }
+            Ok(Some(RuntimeMessage::Surface(params))) => {
+                release_queued_input_bytes(&inner, surface_input_bytes(&params));
+                reject_input(&inner, "surface", "no server attachment");
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::PasteInput {

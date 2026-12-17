@@ -2958,6 +2958,18 @@ impl SessionHost {
         }
     }
 
+    pub(crate) fn encode_client_key(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        input: paneflow_terminal_ghostty::KeyInput,
+        option_as_meta: bool,
+    ) -> Result<Vec<u8>, HostError> {
+        self.with_live_runtime(session, generation, |runtime| {
+            runtime.encode_client_key(input, option_as_meta)
+        })
+    }
+
     pub fn encode_key(
         &self,
         session: &SessionId,
@@ -2965,6 +2977,23 @@ impl SessionHost {
         input: paneflow_terminal_ghostty::KeyInput,
     ) -> Result<Vec<u8>, HostError> {
         self.with_live_runtime(session, generation, |runtime| runtime.encode_key(input))
+    }
+
+    pub(crate) fn surface_event(
+        &self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        event: crate::surface_event::Event,
+        origin: InputOrigin,
+    ) -> Result<usize, HostError> {
+        let paste = matches!(event, crate::surface_event::Event::Paste { .. });
+        let count = self.with_live_runtime(session, Some(generation), |runtime| {
+            runtime.surface_event(event)
+        })?;
+        if paste && count != 0 && origin == InputOrigin::Typed {
+            self.settle_started_attempt(session);
+        }
+        Ok(count)
     }
 
     pub fn input(

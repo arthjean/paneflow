@@ -327,6 +327,7 @@ pub struct TerminalView {
     pub(super) scrollbar_seen_offset: usize,
     pub(super) scrollbar_visible: bool,
     pub(super) scrollbar_enabled: bool,
+    pub(super) horizontal_scroll_remainder: f32,
     pub(super) app_scroll_remainder: f32,
     pub(super) scroll_motion: super::scroll_motion::TerminalScroll,
     pub(super) scroll_clock: super::scroll_motion::ScrollClock,
@@ -794,6 +795,8 @@ impl TerminalView {
             return;
         };
         self.launch.surface_id = surface_id;
+        self.terminal
+            .retarget_pending_events(self.launch.workspace_id, surface_id);
         crate::layout_ids::claim(surface_id);
         let Some(pending) = deferred.pending else {
             #[cfg(test)]
@@ -908,6 +911,7 @@ impl TerminalView {
             scrollbar_seen_offset: 0,
             scrollbar_visible: false,
             scrollbar_enabled,
+            horizontal_scroll_remainder: 0.,
             app_scroll_remainder: 0.0,
             scroll_motion: super::scroll_motion::TerminalScroll::new(
                 super::scroll_motion::platform_of_this_session(),
@@ -988,6 +992,8 @@ impl TerminalView {
 
     pub(crate) fn move_to_workspace(&mut self, workspace_id: u64) {
         self.launch.workspace_id = workspace_id;
+        self.terminal
+            .retarget_pending_events(workspace_id, self.launch.surface_id);
     }
 
     pub(crate) fn launch_env(&self) -> Option<std::collections::HashMap<String, String>> {
@@ -1150,6 +1156,21 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub(super) fn write_client_key(
+        &self,
+        input: paneflow_terminal_ghostty::KeyInput,
+    ) -> super::pty_session::BackendInputResult {
+        self.terminal.write_ghostty_key(
+            self.launch.workspace_id,
+            self.launch.surface_id,
+            self.focus_subscriptions
+                .as_ref()
+                .map(|(id, _, _)| id.as_u64()),
+            input,
+            self.option_as_meta,
+        )
+    }
+
     pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.settle_smooth_scroll() {
             cx.notify();
@@ -1188,7 +1209,7 @@ impl TerminalView {
             let mut release = input.clone();
             release.action = paneflow_terminal_ghostty::KeyAction::Release;
             release.text.clear();
-            let result = self.terminal.write_ghostty_key(input);
+            let result = self.write_client_key(input);
             if result == super::pty_session::BackendInputResult::Accepted
                 && let Some(release_id) = release_id
             {
@@ -1726,18 +1747,14 @@ impl TerminalView {
         if !focused {
             self.release_ghostty_pressed_keys();
         }
-        let reports_focus = self
-            .terminal
-            .session_backend()
-            .modes()
-            .contains(Modes::FOCUS_IN_OUT);
-        if reports_focus {
-            self.terminal.write_ghostty_focus(if focused {
-                paneflow_terminal_ghostty::FocusEvent::Gained
+        use paneflow_api::methods::surface::{FocusAction, SurfaceEvent};
+        self.write_surface_event(SurfaceEvent::Focus {
+            action: if focused {
+                FocusAction::In
             } else {
-                paneflow_terminal_ghostty::FocusEvent::Lost
-            });
-        }
+                FocusAction::Out
+            },
+        });
         self.was_focused = focused;
     }
 }
@@ -1901,6 +1918,7 @@ impl Render for TerminalView {
                 self.scrollbar_drag = None;
                 self.scrollbar_paging = None;
                 self.settle_smooth_scroll();
+                self.horizontal_scroll_remainder = 0.;
                 self.app_scroll_remainder = 0.0;
                 self.hovered_cell = None;
                 self.ctrl_hovered_link = None;
@@ -2713,6 +2731,23 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn ime_preedit_stays_local_until_a_single_text_commit(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.set_marked_text("に".into(), cx);
+            assert!(view.marked_text_range().is_some());
+            assert!(view.terminal.queued_key_input_for_test().is_empty());
+            view.commit_text("日本語", cx);
+            assert!(view.marked_text_range().is_none());
+            let keys = view.terminal.queued_key_input_for_test();
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].text, "日本語");
+            assert_eq!(keys[0].key, paneflow_terminal_ghostty::Key::Unidentified);
+            assert!(!keys[0].composing);
+        });
+    }
+
     fn option_key(key: &str, shift: bool, composed: &str) -> gpui::Keystroke {
         gpui::Keystroke {
             modifiers: gpui::Modifiers {
@@ -3331,10 +3366,22 @@ mod tests {
                 !view.scroll_motion.is_active(),
                 "no glide frame is requested"
             );
-            assert_eq!(
-                view.terminal.pending_mouse_buttons(),
-                vec![(paneflow_terminal_ghostty::MouseButton::Four, 3)]
-            );
+            assert_eq!(view.terminal.pending_wheels(), vec![(0, 3)]);
+        });
+        scroll_at(
+            &terminal,
+            cx,
+            1,
+            gpui::ScrollDelta::Lines(gpui::point(-500.0, 300.0)),
+            gpui::TouchPhase::Moved,
+        );
+        terminal.read_with(cx, |view, _| {
+            let wheels = view.terminal.pending_wheels();
+            assert_eq!(wheels[1..], [(-256, 256), (-244, 44)]);
+            let delivered = wheels[1..].iter().fold((0, 0), |(x, y), (dx, dy)| {
+                (x + (*dx).clamp(-256, 256), y + (*dy).clamp(-256, 256))
+            });
+            assert_eq!(delivered, (-500, 300), "{wheels:?}");
         });
         assert!(frame_at(&terminal, cx, FRAME_US).is_none());
     }
@@ -3360,11 +3407,8 @@ mod tests {
         pixels_at(&terminal, cx, 8_000, 0.75, Moved);
         terminal.read_with(cx, |view, _| {
             assert_eq!(
-                view.terminal.pending_mouse_buttons(),
-                vec![
-                    (paneflow_terminal_ghostty::MouseButton::Four, 2),
-                    (paneflow_terminal_ghostty::MouseButton::Four, 1),
-                ],
+                view.terminal.pending_wheels(),
+                vec![(0, 2), (0, 1),],
                 "wheel reports carry whole lines and keep the fraction for the next event"
             );
             assert!(!view.scroll_motion.is_active());
@@ -4435,10 +4479,7 @@ mod tests {
             });
         });
         assert!(
-            terminal.read_with(cx, |view, _| view
-                .terminal
-                .pending_mouse_buttons()
-                .is_empty()),
+            terminal.read_with(cx, |view, _| view.terminal.pending_wheels().is_empty()),
             "the program receives no wheel report"
         );
         let positions = frames_until_rest(&terminal, cx, FRAME_US);
@@ -4867,6 +4908,110 @@ mod tests {
             probe.hits() > 0,
             "mouse selection: the terminal view must notify itself"
         );
+    }
+
+    #[gpui::test]
+    fn surface_events_follow_focus_tracking_and_paste_in_order(cx: &mut gpui::TestAppContext) {
+        use paneflow_api::methods::surface::{
+            FocusAction, MouseAction, MouseButton as Button, SurfaceEvent,
+        };
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        terminal.update(cx, |view, _| {
+            view.apply_terminal_focus(false);
+            view.apply_terminal_focus(true);
+            view.terminal.write_output(b"\x1b[?1002h");
+        });
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| {
+                view.terminal
+                    .session_backend()
+                    .modes()
+                    .contains(Modes::MOUSE_DRAG)
+            })
+        });
+        let at = gpui::point(gpui::px(120.), gpui::px(120.));
+        let end = gpui::point(gpui::px(160.), gpui::px(120.));
+        let modifiers = gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        cx.write_to_clipboard(ClipboardItem::new_string("hello".to_owned()));
+        cx.dispatch_action(crate::TerminalPaste);
+        cx.run_until_parked();
+        scroll_at(
+            &terminal,
+            cx,
+            0,
+            gpui::ScrollDelta::Lines(gpui::point(-2.0, 3.0)),
+            gpui::TouchPhase::Moved,
+        );
+        terminal.read_with(cx, |view, _| {
+            let params = view.terminal.pending_surface_events();
+            assert!(params.iter().all(|p| p.workspace_id == 1 && p.surface_id == view.surface_id()));
+            let events = params.into_iter().map(|p| p.event).collect::<Vec<_>>();
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    ..,
+                    SurfaceEvent::Focus { action: FocusAction::Out },
+                    SurfaceEvent::Focus { action: FocusAction::In },
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Press, button: Button::Left, x_px, y_px, mods,
+                    },
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Motion, button: Button::Left, x_px: end_x, ..
+                    },
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Release, button: Button::Left, ..
+                    },
+                    SurfaceEvent::Paste { text, .. },
+                    SurfaceEvent::Wheel { delta_x: -2.0, delta_y: 3.0, .. },
+                ] if *x_px > 0.0 && *y_px > 0.0 && end_x > x_px && mods == "alt" && text == "hello"
+            ), "{events:?}");
+        });
+    }
+
+    #[gpui::test]
+    fn a_drag_without_tracking_stays_in_the_replica(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        let before = terminal.read_with(cx, |view, _| view.terminal.pending_surface_events());
+        let start = gpui::point(gpui::px(120.), gpui::px(120.));
+        let end = gpui::point(gpui::px(220.), gpui::px(120.));
+        let modifiers = gpui::Modifiers::default();
+        cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        terminal.read_with(cx, |view, _| {
+            assert_eq!(view.terminal.pending_surface_events(), before);
+            assert!(view.terminal.session_backend().has_selection());
+        });
+    }
+
+    #[gpui::test]
+    fn multiline_paste_without_confirmation_requires_live_brackets(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?2004h"));
+        eventually(cx, true, |cx| {
+            terminal.read_with(cx, |view, _| view.bracketed_paste_enabled())
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".to_owned()));
+        cx.dispatch_action(crate::TerminalPaste);
+        cx.run_until_parked();
+        terminal.read_with(cx, |view, _| {
+            let params = view.terminal.pending_surface_events();
+            let wire = serde_json::json!(params.last().unwrap());
+            assert_eq!(
+                wire["event"]["payload"]["require_bracketed"], true,
+                "{wire}"
+            );
+        });
     }
 
     fn pastes_after(

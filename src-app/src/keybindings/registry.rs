@@ -73,7 +73,6 @@ impl ShortcutGroup {
 pub(super) struct ActionMeta {
     pub(super) name: &'static str,
     pub(super) factory: fn() -> Box<dyn Action>,
-    pub(super) context: &'static str,
     pub(super) description: &'static str,
     pub(super) group: ShortcutGroup,
 }
@@ -82,588 +81,504 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
     ActionMeta {
         name: "split_horizontally",
         factory: || Box::new(SplitHorizontally),
-        context: "",
         description: "Split horizontal",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "split_vertically",
         factory: || Box::new(SplitVertically),
-        context: "",
         description: "Split vertical",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "close_pane",
         factory: || Box::new(ClosePane),
-        context: "",
         description: "Close pane (stops its sessions)",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "stop_session",
         factory: || Box::new(StopSession),
-        context: "",
         description: "Stop the session of this pane (keeps the pane)",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "new_workspace",
         factory: || Box::new(NewWorkspace),
-        context: "",
         description: "New workspace",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "close_workspace",
         factory: || Box::new(CloseWorkspace),
-        context: "",
         description: "Close workspace (stops its sessions)",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "copy_workspace_path",
         factory: || Box::new(CopyWorkspacePath),
-        context: "",
         description: "Copy path",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "reveal_workspace_in_file_manager",
         factory: || Box::new(RevealWorkspaceInFileManager),
-        context: "",
         description: "Reveal in file manager",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "open_workspace_in_zed",
         factory: || Box::new(OpenWorkspaceInZed),
-        context: "",
         description: "Open in Zed",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "open_workspace_in_cursor",
         factory: || Box::new(OpenWorkspaceInCursor),
-        context: "",
         description: "Open in Cursor",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "open_workspace_in_vscode",
         factory: || Box::new(OpenWorkspaceInVsCode),
-        context: "",
         description: "Open in VS Code",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "open_workspace_in_webstorm",
         factory: || Box::new(OpenWorkspaceInWebStorm),
-        context: "",
         description: "Open in WebStorm",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "next_workspace",
         factory: || Box::new(NextWorkspace),
-        context: "",
         description: "Next workspace",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "next_space",
         factory: || Box::new(NextSpace),
-        context: "",
         description: "Next space",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "previous_space",
         factory: || Box::new(PreviousSpace),
-        context: "",
         description: "Previous space",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "new_space",
         factory: || Box::new(NewSpace),
-        context: "",
         description: "New space",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "move_workspace_to_space",
         factory: || Box::new(MoveWorkspaceToSpace),
-        context: "",
         description: "Move workspace to space",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "focus_left",
         factory: || Box::new(FocusLeft),
-        context: "",
         description: "Focus left",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "focus_right",
         factory: || Box::new(FocusRight),
-        context: "",
         description: "Focus right",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "focus_up",
         factory: || Box::new(FocusUp),
-        context: "",
         description: "Focus up",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "focus_down",
         factory: || Box::new(FocusDown),
-        context: "",
         description: "Focus down",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "jump_next_waiting",
         factory: || Box::new(JumpNextWaiting),
-        context: "",
         description: "Jump to next waiting agent",
         group: ShortcutGroup::Agents,
     },
     ActionMeta {
         name: "select_workspace_1",
         factory: || Box::new(SelectWorkspace1),
-        context: "",
         description: "Select workspace 1",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_2",
         factory: || Box::new(SelectWorkspace2),
-        context: "",
         description: "Select workspace 2",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_3",
         factory: || Box::new(SelectWorkspace3),
-        context: "",
         description: "Select workspace 3",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_4",
         factory: || Box::new(SelectWorkspace4),
-        context: "",
         description: "Select workspace 4",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_5",
         factory: || Box::new(SelectWorkspace5),
-        context: "",
         description: "Select workspace 5",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_6",
         factory: || Box::new(SelectWorkspace6),
-        context: "",
         description: "Select workspace 6",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_7",
         factory: || Box::new(SelectWorkspace7),
-        context: "",
         description: "Select workspace 7",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_8",
         factory: || Box::new(SelectWorkspace8),
-        context: "",
         description: "Select workspace 8",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "select_workspace_9",
         factory: || Box::new(SelectWorkspace9),
-        context: "",
         description: "Select workspace 9",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "new_tab",
         factory: || Box::new(NewTab),
-        context: "",
         description: "New tab",
         group: ShortcutGroup::Tabs,
     },
     ActionMeta {
         name: "close_tab",
         factory: || Box::new(CloseTab),
-        context: "",
         description: "Close tab (stops its sessions)",
         group: ShortcutGroup::Tabs,
     },
     ActionMeta {
         name: "next_tab",
         factory: || Box::new(NextTab),
-        context: "",
         description: "Next tab",
         group: ShortcutGroup::Tabs,
     },
     ActionMeta {
         name: "previous_tab",
         factory: || Box::new(PreviousTab),
-        context: "",
         description: "Previous tab",
         group: ShortcutGroup::Tabs,
     },
     ActionMeta {
         name: "terminal_copy",
         factory: || Box::new(TerminalCopy),
-        context: "Terminal",
         description: "Copy",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "terminal_paste",
         factory: || Box::new(TerminalPaste),
-        context: "Terminal",
         description: "Paste",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "terminal_select_all",
         factory: || Box::new(TerminalSelectAll),
-        context: "Terminal",
         description: "Select all",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "scroll_page_up",
         factory: || Box::new(ScrollPageUp),
-        context: "Terminal",
         description: "Scroll up",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "scroll_page_down",
         factory: || Box::new(ScrollPageDown),
-        context: "Terminal",
         description: "Scroll down",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "jump_prev_prompt",
         factory: || Box::new(JumpPrevPrompt),
-        context: "Terminal",
         description: "Jump to previous prompt",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "jump_next_prompt",
         factory: || Box::new(JumpNextPrompt),
-        context: "Terminal",
         description: "Jump to next prompt",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "toggle_zoom",
         factory: || Box::new(ToggleZoom),
-        context: "",
         description: "Toggle zoom",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "toggle_detached_pane",
         factory: || Box::new(ToggleDetachedPane),
-        context: "",
         description: "Detach pane or return to workspace",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "layout_even_horizontal",
         factory: || Box::new(LayoutEvenHorizontal),
-        context: "",
         description: "Layout even horizontal",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "layout_even_vertical",
         factory: || Box::new(LayoutEvenVertical),
-        context: "",
         description: "Layout even vertical",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "layout_main_vertical",
         factory: || Box::new(LayoutMainVertical),
-        context: "",
         description: "Layout main vertical",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "layout_tiled",
         factory: || Box::new(LayoutTiled),
-        context: "",
         description: "Layout tiled",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "split_equalize",
         factory: || Box::new(SplitEqualize),
-        context: "",
         description: "Equalize panes",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "undo_close_pane",
         factory: || Box::new(UndoClosePane),
-        context: "",
         description: "Undo close pane",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
         name: "toggle_search",
         factory: || Box::new(ToggleSearch),
-        context: "Terminal",
         description: "Toggle search",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "font_size_increase",
         factory: || Box::new(FontSizeIncrease),
-        context: "Terminal",
         description: "Increase pane font size",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "font_size_decrease",
         factory: || Box::new(FontSizeDecrease),
-        context: "Terminal",
         description: "Decrease pane font size",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "font_size_reset",
         factory: || Box::new(FontSizeReset),
-        context: "Terminal",
         description: "Reset pane font size",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "toggle_fleet_search",
         factory: || Box::new(ToggleFleetSearch),
-        context: "Search",
         description: "Search across all panes",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "toggle_search_regex",
         factory: || Box::new(ToggleSearchRegex),
-        context: "Search",
         description: "Toggle search regex",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "search_next",
         factory: || Box::new(SearchNext),
-        context: "Search",
         description: "Search next",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "search_prev",
         factory: || Box::new(SearchPrev),
-        context: "Search",
         description: "Search previous",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "dismiss_search",
         factory: || Box::new(DismissSearch),
-        context: "Search",
         description: "Dismiss search",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "insert_path",
         factory: || Box::new(crate::InsertPath),
-        context: "Terminal",
         description: "Insert a path at the cursor",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "fork_conversation",
         factory: || Box::new(crate::ForkConversation),
-        context: "",
         description: "Fork the agent conversation into a split",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "accept_conversation_notice",
         factory: || Box::new(crate::AcceptConversationNotice),
-        context: "Terminal",
         description: "Run the action of the pane's conversation notice",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "dismiss_conversation_notice",
         factory: || Box::new(crate::DismissConversationNotice),
-        context: "Terminal",
         description: "Dismiss the pane's conversation notice",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "clear_scroll_history",
         factory: || Box::new(ClearScrollHistory),
-        context: "Terminal",
         description: "Clear scroll history",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "reset_terminal",
         factory: || Box::new(ResetTerminal),
-        context: "Terminal",
         description: "Reset terminal",
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
         name: "quit",
         factory: || Box::new(Quit),
-        context: "",
         description: "Quit",
         group: ShortcutGroup::Application,
     },
     ActionMeta {
         name: "markdown_scroll_page_up",
         factory: || Box::new(MarkdownScrollPageUp),
-        context: "Markdown",
         description: "Markdown: scroll up one page",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_scroll_page_down",
         factory: || Box::new(MarkdownScrollPageDown),
-        context: "Markdown",
         description: "Markdown: scroll down one page",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_find_open",
         factory: || Box::new(MarkdownFindOpen),
-        context: "Markdown",
         description: "Markdown: open find bar",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_copy",
         factory: || Box::new(MarkdownCopy),
-        context: "Markdown",
         description: "Markdown: copy selection / current match",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_find_next",
         factory: || Box::new(MarkdownFindNext),
-        context: "MarkdownSearch",
         description: "Markdown: jump to next match",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_find_prev",
         factory: || Box::new(MarkdownFindPrev),
-        context: "MarkdownSearch",
         description: "Markdown: jump to previous match",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "markdown_find_dismiss",
         factory: || Box::new(MarkdownFindDismiss),
-        context: "MarkdownSearch",
         description: "Markdown: close find bar",
         group: ShortcutGroup::Markdown,
     },
     ActionMeta {
         name: "focus_workspaces_sidebar",
         factory: || Box::new(crate::FocusWorkspacesSidebar),
-        context: "",
         description: "Focus Workspaces sidebar",
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
         name: "toggle_files_sidebar",
         factory: || Box::new(crate::ToggleFilesSidebar),
-        context: "",
         description: "Toggle Files sidebar",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "toggle_diff_dock",
         factory: || Box::new(crate::ToggleDiffDock),
-        context: "",
         description: "Toggle the Changes dock",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "toggle_diff_dock_maximize",
         factory: || Box::new(crate::ToggleDiffDockMaximize),
-        context: "",
         description: "Maximize or restore the Changes dock",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "diff_new_file_tab",
         factory: || Box::new(crate::DiffNewFileTab),
-        context: "!Terminal && !TextInput && !CodeEditor",
         description: "Diff dock: open a file tab",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "diff_new_terminal_tab",
         factory: || Box::new(crate::DiffNewTerminalTab),
-        context: "!Terminal && !TextInput && !CodeEditor",
         description: "Diff dock: open a terminal tab",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "open_file_finder",
         factory: || Box::new(crate::OpenFileFinder),
-        context: "!Terminal && !TextInput",
         description: "Open a project file",
         group: ShortcutGroup::Diff,
     },
     ActionMeta {
         name: "open_command_palette",
         factory: || Box::new(crate::OpenCommandPalette),
-        context: "",
         description: "Command palette",
         group: ShortcutGroup::Application,
     },
     ActionMeta {
         name: "open_settings",
         factory: || Box::new(OpenSettings),
-        context: "",
         description: "Settings",
         group: ShortcutGroup::Application,
     },
     ActionMeta {
         name: "check_for_updates",
         factory: || Box::new(CheckForUpdates),
-        context: "",
         description: "Check for updates",
         group: ShortcutGroup::Application,
     },
     ActionMeta {
         name: "clone_repository",
         factory: || Box::new(crate::CloneRepository),
-        context: "",
         description: "Clone repository",
         group: ShortcutGroup::Workspaces,
     },
@@ -677,10 +592,40 @@ pub(super) fn action_from_name(name: &str) -> Option<Box<dyn Action>> {
     find(name).map(|meta| (meta.factory)())
 }
 
+#[cfg(test)]
 pub(super) fn context_for_action(name: &str) -> Option<&'static str> {
-    find(name)
-        .map(|meta| meta.context)
-        .filter(|ctx| !ctx.is_empty())
+    match name {
+        "terminal_copy"
+        | "terminal_paste"
+        | "terminal_select_all"
+        | "scroll_page_up"
+        | "scroll_page_down"
+        | "jump_prev_prompt"
+        | "jump_next_prompt"
+        | "toggle_search"
+        | "insert_path"
+        | "accept_conversation_notice"
+        | "dismiss_conversation_notice"
+        | "clear_scroll_history"
+        | "reset_terminal" => Some("Terminal"),
+        "toggle_fleet_search"
+        | "toggle_search_regex"
+        | "search_next"
+        | "search_prev"
+        | "dismiss_search" => Some("Search"),
+        "markdown_scroll_page_up"
+        | "markdown_scroll_page_down"
+        | "markdown_find_open"
+        | "markdown_copy" => Some("Markdown"),
+        "markdown_find_next" | "markdown_find_prev" | "markdown_find_dismiss" => {
+            Some("MarkdownSearch")
+        }
+        "diff_new_file_tab" | "diff_new_terminal_tab" => {
+            Some("!Terminal && !TextInput && !CodeEditor")
+        }
+        "open_file_finder" => Some("!Terminal && !TextInput"),
+        _ => None,
+    }
 }
 
 pub(super) fn builtin_actions() -> impl Iterator<Item = (&'static str, &'static str, &'static str)>
@@ -740,6 +685,18 @@ mod tests {
         assert_eq!(context_for_action("insert_path"), Some("Terminal"));
         assert_eq!(context_for_action("split_horizontally"), None);
         assert_eq!(context_for_action("toggle_files_sidebar"), None);
+    }
+
+    #[test]
+    fn server_knows_the_context_of_every_builtin_action() {
+        for meta in ACTIONS {
+            assert_eq!(
+                paneflow_api::default_bindings::context_for(meta.name),
+                Some(context_for_action(meta.name)),
+                "{}",
+                meta.name
+            );
+        }
     }
 
     #[test]

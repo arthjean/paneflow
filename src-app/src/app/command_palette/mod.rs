@@ -371,7 +371,17 @@ impl PaneFlowApp {
                     label: action.title.clone(),
                     highlights: matched.highlights,
                     value,
-                    shortcut: None,
+                    shortcut: self
+                        .lua_config
+                        .keymap
+                        .bindings
+                        .iter()
+                        .map(|row| &row.binding)
+                        .find(|row| {
+                            row.target == paneflow_api::methods::config::BindingTarget::Lua
+                                && row.action == action.name
+                        })
+                        .map(|row| crate::keybindings::format_keystroke(&row.key)),
                     trailing: Trailing::None,
                 },
             ));

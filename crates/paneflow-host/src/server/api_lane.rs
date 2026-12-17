@@ -1,7 +1,12 @@
+mod access;
 mod attach;
 mod data;
 mod hosts;
+mod ownership;
 mod tmux;
+
+use access::Origin;
+pub use access::RemoteAccess;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,6 +19,7 @@ use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
 };
 use paneflow_api::{Owner, Principal};
+use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
 use paneflow_wire::{
     Api, ApiError, Call, ClientInfo, ControlLimits, Delivery, ErrorCode, FrontDoor,
@@ -34,7 +40,21 @@ use super::{
     refuse_resume_from_outside, result_envelope, resume_attempt, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
-use crate::worker_lane::LaneCaller;
+use crate::worker_lane::{BindingOutcome, LaneCaller};
+
+fn input_generation(
+    host: &SessionHost,
+    session: &SessionId,
+    attachment: Option<paneflow_api::methods::host::SurfaceAttachment>,
+) -> Option<SessionGeneration> {
+    let generation = host.current_generation(session)?;
+    if attachment.is_some_and(|attachment| {
+        attachment.session != session.as_str() || attachment.generation != generation.get()
+    }) {
+        return None;
+    }
+    Some(generation)
+}
 
 const ONE_SHOT_CLIENT: &str = "paneflow-call";
 const METHOD_CLIENT_PERFORM: &str = "client.perform";
@@ -59,6 +79,7 @@ pub(super) struct Caller {
     principal: Principal,
     client: String,
     peer: Option<paneflow_peer::PeerIdentity>,
+    _control: Option<Arc<Peer>>,
 }
 
 struct Pending {
@@ -87,7 +108,9 @@ impl PerformWaits {
 }
 
 pub(crate) struct ControlShared {
+    owners: Mutex<ownership::Owners>,
     started: Instant,
+    pub(super) pairing: crate::pairing::Service,
     hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
@@ -100,10 +123,16 @@ pub(crate) struct ControlShared {
 }
 
 impl ControlShared {
+    pub(super) fn close_clients(&self) {
+        self.hub.close_clients();
+    }
+
     pub(crate) fn new() -> Self {
         Self {
+            owners: Mutex::default(),
             hub: Hub::new(History::shipped()),
             started: Instant::now(),
+            pairing: Default::default(),
             hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
@@ -356,7 +385,7 @@ impl ControlShared {
 pub(super) struct HostApi {
     host: Arc<SessionHost>,
     shared: Arc<ControlShared>,
-    pane: Option<Principal>,
+    origin: Origin,
     shutdown: Arc<AtomicBool>,
     aliases: Mutex<HashMap<String, Arc<Mutex<ConnectionAliases>>>>,
 }
@@ -365,7 +394,7 @@ pub(super) fn front_door(host: Arc<SessionHost>, shutdown: Arc<AtomicBool>) -> F
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: None,
+        origin: Origin::Local,
         shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
@@ -375,8 +404,22 @@ pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontD
     door(HostApi {
         shared: host.control_shared(),
         host,
-        pane: Some(pane),
+        origin: Origin::Pane(pane),
         shutdown: Arc::new(AtomicBool::new(false)),
+        aliases: Mutex::new(HashMap::new()),
+    })
+}
+
+pub fn remote_front_door(
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    access: RemoteAccess,
+) -> FrontDoor {
+    door(HostApi {
+        shared: host.control_shared(),
+        host,
+        origin: Origin::Remote(access),
+        shutdown,
         aliases: Mutex::new(HashMap::new()),
     })
 }
@@ -386,7 +429,7 @@ fn door(api: HostApi) -> FrontDoor {
     let provider = Arc::new(data::HostData {
         host: Arc::clone(&api.host),
         book: Arc::clone(&api.shared.data),
-        user: data::LOCAL_USER.to_string(),
+        origin: api.origin.clone(),
         shutdown: Arc::clone(&api.shutdown),
     });
     let service = Arc::new(api);
@@ -443,6 +486,12 @@ fn performed_method(action: &str) -> Option<&'static str> {
         .iter()
         .find(|(known, _)| *known == action)
         .map(|(_, method)| *method)
+}
+
+fn worker_error(error: crate::worker_lane::LaneError) -> ApiError {
+    api_error(&serde_json::json!({
+        "error": {"code": error.code, "message": error.message, "data": error.data}
+    }))
 }
 
 fn api_error(envelope: &Value) -> ApiError {
@@ -709,11 +758,7 @@ impl HostApi {
             peer: call.principal.peer.as_ref(),
         };
         lane.call(&caller, method, call.payload.clone())
-            .map_err(|error| {
-                api_error(&serde_json::json!({
-                    "error": {"code": error.code, "message": error.message, "data": error.data}
-                }))
-            })
+            .map_err(worker_error)
     }
 
     fn answer_control(
@@ -744,6 +789,140 @@ impl HostApi {
                 error
             }
         })
+    }
+
+    fn client_key(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        let principal = &call.principal.principal;
+        let caller = LaneCaller {
+            client_id: call.client_id,
+            principal,
+            peer: call.principal.peer.as_ref(),
+        };
+        let host = &*self.host;
+        let mut scope = serde_json::json!({});
+        let permissions = authorize_request(host, principal, &Value::Null, call.method, &mut scope)
+            .map_err(|error| api_error(&error))?;
+        if !permissions.scripting {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!("{} requires scripting access", call.method),
+            )
+            .with_data(Some(
+                serde_json::json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED}),
+            )));
+        }
+        use crate::worker_lane::BindingRequest;
+        use paneflow_api::methods::host::{ClientActionParams, ClientKeyParams};
+        let invalid =
+            |error: serde_json::Error| ApiError::new(ErrorCode::BadRequest, error.to_string());
+        let lane = host
+            .worker_lane()
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no keymap"))?;
+        let missing = || ApiError::new(ErrorCode::NotFound, "no matching terminal surface");
+        let target = |workspace, surface, attachment| {
+            let session = lane
+                .surface_session(workspace, surface)
+                .ok_or_else(missing)?;
+            crate::control::authorize_write_scope(host, &scope, permissions, &session).map_err(
+                |error| api_error(&super::control_error_to_envelope(&Value::Null, error)),
+            )?;
+            let generation = input_generation(host, &session, attachment).ok_or_else(missing)?;
+            Ok::<_, ApiError>((session, generation))
+        };
+        let handled = serde_json::json!({"handled":true});
+        let (window_id, outcome, session) = if call.method == "client.action" {
+            let params: ClientActionParams =
+                serde_json::from_value(call.payload).map_err(invalid)?;
+            let workspace = params.workspace_id.unwrap_or_default();
+            let surface = params.surface_id.unwrap_or_default();
+            let mut session = if params.surface_id.is_some() && *principal != Principal::Window {
+                Some(target(workspace, surface, None)?)
+            } else {
+                None
+            };
+            let outcome = lane
+                .handle_binding(&caller, workspace, surface, BindingRequest::Action(&params))
+                .map_err(worker_error)?;
+            if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
+                session = Some(target(workspace, surface, None)?);
+            }
+            (params.window_id, outcome, session)
+        } else {
+            let params: ClientKeyParams = serde_json::from_value(call.payload).map_err(invalid)?;
+            let (session, generation) =
+                target(params.workspace_id, params.surface_id, params.attachment)?;
+            let input = crate::client_key::from_wire(params.key)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+            let outcome = match crate::client_key::Chord::from_input(&input) {
+                Some(chord) => lane
+                    .handle_binding(
+                        &caller,
+                        params.workspace_id,
+                        params.surface_id,
+                        BindingRequest::Key(chord),
+                    )
+                    .map_err(worker_error)?,
+                None => BindingOutcome::Unbound,
+            };
+            if outcome == BindingOutcome::Unbound {
+                let failed = |error| {
+                    api_error(&error_to_envelope(
+                        &Value::Null,
+                        super::DispatchError::Host(error),
+                    ))
+                };
+                let bytes = host
+                    .encode_client_key(&session, Some(generation), input, params.option_as_meta)
+                    .map_err(failed)?;
+                if !bytes.is_empty() {
+                    let origin = if *principal == Principal::Window {
+                        crate::protocol::InputOrigin::Typed
+                    } else {
+                        crate::protocol::InputOrigin::Program
+                    };
+                    host.input_from(&session, Some(generation), bytes, origin)
+                        .map_err(failed)?;
+                }
+
+                return Ok(handled);
+            }
+            (params.window_id, outcome, Some((session, generation)))
+        };
+        match outcome {
+            BindingOutcome::Unbound => {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    "unknown action or stale binding",
+                ));
+            }
+            BindingOutcome::Session(method) => {
+                let (session, generation) = session.ok_or_else(missing)?;
+                self.call(Call {
+                    method,
+                    payload: serde_json::json!({"session":session,"generation":generation}),
+                    ..call
+                })?;
+            }
+            BindingOutcome::Client { action, args } => {
+                let mut payload = serde_json::json!({"action":action,"args":args});
+                if let Some(window) = window_id {
+                    payload["window_id"] = window.into();
+                }
+                if !matches!(
+                    self.shared
+                        .hub
+                        .publish(call.client_id, "client_action", payload),
+                    Delivery::Queued { .. }
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::ClientUnavailable,
+                        "the caller cannot receive this action",
+                    ));
+                }
+            }
+            BindingOutcome::Handled => {}
+        }
+        Ok(handled)
     }
 
     fn data_connect(
@@ -801,11 +980,27 @@ impl HostApi {
                 format!("surface {session} has no terminal data to offer: {error}"),
             )
         })?;
+        let address = self
+            .host
+            .worker_lane()
+            .and_then(|lane| lane.terminal_address(session.as_str()));
         let ticket = self
             .shared
             .data
-            .issue(session, generation, subprotocol, data::LOCAL_USER);
-        Ok(serde_json::json!({"ticket": ticket.encode()}))
+            .issue(
+                session,
+                generation,
+                subprotocol,
+                &self.origin,
+                params.get("scope_session").and_then(Value::as_str),
+                (principal, client_id),
+            )
+            .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
+        let mut reply = serde_json::json!({"ticket": ticket.encode()});
+        if let Some((workspace, _)) = address {
+            reply["workspace_id"] = Value::from(workspace);
+        }
+        Ok(reply)
     }
 
     fn follow(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
@@ -1083,18 +1278,28 @@ impl Service for HostApi {
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
-        let claim = if client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND) {
+        let app = client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND);
+        if let Origin::Remote(access) = &self.origin {
+            return Caller {
+                principal: access.principal(app),
+                client: name,
+                peer: None,
+                _control: Some(access.register(peer)),
+            };
+        }
+        let claim = if app {
             crate::peer::WINDOW_CLIENT_PREFIX
         } else {
             CONTROL_CLAIM
         };
         let read = read_peer(peer);
-        let principal = match &self.pane {
-            Some(pane) => pane.clone(),
-            None => classify_read(&self.host, &read, &ClientHello::control(claim), started),
+        let principal = match &self.origin {
+            Origin::Pane(pane) => pane.clone(),
+            _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
         };
         Caller {
             principal,
+            _control: None,
             client: name,
             peer: match read {
                 PeerRead::Identified(identity) => Some(identity),
@@ -1104,6 +1309,13 @@ impl Service for HostApi {
     }
 
     fn caller_key(&self, caller: &Caller) -> String {
+        if let Origin::Remote(access) = &self.origin {
+            return format!(
+                "{}:{}",
+                access.control_key(),
+                caller.principal.whoami_value()
+            );
+        }
         caller.principal.whoami_value().to_string()
     }
 
@@ -1115,6 +1327,9 @@ impl Service for HostApi {
     }
 
     fn call(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        if !self.origin.active() {
+            return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
+        }
         let host = &*self.host;
         let principal = &call.principal.principal;
         let method = call.method;
@@ -1137,17 +1352,120 @@ impl Service for HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
+        if matches!(method, "client.key" | "client.action") {
+            return self.client_key(call);
+        }
         if method == METHOD_DATA_CONNECT {
             return self.data_connect(call.client_id, principal, call.payload);
         }
         let mut params = std::mem::take(&mut call.payload);
+        if matches!(method, "surface.own" | "terminal.resize" | "session.resize") {
+            return self.size_control(&call, params);
+        }
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        if method == "surface.event" {
+            if !permissions.scripting {
+                return Err(api_error(&super::refusal_envelope(
+                    &id,
+                    method,
+                    principal,
+                    paneflow_api::Refusal::GateClosed {
+                        refusal: "surface.event disabled; enable scripting to use",
+                    },
+                )));
+            }
+            let mut scope = serde_json::json!({});
+            if let Some(session) = params.get("scope_session") {
+                scope["scope_session"] = session.clone();
+            }
+            let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+            let mut event = crate::surface_event::Event::try_from(asked.event)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+            let missing = || {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no live terminal on surface {} in workspace {}",
+                        asked.surface_id, asked.workspace_id
+                    ),
+                )
+            };
+            let session = host
+                .worker_lane()
+                .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
+                .ok_or_else(missing)?;
+            crate::control::authorize_write_scope(host, &scope, permissions, &session)
+                .map_err(|error| api_error(&super::control_error_to_envelope(&id, error)))?;
+            let origin = if matches!(principal, Principal::Window) {
+                crate::protocol::InputOrigin::Typed
+            } else {
+                crate::protocol::InputOrigin::Program
+            };
+            let generation =
+                input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
+            if let crate::surface_event::Event::Pointer { grid, .. } = &mut event {
+                *grid = self.pointer_grid(call.client_id, &session, generation);
+            }
+            let count = host
+                .surface_event(&session, generation, event, origin)
+                .map_err(|error| match error {
+                    crate::HostError::SessionNotFound(_)
+                    | crate::HostError::SessionNotLive(_)
+                    | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => missing(),
+                    other => api_error(&error_to_envelope(&id, other.into())),
+                })?;
+            if origin == crate::protocol::InputOrigin::Program && count != 0 {
+                log::info!(
+                    "paneflow-host: {}",
+                    crate::control::control_input_audit(
+                        &call.principal.client,
+                        &session,
+                        count as u64
+                    )
+                );
+            }
+            return Ok(serde_json::json!({"sent": count != 0}));
+        }
+        let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
+        if method.starts_with("server.pairing.") {
+            if !local_owner {
+                return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+            }
+            if method != "server.pairing.open" {
+                if !matches!(
+                    method,
+                    "server.pairing.confirm" | "server.pairing.reject" | "server.pairing.remove"
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::MethodNotFound,
+                        "Unknown pairing method.",
+                    ));
+                }
+                let asked = serde_json::from_value::<paneflow_api::methods::host::DeviceId>(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a device ID."))?;
+                self.shared
+                    .pairing
+                    .decide(host.home(), method, &asked.device_id)?;
+                return Ok(serde_json::json!(asked));
+            }
+            let asked: paneflow_api::methods::host::PairingOpenParams =
+                serde_json::from_value(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a server name."))?;
+            let link = self.shared.pairing.open(
+                host.home(),
+                &asked.name,
+                Some((Arc::downgrade(&self.host), self.shutdown.clone())),
+            )?;
+            return Ok(serde_json::json!({"link":link}));
+        }
         if method == "server.status" {
             let identity = host.identity();
             let history = History::shipped();
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
+                    pairing: local_owner.then(|| self.shared.pairing.pending()).flatten(),
                     pid: identity.pid,
                     version: identity.version.clone(),
                     build_id: host
@@ -1177,6 +1495,10 @@ impl Service for HostApi {
                     )
                 })?;
             let followed = self.shared.stop_follow(call.client_id, &asked.method);
+            if asked.method == attach::ATTACH_FOLLOW {
+                self.shared.attachments().remove(call.client_id);
+                self.update_claims(call.client_id, "detach");
+            }
             return Ok(serde_json::json!({"followed": followed}));
         }
         if let Some(answer) = system_answer(method, &params, permissions) {
@@ -1319,7 +1641,16 @@ impl Service for HostApi {
         )
     }
 
+    fn client_dropped(&self, client_id: &str) {
+        self.update_claims(client_id, "lost");
+    }
+
+    fn client_resumed(&self, client_id: &str) {
+        self.update_claims(client_id, "restore");
+    }
+
     fn client_ended(&self, client_id: &str) {
+        self.update_claims(client_id, "disconnect");
         self.shared.client_ended(client_id);
         if let Some(lane) = self.host.worker_lane() {
             lane.client_ended(client_id);
@@ -1372,7 +1703,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1380,6 +1711,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-test".to_string(),
             peer: None,
+            _control: None,
         };
         let perform = |action: &str| {
             api.call(Call {
@@ -1416,7 +1748,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1424,6 +1756,7 @@ mod tests {
             principal: table_principal("pane").expect("a pane principal"),
             client: "perform-scope".to_string(),
             peer: None,
+            _control: None,
         };
         let replay_everywhere = || {
             api.call(Call {
@@ -1471,7 +1804,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1495,6 +1828,7 @@ mod tests {
                     principal: table_principal(kind).expect("a known principal"),
                     client: "decision-table".to_string(),
                     peer: None,
+                    _control: None,
                 };
                 let answer = api.call(Call {
                     client_id: "decision-table",
@@ -1553,7 +1887,7 @@ mod tests {
         let api = HostApi {
             shared: host.control_shared(),
             host: Arc::clone(&host),
-            pane: None,
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
@@ -1561,6 +1895,7 @@ mod tests {
             principal: Principal::Window,
             client: "perform-waits".to_string(),
             peer: None,
+            _control: None,
         };
         let attached_by = std::time::Instant::now() + Duration::from_secs(10);
         while !api

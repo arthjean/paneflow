@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::Principal;
 use paneflow_wire::Peer;
 use paneflow_wire::data::{
     CLOSE_FAILED, CLOSE_GOING_AWAY, CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, CLOSE_UNAVAILABLE,
@@ -17,13 +18,43 @@ use crate::runtime::RuntimeError;
 use crate::stream::{OutputStream, StreamWait};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 
-pub(crate) const LOCAL_USER: &str = "local";
+use super::Origin;
+
+const STREAM_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn permitted(
+    host: &SessionHost,
+    caller: &Principal,
+    session: &SessionId,
+    scope: Option<&str>,
+) -> bool {
+    let mut params = serde_json::json!({"session":session.as_str()});
+    if let Some(scope) = scope {
+        params["scope_session"] = scope.into();
+    }
+    super::authorize_request(
+        host,
+        caller,
+        &serde_json::Value::Null,
+        super::METHOD_DATA_CONNECT,
+        &mut params,
+    )
+    .is_ok()
+}
+
+const TICKETS_PER_CALLER: usize = 64;
+const MAX_TICKETS: usize = 256;
+const STREAMS_PER_CALLER: usize = 128;
+const MAX_STREAMS: usize = 512;
 
 struct Issued {
+    client: String,
+    caller: Principal,
     session: SessionId,
     generation: SessionGeneration,
     subprotocol: Option<String>,
-    user: String,
+    origin: Origin,
+    scope: Option<String>,
     issued: Instant,
 }
 
@@ -44,17 +75,27 @@ struct RecordState {
 }
 
 struct StreamRecord {
+    client: String,
+    caller: Principal,
     session: SessionId,
     generation: SessionGeneration,
+    opened: Instant,
     runtime_id: Option<u64>,
     nonce: u64,
-    user: String,
+    origin: Origin,
+    scope: Option<String>,
     subprotocol: String,
     stream: Option<Arc<OutputStream>>,
     state: Mutex<RecordState>,
 }
 
 impl StreamRecord {
+    fn allowed(&self, host: &SessionHost) -> bool {
+        self.opened.elapsed() < STREAM_LIFETIME
+            && self.origin.active()
+            && permitted(host, &self.caller, &self.session, self.scope.as_deref())
+    }
+
     fn state(&self) -> MutexGuard<'_, RecordState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -72,6 +113,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DataBook {
+    pub(super) fn attached(
+        &self,
+        client: &str,
+        session: &SessionId,
+        generation: SessionGeneration,
+    ) -> bool {
+        lock(&self.streams).values().any(|r| {
+            r.client == client
+                && &r.session == session
+                && r.generation == generation
+                && r.subprotocol == TERMINAL_SUBPROTOCOL
+                && r.stream.is_some()
+                && r.state().connected
+        })
+    }
+
     fn ticket_lifetime(&self) -> Duration {
         self.lifetime.unwrap_or(TICKET_LIFETIME)
     }
@@ -85,30 +142,62 @@ impl DataBook {
         session: SessionId,
         generation: SessionGeneration,
         subprotocol: Option<String>,
-        user: &str,
-    ) -> Ticket {
-        let ticket = Ticket::random();
+        origin: &Origin,
+        scope: Option<&str>,
+        (caller, client): (&Principal, &str),
+    ) -> Option<Ticket> {
         let lifetime = self.ticket_lifetime();
         let mut tickets = lock(&self.tickets);
-        tickets.retain(|_, issued| issued.issued.elapsed() <= lifetime);
+        let now = Instant::now();
+        tickets.retain(|_, issued| {
+            issued.origin.active() && now.duration_since(issued.issued) <= lifetime
+        });
+        if tickets.len() >= MAX_TICKETS
+            || tickets
+                .values()
+                .filter(|issued| issued.origin.same_quota(origin, &issued.caller, caller))
+                .count()
+                >= TICKETS_PER_CALLER
+        {
+            return None;
+        }
+        let mut ticket = Ticket::random();
+        while tickets.contains_key(&ticket) {
+            ticket = Ticket::random();
+        }
         tickets.insert(
             ticket,
             Issued {
+                client: client.to_owned(),
+                caller: caller.clone(),
                 session,
                 generation,
                 subprotocol,
-                user: user.to_string(),
+                origin: origin.clone(),
+                scope: scope
+                    .filter(|value| SessionId::parse(value).is_ok())
+                    .map(str::to_owned),
                 issued: Instant::now(),
             },
         );
-        ticket
+        Some(ticket)
     }
 
-    fn redeem(&self, ticket: &Ticket, user: &str, subprotocol: &str) -> Result<Issued, Reject> {
-        let issued = lock(&self.tickets).remove(ticket).ok_or(Reject::Unknown)?;
-        if issued.issued.elapsed() > self.ticket_lifetime() || issued.user != user {
+    fn redeem(
+        &self,
+        ticket: &Ticket,
+        origin: &Origin,
+        subprotocol: &str,
+    ) -> Result<Issued, Reject> {
+        let mut tickets = lock(&self.tickets);
+        let issued = tickets.get(ticket).ok_or(Reject::Unknown)?;
+        if issued.issued.elapsed() > self.ticket_lifetime()
+            || !origin.active()
+            || !issued.origin.same_grant(origin)
+        {
             return Err(Reject::Unknown);
         }
+        let issued = tickets.remove(ticket).ok_or(Reject::Unknown)?;
         if issued
             .subprotocol
             .as_deref()
@@ -122,6 +211,9 @@ impl DataBook {
     fn sweep(&self) {
         let window = self.resume_window();
         lock(&self.streams).retain(|_, record| {
+            if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
+                return false;
+            }
             let state = record.state();
             state.connected
                 || state
@@ -130,15 +222,31 @@ impl DataBook {
         });
     }
 
-    fn insert(&self, record: Arc<StreamRecord>) {
+    fn insert(&self, record: Arc<StreamRecord>) -> Result<(), Reject> {
         let token = record.state().token;
-        lock(&self.streams).insert(token, record);
+        let mut streams = lock(&self.streams);
+        if streams.len() >= MAX_STREAMS
+            || streams
+                .values()
+                .filter(|stream| {
+                    stream
+                        .origin
+                        .same_quota(&record.origin, &stream.caller, &record.caller)
+                })
+                .count()
+                >= STREAMS_PER_CALLER
+        {
+            return Err(Reject::Limit);
+        }
+        streams.insert(token, record);
+        Ok(())
     }
 
-    fn rekey(&self, old: &Token, new: Token, record: &Arc<StreamRecord>) {
+    fn rekey(&self, old: &Token, new: Token) -> Result<(), Reject> {
         let mut streams = lock(&self.streams);
-        streams.remove(old);
-        streams.insert(new, Arc::clone(record));
+        let record = streams.remove(old).ok_or(Reject::Unknown)?;
+        streams.insert(new, record);
+        Ok(())
     }
 
     fn forget(&self, record: &Arc<StreamRecord>) {
@@ -158,7 +266,7 @@ impl DataBook {
 pub(crate) struct HostData {
     pub(crate) host: Arc<SessionHost>,
     pub(crate) book: Arc<DataBook>,
-    pub(crate) user: String,
+    pub(super) origin: Origin,
     pub(crate) shutdown: Arc<AtomicBool>,
 }
 
@@ -184,17 +292,29 @@ impl HostData {
     }
 
     fn hello(&self, ticket: &Ticket, subprotocol: &str) -> Result<Opening, Reject> {
-        let issued = self.book.redeem(ticket, &self.user, subprotocol)?;
+        let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
+        if !permitted(
+            &self.host,
+            &issued.caller,
+            &issued.session,
+            issued.scope.as_deref(),
+        ) {
+            return Err(Reject::Unknown);
+        }
         let source = self
             .host
             .data_source(&issued.session, Some(issued.generation))
             .ok();
         let record = Arc::new(StreamRecord {
+            client: issued.client,
+            caller: issued.caller,
             session: issued.session,
             generation: issued.generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
             nonce: paneflow_wire::data::random_nonce(),
-            user: issued.user,
+            origin: issued.origin,
+            scope: issued.scope,
+            opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
             stream: source.map(|(_, _, stream)| stream),
             state: Mutex::new(RecordState {
@@ -206,7 +326,7 @@ impl HostData {
                 unavailable: false,
             }),
         });
-        self.book.insert(Arc::clone(&record));
+        self.book.insert(Arc::clone(&record))?;
         Ok(self.welcome(&record, 0))
     }
 
@@ -215,7 +335,17 @@ impl HostData {
             .get(token)
             .cloned()
             .ok_or(Reject::Unknown)?;
-        if record.user != self.user {
+        self.resume_record(&record, token, count, subprotocol)
+    }
+
+    fn resume_record(
+        &self,
+        record: &Arc<StreamRecord>,
+        token: &Token,
+        count: u64,
+        subprotocol: &str,
+    ) -> Result<Opening, Reject> {
+        if !record.origin.same_grant(&self.origin) || !record.allowed(&self.host) {
             return Err(Reject::Unknown);
         }
         if record.subprotocol != subprotocol {
@@ -224,6 +354,9 @@ impl HostData {
         let fresh = Token::random();
         {
             let mut state = record.state();
+            if state.token != *token {
+                return Err(Reject::Unknown);
+            }
             if state.connected {
                 return Err(Reject::AlreadyConnected);
             }
@@ -250,8 +383,15 @@ impl HostData {
             state.dropped_at = None;
             state.token = fresh;
         }
-        self.book.rekey(token, fresh, &record);
-        Ok(self.welcome(&record, count))
+        self.book.rekey(token, fresh)?;
+        self.host.control_shared().terminal_changed(
+            &self.host,
+            &record.client,
+            &record.session,
+            record.generation,
+            "restore",
+        );
+        Ok(self.welcome(record, count))
     }
 
     fn open_stream(&self, subprotocol: &str, handshake: Handshake) -> Result<Opening, Reject> {
@@ -266,10 +406,35 @@ impl HostData {
 impl DataProvider for HostData {
     fn open(
         &self,
-        _peer: &Peer,
+        peer: &Peer,
         subprotocol: &str,
         handshake: Handshake,
     ) -> Result<Opening, Reject> {
+        if matches!(self.origin, Origin::Local) {
+            let caller = match &handshake {
+                Handshake::Hello { ticket } => lock(&self.book.tickets)
+                    .get(ticket)
+                    .map(|issued| issued.caller.clone()),
+                Handshake::Resume { token, .. } => lock(&self.book.streams)
+                    .get(token)
+                    .map(|record| record.caller.clone()),
+            }
+            .ok_or(Reject::Unknown)?;
+            let claim = if caller == Principal::Window {
+                crate::peer::WINDOW_CLIENT_PREFIX
+            } else {
+                super::CONTROL_CLAIM
+            };
+            let actual = super::classify_read(
+                &self.host,
+                &super::read_peer(peer),
+                &super::ClientHello::control(claim),
+                Instant::now(),
+            );
+            if actual != caller {
+                return Err(Reject::Unknown);
+            }
+        }
         self.open_stream(subprotocol, handshake)
     }
 }
@@ -352,6 +517,9 @@ impl Source {
 
 impl StreamSource for Source {
     fn pull(&mut self, buffer: &mut Vec<u8>, max: usize, wait: Duration) -> Pull {
+        if !self.record.allowed(&self.host) {
+            return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+        }
         if self.shutdown.load(Ordering::Acquire) || self.host.is_shutting_down() {
             return self.close(CLOSE_GOING_AWAY, PROVIDER_CANCELED);
         }
@@ -372,6 +540,9 @@ impl StreamSource for Source {
             };
             let start = usize::try_from(self.position).unwrap_or(usize::MAX);
             let end = prefix.len().min(start.saturating_add(max));
+            if !self.record.allowed(&self.host) {
+                return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+            }
             buffer.extend_from_slice(&prefix[start..end]);
             return Pull::Bytes(end - start);
         }
@@ -383,6 +554,9 @@ impl StreamSource for Source {
         loop {
             match stream.read_sealed(offset, max, self.record.nonce) {
                 Ok(slice) if !slice.data.is_empty() => {
+                    if !self.record.allowed(&self.host) {
+                        return self.close(CLOSE_UNAVAILABLE, PROVIDER_UNAVAILABLE);
+                    }
                     let count = slice.data.len();
                     buffer.extend_from_slice(&slice.data);
                     return Pull::Bytes(count);
@@ -430,6 +604,13 @@ impl StreamSource for Source {
         if finished {
             self.book.forget(&self.record);
         }
+        self.host.control_shared().terminal_changed(
+            &self.host,
+            &self.record.client,
+            &self.record.session,
+            self.record.generation,
+            if finished { "disconnect" } else { "lost" },
+        );
     }
 }
 
@@ -445,9 +626,187 @@ mod tests {
         HostData {
             host: Arc::clone(host),
             book: Arc::new(book),
-            user: LOCAL_USER.to_string(),
+            origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn local_ticket(book: &DataBook, caller: &Principal) -> Option<Ticket> {
+        book.issue(
+            session(),
+            SessionGeneration::FIRST,
+            None,
+            &Origin::Local,
+            None,
+            (caller, "test"),
+        )
+    }
+
+    #[test]
+    fn concurrent_issuance_honors_both_limits_until_redemption_or_expiry() {
+        let book = DataBook::default();
+        let issue = |caller: &Principal| local_ticket(&book, caller);
+        let race = |callers: Vec<Principal>| {
+            let barrier = std::sync::Barrier::new(callers.len());
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = callers
+                    .iter()
+                    .map(|caller| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            (0..TICKETS_PER_CALLER)
+                                .filter_map(|_| issue(caller))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .flat_map(|worker| worker.join().unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let first = race(vec![Principal::External; 4]);
+        assert_eq!(first.len(), TICKETS_PER_CALLER);
+        assert!(issue(&Principal::External).is_none());
+        let others = race(
+            (0..6)
+                .map(|id| Principal::Pane {
+                    session: id.to_string(),
+                    workspace: None,
+                })
+                .collect(),
+        );
+        assert_eq!(first.len() + others.len(), MAX_TICKETS);
+        assert!(issue(&Principal::Window).is_none());
+        assert_eq!(lock(&book.tickets).len(), MAX_TICKETS);
+        book.redeem(&first[0], &Origin::Local, TERMINAL_SUBPROTOCOL)
+            .unwrap();
+        assert!(issue(&Principal::External).is_some());
+        lock(&book.tickets).get_mut(&first[1]).unwrap().issued -=
+            TICKET_LIFETIME + Duration::from_secs(1);
+        assert!(issue(&Principal::External).is_some());
+        assert!(issue(&Principal::Window).is_none());
+        for ticket in first[2..].iter().chain(&others) {
+            book.redeem(ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn repeated_resumes_never_extend_the_stream_lifetime() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("absolute"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let data = host_data(&host, DataBook::default());
+        let hello = || {
+            data.hello(
+                &local_ticket(&data.book, &Principal::External).unwrap(),
+                TERMINAL_SUBPROTOCOL,
+            )
+            .unwrap()
+        };
+        let mut opening = hello();
+        let opened = lock(&data.book.streams)[&opening.welcome.token].opened;
+        for _ in 0..3 {
+            opening.source.disconnected(false);
+            opening = data
+                .resume(&opening.welcome.token, 0, TERMINAL_SUBPROTOCOL)
+                .unwrap();
+            assert_eq!(
+                lock(&data.book.streams)[&opening.welcome.token].opened,
+                opened
+            );
+        }
+        let token = opening.welcome.token;
+        opening.source.disconnected(false);
+        drop(opening);
+        Arc::get_mut(lock(&data.book.streams).get_mut(&token).unwrap())
+            .unwrap()
+            .opened -= STREAM_LIFETIME;
+        assert_eq!(
+            data.resume(&token, 0, TERMINAL_SUBPROTOCOL).err(),
+            Some(Reject::Unknown)
+        );
+        assert_ne!(hello().welcome.token, token);
+        let _ = host.request_shutdown(true);
+    }
+    #[test]
+    fn a_stale_concurrent_resume_leaves_the_new_token_usable() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-resume"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let data = host_data(&host, DataBook::default());
+        let ticket = local_ticket(&data.book, &Principal::External).unwrap();
+        let mut initial = data
+            .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
+            .unwrap();
+        let old = initial.welcome.token;
+        initial.source.disconnected(false);
+        let pending = Arc::clone(&lock(&data.book.streams)[&old]);
+        let resume =
+            |token| data.open_stream(TERMINAL_SUBPROTOCOL, Handshake::Resume { token, count: 0 });
+        let mut winner = resume(old).unwrap();
+        winner.source.disconnected(false);
+        assert_eq!(
+            data.resume_record(&pending, &old, 0, TERMINAL_SUBPROTOCOL)
+                .err(),
+            Some(Reject::Unknown)
+        );
+        let mut next = resume(winner.welcome.token).expect("the winning token still resumes");
+        next.source.disconnected(true);
+        assert!(lock(&data.book.streams).is_empty());
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn a_full_stream_book_rejects_new_hellos_but_preserves_resume() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-capacity"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let data = host_data(&host, DataBook::default());
+        let issue = |caller: &Principal| local_ticket(&data.book, caller).unwrap();
+        let hello = |ticket| data.open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket });
+        let mut streams = Vec::new();
+        for id in 0..MAX_STREAMS / STREAMS_PER_CALLER {
+            let caller = Principal::Pane {
+                session: id.to_string(),
+                workspace: None,
+            };
+            for _ in 0..STREAMS_PER_CALLER {
+                streams.push(hello(issue(&caller)).unwrap());
+            }
+            let ticket = issue(&caller);
+            assert_eq!(hello(ticket).err(), Some(Reject::Limit));
+            assert_eq!(hello(ticket).err(), Some(Reject::Unknown));
+        }
+        let mut dropped = streams.pop().unwrap();
+        dropped.source.disconnected(false);
+        assert_eq!(hello(issue(&Principal::Window)).err(), Some(Reject::Limit));
+        let mut resumed = data
+            .open_stream(
+                TERMINAL_SUBPROTOCOL,
+                Handshake::Resume {
+                    token: dropped.welcome.token,
+                    count: 0,
+                },
+            )
+            .unwrap();
+        resumed.source.disconnected(true);
+        assert!(hello(issue(&Principal::Window)).is_ok());
+        let _ = host.request_shutdown(true);
     }
 
     #[test]
@@ -468,9 +827,7 @@ mod tests {
         .unwrap();
         let shipped = host_data(&host, DataBook::default());
         let expired = host_data(&host, DataBook::with_lifetime(Duration::ZERO));
-        let ticket = shipped
-            .book
-            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let ticket = local_ticket(&shipped.book, &Principal::External).unwrap();
         let mut opened = shipped
             .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
             .expect("a fresh ticket opens a stream");
@@ -480,10 +837,8 @@ mod tests {
             .get(&token)
             .cloned()
             .expect("a dropped stream waits for its resume");
-        expired.book.insert(dropped);
-        let stale = expired
-            .book
-            .issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        expired.book.insert(dropped).unwrap();
+        let stale = local_ticket(&expired.book, &Principal::External).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
             expired
@@ -512,36 +867,55 @@ mod tests {
     fn a_ticket_works_once_for_its_own_user_and_subprotocol() {
         let book = DataBook::default();
         let generation = SessionGeneration::FIRST;
-        let ticket = book.issue(
-            session(),
-            generation,
-            Some(TERMINAL_SUBPROTOCOL.to_string()),
-            LOCAL_USER,
-        );
+        let ticket = book
+            .issue(
+                session(),
+                generation,
+                Some(TERMINAL_SUBPROTOCOL.to_string()),
+                &Origin::Local,
+                None,
+                (&Principal::External, "test"),
+            )
+            .unwrap();
         assert!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL)
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .is_ok()
         );
         assert_eq!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::Unknown),
             "a used ticket is unknown"
         );
-        let foreign = book.issue(session(), generation, None, "someone-else");
+        let foreign = book
+            .issue(
+                session(),
+                generation,
+                None,
+                &Origin::Remote(super::super::RemoteAccess::anonymous()),
+                None,
+                (&Principal::External, "test"),
+            )
+            .unwrap();
         assert_eq!(
-            book.redeem(&foreign, LOCAL_USER, TERMINAL_SUBPROTOCOL)
+            book.redeem(&foreign, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .err(),
             Some(Reject::Unknown),
             "a ticket issued to another user is refused"
         );
-        let other = book.issue(
-            session(),
-            generation,
-            Some("paneflow.data.bytes.v1".to_string()),
-            LOCAL_USER,
-        );
+        let other = book
+            .issue(
+                session(),
+                generation,
+                Some("paneflow.data.bytes.v1".to_string()),
+                &Origin::Local,
+                None,
+                (&Principal::External, "test"),
+            )
+            .unwrap();
         assert_eq!(
-            book.redeem(&other, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&other, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::WrongSubprotocol)
         );
     }
@@ -549,10 +923,11 @@ mod tests {
     #[test]
     fn a_ticket_past_its_lifetime_is_unknown() {
         let book = DataBook::with_lifetime(Duration::ZERO);
-        let ticket = book.issue(session(), SessionGeneration::FIRST, None, LOCAL_USER);
+        let ticket = local_ticket(&book, &Principal::External).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
-            book.redeem(&ticket, LOCAL_USER, TERMINAL_SUBPROTOCOL).err(),
+            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
+                .err(),
             Some(Reject::Unknown)
         );
     }

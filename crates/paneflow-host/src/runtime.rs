@@ -178,6 +178,10 @@ pub enum RuntimeError {
 pub struct SpawnError(pub String);
 
 enum Command {
+    SurfaceEvent(
+        crate::surface_event::Event,
+        SyncSender<Result<usize, RuntimeError>>,
+    ),
     Checkpoint(SyncSender<Result<Checkpoint, RuntimeError>>),
     CheckpointSize(SyncSender<Result<usize, RuntimeError>>),
     Text(SyncSender<Result<String, RuntimeError>>),
@@ -185,6 +189,7 @@ enum Command {
     BracketedPaste(SyncSender<Result<bool, RuntimeError>>),
     EncodeKey(
         Box<ghostty::KeyInput>,
+        Option<bool>,
         SyncSender<Result<Vec<u8>, RuntimeError>>,
     ),
     MemoryUsage(SyncSender<Result<SessionMemory, RuntimeError>>),
@@ -744,8 +749,23 @@ impl SessionRuntime {
         self.ask_within(budget, Command::Viewport)
     }
 
+    pub(crate) fn encode_client_key(
+        &self,
+        input: ghostty::KeyInput,
+        option_as_meta: bool,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        self.ask(|reply| Command::EncodeKey(Box::new(input), Some(option_as_meta), reply))
+    }
+
+    pub(crate) fn surface_event(
+        &self,
+        event: crate::surface_event::Event,
+    ) -> Result<usize, RuntimeError> {
+        self.ask(|reply| Command::SurfaceEvent(event, reply))
+    }
+
     pub fn encode_key(&self, input: ghostty::KeyInput) -> Result<Vec<u8>, RuntimeError> {
-        self.ask(|reply| Command::EncodeKey(Box::new(input), reply))
+        self.ask(|reply| Command::EncodeKey(Box::new(input), None, reply))
     }
 
     pub fn bracketed_paste_enabled(&self) -> Result<bool, RuntimeError> {
@@ -1787,12 +1807,12 @@ impl Session {
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(modes.map(|modes| modes.bracketed_paste));
             }
-            Command::EncodeKey(input, reply) => {
-                let _ = reply.send(
-                    terminal
-                        .encode_key(&input)
-                        .map_err(|e| RuntimeError::Engine(e.to_string())),
-                );
+            Command::EncodeKey(input, option, reply) => {
+                let result = match option {
+                    Some(meta) => encode_client_key(terminal, &input, meta),
+                    None => terminal.encode_key(&input),
+                };
+                let _ = reply.send(result.map_err(|e| RuntimeError::Engine(e.to_string())));
             }
             Command::MemoryUsage(reply) => {
                 let usage = terminal
@@ -1801,20 +1821,21 @@ impl Session {
                     .map_err(|e| RuntimeError::Engine(e.to_string()));
                 let _ = reply.send(usage);
             }
-            Command::Input(bytes, _origin, reply) => {
-                let typed = is_user_input(&bytes);
-                let result = if self.exit.is_some() || self.writer.is_none() {
-                    Err(RuntimeError::NotLive)
-                } else {
-                    write_pty(&mut self.writer, &self.shared, bytes)
-                        .map_err(|e| RuntimeError::Pty(e.to_string()))
-                };
-                if result.is_ok() && typed {
-                    self.shared
-                        .input_at_ms
-                        .store(crate::manifest::now_ms(), Ordering::Release);
-                }
+            Command::SurfaceEvent(event, reply) => {
+                let result = event
+                    .encode(terminal, self.cols, self.rows, self.cell)
+                    .map_err(|error| RuntimeError::Engine(error.to_string()))
+                    .and_then(|bytes| {
+                        if bytes.is_empty() {
+                            Ok(0)
+                        } else {
+                            self.send_input(bytes)
+                        }
+                    });
                 let _ = reply.send(result);
+            }
+            Command::Input(bytes, _origin, reply) => {
+                let _ = reply.send(self.send_input(bytes));
             }
             Command::Resize {
                 cols,
@@ -1882,6 +1903,21 @@ impl Session {
     #[cfg(not(unix))]
     fn foreground_process_group(&self) -> Option<i32> {
         None
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>) -> Result<usize, RuntimeError> {
+        let typed = is_user_input(&bytes);
+        if self.exit.is_some() || self.writer.is_none() {
+            return Err(RuntimeError::NotLive);
+        }
+        let count = write_pty(&mut self.writer, &self.shared, bytes)
+            .map_err(|e| RuntimeError::Pty(e.to_string()))?;
+        if typed {
+            self.shared
+                .input_at_ms
+                .store(crate::manifest::now_ms(), Ordering::Release);
+        }
+        Ok(count)
     }
 
     fn resize(&mut self, cols: u16, rows: u16, cell: Option<CellSize>) -> Result<(), RuntimeError> {
@@ -2232,6 +2268,34 @@ impl Session {
     }
 }
 
+fn encode_client_key(
+    terminal: &mut ghostty::DisplayTerminal,
+    input: &ghostty::KeyInput,
+    meta: bool,
+) -> ghostty::Result<Vec<u8>> {
+    if input.key == ghostty::Key::Enter
+        && input.modifiers.contains(ghostty::Modifiers::SHIFT)
+        && !input.modifiers.contains(ghostty::Modifiers::CONTROL)
+        && !(meta && input.modifiers.contains(ghostty::Modifiers::ALT))
+        && (cfg!(windows) || !terminal.modes()?.kitty_keyboard)
+    {
+        return Ok(if input.action == ghostty::KeyAction::Release {
+            Vec::new()
+        } else if cfg!(windows) {
+            b"\x1b\r".to_vec()
+        } else {
+            b"\n".to_vec()
+        });
+    }
+    if !meta || !input.modifiers.contains(ghostty::Modifiers::ALT) {
+        return terminal.encode_key(input);
+    }
+    terminal.set_option_as_alt(ghostty::OptionAsAlt::Always)?;
+    let result = terminal.encode_key(input);
+    terminal.set_option_as_alt(ghostty::OptionAsAlt::Never)?;
+    result
+}
+
 fn refuse(command: Command, error: RuntimeError) {
     match command {
         Command::Checkpoint(reply) => {
@@ -2246,13 +2310,13 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::BracketedPaste(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::EncodeKey(_, reply) => {
+        Command::EncodeKey(_, _, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::MemoryUsage(reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::Input(_, _, reply) => {
+        Command::SurfaceEvent(_, reply) | Command::Input(_, _, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::CheckpointSize(reply) => {
@@ -2431,6 +2495,38 @@ fn test_spawn_delay(_env: &BTreeMap<String, String>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_key_shift_enter_follows_live_keyboard_modes() {
+        let mut terminal = ghostty::DisplayTerminal::new(
+            ghostty::WindowSize::new(80, 24, 8, 16).unwrap(),
+            100,
+            ghostty::TerminalAppearance::default(),
+        )
+        .unwrap();
+        let mut input = crate::keystroke::parse("shift-enter").unwrap();
+        let legacy: &[u8] = if cfg!(windows) { b"\x1b\r" } else { b"\n" };
+        assert_eq!(
+            encode_client_key(&mut terminal, &input, true).unwrap(),
+            legacy
+        );
+        input.action = ghostty::KeyAction::Release;
+        assert!(
+            encode_client_key(&mut terminal, &input, true)
+                .unwrap()
+                .is_empty()
+        );
+        terminal.feed(b"\x1b[>1u").unwrap();
+        input.action = ghostty::KeyAction::Press;
+        let expected = if cfg!(windows) {
+            legacy.to_vec()
+        } else {
+            terminal.encode_key(&input).unwrap()
+        };
+        assert_eq!(
+            encode_client_key(&mut terminal, &input, true).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn a_focus_report_is_not_user_input() {

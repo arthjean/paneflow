@@ -43,8 +43,19 @@ impl TestServer {
         .expect("the worker part opens");
         host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
-        let handle =
-            ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("the server serves");
+        let handle = loop {
+            match ServerHandle::spawn(Arc::clone(&host), endpoint.clone()) {
+                Ok(handle) => break handle,
+                Err(error)
+                    if cfg!(windows)
+                        && error.kind() == std::io::ErrorKind::AddrInUse
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => panic!("the server could not listen: {error}"),
+            }
+        };
         Self {
             endpoint,
             host,

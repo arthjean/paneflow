@@ -305,6 +305,10 @@ fn workspace_view_returns_the_structure_with_a_revision_that_rises_with_each_lay
     );
     let after = view(&link, workspace);
     assert!(after["revision"].as_u64() > Some(before), "{after}");
+    assert_eq!(
+        after["tabs"][0]["focused_pane_id"],
+        first["tabs"][0]["focused_pane_id"]
+    );
     let split = &after["tabs"][0]["root"];
     assert_eq!(split["kind"], "split", "{after}");
     assert_eq!(split["direction"], "vertical", "{after}");
@@ -425,6 +429,74 @@ fn a_restarted_server_serves_revisions_above_every_revision_served_before() {
     let again = listed["workspaces"][0]["workspace_id"].as_u64().unwrap();
     assert_eq!(again, workspace, "{listed}");
     assert!(revision(&link, workspace) > served);
+    link.close();
+}
+
+#[test]
+fn surface_ownership_does_not_follow_a_tab_to_an_unattached_workspace() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (a, _events) = open_link(&server, "app");
+    let (b, _other_events) = open_link(&server, "app");
+    let source = create_workspace(&a, "source", None);
+    let destination = create_workspace(&b, "destination", None);
+    let session = bound_session(&a, source);
+    let tab = view(&a, source)["tabs"][0]["tab_id"].clone();
+    call(&a, "workspace.attach", json!({"workspace_id":source}));
+    call(&b, "workspace.attach", json!({"workspace_id":destination}));
+    call(&a, "surface.own", json!({"session":session,"mode":"take"}));
+    call(
+        &a,
+        "layout.apply",
+        json!({"ops":[{"op":"move_tab","tab":tab,"workspace":destination}]}),
+    );
+    let resize = json!({"session":session,"cols":98,"rows":27});
+    assert_eq!(
+        refusal(&a, "terminal.resize", resize.clone()).code,
+        "refused"
+    );
+    assert_eq!(
+        call(
+            &b,
+            "surface.own",
+            json!({"session":session,"mode":"request"})
+        )["owner"],
+        b.client_id()
+    );
+    assert_eq!(call(&b, "terminal.resize", resize)["cols"], 98);
+}
+
+#[test]
+fn surface_ownership_needs_the_target_workspace_even_when_named_by_session() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "owned", None);
+    let session = bound_session(&link, workspace);
+    let surface = first_surface(&view(&link, workspace));
+    let target = json!({"workspace_id":workspace,"surface_id":surface,"mode":"take"});
+    call(&link, "workspace.attach_all", json!({"event_scope":"all"}));
+    assert_eq!(
+        refusal(&link, "surface.own", target.clone()).code,
+        "bad_request"
+    );
+    assert_eq!(
+        refusal(&link, "surface.own", json!({"session":session})).code,
+        "bad_request"
+    );
+    call(&link, "workspace.attach", json!({"workspace_id":workspace}));
+    assert_eq!(
+        call(&link, "surface.own", target.clone())["owner"],
+        link.client_id()
+    );
+    call(
+        &link,
+        "client.unfollow",
+        json!({"method":"workspace.attach"}),
+    );
+    assert_eq!(refusal(&link, "surface.own", target).code, "bad_request");
+    let resize = json!({"session":session, "cols":94, "rows":30});
+    assert_eq!(refusal(&link, "terminal.resize", resize).code, "refused");
     link.close();
 }
 
@@ -1001,6 +1073,213 @@ fn shown_sessions(link: &Link, workspace: u64) -> Vec<String> {
 }
 
 #[test]
+fn surface_event_from_non_owner_uses_its_own_grid_without_resizing() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (owner, _events) = open_link(&server, "app");
+    let (link, _other_events) = open_link(&server, "app");
+    let workspace = create_workspace(
+        &owner,
+        "reports",
+        Some(format!("{} pointer-reports", fixture())),
+    );
+    let surface = first_surface(&view(&owner, workspace));
+    let session = surface_session(&owner, workspace, surface);
+    for client in [&owner, &link] {
+        call(
+            client,
+            "workspace.attach",
+            json!({"workspace_id":workspace}),
+        );
+    }
+    let claim = |client, cols, rows, width, height| {
+        call(
+            client,
+            "surface.own",
+            json!({"session":session,"mode":"request",
+            "preferred_size":{"cols":cols,"rows":rows,"cell":{"width":width,"height":height}}}),
+        )
+    };
+    let first = claim(&owner, 120, 40, 1, 1);
+    assert_eq!(claim(&link, 74, 32, 10, 23)["owner"], first["owner"]);
+    wait_for_input_marker(&link, &session, "pointer ready");
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let send = |kind: &str, payload: Value| {
+        let mut params = json!({"workspace_id":workspace,"surface_id":surface,
+            "attachment":{"session":session,"generation":generation+1},"event":{"type":kind,"payload":payload}});
+        assert_eq!(
+            refusal(&link, "surface.event", params.clone()).code,
+            "not_found"
+        );
+        params["attachment"]["generation"] = json!(generation);
+        call(&link, "surface.event", params);
+    };
+    for marker in ["pixel ready", "pointer received"] {
+        for action in ["press", "release"] {
+            send(
+                "mouse",
+                json!({"action":action,"button":"left","x_px":518,"y_px":382,"mods":""}),
+            );
+        }
+        send(
+            "wheel",
+            json!({"delta_x":0,"delta_y":23,"unit":"pixels","x_px":518,"y_px":382,"mods":""}),
+        );
+        wait_for_input_marker(&link, &session, marker);
+    }
+    let row = call(&link, "session.inspect", json!({"session":session}));
+    assert_eq!(row["launch"]["cols"], 120);
+    assert_eq!(row["launch"]["rows"], 40);
+    assert_eq!(
+        refusal(
+            &link,
+            "terminal.resize",
+            json!({"session":session,"cols":74,"rows":32})
+        )
+        .code,
+        "refused"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn surface_event_writes_reports_to_the_program_in_order_as_modes_change() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(
+        &link,
+        "reports",
+        Some(format!("{} input-reports", fixture())),
+    );
+    let surface = first_surface(&view(&link, workspace));
+    let session = surface_session(&link, workspace, surface);
+    let send = |kind: &str, payload: Value| {
+        let params = json!({"workspace_id":workspace,"surface_id":surface,"event":{"type":kind,"payload":payload}});
+        assert_eq!(call(&link, "surface.event", params)["sent"], true);
+    };
+    let click = |x: u32, y: u32| {
+        send(
+            "mouse",
+            json!({"action":"press","button":"left","x_px":x,"y_px":y,"mods":""}),
+        )
+    };
+    wait_for_input_marker(&link, &session, "reports ready");
+    click(1, 1);
+    send(
+        "wheel",
+        json!({"delta_x":0,"delta_y":1,"unit":"lines","x_px":1,"y_px":1,"mods":""}),
+    );
+    send("focus", json!({"action":"in"}));
+    send("paste", json!({"text":"a\nb"}));
+    wait_for_input_marker(&link, &session, "pixel mode");
+    click(22, 35);
+    send("paste", json!({"text":"one\r\ntwo\n"}));
+    wait_for_input_marker(&link, &session, "reports received");
+}
+
+fn wait_for_input_marker(link: &Link, session: &str, marker: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let read = call(link, "surface.read", json!({"session":session}));
+        if read["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(marker))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing {marker}: {read}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn surface_event_rejects_stale_pastes_before_they_reach_the_program() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "paste", Some(format!("{} echo", fixture())));
+    let surface = first_surface(&view(&link, workspace));
+    let session = surface_session(&link, workspace, surface);
+    wait_for_input_marker(&link, &session, "fixture echo");
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let paste = |id: &str, generation: u64, text: &str| {
+        json!({
+            "workspace_id": workspace, "surface_id": surface,
+            "attachment": {"session":id, "generation":generation},
+            "event":{"type":"paste","payload":{"text":text}}
+        })
+    };
+    let stale = [
+        paste("previous-session", generation, "stale-session\n"),
+        paste(&session, generation + 1, "stale-generation\n"),
+    ]
+    .map(|params| link.call("surface.event", params, PATIENCE));
+    let current = paste(&session, generation, "current-paste\n");
+    assert_eq!(call(&link, "surface.event", current)["sent"], true);
+    wait_for_input_marker(&link, &session, "current-paste");
+    let screen = call(&link, "surface.read", json!({"session":session}));
+    assert!(
+        !screen["text"].as_str().unwrap().contains("stale-"),
+        "{screen}"
+    );
+    for result in stale {
+        assert_eq!(result.unwrap_err().code, "not_found");
+    }
+}
+
+#[test]
+fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "input", Some(format!("{} echo", fixture())));
+    let initial = view(&link, workspace);
+    let pane = first_pane(&initial);
+    let surface = first_surface(&initial);
+    let session = surface_session(&link, workspace, surface);
+    wait_for_input_marker(&link, &session, "fixture echo");
+    let params = |kind: &str, payload: Value| json!({"workspace_id":workspace,"surface_id":surface,"event":{"type":kind,"payload":payload}});
+    for bad in [
+        params("unknown", json!({})),
+        params(
+            "mouse",
+            json!({"action":"press","button":"left","y_px":15,"mods":""}),
+        ),
+    ] {
+        assert_eq!(refusal(&link, "surface.event", bad).code, "bad_request");
+    }
+    let guarded = params(
+        "paste",
+        json!({"text":"pf-unconfirmed\nsecond\n","require_bracketed":true}),
+    );
+    let refused = call(&link, "surface.event", guarded);
+    let paste = params("paste", json!({"text":"pf-event-test\n"}));
+    let mut wrong = paste.clone();
+    wrong["workspace_id"] = json!(workspace + 1);
+    assert_eq!(refusal(&link, "surface.event", wrong).code, "not_found");
+    assert_eq!(call(&link, "surface.event", paste.clone())["sent"], true);
+    wait_for_input_marker(&link, &session, "pf-event-test");
+    let screen = call(&link, "surface.read", json!({"session":session}));
+    assert!(
+        !screen["text"].as_str().unwrap().contains("pf-unconfirmed"),
+        "{screen}"
+    );
+    assert_eq!(refused["sent"], false);
+    split_running(&link, pane, PLACEHOLDER + 20, format!("{} idle", fixture()));
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(refusal(&link, "surface.event", paste).code, "not_found");
+}
+
+#[test]
 fn undo_skips_a_close_whose_program_ended_and_a_held_session_shows_nowhere_else() {
     let home = configured_home();
     let server = start_server(home.path());
@@ -1130,4 +1409,426 @@ fn layout_apply_refuses_a_surface_that_is_neither_a_terminal_nor_a_document_with
     assert_eq!(entry["kind"], "markdown", "{shown}");
     assert_eq!(entry["session"], Value::Null, "{shown}");
     link.close();
+}
+
+fn set_shortcuts(home: &Path, shortcuts: Value) {
+    let path = home.join("paneflow.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["shortcuts"] = shortcuts;
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+#[test]
+fn client_keymap_resolves_sources_and_reports_invalid_entries_on_reload() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (other, _) = open_link(&server, "app");
+    call(&link, "workspace.attach_all", json!({}));
+    let list = || call(&other, "client.keymap", json!({}));
+    let defaults = list();
+    let bindings = defaults["bindings"].as_array().unwrap();
+    use paneflow_api::default_bindings::{DEFAULTS, PLATFORM_DEFAULTS};
+    assert_eq!(bindings.len(), DEFAULTS.len() + PLATFORM_DEFAULTS.len());
+    for d in DEFAULTS.iter().chain(PLATFORM_DEFAULTS) {
+        assert!(bindings.iter().any(|b| b["key"] == d.key
+            && b["action"] == d.action_name
+            && b["source"] == "default"));
+    }
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.bind('shift+secondary+d','quit')",
+    )
+    .unwrap();
+    call(&link, "config.reload", json!({}));
+    let lua = list();
+    assert!(
+        lua["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["key"] == "shift+secondary+d"
+                && b["action"] == "quit"
+                && b["source"].as_str().unwrap().ends_with("init.lua:1"))
+    );
+    let key = if cfg!(target_os = "macos") {
+        "cmd-shift-d"
+    } else {
+        "ctrl-shift-d"
+    };
+    set_shortcuts(
+        home.path(),
+        json!({(key):"new_workspace","secondary-shift-e":"none","oops-":"quit"}),
+    );
+    let error = next_event(&events, |kind, _| kind == "config_error");
+    assert_eq!(error["data"]["key"], "oops-");
+    let changed = next_event(&events, |kind, _| kind == "keymap_changed");
+    let settings = list();
+    assert_eq!(changed["data"]["revision"], settings["revision"]);
+    assert!(settings["revision"].as_u64().unwrap() > lua["revision"].as_u64().unwrap());
+    assert_eq!(settings, call(&link, "client.keymap", json!({})));
+    let rows = settings["bindings"].as_array().unwrap();
+    assert!(rows.iter().any(|b| b["key"] == key
+        && b["action"] == "new_workspace"
+        && b["source"] == "paneflow.json"));
+    assert!(!rows.iter().any(|b| matches!(
+        b["key"].as_str(),
+        Some(
+            "secondary-shift-d"
+                | "secondary-shift-e"
+                | "shift+secondary+d"
+                | "secondary-shift-n"
+                | "oops-"
+        )
+    )));
+    link.close();
+    other.close();
+}
+
+#[test]
+fn client_key_runs_lua_and_consumes_failures_without_stopping_other_keys() {
+    let home = configured_home();
+    let source = r#"local count = 0
+paneflow.action{ name = 'count', title = 'Count', args = { step = 'integer' }, run = function(ctx,args)
+    assert(ctx.origin == 'key' and ctx.surface_id and ctx.workspace_id)
+    count = count + args.step
+end }
+paneflow.action{ name = 'broken', title = 'Broken', run = function() error('count is ' .. count) end }
+paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }
+paneflow.bind('x','count',{step = 2})
+paneflow.bind('y','broken')
+paneflow.bind('z','spin')
+paneflow.action{ name = 'finalize', title = 'Finalize', run = function()
+    setmetatable({}, { __gc = function() for i = 1, 1000000 do count = count + 1 end end })
+    collectgarbage()
+end }
+paneflow.bind('g','finalize')"#;
+    std::fs::write(home.path().join("init.lua"), source).unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    call(&link, "workspace.attach_all", json!({}));
+    let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
+    let session = bound_session(&link, workspace);
+    let surface =
+        view(&link, workspace)["tabs"][0]["panes"][0]["surfaces"][0]["surface_id"].clone();
+    let key = |code: &str, text: &str| {
+        json!({
+            "workspace_id": workspace, "surface_id": surface,
+            "key": {"key":code,"mods":"","consumed_mods":"","text":text,"unshifted_codepoint":0,"composing":false,"action":"press"}
+        })
+    };
+    let handled = json!({"handled":true});
+    for (letter, message, line) in [
+        ("y", "count is 2", 9),
+        ("z", "5 s", 10),
+        ("g", "__gc", 15),
+        ("y", "count is 8", 9),
+    ] {
+        assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
+        let error = refusal(&link, "client.key", key(&format!("key_{letter}"), letter));
+        assert!(error.message.contains(message), "{error:?}");
+        if letter == "z" {
+            assert_eq!(error.code, "timeout");
+        }
+        let event = next_event(&events, |kind, _| kind == "config_error");
+        let data = &event["data"];
+        assert_eq!(data["key"], letter);
+        assert!(data["file"].as_str().unwrap().ends_with("init.lua"));
+        assert_eq!(data["line"], line);
+        assert_eq!(data["message"], error.message);
+    }
+    assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    assert_only_q_echoed(&link, &session);
+    link.close();
+}
+
+fn assert_only_q_echoed(link: &Link, session: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let frame = call(link, "session.text", json!({"session":session,"from":0}));
+        let text = frame["text"].as_str().unwrap();
+        if let Some((_, echo)) = text.rsplit_once("fixture echo")
+            && echo.contains('q')
+        {
+            assert_eq!(echo.trim().lines().next(), Some("q"), "{text}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{frame}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
+    let home = configured_home();
+    set_shortcuts(home.path(), json!({"x":"open_settings"}));
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let described = call(&link, "system.describe", json!({"method":"client.key"}));
+    assert_eq!(described["ordered"], true, "{described}");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let anchor = first_pane(&view(&link, workspace));
+    let (pane, surface) = split_running(
+        &link,
+        anchor,
+        PLACEHOLDER + 10,
+        format!("{} echo", fixture()),
+    );
+    let key = |code: &str, text: &str| {
+        json!({
+            "workspace_id": workspace, "surface_id": surface,
+            "key": {"key":code,"mods":"","consumed_mods":"","text":text,"unshifted_codepoint":0,"composing":false,"action":"press"}
+        })
+    };
+    let handled = json!({"handled":true});
+    assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
+    assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    let session = surface_session(&link, workspace, surface);
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let attached = |code: &str, text: &str, id: &str, generation: u64| {
+        let mut params = key(code, text);
+        params["attachment"] = json!({"session":id,"generation":generation});
+        params
+    };
+    let other = surface_session(&link, workspace, first_surface(&view(&link, workspace)));
+    assert_ne!(other, session);
+    let stale = [
+        attached("key_z", "z", &other, generation),
+        attached("key_z", "z", &session, generation + 1),
+    ]
+    .map(|params| link.call("client.key", params, PATIENCE));
+    assert_eq!(
+        call(
+            &link,
+            "client.key",
+            attached("key_v", "vvv", &session, generation)
+        ),
+        handled
+    );
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    let wait_for = |marker: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = call(&link, "session.text", json!({"session":session,"from":0}));
+            let text = frame["text"].as_str().unwrap();
+            if text.contains(marker) {
+                return text.to_string();
+            }
+            assert!(Instant::now() < deadline, "missing {marker}: {frame}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(!wait_for("q").contains("xq"));
+    let output = wait_for("vvv");
+    assert!(!output.contains('z'), "{output}");
+    for result in stale {
+        assert_eq!(result.unwrap_err().code, "not_found");
+    }
+    let mut wrong = key("key_z", "z");
+    wrong["workspace_id"] = json!(workspace + 1);
+    assert_eq!(refusal(&link, "client.key", wrong).code, "not_found");
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(
+        refusal(&link, "client.key", key("key_z", "z")).code,
+        "not_found"
+    );
+    call(
+        &link,
+        "session.input",
+        json!({"session":session,"data":"ZG9uZQ0="}),
+    );
+    let text = wait_for("done");
+    assert!(!text.contains('z'), "{text}");
+    link.close();
+}
+
+fn builtin_key(workspace: u64, surface: u64, letter: &str) -> Value {
+    let code = if letter.is_empty() {
+        "enter".to_owned()
+    } else {
+        format!("key_{letter}")
+    };
+    json!({
+        "workspace_id":workspace,"surface_id":surface,
+        "key":{"key":code,"mods":"","consumed_mods":"","text":letter,"unshifted_codepoint":0,"composing":false,"action":"press"}
+    })
+}
+
+#[test]
+fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
+    let home = configured_home();
+    set_shortcuts(home.path(), json!({"y":"font_size_increase"}));
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.bind('x','open_settings',{section='general'})",
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (other, second) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let surface = first_surface(&view(&other, workspace));
+    let handled = json!({"handled":true});
+    let mut stale = builtin_key(workspace, surface, "x");
+    stale["attachment"] = json!({"session":"stale","generation":1});
+    assert_eq!(refusal(&link, "client.key", stale).code, "not_found");
+    assert_eq!(
+        call(&link, "client.key", builtin_key(workspace, surface, "x")),
+        handled
+    );
+    assert_eq!(
+        next_event(&events, |kind, _| kind == "client_action"),
+        json!({"action":"open_settings","args":{"section":"general"}})
+    );
+    let named = json!({"action":"font_size_increase","key":"y","window_id":10});
+    assert_eq!(call(&other, "client.action", named), handled);
+    assert_eq!(
+        next_event(&second, |kind, _| kind == "client_action"),
+        json!({"action":"font_size_increase","args":null,"window_id":10})
+    );
+    for invalid in [
+        json!({"action":"unknown"}),
+        json!({"action":"open_settings","key":"y"}),
+    ] {
+        assert_eq!(refusal(&link, "client.action", invalid).code, "not_found");
+    }
+    for (client, rx) in [(&link, &events), (&other, &second)] {
+        assert_eq!(
+            call(
+                client,
+                "client.action",
+                json!({"action":"open_settings","window_id":42})
+            ),
+            handled
+        );
+        assert_eq!(
+            next_event(rx, |kind, _| kind == "client_action")["window_id"],
+            42
+        );
+        client.close();
+    }
+}
+
+#[test]
+fn client_key_splits_once_for_a_second_client_without_a_window() {
+    let home = configured_home();
+    set_shortcuts(
+        home.path(),
+        json!({
+            "v":"split_vertically","z":"toggle_zoom","h":"layout_even_horizontal","w":"layout_even_vertical",
+            "m":"layout_main_vertical","t":"layout_tiled","e":"split_equalize","u":"undo_close_pane",
+            "n":"new_tab","p":"previous_tab","a":"next_tab"
+        }),
+    );
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let (other, _other_events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let read = || view(&other, workspace);
+    let initial = read();
+    let surface = first_surface(&initial);
+    let press = |key| {
+        assert_eq!(call(&link, "client.key", key), json!({"handled":true}));
+        read()
+    };
+    let mut split = builtin_key(workspace, surface, "d");
+    split["key"]["mods"] = json!(if cfg!(target_os = "macos") {
+        "shift+super"
+    } else {
+        "shift+ctrl"
+    });
+    let after = press(split);
+    assert_eq!(
+        after["tabs"][0]["panes"].as_array().unwrap().len(),
+        2,
+        "{after}"
+    );
+    assert_eq!(after["tabs"][0]["root"]["direction"], "horizontal");
+    assert_eq!(
+        after["tabs"][0]["focused_pane_id"],
+        after["tabs"][0]["panes"][1]["pane_id"]
+    );
+    let act = |letter: &str| press(builtin_key(workspace, surface, letter));
+    assert_eq!(act("z")["tabs"][0]["zoomed_pane_id"], first_pane(&initial));
+    assert!(act("z")["tabs"][0]["zoomed_pane_id"].is_null());
+    let vertical = act("v");
+    assert_eq!(vertical["tabs"][0]["panes"].as_array().unwrap().len(), 3);
+    assert_eq!(act("h")["tabs"][0]["root"]["direction"], "vertical");
+    assert_eq!(act("w")["tabs"][0]["root"]["direction"], "horizontal");
+    for letter in ["m", "t", "e"] {
+        assert_eq!(act(letter)["tabs"][0]["panes"].as_array().unwrap().len(), 3);
+    }
+    let pane = after["tabs"][0]["panes"][1]["pane_id"].clone();
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(read()["tabs"][0]["panes"].as_array().unwrap().len(), 2);
+    assert_eq!(act("u")["tabs"][0]["panes"].as_array().unwrap().len(), 3);
+    let opened = act("n");
+    assert_eq!(opened["tabs"].as_array().unwrap().len(), 2);
+    let second = opened["tabs"][1]["panes"][0]["surfaces"][0]["surface_id"]
+        .as_u64()
+        .unwrap();
+    surface_session(&other, workspace, second);
+    assert_eq!(
+        press(builtin_key(workspace, second, "p"))["active_tab_id"],
+        initial["active_tab_id"]
+    );
+    assert_eq!(act("a")["active_tab_id"], opened["tabs"][1]["tab_id"]);
+}
+
+#[test]
+fn client_key_refused_builtin_leaves_the_view_and_input_intact() {
+    let home = configured_home();
+    set_shortcuts(
+        home.path(),
+        json!({"x":"toggle_zoom", "c":"clear_scroll_history","r":"reset_terminal","s":"stop_session"}),
+    );
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
+    let session = bound_session(&link, workspace);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let frame = call(&link, "session.text", json!({"session":session,"from":0}));
+        if frame["text"].as_str().unwrap().contains("fixture echo") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{frame}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let before = view(&link, workspace);
+    let surface = first_surface(&before);
+    let error = refusal(&link, "client.key", builtin_key(workspace, surface, "x"));
+    assert!(error.message.contains("set_zoom"), "{error:?}");
+    assert_eq!(view(&link, workspace), before);
+    call(&link, "client.key", builtin_key(workspace, surface, "q"));
+    let enter = builtin_key(workspace, surface, "");
+    call(&link, "client.key", enter);
+    assert_only_q_echoed(&link, &session);
+    for letter in ["c", "r", "s"] {
+        assert_eq!(
+            call(&link, "client.key", builtin_key(workspace, surface, letter)),
+            json!({"handled":true})
+        );
+    }
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let frame = session_row(&link, &session).unwrap();
+        if frame["live"] == false {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{frame}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

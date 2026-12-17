@@ -32,6 +32,7 @@ struct Subscriber {
     endpoint: PathBuf,
     method: String,
     tagged: bool,
+    wake: Option<crate::app::wake::AppWake>,
     sender: Sender<StreamFrame>,
 }
 
@@ -43,7 +44,11 @@ impl Subscriber {
             }
             other => other.clone(),
         };
-        self.sender.send(frame).is_ok()
+        let sent = self.sender.send(frame).is_ok();
+        if let Some(wake) = &self.wake {
+            wake.notify();
+        }
+        sent
     }
 }
 
@@ -74,6 +79,10 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
+    pub(crate) fn try_recv(&self) -> Option<StreamFrame> {
+        self.frames.try_recv().ok()
+    }
+
     pub(crate) fn recv_timeout(
         &self,
         wait: Duration,
@@ -137,6 +146,7 @@ pub(crate) fn follow(
             endpoint: endpoint.to_path_buf(),
             method: method.to_string(),
             tagged: false,
+            wake: None,
             sender,
         });
         shared
@@ -166,6 +176,14 @@ pub(crate) fn subscribe_events(
     event_types: &[&str],
 ) -> Result<Subscription, HostClientError> {
     link(endpoint)?;
+    Ok(listen(endpoint, event_types, None))
+}
+
+pub(crate) fn listen(
+    endpoint: &Path,
+    event_types: &[&str],
+    wake: Option<crate::app::wake::AppWake>,
+) -> Subscription {
     let (sender, frames) = channel();
     let id = NEXT_SUBSCRIBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SUBSCRIBERS
@@ -176,15 +194,16 @@ pub(crate) fn subscribe_events(
             endpoint: endpoint.to_path_buf(),
             method: (*event_type).to_string(),
             tagged: true,
+            wake: wake.clone(),
             sender: sender.clone(),
         }));
-    Ok(Subscription {
+    Subscription {
         id,
         endpoint: endpoint.to_path_buf(),
         method: event_types.join(","),
         followed: false,
         frames,
-    })
+    }
 }
 
 fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame) {
@@ -489,10 +508,15 @@ mod tests {
             .expect("the terminal starts");
         let session = created.manifest.session.clone();
         let generation = created.manifest.generation;
+        let stream = over_the_link(&link, "attach", || {
+            crate::terminal::host_link::open_host_stream(endpoint, &session)
+        })
+        .expect("the terminal attaches before claiming its size");
         over_the_link(&link, "resize", || {
             terminals.resize(&session, generation, 100, 30, None)
         })
         .expect("the terminal resizes");
+        drop(stream);
         over_the_link(&link, "clear", || {
             terminals.clear_history(&session, generation)
         })

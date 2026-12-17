@@ -292,7 +292,7 @@ pub struct Chunk {
 
 fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     let weak = Rc::downgrade(shared);
-    let hook = move |_lua: &Lua, _debug: &mlua::debug::Debug| -> mlua::Result<VmState> {
+    let hook = move |lua: &Lua, _debug: &mlua::debug::Debug| -> mlua::Result<VmState> {
         let Some(shared) = weak.upgrade() else {
             return Ok(VmState::Continue);
         };
@@ -310,8 +310,8 @@ fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
             shared.halt_with(Halt::Expired);
             return Err(error::halt(Halt::Expired));
         }
-        if crate::config::current_deadline(&shared).is_some_and(|at| shared.executor.now() >= at) {
-            return Err(crate::config::deadline_error(_lua));
+        if let Some(limit) = crate::config::expired_limit(&shared) {
+            return Err(crate::config::deadline_error_after(lua, limit));
         }
         if let Some(limit) = shared.deadline {
             let ran = shared

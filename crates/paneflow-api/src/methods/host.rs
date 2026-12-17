@@ -13,6 +13,90 @@ pub struct ServerStatusResult {
     pub api_min_revision: u32,
     pub endpoint: String,
     pub uptime_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<PairingRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingRequest {
+    pub device_id: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenParams {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenResult {
+    pub link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceId {
+    pub device_id: String,
+}
+
+method! {
+    PairingConfirm {
+        name: "server.pairing.confirm",
+        summary: "Approve the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingReject {
+        name: "server.pairing.reject",
+        summary: "Reject the waiting device and close the pairing link.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingRemove {
+        name: "server.pairing.remove",
+        summary: "Revoke a paired device and disconnect its sessions.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: DeviceId,
+        result: DeviceId,
+        examples: [({"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"} => {"device_id":"ed25519:0000000000000000000000000000000000000000000000000000000000000000"})],
+    }
+}
+
+method! {
+    PairingOpen {
+        name: "server.pairing.open",
+        summary: "Replace the local server's five-minute pairing link and discard any pending request.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: PairingOpenParams,
+        result: PairingOpenResult,
+        examples: [({"name":"Studio"} => {"link":"paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"})],
+    }
 }
 
 method! {
@@ -93,6 +177,8 @@ pub struct DataConnectParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DataTicket {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<u64>,
     #[schemars(
         description = "One-time ticket: 16 bytes as 22 base64url characters, valid for 60 s"
     )]
@@ -255,6 +341,85 @@ pub struct UnfollowParams {
 pub struct Unfollowed {
     #[schemars(description = "True when this connection was following the stream")]
     pub followed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKeyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    pub workspace_id: u64,
+    pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<SurfaceAttachment>,
+    pub key: crate::client_key::ClientKey,
+    #[serde(default)]
+    pub option_as_meta: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceAttachment {
+    pub session: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct KeyResult {
+    pub handled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientActionParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "An opaque grant the window mints for the duration of a Lua shortcut"
+    )]
+    pub grant: Option<String>,
+    pub action: String,
+    pub key: Option<String>,
+    pub workspace_id: Option<u64>,
+    pub surface_id: Option<u64>,
+    pub window_id: Option<u64>,
+}
+
+method! {
+    ClientAction {
+        name: "client.action",
+        summary: "Run an action from the current keymap. Window actions return to the caller as client_action events.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "client.action disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: ClientActionParams,
+        result: KeyResult,
+        examples: [({"action":"open_settings"} => {"handled":true})],
+    }
+}
+
+method! {
+    ClientKey {
+        name: "client.key",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "client.key disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: ClientKeyParams,
+        result: KeyResult,
+        examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true})],
+    }
 }
 
 method! {

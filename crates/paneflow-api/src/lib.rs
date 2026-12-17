@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod authorize;
+pub mod client_key;
+pub mod default_bindings;
 pub mod descriptor;
 pub mod grants;
 pub mod help;

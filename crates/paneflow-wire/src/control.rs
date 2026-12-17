@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,8 @@ pub struct ControlLimits {
     pub close_linger: Duration,
     pub read_slice: Duration,
     pub pool_threads: usize,
+    pub max_pending_per_connection: usize,
+    pub max_pending_total: usize,
 }
 
 impl Default for ControlLimits {
@@ -65,7 +67,11 @@ impl Default for ControlLimits {
             write_deadline: Duration::from_secs(60),
             close_linger: Duration::from_secs(2),
             read_slice: Duration::from_secs(1),
-            pool_threads: std::thread::available_parallelism().map_or(4, usize::from),
+            pool_threads: std::thread::available_parallelism()
+                .map_or(4, usize::from)
+                .max(2),
+            max_pending_per_connection: 64,
+            max_pending_total: 256,
         }
     }
 }
@@ -141,6 +147,10 @@ pub trait Service: Send + Sync + 'static {
     fn call(&self, call: Call<'_, Self::Principal>) -> Result<Value, ApiError>;
 
     fn client_ended(&self, _client_id: &str) {}
+
+    fn client_dropped(&self, _client_id: &str) {}
+
+    fn client_resumed(&self, _client_id: &str) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +367,12 @@ impl Hub {
             .count()
     }
 
+    pub fn close_clients(&self) {
+        for outbox in lock(&self.outboxes).values() {
+            outbox.close(CLOSE_GOING_AWAY, "server stopped");
+        }
+    }
+
     pub fn connected_clients(&self) -> Vec<String> {
         let mut clients: Vec<String> = lock(&self.outboxes).keys().cloned().collect();
         clients.sort();
@@ -420,6 +436,7 @@ impl Pool {
         if let Some(tx) = sender.as_ref()
             && let Err(mpsc::SendError(job)) = tx.send(job)
         {
+            drop(sender);
             job();
         }
     }
@@ -474,6 +491,7 @@ pub struct Api<S: Service> {
     limits: ControlLimits,
     clients: Mutex<HashMap<String, ClientRecord>>,
     generations: AtomicU64,
+    pending_total: AtomicUsize,
     pool: Pool,
 }
 
@@ -484,8 +502,45 @@ struct Connection<S: Service> {
     generation: u64,
     revision: u32,
     outbox: Arc<Outbox>,
-    pending: Arc<Mutex<HashSet<String>>>,
+    pending: Mutex<HashSet<String>>,
+    unordered: Mutex<Unordered>,
     ordered: Mutex<Option<mpsc::Sender<Job>>>,
+}
+
+#[derive(Default)]
+struct Unordered {
+    scheduled: usize,
+    waiting: VecDeque<Job>,
+}
+
+struct PoolSlot<S: Service>(Arc<Connection<S>>);
+
+impl<S: Service> Drop for PoolSlot<S> {
+    fn drop(&mut self) {
+        let mut lane = lock(&self.0.unordered);
+        if let Some(next) = lane.waiting.pop_front() {
+            drop(lane);
+            self.0.schedule(next);
+        } else {
+            lane.scheduled -= 1;
+        }
+    }
+}
+
+struct PendingCall<S: Service> {
+    connection: Arc<Connection<S>>,
+    id: String,
+}
+
+impl<S: Service> Drop for PendingCall<S> {
+    fn drop(&mut self) {
+        let mut pending = lock(&self.connection.pending);
+        pending.remove(&self.id);
+        self.connection
+            .api
+            .pending_total
+            .fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 enum Teardown {
@@ -502,6 +557,7 @@ impl<S: Service> Api<S> {
             limits,
             clients: Mutex::new(HashMap::new()),
             generations: AtomicU64::new(1),
+            pending_total: AtomicUsize::new(0),
         })
     }
 
@@ -653,6 +709,7 @@ impl<S: Service> Api<S> {
                 Teardown::Dropped => {
                     record.live = None;
                     record.detached_at = Some(Instant::now());
+                    self.service.client_dropped(client_id);
                     false
                 }
             }
@@ -735,6 +792,9 @@ impl<S: Service> Api<S> {
         }
         let outbox = Arc::new(Outbox::new(revision, &limits));
         self.hub.attach(&opened.id, Arc::clone(&outbox));
+        if opened.resumed {
+            self.service.client_resumed(&opened.id);
+        }
         let writer_outbox = Arc::clone(&outbox);
         let written = std::thread::Builder::new()
             .name("paneflow-control-write".into())
@@ -752,7 +812,8 @@ impl<S: Service> Api<S> {
             generation: opened.generation,
             revision,
             outbox: Arc::clone(&outbox),
-            pending: Arc::new(Mutex::new(HashSet::new())),
+            pending: Mutex::new(HashSet::new()),
+            unordered: Mutex::new(Unordered::default()),
             ordered: Mutex::new(None),
         });
         let teardown = read_loop(&connection, &mut reader, &limits);
@@ -1029,7 +1090,7 @@ fn read_loop<S: Service>(
 }
 
 fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Result<(), u16> {
-    let message: Value = serde_json::from_str(text).map_err(|_| CLOSE_PROTOCOL)?;
+    let mut message: Value = serde_json::from_str(text).map_err(|_| CLOSE_PROTOCOL)?;
     let kind = message
         .get("type")
         .and_then(Value::as_str)
@@ -1043,33 +1104,83 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Resu
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
-        .ok_or(CLOSE_PROTOCOL)?
-        .to_string();
+        .ok_or(CLOSE_PROTOCOL)?;
     let method = message
         .get("method")
         .and_then(Value::as_str)
         .ok_or(CLOSE_PROTOCOL)?
         .to_string();
-    let payload = match message.get("payload") {
-        None | Some(Value::Null) => Value::Object(Map::new()),
-        Some(payload) => payload.clone(),
-    };
-    if !lock(&connection.pending).insert(id.clone()) {
-        return Err(CLOSE_PROTOCOL);
-    }
     let seq = connection.outbox.last_seq();
+    let Some(call) = connection.reserve(id)? else {
+        let error = ApiError::new(ErrorCode::Refused, "too many pending requests");
+        connection
+            .outbox
+            .push(Outgoing::Text(error_response(id, seq, &error)));
+        return Ok(());
+    };
+    let payload = match message.get_mut("payload") {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(payload) => payload.take(),
+    };
     let ordered = connection.api.service.ordered(&method);
-    let running = Arc::clone(connection);
-    let job: Job = Box::new(move || running.respond(&id, &method, payload, seq));
+    let job: Job = Box::new(move || {
+        let text = call.connection.response(&call.id, &method, payload, seq);
+        let outbox = Arc::clone(&call.connection.outbox);
+        drop(call);
+        outbox.push(Outgoing::Text(text));
+    });
     if ordered {
         connection.run_ordered(job);
     } else {
-        connection.api.pool.execute(job);
+        connection.run_unordered(job);
     }
     Ok(())
 }
 
 impl<S: Service> Connection<S> {
+    fn reserve(self: &Arc<Self>, id: &str) -> Result<Option<PendingCall<S>>, u16> {
+        let mut pending = lock(&self.pending);
+        if pending.contains(id) {
+            return Err(CLOSE_PROTOCOL);
+        }
+        let limits = &self.api.limits;
+        if pending.len() >= limits.max_pending_per_connection
+            || self
+                .api
+                .pending_total
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < limits.max_pending_total).then(|| count + 1)
+                })
+                .is_err()
+        {
+            return Ok(None);
+        }
+        pending.insert(id.to_owned());
+        Ok(Some(PendingCall {
+            connection: Arc::clone(self),
+            id: id.to_owned(),
+        }))
+    }
+
+    fn run_unordered(self: &Arc<Self>, job: Job) {
+        let mut lane = lock(&self.unordered);
+        if lane.scheduled >= self.api.pool.threads.saturating_sub(1).max(1) {
+            lane.waiting.push_back(job);
+            return;
+        }
+        lane.scheduled += 1;
+        drop(lane);
+        self.schedule(job);
+    }
+
+    fn schedule(self: &Arc<Self>, job: Job) {
+        let connection = Arc::clone(self);
+        self.api.pool.execute(Box::new(move || {
+            let _slot = PoolSlot(connection);
+            job();
+        }));
+    }
+
     fn run_ordered(&self, job: Job) {
         let mut lane = lock(&self.ordered);
         if lane.is_none() {
@@ -1099,7 +1210,7 @@ impl<S: Service> Connection<S> {
         }
     }
 
-    fn respond(&self, id: &str, method: &str, payload: Value, seq: u64) {
+    fn response(&self, id: &str, method: &str, payload: Value, seq: u64) -> String {
         let answered = self.api.answer(
             &self.client_id,
             &self.principal,
@@ -1108,7 +1219,7 @@ impl<S: Service> Connection<S> {
             payload,
         );
         let limit = self.outbox.max_message;
-        let text = match answered {
+        match answered {
             Ok(result) => {
                 let text = json!({"type": "response", "id": id, "seq": seq, "payload": result})
                     .to_string();
@@ -1126,9 +1237,7 @@ impl<S: Service> Connection<S> {
                 }
             }
             Err(error) => error_response(id, seq, &error),
-        };
-        lock(&self.pending).remove(id);
-        self.outbox.push(Outgoing::Text(text));
+        }
     }
 }
 

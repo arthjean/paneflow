@@ -17,6 +17,10 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
+    pub(super) fn contains_workspace(&self, workspace: u64) -> bool {
+        self.workspaces.contains(&workspace)
+    }
+
     pub(super) fn add_workspace(&mut self, workspace: u64) {
         self.workspaces.insert(workspace);
     }
@@ -41,7 +45,12 @@ impl Attachment {
 
     pub(super) fn passes(&self, frame: &Value) -> bool {
         let kind = frame["type"].as_str().unwrap_or_default();
-        if kind == WORKSPACES_CHANGED {
+        if matches!(
+            kind,
+            WORKSPACES_CHANGED
+                | paneflow_api::methods::config::KEYMAP_CHANGED
+                | paneflow_api::methods::config::CONFIG_ERROR
+        ) {
             return true;
         }
         let workspace = frame["workspace_id"].as_u64();

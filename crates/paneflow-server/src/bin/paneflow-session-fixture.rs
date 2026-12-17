@@ -34,6 +34,9 @@ fn main() -> ExitCode {
         "declare" => declare(),
         "emit" => emit_sequences(&args[1..]),
         "echo" => echo(),
+        "pointer-reports" => pointer_reports(),
+        #[cfg(unix)]
+        "input-reports" => input_reports(),
         "replay" => replay(args.get(1).map(String::as_str).unwrap_or("")),
         "query" => query(),
         "flood" => flood(arg_u64(&args, 1).unwrap_or(1 << 20)),
@@ -253,6 +256,76 @@ fn emit_sequences(args: &[String]) -> Result<(), u8> {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
+}
+
+fn raw_input() -> Result<(), u8> {
+    #[cfg(unix)]
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut termios) != 0 {
+            return Err(3);
+        }
+        libc::cfmakeraw(&mut termios);
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios) != 0 {
+            return Err(3);
+        }
+    }
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleMode(handle: isize, mode: u32) -> i32;
+            fn GetStdHandle(id: i32) -> isize;
+        }
+        if SetConsoleMode(GetStdHandle(-10), 0x200) == 0
+            || SetConsoleMode(GetStdHandle(-11), 7) == 0
+        {
+            return Err(3);
+        }
+    }
+    Ok(())
+}
+
+fn pointer_reports() -> Result<(), u8> {
+    raw_input()?;
+    announce("\x1b[?1000h\x1b[?1006hpointer ready")?;
+    expect_reports([
+        (
+            "\x1b[?1016hpixel ready",
+            b"\x1b[<0;52;17M\x1b[<0;52;17m\x1b[<64;52;17M".as_slice(),
+        ),
+        (
+            "pointer received",
+            b"\x1b[<0;518;382M\x1b[<0;518;382m\x1b[<64;518;382M".as_slice(),
+        ),
+    ])
+}
+
+#[cfg(unix)]
+fn input_reports() -> Result<(), u8> {
+    raw_input()?;
+    announce("\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004hreports ready")?;
+    expect_reports([
+        (
+            "\x1b[?1016h\x1b[?2004lpixel mode",
+            b"\x1b[<0;1;1M\x1b[<64;1;1M\x1b[I\x1b[200~a\nb\x1b[201~".as_slice(),
+        ),
+        ("reports received", b"\x1b[<0;22;35Mone\rtwo\r".as_slice()),
+    ])
+}
+
+fn expect_reports(reports: [(&str, &[u8]); 2]) -> Result<(), u8> {
+    let mut input = std::io::stdin().lock();
+    for (mode, expected) in reports {
+        let mut received = vec![0; expected.len()];
+        input.read_exact(&mut received).map_err(|_| 3_u8)?;
+        if received != expected {
+            announce(&format!("unexpected report {received:?}"))?;
+            return Err(4);
+        }
+        announce(mode)?;
+    }
+    idle()
 }
 
 fn echo() -> Result<(), u8> {

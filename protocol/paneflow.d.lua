@@ -382,6 +382,24 @@ paneflow.agent_prompt = {}
 ---@return integer? code
 paneflow.agent_prompt.resolve = function(params) end
 
+---@class paneflow.client.action.params
+---@field action string
+---@field grant? string An opaque grant the window mints for the duration of a Lua shortcut
+---@field key? string
+---@field surface_id? integer
+---@field window_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.client.action.result
+---@field handled boolean
+
+---Run an action from the current keymap. Window actions return to the caller as client_action events.
+---@param params paneflow.client.action.params
+---@return paneflow.client.action.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.action = function(params) end
+
 ---@class paneflow.client.bootstrap.params
 ---@field preferred_workspace_id? integer The workspace to return the view of; the active workspace when it is absent or names no workspace
 
@@ -424,6 +442,37 @@ paneflow.client.dispatch_action = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.client.follow = function(params) end
+
+---@class paneflow.client.key.params
+---@field attachment? table
+---@field key table
+---@field option_as_meta? boolean
+---@field surface_id integer
+---@field window_id? integer
+---@field workspace_id integer
+
+---@class paneflow.client.key.result
+---@field handled boolean
+
+---Match a shortcut or encode the key using the terminal modes of a workspace surface.
+---@param params paneflow.client.key.params
+---@return paneflow.client.key.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.key = function(params) end
+
+---@class paneflow.client.keymap.params
+
+---@class paneflow.client.keymap.result
+---@field bindings table[]
+---@field revision integer
+
+---List the active shortcuts after applying init.lua and paneflow.json.
+---@param params paneflow.client.keymap.params?
+---@return paneflow.client.keymap.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.keymap = function(params) end
 
 ---@class paneflow.client.list_actions.params
 
@@ -537,6 +586,7 @@ paneflow.data = {}
 
 ---@class paneflow.data.connect.result
 ---@field ticket string
+---@field workspace_id? integer
 
 ---Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.
 ---@param params paneflow.data.connect.params?
@@ -970,6 +1020,61 @@ paneflow.prompt.wait = function(params) end
 ---@class paneflow.server
 paneflow.server = {}
 
+---@class paneflow.server.pairing
+paneflow.server.pairing = {}
+
+---@class paneflow.server.pairing.confirm.params
+---@field device_id string
+
+---@class paneflow.server.pairing.confirm.result
+---@field device_id string
+
+---Approve the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.confirm.params
+---@return paneflow.server.pairing.confirm.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.confirm = function(params) end
+
+---@class paneflow.server.pairing.open.params
+---@field name string
+
+---@class paneflow.server.pairing.open.result
+---@field link string
+
+---Replace the local server's five-minute pairing link and discard any pending request.
+---@param params paneflow.server.pairing.open.params
+---@return paneflow.server.pairing.open.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.open = function(params) end
+
+---@class paneflow.server.pairing.reject.params
+---@field device_id string
+
+---@class paneflow.server.pairing.reject.result
+---@field device_id string
+
+---Reject the waiting device and close the pairing link.
+---@param params paneflow.server.pairing.reject.params
+---@return paneflow.server.pairing.reject.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.reject = function(params) end
+
+---@class paneflow.server.pairing.remove.params
+---@field device_id string
+
+---@class paneflow.server.pairing.remove.result
+---@field device_id string
+
+---Revoke a paired device and disconnect its sessions.
+---@param params paneflow.server.pairing.remove.params
+---@return paneflow.server.pairing.remove.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.remove = function(params) end
+
 ---@class paneflow.server.status.params
 
 ---@class paneflow.server.status.result
@@ -977,6 +1082,7 @@ paneflow.server = {}
 ---@field api_revision integer
 ---@field build_id string
 ---@field endpoint string
+---@field pairing? table
 ---@field pid integer
 ---@field uptime_ms integer
 ---@field version string
@@ -990,6 +1096,22 @@ paneflow.server.status = function(params) end
 
 ---@class paneflow.surface
 paneflow.surface = {}
+
+---@class paneflow.surface.event.params
+---@field attachment? table
+---@field event table
+---@field surface_id integer
+---@field workspace_id integer
+
+---@class paneflow.surface.event.result
+---@field sent boolean
+
+---Send mouse, wheel, paste, or focus input using the terminal's active modes.
+---@param params paneflow.surface.event.params
+---@return paneflow.surface.event.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.event = function(params) end
 
 ---@class paneflow.surface.focus.params
 ---@field surface_id integer
@@ -1024,6 +1146,23 @@ paneflow.surface.focus = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.list = function(params) end
+
+---@class paneflow.surface.own.params
+---@field generation? integer
+---@field mode? string
+---@field preferred_size? table
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.surface.own.result
+
+---Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff.
+---@param params paneflow.surface.own.params?
+---@return paneflow.surface.own.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.own = function(params) end
 
 ---@class paneflow.surface.read.params
 ---@field fenced? boolean Wrap the text in an untrusted-output fence; the ai_injection_fence setting decides when absent
@@ -1279,6 +1418,27 @@ paneflow.system.ping = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.system.whoami = function(params) end
+
+---@class paneflow.terminal
+paneflow.terminal = {}
+
+---@class paneflow.terminal.resize.params
+---@field cell? table
+---@field cols integer
+---@field generation? integer
+---@field rows integer
+---@field session? string
+---@field surface_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.terminal.resize.result
+
+---Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias.
+---@param params paneflow.terminal.resize.params
+---@return paneflow.terminal.resize.result? result
+---@return string? message
+---@return integer? code
+paneflow.terminal.resize = function(params) end
 
 ---@class paneflow.tmux
 paneflow.tmux = {}

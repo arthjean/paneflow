@@ -246,6 +246,7 @@ pub fn to_esc_str(
     None
 }
 
+#[cfg(test)]
 pub(crate) fn terminal_key_sequence(
     keystroke: &Keystroke,
     mode: &Modes,

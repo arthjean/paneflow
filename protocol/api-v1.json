@@ -4554,6 +4554,257 @@
       "examples": [
         {
           "params": {
+            "key": {
+              "action": "press",
+              "composing": false,
+              "consumed_mods": "",
+              "key": "arrow_up",
+              "mods": "",
+              "text": "",
+              "unshifted_codepoint": 0
+            },
+            "surface_id": 3,
+            "workspace_id": 1
+          },
+          "result": {
+            "handled": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.key",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "ClientKey": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/KeyAction"
+              },
+              "composing": {
+                "type": "boolean"
+              },
+              "consumed_mods": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "mods": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unshifted_codepoint": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "mods",
+              "consumed_mods",
+              "text",
+              "unshifted_codepoint",
+              "composing",
+              "action"
+            ],
+            "type": "object"
+          },
+          "KeyAction": {
+            "enum": [
+              "press",
+              "repeat",
+              "release"
+            ],
+            "type": "string"
+          },
+          "SurfaceAttachment": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "generation"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SurfaceAttachment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "$ref": "#/$defs/ClientKey"
+          },
+          "option_as_meta": {
+            "default": false,
+            "type": "boolean"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "surface_id",
+          "key"
+        ],
+        "title": "ClientKeyParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handled"
+        ],
+        "title": "KeyResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "action": "open_settings"
+          },
+          "result": {
+            "handled": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.action",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "grant": {
+            "description": "An opaque grant the window mints for the duration of a Lua shortcut",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ClientActionParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handled"
+        ],
+        "title": "KeyResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "method": "events.follow",
             "params": {
               "types": [
@@ -4969,6 +5220,14 @@
           "ticket": {
             "description": "One-time ticket: 16 bytes as 22 base64url characters, valid for 60 s",
             "type": "string"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4981,6 +5240,685 @@
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
       "summary": "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "event": {
+              "payload": {
+                "text": "hello"
+              },
+              "type": "paste"
+            },
+            "surface_id": 7,
+            "workspace_id": 1
+          },
+          "result": {
+            "sent": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "surface.event",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "FocusAction": {
+            "enum": [
+              "in",
+              "out"
+            ],
+            "type": "string"
+          },
+          "MouseAction": {
+            "enum": [
+              "press",
+              "release",
+              "motion"
+            ],
+            "type": "string"
+          },
+          "MouseButton": {
+            "enum": [
+              "left",
+              "middle",
+              "right",
+              "none"
+            ],
+            "type": "string"
+          },
+          "SurfaceAttachment": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "generation"
+            ],
+            "type": "object"
+          },
+          "SurfaceEvent": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "require_bracketed": {
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "paste",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "$ref": "#/$defs/FocusAction"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "focus",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "$ref": "#/$defs/MouseAction"
+                      },
+                      "button": {
+                        "$ref": "#/$defs/MouseButton"
+                      },
+                      "mods": {
+                        "type": "string"
+                      },
+                      "x_px": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "y_px": {
+                        "format": "float",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "button",
+                      "x_px",
+                      "y_px",
+                      "mods"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "mouse",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "delta_x": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "delta_y": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "mods": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "$ref": "#/$defs/WheelUnit"
+                      },
+                      "x_px": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "y_px": {
+                        "format": "float",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "delta_x",
+                      "delta_y",
+                      "unit",
+                      "x_px",
+                      "y_px",
+                      "mods"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "wheel",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "WheelUnit": {
+            "enum": [
+              "lines",
+              "pixels"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SurfaceAttachment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event": {
+            "$ref": "#/$defs/SurfaceEvent"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "surface_id",
+          "event"
+        ],
+        "title": "EventParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "sent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ],
+        "title": "Sent",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Send mouse, wheel, paste, or focus input using the terminal's active modes."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "mode": "request",
+            "surface_id": 1
+          },
+          "result": {
+            "owner": "client:1"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "surface.own",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "Fields": {
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferred_size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Fields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "OwnParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Fields",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "cols": 120,
+            "rows": 40,
+            "surface_id": 1
+          },
+          "result": {
+            "cols": 120,
+            "rows": 40
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "terminal.resize",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "Fields": {
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cell": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Fields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cols": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rows": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "title": "TerminalResizeParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Fields",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.confirm",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Approve the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.reject",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Reject the waiting device and close the pairing link."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "result": {
+            "device_id": "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.remove",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceId",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Revoke a paired device and disconnect its sessions."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "name": "Studio"
+          },
+          "result": {
+            "link": "paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.open",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PairingOpenParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "link": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link"
+        ],
+        "title": "PairingOpenResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Replace the local server's five-minute pairing link and discard any pending request."
     },
     {
       "audience": "anyone",
@@ -5012,6 +5950,27 @@
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "api_min_revision": {
@@ -5029,6 +5988,16 @@
           },
           "endpoint": {
             "type": "string"
+          },
+          "pairing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairingRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pid": {
             "format": "uint32",
@@ -6636,6 +7605,111 @@
       "scope_note": null,
       "stream": false,
       "summary": "Keep waiting on an action run that action.invoke returned as {status: running, run_id}: the run's result with status done, the same running status, or the action's error."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "bindings": [
+              {
+                "action": "dev_layout",
+                "key": "ctrl-alt-d",
+                "source": "init.lua:9",
+                "target": "lua"
+              }
+            ],
+            "revision": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.keymap",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "BindingTarget": {
+            "enum": [
+              "lua",
+              "builtin"
+            ],
+            "type": "string"
+          },
+          "ClientBinding": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": {
+                "additionalProperties": true,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "context": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The key as written, in the syntax of paneflow.json shortcuts",
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/BindingTarget",
+                "description": "lua for an action of init.lua, builtin for a name the window resolves"
+              }
+            },
+            "required": [
+              "key",
+              "action",
+              "source",
+              "target"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/ClientBinding"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "bindings"
+        ],
+        "title": "ClientKeymap",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the active shortcuts after applying init.lua and paneflow.json."
     },
     {
       "audience": "anyone",

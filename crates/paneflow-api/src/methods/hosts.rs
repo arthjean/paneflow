@@ -4,29 +4,12 @@ use serde::{Deserialize, Serialize};
 use super::{NO_FALLBACK, NoParams};
 use crate::descriptor::{Audience, Gate, Owner, Reply};
 
-pub fn remote_endpoint(address: &str) -> bool {
-    let Some((scheme, authority)) = address.split_once("://") else {
-        return false;
-    };
-    if authority.contains(['/', '\\', '?', '#'])
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return false;
-    }
-    let target = match authority.split_once('@') {
-        Some((user, target))
-            if scheme == "ssh"
-                && !user.is_empty()
-                && !user.contains(':')
-                && !user.starts_with('-') =>
-        {
-            target
-        }
-        Some(_) => return false,
-        None => authority,
-    };
+pub struct SshAddress<'a> {
+    pub destination: String,
+    pub port: Option<&'a str>,
+}
+
+fn host_port(target: &str) -> Option<(&str, Option<&str>)> {
     let (host, port) = if target.ends_with(']') {
         (target, None)
     } else {
@@ -34,22 +17,64 @@ pub fn remote_endpoint(address: &str) -> bool {
             .rsplit_once(':')
             .map_or((target, None), |(host, port)| (host, Some(port)))
     };
+    if let Some(port) = port {
+        port.parse::<std::num::NonZeroU16>().ok()?;
+    }
     if host.starts_with('[') {
-        if host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .is_none_or(|ip| ip.parse::<std::net::Ipv6Addr>().is_err())
-        {
-            return false;
-        }
+        host.strip_prefix('[')?
+            .strip_suffix(']')?
+            .parse::<std::net::Ipv6Addr>()
+            .ok()?;
     } else if host.is_empty() || host.starts_with('-') || host.contains([':', '@', '[', ']']) {
+        return None;
+    }
+    Some((host, port))
+}
+
+pub fn ssh_address(address: &str) -> Option<SshAddress<'_>> {
+    let authority = address.strip_prefix("ssh://")?;
+    let valid = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let (user, target) = match authority.split_once('@') {
+        Some((user, target)) if valid(user) => (Some(user), target),
+        Some(_) => return None,
+        None => (None, authority),
+    };
+    let (host, port) = host_port(target)?;
+    if !host.starts_with('[') && !valid(host) || port.is_some_and(|p| p.starts_with('+')) {
+        return None;
+    }
+    let host = host.trim_matches(['[', ']']);
+    let destination = match user {
+        Some(user) => format!("{user}@{host}"),
+        None => host.to_string(),
+    };
+    Some(SshAddress { destination, port })
+}
+
+pub fn remote_endpoint(address: &str) -> bool {
+    let Some((scheme, authority)) = address.split_once("://") else {
+        return false;
+    };
+    if scheme == "ssh" {
+        return ssh_address(address).is_some();
+    }
+    if authority.contains(['/', '\\', '?', '#'])
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
         return false;
     }
-    match (scheme, port) {
-        ("ws" | "ssh", Some(port)) => port.parse::<std::num::NonZeroU16>().is_ok(),
-        ("wss" | "ssh", None) => true,
-        _ => false,
-    }
+    matches!(
+        (scheme, host_port(authority)),
+        ("ws", Some((_, Some(_)))) | ("wss", Some((_, None)))
+    )
 }
 
 pub fn labels_match(left: &str, right: &str) -> bool {

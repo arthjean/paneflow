@@ -50,6 +50,8 @@ impl ReconnectBackoff {
 }
 
 enum ControlRequest {
+    Key(ClientKeyParams),
+    Surface(EventParams),
     Input(Vec<u8>, InputOrigin),
     BindRuntime(Option<&'static str>),
     Resize {
@@ -83,10 +85,29 @@ impl ControlLink {
         let spawned = std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
+                let session = control.attachment.session.clone();
+                let generation = control.attachment.generation;
+                let size = inner.resize.lock().unwrap_or_else(std::sync::PoisonError::into_inner).requested;
+                if let Some(client) = control.client(&link)
+                    && let Err(error) = client.call("surface.own", serde_json::json!({
+                        "session": session, "generation": generation, "mode": "request",
+                        "preferred_size": {
+                            "cols":size.cols, "rows":size.rows,
+                            "cell":{"width":size.cell_width.max(1),"height":size.cell_height.max(1)}
+                        }
+                    })) {
+                    log::warn!("Could not request ownership of {session}: {error}");
+                }
                 while let Ok(request) = rx.recv() {
                     match request {
                         ControlRequest::Input(bytes, origin) => {
                             control.send_input(&inner, &link, &bytes, origin);
+                        }
+                        ControlRequest::Key(params) => {
+                            control.send_key(&inner, &link, params);
+                        }
+                        ControlRequest::Surface(params) => {
+                            control.send_surface_event(&inner, &link, params);
                         }
                         ControlRequest::BindRuntime(runtime_id) => {
                             control.bind_runtime(&link, runtime_id);
@@ -139,10 +160,11 @@ impl ControlLink {
         if bytes.is_empty() {
             return;
         }
-        match self
-            .tx
-            .try_send(ControlRequest::Input(bytes.to_vec(), origin))
-        {
+        self.enqueue_input(inner, ControlRequest::Input(bytes.to_vec(), origin));
+    }
+
+    fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
+        match self.tx.try_send(request) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => reject_input(
                 inner,
@@ -333,6 +355,73 @@ impl HostControl {
     fn release(&mut self) {
         self.gone = true;
         self.client = None;
+    }
+
+    fn surface_attachment(&self) -> paneflow_api::methods::host::SurfaceAttachment {
+        paneflow_api::methods::host::SurfaceAttachment {
+            session: self.attachment.session.to_string(),
+            generation: self.attachment.generation.get(),
+        }
+    }
+
+    fn send_key(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        mut params: ClientKeyParams,
+    ) {
+        params.attachment = Some(self.surface_attachment());
+        let Some(client) = self.client(link) else {
+            reject_input(inner, "key", "the session is not attached; input discarded");
+            return;
+        };
+        if let Err(error) = client.call("client.key", serde_json::json!(params)) {
+            if error.is_connection_loss() {
+                self.note_failure(&error);
+            }
+            reject_input(inner, "key", format!("{error}; input not resent"));
+        }
+    }
+
+    fn send_surface_event(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        mut params: EventParams,
+    ) {
+        params.attachment = Some(self.surface_attachment());
+        let Some(client) = self.client(link) else {
+            reject_input(
+                inner,
+                "surface",
+                "the session is not attached; input discarded",
+            );
+            return;
+        };
+        match client.call("surface.event", serde_json::json!(params)) {
+            Ok(reply)
+                if reply["sent"] == false
+                    && matches!(
+                        params.event,
+                        SurfaceEvent::Paste {
+                            require_bracketed: true,
+                            ..
+                        }
+                    ) =>
+            {
+                let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostNotice(
+                    "The program turned off bracketed paste. Paste again to confirm the lines."
+                        .to_owned(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if error.is_connection_loss() {
+                    self.note_failure(&error);
+                }
+                reject_input(inner, "surface", format!("{error}; input not resent"));
+            }
+        }
     }
 
     fn send_input(
@@ -593,7 +682,7 @@ pub(super) fn run_attached_runtime(
                     RuntimeMessage::Input(_)
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
-                        | RuntimeMessage::MouseInput { .. }
+                        | RuntimeMessage::Surface(_)
                         | RuntimeMessage::PasteInput { .. }
                 ) {
                     publish_gate.interactive_until =
@@ -747,39 +836,17 @@ pub(super) fn run_attached_runtime(
                 control.send_input_from(&inner, &bytes, InputOrigin::Program);
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::KeyInput(input))) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::KeyInput>().saturating_add(input.text.len()),
-                );
-                match terminal.encode_key(&input) {
-                    Ok(bytes) => control.send_input(&inner, &bytes),
-                    Err(error) => reject_input(&inner, "key", error),
-                }
+            Ok(Some(RuntimeMessage::KeyInput(params))) => {
+                release_queued_input_bytes(&inner, key_input_bytes(&params));
+                control.enqueue_input(&inner, ControlRequest::Key(*params));
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::MouseInput { input, repeat })) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::MouseInput>().saturating_add(repeat),
-                );
-                for _ in 0..repeat {
-                    match terminal.encode_mouse(input) {
-                        Ok(bytes) => control.send_input(&inner, &bytes),
-                        Err(error) => {
-                            reject_input(&inner, "mouse", error);
-                            break;
-                        }
-                    }
+            Ok(Some(RuntimeMessage::Surface(params))) => {
+                release_queued_input_bytes(&inner, surface_input_bytes(&params));
+                if let SurfaceEvent::Paste { text, .. } = &params.event {
+                    paste_trace.note_paste(text.len());
                 }
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::FocusInput(event))) => {
-                release_queued_input_bytes(&inner, std::mem::size_of::<ghostty::FocusEvent>());
-                match terminal.encode_focus(event) {
-                    Ok(bytes) => control.send_input(&inner, &bytes),
-                    Err(error) => reject_input(&inner, "focus", error),
-                }
+                control.enqueue_input(&inner, ControlRequest::Surface(params));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::PasteInput {
@@ -822,12 +889,7 @@ pub(super) fn run_attached_runtime(
                 let size = command.size;
                 let resized = window_size(size)
                     .map_err(|error| error.to_string())
-                    .and_then(|ghostty_size| {
-                        terminal
-                            .resize(ghostty_size)
-                            .map_err(|error| error.to_string())
-                    })
-                    .and_then(|()| {
+                    .and_then(|_| {
                         let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX)))
                             .unwrap_or(u16::MAX);
                         let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX)))
@@ -840,8 +902,7 @@ pub(super) fn run_attached_runtime(
                                 height: size.cell_height.max(1),
                             },
                         )
-                    })
-                    .and_then(|()| publish_gate.publish_now(&inner, &mut terminal));
+                    });
                 let resize_succeeded = match resized {
                     Ok(()) => true,
                     Err(error) => {
@@ -947,9 +1008,6 @@ fn apply_host_stream_message(
             target: "paneflow::terminal::ghostty",
             "the mirror could not publish a host stream message: {error}"
         );
-    }
-    if matches!(message, data_stream::StreamMessage::Resize { .. }) {
-        record_host_size(inner, terminal);
     }
 }
 
@@ -1605,6 +1663,107 @@ mod tests {
     }
 
     #[test]
+    fn lua_failures_keep_the_next_key_on_the_attached_terminal() {
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({
+                "default_shell": shell,
+                "shell_integration": false,
+                "ipc": {"orchestration": true, "scripting": true}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join("init.lua"),
+            r#"
+paneflow.action{ name = 'broken', title = 'Broken', run = function() error('broken key') end }
+paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }
+paneflow.bind('y','broken')
+paneflow.bind('z','spin')
+"#,
+        )
+        .unwrap();
+        let server = crate::test_server::TestServer::start(home.path());
+        let wire = crate::control_link::link(&server.endpoint).unwrap();
+        let wait = Duration::from_secs(30);
+        let call = |method, params| wire.call(method, params, wait).unwrap();
+        call("workspace.attach_all", json!({}));
+        call("workspace.create", json!({"name":"keys","cwd":home.path()}));
+        let workspace = call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
+        let deadline = Instant::now() + wait;
+        let surface = loop {
+            let view = call("workspace.view", json!({"workspace_id":workspace}));
+            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+            if surface["session"].is_string() {
+                break surface.clone();
+            }
+            assert!(Instant::now() < deadline, "{view}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let hello = paneflow_host::ClientHello::local("paneflow-desktop-test");
+        let mut client = crate::control_link::client(&server.endpoint, &hello).unwrap();
+        let session = serde_json::from_value(surface["session"].clone()).unwrap();
+        let generation = client.inspect(&session).unwrap().manifest.generation;
+        let _stream = open_host_stream(&server.endpoint, &session).unwrap();
+        let mut control = HostControl::new(&HostAttachment {
+            endpoint: server.endpoint.clone(),
+            hello,
+            session: session.clone(),
+            generation,
+            host_instance: client.identity().host_instance.clone(),
+        });
+        let (mirror, _pending, mut events) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let key = |letter: &str| {
+            serde_json::from_value(json!({
+                "workspace_id":workspace,"surface_id":surface["surface_id"],
+                "key":{"key":format!("key_{letter}"),"mods":"","consumed_mods":"","text":letter,
+                       "unshifted_codepoint":0,"composing":false,"action":"press"}
+            }))
+            .unwrap()
+        };
+        let id = wire.client_id();
+        client.input(&session, generation, b"echo PF").unwrap();
+        for (bound, reason, free) in [("y", "broken key", "a"), ("z", "5 s", "b")] {
+            control.send_key(&mirror.inner, &link, key(bound));
+            control.send_key(&mirror.inner, &link, key(free));
+            let event = events.try_recv().unwrap();
+            assert!(
+                matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains(reason)),
+                "{event:?}"
+            );
+            assert!(events.try_recv().is_err(), "lost {free} after {bound}");
+        }
+        client.input(&session, generation, b"END\r").unwrap();
+        let deadline = Instant::now() + wait;
+        loop {
+            let text = client.text(&session).unwrap().text;
+            if text.lines().any(|line| line.trim() == "PFabEND") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{text}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(wire.client_id(), id);
+        assert!(control.last_failure.is_none());
+        wire.close();
+        control.send_key(&mirror.inner, &link, key("q"));
+        let event = events.try_recv().unwrap();
+        assert!(
+            matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("input not resent")),
+            "{event:?}"
+        );
+        assert!(control.client.is_none());
+    }
+
+    #[test]
     fn an_older_host_without_clear_or_reset_yields_a_notice_and_no_program_input() {
         use paneflow_host::server::ServerHandle;
         use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
@@ -1776,6 +1935,106 @@ mod tests {
         assert!(final_output.contains("AFTER_CLEAR"), "{final_output:?}");
         assert!(!final_output.contains("SECRET_"), "{final_output:?}");
         server.stop().expect("server stop");
+    }
+
+    #[test]
+    fn two_attached_views_display_the_owner_grid_then_the_requested_grid() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::client::{Control, Opened, hello};
+        use serde_json::json;
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .unwrap();
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).unwrap();
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .unwrap();
+        let session = created.manifest.session;
+        let Opened::Welcome(mut owner) =
+            Control::open(&endpoint, &hello(1, 1, None), Duration::from_secs(10)).unwrap()
+        else {
+            panic!("no control connection")
+        };
+        let issued = owner
+            .call("data.connect", json!({"session":session}))
+            .unwrap();
+        let ticket =
+            data_stream::Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+        let _owner_stream = data_stream::DataStream::hello(
+            &endpoint,
+            data_stream::TERMINAL_SUBPROTOCOL,
+            ticket,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let taken = owner
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], owner.client_id());
+        let size = TerminalWindowSize::new(95, 29, 9, 17);
+        let mut attach = || {
+            let attachment = client.attach(&session, None).unwrap();
+            let (target, stream) = test_attachment(&endpoint, &greeting, &session, attachment);
+            let (mirror, pending, events) = GhosttySession::pending(size);
+            mirror
+                .start_attached(pending, target, stream, 1000)
+                .unwrap();
+            mirror.promote();
+            mirror.resize(size);
+            (mirror, events)
+        };
+        let (first, _events1) = attach();
+        let (second, _events2) = attach();
+        let changed = owner
+            .call(
+                "terminal.resize",
+                json!({"session":session,"cols":110,"rows":31}),
+            )
+            .unwrap();
+        assert_eq!(changed["payload"]["cols"], 110);
+        let wait_for = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let grids = [&first, &second].map(|view| {
+                    let grid = view.render_content(size, 0, 29, false).0;
+                    (grid.cols, grid.rows)
+                });
+                if grids == [expected; 2] {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {expected:?}, saw {grids:?}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        wait_for((110, 31));
+        owner.close();
+        wait_for((95, 29));
+        first.shutdown();
+        second.shutdown();
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
     }
 
     #[test]

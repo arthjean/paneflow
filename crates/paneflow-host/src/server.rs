@@ -40,7 +40,9 @@ use paneflow_peer::{Membership, PeerRead};
 use paneflow_wire::Opening;
 
 pub(crate) mod api_lane;
+pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
+mod tcp;
 
 const METHOD_WHOAMI: &str =
     <paneflow_api::methods::system::WhoAmI as paneflow_api::Method>::SPEC.name;
@@ -87,6 +89,7 @@ fn drops_the_connection_after_this_input(params: &Value) -> bool {
 }
 
 pub struct ServerHandle {
+    control: Arc<api_lane::ControlShared>,
     endpoint: PathBuf,
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
@@ -101,10 +104,12 @@ impl ServerHandle {
         let flag = Arc::clone(&shutdown);
         let counter = Arc::clone(&active);
         let retired = endpoint.clone();
+        let control = host.control_shared();
         let thread = std::thread::Builder::new()
             .name("paneflow-host-accept".into())
             .spawn(move || accept_loop(listener, &retired, host, flag, counter))?;
         Ok(Self {
+            control,
             endpoint,
             shutdown,
             active,
@@ -122,6 +127,7 @@ impl ServerHandle {
 
     pub fn stop(mut self) -> io::Result<()> {
         self.shutdown.store(true, Ordering::Release);
+        self.control.close_clients();
         wake_accept_loop(&self.endpoint);
         match self.thread.take() {
             Some(thread) => thread
@@ -136,6 +142,7 @@ impl Drop for ServerHandle {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             self.shutdown.store(true, Ordering::Release);
+            self.control.close_clients();
             wake_accept_loop(&self.endpoint);
             let _ = thread.join();
         }
@@ -182,13 +189,29 @@ pub fn serve(
 ) -> io::Result<()> {
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
     ready()?;
-    accept_loop(
+    let shared = host.control_shared();
+    if let Err(error) = shared
+        .pairing
+        .configure(host.home(), Some((Arc::downgrade(&host), shutdown.clone())))
+        && error.code != paneflow_wire::ErrorCode::NotSupported
+    {
+        log::warn!("Could not start server.pairing.listen");
+    }
+    let tcp = tcp::start(&host, &shutdown);
+    let result = accept_loop(
         listener,
         endpoint,
         host,
-        shutdown,
+        shutdown.clone(),
         Arc::new(AtomicUsize::new(0)),
-    )
+    );
+    shutdown.store(true, Ordering::Release);
+    shared.pairing.stop();
+    for (_, handle) in tcp {
+        handle.thread().unpark();
+        let _ = handle.join();
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -1563,7 +1586,8 @@ fn dispatch(
                         .map_err(|e| DispatchError::Params(format!("invalid cell size: {e}")))?,
                 ),
             };
-            host.resize(&session, generation, cols, rows, cell)?;
+            host.control_shared()
+                .resize_unowned(host, &session, generation, cols, rows, cell)?;
             Ok(json!({"cols": cols, "rows": rows}))
         }
         "session.appearance" => {
@@ -4310,6 +4334,114 @@ mod tests {
     }
 
     #[test]
+    fn surface_ownership_controls_size_across_drop_handoff_and_resume() {
+        use paneflow_wire::client::{Control, Opened, hello};
+        let (_home, host, server) = start();
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("ownership-test")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let open = |token: Option<&str>| {
+            let Opened::Welcome(control) = Control::open(
+                server.endpoint(),
+                &hello(1, 1, token),
+                Duration::from_secs(10),
+            )
+            .unwrap() else {
+                panic!("no welcome")
+            };
+            *control
+        };
+        let event = |control: &mut Control, owner: &str, reason: &str| {
+            let message = control.event().unwrap();
+            let payload = &message["payload"];
+            assert_eq!(payload["type"], "surface_owner_changed", "{message}");
+            assert_eq!(payload["payload"]["owner"], owner);
+            assert_eq!(payload["payload"]["reason"], reason);
+        };
+        let mut first = open(None);
+        let attach = |control: &mut Control| {
+            use crate::data_stream::{DataStream, TERMINAL_SUBPROTOCOL, Ticket};
+            let issued = control
+                .call("data.connect", json!({"session":session}))
+                .unwrap();
+            let ticket = Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+            DataStream::hello(
+                server.endpoint(),
+                TERMINAL_SUBPROTOCOL,
+                ticket,
+                Duration::from_secs(10),
+            )
+            .unwrap()
+        };
+        let unattached = first
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(unattached["error"]["code"], "bad_request", "{unattached}");
+        let id = first.client_id().to_owned();
+        let first_stream = attach(&mut first);
+        let token = first.reconnect_token().to_owned();
+        let take = first
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(take["payload"]["owner"], id, "{take}");
+        event(&mut first, &id, "take");
+        let resize =
+            json!({"session":session,"cols":103,"rows":27,"cell":{"width":11,"height":18}});
+        let changed = first.call("terminal.resize", resize).unwrap();
+        assert_eq!(changed["payload"]["cols"], 103, "{changed}");
+        let mut second = open(None);
+        let mut third = open(None);
+        let _second_stream = attach(&mut second);
+        let _third_stream = attach(&mut third);
+        for control in [&mut second, &mut third] {
+            let request = control
+                .call(
+                    "surface.own",
+                    json!({
+                        "session":session,
+                        "mode":"request",
+                        "preferred_size":{"cols":80,"rows":24}
+                    }),
+                )
+                .unwrap();
+            assert_eq!(request["payload"]["owner"], id);
+            for method in ["terminal.resize", "session.resize"] {
+                let refused = control
+                    .call(method, json!({"session":session,"cols":120,"rows":40}))
+                    .unwrap();
+                assert_eq!(refused["error"]["code"], "refused", "{refused}");
+            }
+        }
+        assert!(
+            client
+                .call(
+                    "session.resize",
+                    json!({"session":session,"cols":77,"rows":18})
+                )
+                .is_err()
+        );
+        assert_eq!(host.checkpoint(&session, None).unwrap().cols, 103);
+        first.into_socket().drop_without_close();
+        event(&mut second, third.client_id(), "lost");
+        assert_eq!(host.checkpoint(&session, None).unwrap().cols, 80);
+        let mut resumed = open(Some(&token));
+        assert_eq!(resumed.client_id(), id);
+        event(&mut resumed, &id, "restore");
+        event(&mut second, &id, "restore");
+        let after = host.checkpoint(&session, None).unwrap();
+        assert_eq!((after.cols, after.rows, after.cell.width), (103, 27, 11));
+        first_stream.drop_without_close();
+        event(&mut second, third.client_id(), "lost");
+        let detached = resumed
+            .call("surface.own", json!({"session":session}))
+            .unwrap();
+        assert_eq!(detached["error"]["code"], "bad_request", "{detached}");
+        drop((second, third, resumed));
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
     fn the_theme_and_cell_size_travel_with_create_resize_and_appearance_updates() {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
@@ -4496,7 +4628,7 @@ mod tests {
         }
     }
 
-    fn shell_in(workspace: &WorkspaceId) -> Value {
+    pub(super) fn shell_in(workspace: &WorkspaceId) -> Value {
         let mut params = shell_create_params();
         params["workspace"] = json!(workspace);
         params
