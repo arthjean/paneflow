@@ -240,7 +240,7 @@ impl PaneFlowApp {
             self.self_update.self_update_status,
             update::SelfUpdateStatus::ReadyToRestart
         ) {
-            log::info!("self-update: ReadyToRestart click - checking live sessions first");
+            log::info!("self-update: ReadyToRestart click - checking for unsaved changes");
             self.self_update.restart_requested = true;
             self.request_update_restart(cx);
             return;
@@ -514,7 +514,7 @@ impl PaneFlowApp {
                     Ok(staged) => {
                         let _ = this.update(cx, |app, cx| {
                             log::info!(
-                                "self-update/msi: staged - the restart goes through the session stop and host shutdown before the relay runs"
+                                "self-update/msi: staged - checking for unsaved changes before starting the relay"
                             );
                             app.self_update.staged_msi = Some(staged);
                             app.self_update.self_update_status =
