@@ -176,8 +176,9 @@ impl ConfigRuntime {
         self.lock().shortcuts.list()
     }
 
-    pub fn key_binding(&self, chord: Chord) -> Option<KeyBindingRow> {
-        self.lock().shortcuts.lookup(chord)
+    pub fn key_binding(&self, chord: Chord) -> Option<(u64, KeyBindingRow)> {
+        let active = self.lock();
+        Some((active.shortcuts.revision, active.shortcuts.lookup(chord)?))
     }
 
     fn update_settings(&self, worker: &Worker, settings: HashMap<String, String>) {
@@ -503,8 +504,22 @@ impl ConfigRuntime {
     }
 
     pub fn begin(&self, params: InvokeParams, done: ActionDone) -> Result<(), ServeError> {
+        self.begin_at(params, None, done)
+    }
+
+    fn begin_at(
+        &self,
+        params: InvokeParams,
+        key_revision: Option<u64>,
+        done: ActionDone,
+    ) -> Result<(), ServeError> {
         let mailbox = {
             let active = self.lock();
+            if key_revision.is_some_and(|revision| active.shortcuts.revision != revision) {
+                return Err(ServeError::invalid_params(
+                    "the keymap changed before the action ran".to_string(),
+                ));
+            }
             if !active
                 .actions
                 .iter()
@@ -523,7 +538,13 @@ impl ConfigRuntime {
                 params.name
             )));
         };
-        mailbox.invoke(
+        let invoke = if key_revision.is_some() {
+            Mailbox::invoke_key
+        } else {
+            Mailbox::invoke
+        };
+        invoke(
+            &mailbox,
             params.name,
             Value::Object(params.args.unwrap_or_default()),
             params.ctx.unwrap_or_default(),
@@ -541,9 +562,18 @@ impl ConfigRuntime {
     }
 
     pub fn invoke(&self, params: InvokeParams) -> Result<Invoked, ServeError> {
+        self.invoke_at(params, None)
+    }
+
+    pub(crate) fn invoke_at(
+        &self,
+        params: InvokeParams,
+        key_revision: Option<u64>,
+    ) -> Result<Invoked, ServeError> {
         let (reply_tx, reply_rx) = channel();
-        self.begin(
+        self.begin_at(
             params,
+            key_revision,
             Box::new(move |result| {
                 let _ = reply_tx.send(result);
             }),

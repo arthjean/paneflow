@@ -33,7 +33,7 @@ use super::{
     refuse_resume_from_outside, result_envelope, resume_attempt, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
-use crate::worker_lane::LaneCaller;
+use crate::worker_lane::{BindingOutcome, LaneCaller};
 
 const ONE_SHOT_CLIENT: &str = "paneflow-call";
 const METHOD_CLIENT_PERFORM: &str = "client.perform";
@@ -432,6 +432,12 @@ fn performed_method(action: &str) -> Option<&'static str> {
         .map(|(_, method)| *method)
 }
 
+fn worker_error(error: crate::worker_lane::LaneError) -> ApiError {
+    api_error(&serde_json::json!({
+        "error": {"code": error.code, "message": error.message, "data": error.data}
+    }))
+}
+
 fn api_error(envelope: &Value) -> ApiError {
     let error = &envelope["error"];
     let message = error["message"]
@@ -696,11 +702,7 @@ impl HostApi {
             peer: call.principal.peer.as_ref(),
         };
         lane.call(&caller, method, call.payload.clone())
-            .map_err(|error| {
-                api_error(&serde_json::json!({
-                    "error": {"code": error.code, "message": error.message, "data": error.data}
-                }))
-            })
+            .map_err(worker_error)
     }
 
     fn answer_control(
@@ -733,7 +735,13 @@ impl HostApi {
         })
     }
 
-    fn client_key(&self, principal: &Principal, payload: Value) -> Result<Value, ApiError> {
+    fn client_key(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        let principal = &call.principal.principal;
+        let caller = LaneCaller {
+            client_id: call.client_id,
+            principal,
+            peer: call.principal.peer.as_ref(),
+        };
         let host = &*self.host;
         let mut scope = serde_json::json!({});
         let permissions =
@@ -747,8 +755,9 @@ impl HostApi {
                     )),
             );
         }
-        let params: paneflow_api::methods::host::ClientKeyParams = serde_json::from_value(payload)
-            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+        let params: paneflow_api::methods::host::ClientKeyParams =
+            serde_json::from_value(call.payload)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
         let missing = || {
             ApiError::new(
                 ErrorCode::NotFound,
@@ -772,10 +781,24 @@ impl HostApi {
         }) {
             return Err(missing());
         }
-        if let Some(chord) = crate::client_key::Chord::from_input(&input)
-            && lane.key_binding(chord).is_some()
-        {
-            return Ok(serde_json::json!({"handled": true}));
+        if let Some(chord) = crate::client_key::Chord::from_input(&input) {
+            match lane
+                .handle_binding(&caller, params.workspace_id, params.surface_id, chord)
+                .map_err(worker_error)?
+            {
+                BindingOutcome::Unbound => {}
+                BindingOutcome::Session(method) => {
+                    self.call(Call {
+                        method,
+                        payload: serde_json::json!({"session":session, "generation":generation}),
+                        ..call
+                    })?;
+                    return Ok(serde_json::json!({"handled":true}));
+                }
+                BindingOutcome::Handled | BindingOutcome::Client { .. } => {
+                    return Ok(serde_json::json!({"handled": true}));
+                }
+            }
         }
         let failed = |error| {
             api_error(&error_to_envelope(
@@ -1190,7 +1213,7 @@ impl Service for HostApi {
             };
         }
         if method == "client.key" {
-            return self.client_key(principal, call.payload);
+            return self.client_key(call);
         }
         if method == METHOD_DATA_CONNECT {
             return self.data_connect(call.client_id, principal, call.payload);

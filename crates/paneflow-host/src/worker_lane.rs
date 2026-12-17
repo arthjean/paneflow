@@ -34,11 +34,25 @@ pub struct TeamSplit<'a> {
 
 pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 
+#[derive(Debug, PartialEq)]
+pub enum BindingOutcome {
+    Unbound,
+    Handled,
+    Session(&'static str),
+    Client {
+        action: String,
+        args: Option<serde_json::Map<String, Value>>,
+    },
+}
+
 pub trait WorkerLane: Send + Sync {
-    fn key_binding(
+    fn handle_binding(
         &self,
+        caller: &LaneCaller<'_>,
+        workspace: u64,
+        surface: u64,
         chord: crate::client_key::Chord,
-    ) -> Option<paneflow_api::methods::config::KeyBindingRow>;
+    ) -> Result<BindingOutcome, LaneError>;
 
     fn surface_session(
         &self,
