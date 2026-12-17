@@ -151,7 +151,7 @@ fn deadline_of(method: &str) -> Duration {
 }
 
 impl Server {
-    pub(super) fn endpoint(&self) -> &Path {
+    pub(super) fn endpoint(&self) -> &paneflow_wire::Endpoint {
         self.link.endpoint()
     }
 

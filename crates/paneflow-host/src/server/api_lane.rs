@@ -415,14 +415,22 @@ fn door(api: HostApi) -> FrontDoor {
         )
 }
 
+fn remote_peer() -> PeerRead {
+    PeerRead::Unverified {
+        reason: "remote stream has no local process identity".into(),
+    }
+}
+
 #[cfg(windows)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_pipe_peer(peer.pipe_handle())
+    peer.pipe_handle()
+        .map_or_else(remote_peer, paneflow_peer::read_pipe_peer)
 }
 
 #[cfg(unix)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    paneflow_peer::read_unix_peer(peer.socket_fd())
+    peer.socket_fd()
+        .map_or_else(remote_peer, paneflow_peer::read_unix_peer)
 }
 
 fn performed_method(action: &str) -> Option<&'static str> {

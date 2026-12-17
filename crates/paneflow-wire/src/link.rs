@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -7,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::Endpoint;
 use crate::client::{Control, Opened};
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
@@ -135,7 +135,7 @@ struct State {
 }
 
 struct Inner {
-    endpoint: PathBuf,
+    endpoint: Endpoint,
     hello: LinkHello,
     state: Mutex<State>,
     changed: Condvar,
@@ -157,7 +157,7 @@ enum Greeted {
     Refused(String),
 }
 
-fn greet(endpoint: &Path, hello: &Value) -> Result<Greeted, std::io::Error> {
+fn greet(endpoint: &Endpoint, hello: &Value) -> Result<Greeted, std::io::Error> {
     Ok(match Control::open(endpoint, hello, OPEN_DEADLINE)? {
         Opened::Welcome(control) => Greeted::Welcome(control),
         Opened::Refused(response) => Greeted::Refused(format!(
@@ -174,14 +174,14 @@ fn greet(endpoint: &Path, hello: &Value) -> Result<Greeted, std::io::Error> {
 
 impl Link {
     pub fn open(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         hello: LinkHello,
         handler: impl Fn(&Link, LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
         let (events, received) = channel();
         let link = Self {
             inner: Arc::new(Inner {
-                endpoint: endpoint.to_path_buf(),
+                endpoint: endpoint.into(),
                 hello,
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
@@ -189,13 +189,13 @@ impl Link {
                 next_id: AtomicU64::new(1),
             }),
         };
-        let welcome = match greet(endpoint, &link.inner.hello.message(None)) {
+        let welcome = match greet(link.endpoint(), &link.inner.hello.message(None)) {
             Ok(Greeted::Welcome(control)) => control,
             Ok(Greeted::Refused(message)) => return Err(LinkError::new(UNREACHABLE, message)),
             Err(error) => {
                 return Err(LinkError::new(
                     UNREACHABLE,
-                    format!("{}: {error}", endpoint.display()),
+                    format!("{}: {error}", link.endpoint()),
                 ));
             }
         };
@@ -216,7 +216,7 @@ impl Link {
     }
 
     pub fn open_with_channel(
-        endpoint: &Path,
+        endpoint: impl Into<Endpoint>,
         hello: LinkHello,
     ) -> Result<(Self, Receiver<LinkEvent>), LinkError> {
         let (sender, receiver) = channel();
@@ -231,7 +231,7 @@ impl Link {
         WeakLink(Arc::downgrade(&self.inner))
     }
 
-    pub fn endpoint(&self) -> &Path {
+    pub fn endpoint(&self) -> &Endpoint {
         &self.inner.endpoint
     }
 

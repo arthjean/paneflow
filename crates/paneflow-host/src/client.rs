@@ -732,7 +732,10 @@ fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
     })
 }
 
-fn control_error(endpoint: &Path, error: paneflow_wire::link::LinkError) -> HostClientError {
+fn control_error(
+    endpoint: &paneflow_wire::Endpoint,
+    error: paneflow_wire::link::LinkError,
+) -> HostClientError {
     if !error.is_transport() {
         return HostClientError::Rpc {
             code: legacy_code(&error),
@@ -744,7 +747,7 @@ fn control_error(endpoint: &Path, error: paneflow_wire::link::LinkError) -> Host
         paneflow_wire::link::TIMED_OUT => io::ErrorKind::TimedOut,
         paneflow_wire::link::UNREACHABLE => {
             return HostClientError::Unreachable {
-                endpoint: endpoint.display().to_string(),
+                endpoint: endpoint.to_string(),
                 source: io::Error::new(io::ErrorKind::NotFound, error.message),
             };
         }
