@@ -687,7 +687,7 @@ paneflow.hosts.list = function(params) end
 ---@field hash string
 ---@field host table
 
----Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Supply at least one SSH or WebSocket address.
+---Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address.
 ---@param params paneflow.hosts.put.params
 ---@return paneflow.hosts.put.result? result
 ---@return string? message

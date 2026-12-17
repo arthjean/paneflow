@@ -2,7 +2,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::PoisonError;
 
-use paneflow_api::methods::hosts::{Host, HostList, PutParams, RemoveParams, labels_match};
+use paneflow_api::methods::hosts::{
+    Host, HostList, PutParams, RemoveParams, labels_match, remote_endpoint,
+};
 use paneflow_wire::{ApiError, ErrorCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -20,56 +22,14 @@ fn storage_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorCode::Internal, format!("host list: {error}"))
 }
 
-fn remote_endpoint(address: &str) -> bool {
-    let Some((scheme, authority)) = address.split_once("://") else {
-        return false;
-    };
-    if authority.contains(['/', '\\', '?', '#'])
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return false;
-    }
-    let target = match authority.split_once('@') {
-        Some((user, target))
-            if scheme == "ssh"
-                && !user.is_empty()
-                && !user.contains(':')
-                && !user.starts_with('-') =>
-        {
-            target
-        }
-        Some(_) => return false,
-        None => authority,
-    };
-    let (host, port) = if target.ends_with(']') {
-        (target, None)
-    } else {
-        target
-            .rsplit_once(':')
-            .map_or((target, None), |(host, port)| (host, Some(port)))
-    };
-    if host.starts_with('[') {
-        if host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .is_none_or(|ip| ip.parse::<std::net::Ipv6Addr>().is_err())
-        {
-            return false;
-        }
-    } else if host.is_empty() || host.starts_with('-') || host.contains([':', '@', '[', ']']) {
-        return false;
-    }
-    match (scheme, port) {
-        ("ws" | "ssh", Some(port)) => port.parse::<std::num::NonZeroU16>().is_ok(),
-        ("wss" | "ssh", None) => true,
-        _ => false,
-    }
-}
-
 fn put(list: &mut HostList, params: Value) -> Result<(Value, bool), ApiError> {
     let PutParams { host } = serde_json::from_value(params).map_err(|e| invalid("host", e))?;
+    if host.label.contains("://") {
+        return Err(invalid(
+            "host.label",
+            ":// is reserved for server addresses",
+        ));
+    }
     if host.label.is_empty() || host.label.trim() != host.label || host.label.chars().count() > 64 {
         return Err(invalid(
             "host.label",

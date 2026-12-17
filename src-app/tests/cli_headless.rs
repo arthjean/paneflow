@@ -411,6 +411,90 @@ fn a_read_verb_starts_the_server_through_the_app_start_path() {
 }
 
 #[test]
+fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
+    let local = configured_home(json!({}));
+    let other = configured_home(json!({}));
+    let here = support::InProcessServer::start(local.path());
+    let there = support::InProcessServer::start(other.path());
+    let url = paneflow_home::server_url(&there.endpoint());
+    let inherited = paneflow_home::server_url(&here.endpoint());
+    let at = |target: &str, args: &[&str]| {
+        command(local.path(), &["-S", target])
+            .args(args)
+            .env(paneflow_home::SERVER_ENV, &inherited)
+            .output()
+            .unwrap()
+    };
+    for label in ["lab://dev", inherited.as_str()] {
+        let rejected = at(&url, &["hosts", "add", label, "ssh://lab"]);
+        assert!(
+            !rejected.status.success(),
+            "accepted address as label: {label}"
+        );
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            error.contains("host.label") && error.contains("://"),
+            "{error}"
+        );
+    }
+    let added = at(&url, &["hosts", "add", "Étage", "ssh://lab", "wss://lab"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let stored: Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(
+        ok(other.path(), &["hosts", "ls"])["hosts"],
+        json!([stored["host"]])
+    );
+    let report = ok_text(other.path(), &["hosts", "check"]);
+    for detail in ["Étage down", "ssh://lab:", "wss://lab:"] {
+        assert!(report.contains(detail), "{report}");
+    }
+    let unreachable = tempfile::tempdir().unwrap();
+    let missing = paneflow_home::server_url(&paneflow_home::host_endpoint_path(unreachable.path()));
+    let records = command(unreachable.path(), &["resume", "records", "--json"])
+        .env(paneflow_home::SERVER_ENV, &url)
+        .output()
+        .unwrap();
+    assert!(
+        records.status.success(),
+        "{}",
+        String::from_utf8_lossy(&records.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&records.stdout).unwrap()["records"],
+        json!([])
+    );
+    for target in [missing.as_str(), "ssh://lab", "unknown"] {
+        let output = at(target, &["hosts", "add", "misdirected", "ssh://lab"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(target));
+    }
+    assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
+    let failed = command(other.path(), &["-S", "étage", "hosts", "rm", "Étage"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let errors = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        errors.contains("ssh://lab:") && errors.contains("wss://lab:"),
+        "{errors}"
+    );
+    let removed = command(other.path(), &["hosts", "rm", "étage"])
+        .env(paneflow_home::SERVER_ENV, missing)
+        .output()
+        .unwrap();
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert_eq!(ok(other.path(), &["hosts", "ls"])["hosts"], json!([]));
+}
+
+#[test]
 fn paneflow_server_names_the_server_the_cli_and_do_talk_to() {
     let served = configured_home(json!({"ipc": {"scripting": true}}));
     let work = tempfile::tempdir().unwrap();
