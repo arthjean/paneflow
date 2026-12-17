@@ -4670,6 +4670,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "workspace_id": {
             "format": "uint64",
             "minimum": 0,
@@ -4702,6 +4710,95 @@
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
       "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "action": "open_settings"
+          },
+          "result": {
+            "handled": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.action",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "grant": {
+            "description": "An opaque grant the window mints for the duration of a Lua shortcut",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ClientActionParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handled"
+        ],
+        "title": "KeyResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events."
     },
     {
       "audience": "anyone",

@@ -15,7 +15,7 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 4;
+pub(super) const PINS: usize = 6;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -494,4 +494,145 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
         Some(bytes) => std::fs::write(path, bytes).unwrap(),
         None => std::fs::remove_file(path).unwrap(),
     }
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut TestAppContext) {
+    let home = paneflow_home::paneflow_home().unwrap();
+    cx.update(crate::keybindings::register_editing_keys);
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the keymap", |app, _| {
+        app.lua_config_reachable() && app.shortcut_for_action("open_settings").is_some()
+    });
+    let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
+    open_palette(&app, cx, "");
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| app.read(cx).command_palette_query_seen.clone()),
+        "a"
+    );
+    let second = cx.update(|_, cx| {
+        let second = cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
+        let window = cx
+            .open_window(
+                gpui::WindowOptions {
+                    focus: false,
+                    ..crate::frame_policy::paced_window_options()
+                },
+                |_, cx| cx.new(|_| gpui::EmptyView),
+            )
+            .unwrap();
+        second.update(cx, |app, _| {
+            app.lua_config.window = Some(window.into());
+            app.start_lua_config_stream();
+        });
+        second
+    });
+    let expected = crate::terminal::element::global_font_size() + 1.;
+    cx.simulate_keystrokes("secondary-=");
+    pump_until(&app, cx, "the pane font", |_, cx| {
+        terminal.read(cx).terminal.font_size_override.is_some()
+    });
+    cx.update(|_, cx| second.update(cx, |app, cx| app.process_lua_config_frames(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
+        Some(expected)
+    );
+    close_palette(&app, cx);
+    let file = home.join("shortcut.rs");
+    std::fs::write(&file, "fn main() {}").unwrap();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            app.diff_dock.picked = true;
+            if !app.diff_dock_visible() {
+                app.toggle_diff_dock(cx);
+            }
+            app.open_diff_file_tab(file, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| {
+        gpui::KeyBindingContextPredicate::parse("CodeEditor")
+            .unwrap()
+            .eval(&window.context_stack())
+    }));
+    cx.simulate_keystrokes("secondary-=");
+    pump_until(&app, cx, "the font from the editor", |_, cx| {
+        terminal.read(cx).terminal.font_size_override != Some(expected)
+    });
+    cx.simulate_keystrokes("secondary-,");
+    pump_until(&app, cx, "settings", |app, _| {
+        app.settings_section.is_some()
+    });
+    assert_eq!(
+        cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
+        Some(expected + 1.)
+    );
+    cx.update(|_, cx| second.update(cx, |app, cx| app.process_lua_config_frames(cx)));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| second.read(cx).settings_section.is_none()));
+    assert_eq!(
+        cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
+        Some(expected + 1.)
+    );
+    worker.stop();
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_detached_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAppContext) {
+    let home = paneflow_home::paneflow_home().unwrap();
+    cx.update(crate::keybindings::register_editing_keys);
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the keymap", |app, _| {
+        app.lua_config_reachable() && app.shortcut_for_action("open_settings").is_some()
+    });
+    let (terminal, detached) = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let terminal = app.focused_terminal(cx).unwrap();
+            let pane = app.active_workspace().unwrap().collect_panes()[0].clone();
+            app.toggle_detached_pane(pane.clone(), window, cx);
+            (terminal, pane.read(cx).detached.unwrap().window)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        detached
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::ToggleSearch), cx)
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
+    let press = |key: &str, cx: &mut VisualTestContext| {
+        let stroke = crate::keybindings::parse_keystroke(key).unwrap();
+        cx.update(|_, cx| {
+            detached
+                .update(cx, |_, window, cx| window.dispatch_keystroke(stroke, cx))
+                .unwrap()
+        })
+    };
+    let expected = crate::terminal::element::global_font_size() + 1.;
+    assert!(press("secondary-=", cx));
+    pump_until(&app, cx, "the detached font", |_, cx| {
+        terminal.read(cx).terminal.font_size_override.is_some()
+    });
+    assert!(press("secondary-,", cx));
+    pump_until(&app, cx, "the owner's settings", |app, _| {
+        app.settings_section.is_some()
+    });
+    assert_eq!(
+        cx.update(|_, cx| terminal.read(cx).terminal.font_size_override),
+        Some(expected)
+    );
+    worker.stop();
 }

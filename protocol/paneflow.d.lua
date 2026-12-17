@@ -382,6 +382,24 @@ paneflow.agent_prompt = {}
 ---@return integer? code
 paneflow.agent_prompt.resolve = function(params) end
 
+---@class paneflow.client.action.params
+---@field action string
+---@field grant? string An opaque grant the window mints for the duration of a Lua shortcut
+---@field key? string
+---@field surface_id? integer
+---@field window_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.client.action.result
+---@field handled boolean
+
+---Run an action from the current keymap. Window actions return to the caller as client_action events.
+---@param params paneflow.client.action.params
+---@return paneflow.client.action.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.action = function(params) end
+
 ---@class paneflow.client.bootstrap.params
 ---@field preferred_workspace_id? integer The workspace to return the view of; the active workspace when it is absent or names no workspace
 
@@ -430,6 +448,7 @@ paneflow.client.follow = function(params) end
 ---@field key table
 ---@field option_as_meta? boolean
 ---@field surface_id integer
+---@field window_id? integer
 ---@field workspace_id integer
 
 ---@class paneflow.client.key.result

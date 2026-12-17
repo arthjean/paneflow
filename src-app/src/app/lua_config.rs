@@ -39,8 +39,11 @@ pub(crate) enum ConfigFrame {
 #[derive(Default)]
 pub(crate) struct LuaConfigView {
     frames: Option<Receiver<ConfigFrame>>,
+    pub(super) window: Option<gpui::AnyWindowHandle>,
+    client_actions: Option<crate::control_link::Subscription>,
     pub(crate) actions: Vec<ActionSummary>,
     pub(crate) keymap: ClientKeymap,
+    chords: Vec<Option<paneflow_host::client_key::Chord>>,
     status: Option<ConfigStatus>,
     pub(crate) reachable: bool,
     outage_noticed: bool,
@@ -336,10 +339,55 @@ impl PaneFlowApp {
         if self.lua_config.frames.is_some() {
             return;
         }
+        self.lua_config.client_actions = crate::control_link::current_endpoint().map(|endpoint| {
+            crate::control_link::listen(&endpoint, &["client_action"], Some(self.app_wake.clone()))
+        });
         self.lua_config.frames = spawn_config_thread(self.app_wake.clone());
     }
 
     pub(crate) fn process_lua_config_frames(&mut self, cx: &mut Context<Self>) {
+        if let Some(stream) = &self.lua_config.client_actions {
+            for index in 0..DRAIN_MAX_PER_TICK {
+                let Some(frame) = stream.try_recv() else {
+                    break;
+                };
+                if index + 1 == DRAIN_MAX_PER_TICK {
+                    self.app_wake.notify();
+                }
+                let crate::control_link::StreamFrame::Frame(event) = frame else {
+                    continue;
+                };
+                let payload = &event["payload"];
+                let Some(id) = payload["window_id"].as_u64() else {
+                    continue;
+                };
+                let Some(action) = payload["action"]
+                    .as_str()
+                    .and_then(crate::keybindings::action_for_name)
+                else {
+                    continue;
+                };
+                let handle = self
+                    .lua_config
+                    .window
+                    .filter(|handle| handle.window_id().as_u64() == id)
+                    .or_else(|| {
+                        self.workspaces
+                            .iter()
+                            .flat_map(|workspace| workspace.collect_panes())
+                            .filter_map(|pane| {
+                                pane.read(cx).detached.map(|placement| placement.window)
+                            })
+                            .find(|window| window.window_id().as_u64() == id)
+                    });
+                if let Some(handle) = handle {
+                    cx.defer(move |cx| {
+                        let _ =
+                            handle.update(cx, |_, window, cx| window.dispatch_action(action, cx));
+                    });
+                }
+            }
+        }
         let mut pending = Vec::new();
         if let Some(frames) = self.lua_config.frames.as_ref() {
             while pending.len() < DRAIN_MAX_PER_TICK {
@@ -516,18 +564,19 @@ impl PaneFlowApp {
         }
     }
 
-    pub(super) fn handle_lua_shortcut(
+    pub(super) fn handle_client_shortcut(
         &mut self,
+        detached: Option<&gpui::Entity<crate::pane::Pane>>,
         event: &gpui::KeyDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui::Focusable as _;
         use paneflow_host::client_key::Chord;
-        if self.recording_shortcut.is_some()
-            || self
-                .focused_terminal(cx)
-                .is_some_and(|view| view.read(cx).focus_handle(cx).is_focused(window))
+        let contexts = window.context_stack();
+        if (detached.is_none() && self.recording_shortcut.is_some())
+            || contexts
+                .last()
+                .is_some_and(|context| context.contains("Terminal") && !context.contains("Search"))
         {
             return;
         }
@@ -535,26 +584,79 @@ impl PaneFlowApp {
         else {
             return;
         };
-        if let Some(binding) = self
+        let Some((row, _)) = self
             .lua_config
             .keymap
             .bindings
             .iter()
-            .map(|row| &row.binding)
-            .find(|row| {
-                row.target == paneflow_api::methods::config::BindingTarget::Lua
-                    && Chord::parse(&row.key) == Some(chord)
+            .zip(&self.lua_config.chords)
+            .rev()
+            .find(|(row, key)| {
+                **key == Some(chord)
+                    && row.context.as_deref().is_none_or(|context| {
+                        gpui::KeyBindingContextPredicate::parse(context)
+                            .is_ok_and(|predicate| predicate.eval(&contexts))
+                    })
             })
-        {
-            self.invoke_lua_action(
-                binding.action.clone(),
-                binding.args.clone(),
-                "key",
-                window,
-                cx,
-            );
-            cx.stop_propagation();
+        else {
+            return;
+        };
+        cx.stop_propagation();
+        if !self.lua_config.reachable {
+            self.notify_scripting_unavailable(cx);
+            return;
         }
+        let (workspace_id, surface_id) = if let Some(pane) = detached {
+            let pane = pane.read(cx);
+            (
+                Some(pane.workspace_id),
+                pane.active_terminal_opt()
+                    .map(|view| view.read(cx).surface_id()),
+            )
+        } else {
+            let context = self.focused_invoke_context("key", window, cx);
+            (
+                context.workspace_id,
+                context.surface_id.or_else(|| {
+                    self.focused_terminal(cx)
+                        .map(|terminal| terminal.read(cx).surface_id())
+                }),
+            )
+        };
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
+            self.notify_scripting_unavailable(cx);
+            return;
+        };
+        let grant = (row.binding.target == paneflow_api::methods::config::BindingTarget::Lua)
+            .then(|| self.lua_config.grants.mint(Instant::now()));
+        let params = paneflow_api::methods::host::ClientActionParams {
+            grant: grant.clone(),
+            action: row.binding.action.clone(),
+            key: Some(row.binding.key.clone()),
+            workspace_id,
+            surface_id,
+            window_id: Some(window.window_handle().window_id().as_u64()),
+        };
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let result = smol::unblock(move || {
+                crate::control_link::request(
+                    &endpoint,
+                    "client.action",
+                    json!(params),
+                    ACTION_REPLY_DEADLINE,
+                )
+            })
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(grant) = grant {
+                    app.lua_config.grants.revoke(&grant);
+                }
+                if let Err(message) = result {
+                    app.show_toast(first_line(&message), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn update_keymap(&mut self, keymap: ClientKeymap, cx: &mut Context<Self>) {
@@ -563,6 +665,11 @@ impl PaneFlowApp {
         } else {
             crate::keybindings::effective_shortcuts(&keymap)
         };
+        self.lua_config.chords = keymap
+            .bindings
+            .iter()
+            .map(|row| paneflow_host::client_key::Chord::parse(&row.binding.key))
+            .collect();
         self.lua_config.keymap = keymap;
         self.update_shortcut_labels(entries, cx);
     }

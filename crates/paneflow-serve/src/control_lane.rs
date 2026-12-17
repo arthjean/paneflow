@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use paneflow_host::worker_lane::{
-    BindingOutcome, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
+    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
 };
 use serde_json::Value;
 
@@ -150,7 +150,7 @@ impl WorkerLane for ControlLane {
         caller: &LaneCaller<'_>,
         workspace: u64,
         surface: u64,
-        chord: paneflow_host::client_key::Chord,
+        request: BindingRequest<'_>,
     ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
             BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
@@ -159,9 +159,27 @@ impl WorkerLane for ControlLane {
         use serde_json::json;
 
         let worker = self.worker()?;
-        let Some((revision, binding)) = worker.config.key_binding(chord) else {
+        let grant = match &request {
+            BindingRequest::Action(params)
+                if *caller.principal == paneflow_api::Principal::Window =>
+            {
+                params.grant.clone()
+            }
+            _ => None,
+        };
+        let Some((revision, binding)) = worker.config.key_binding(request) else {
             return Ok(BindingOutcome::Unbound);
         };
+        if surface == 0
+            && *caller.principal != paneflow_api::Principal::Window
+            && !(binding.target == BindingTarget::Builtin && builtin::is_client(&binding.action))
+        {
+            return Err(LaneError {
+                code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+                message: "a server action requires a terminal surface".into(),
+                data: None,
+            });
+        }
         if binding.target == BindingTarget::Builtin {
             return builtin::dispatch(&worker, caller.principal, workspace, surface, binding);
         }
@@ -171,6 +189,7 @@ impl WorkerLane for ControlLane {
             args: binding.args,
             ctx: Some(InvokeContext {
                 origin: Some("key".into()),
+                grant,
                 workspace_id: Some(workspace),
                 surface_id: Some(surface),
                 client_id: Some(caller.client_id.into()),
@@ -373,7 +392,12 @@ mod tests {
             peer: None,
         };
         let refused = lane
-            .handle_binding(&caller, 1, 1, Chord::parse("x").unwrap())
+            .handle_binding(
+                &caller,
+                1,
+                1,
+                BindingRequest::Key(Chord::parse("x").unwrap()),
+            )
             .unwrap_err();
         assert_eq!(refused.data.unwrap()["reason"], "unverified_caller");
         assert_eq!(worker.layout.revision(), before);
@@ -383,8 +407,13 @@ mod tests {
             peer: None,
         };
         assert_eq!(
-            lane.handle_binding(&caller, 1, 1, Chord::parse("y").unwrap())
-                .unwrap(),
+            lane.handle_binding(
+                &caller,
+                1,
+                1,
+                BindingRequest::Key(Chord::parse("y").unwrap())
+            )
+            .unwrap(),
             BindingOutcome::Client {
                 action: "open_settings".into(),
                 args: None

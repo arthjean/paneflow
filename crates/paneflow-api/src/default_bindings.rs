@@ -303,17 +303,17 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding {
         key: "secondary-=",
         action_name: "font_size_increase",
-        context: Some("Terminal"),
+        context: None,
     },
     DefaultBinding {
         key: "secondary--",
         action_name: "font_size_decrease",
-        context: Some("Terminal"),
+        context: None,
     },
     DefaultBinding {
         key: "secondary-0",
         action_name: "font_size_reset",
-        context: Some("Terminal"),
+        context: None,
     },
     DefaultBinding {
         key: "shift-pageup",

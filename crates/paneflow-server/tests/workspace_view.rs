@@ -1388,6 +1388,61 @@ fn builtin_key(workspace: u64, surface: u64, letter: &str) -> Value {
 }
 
 #[test]
+fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
+    let home = configured_home();
+    set_shortcuts(home.path(), json!({"y":"font_size_increase"}));
+    std::fs::write(
+        home.path().join("init.lua"),
+        "paneflow.bind('x','open_settings',{section='general'})",
+    )
+    .unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (other, second) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
+    let surface = first_surface(&view(&other, workspace));
+    let handled = json!({"handled":true});
+    let mut stale = builtin_key(workspace, surface, "x");
+    stale["attachment"] = json!({"session":"stale","generation":1});
+    assert_eq!(refusal(&link, "client.key", stale).code, "not_found");
+    assert_eq!(
+        call(&link, "client.key", builtin_key(workspace, surface, "x")),
+        handled
+    );
+    assert_eq!(
+        next_event(&events, |kind, _| kind == "client_action"),
+        json!({"action":"open_settings","args":{"section":"general"}})
+    );
+    let named = json!({"action":"font_size_increase","key":"y","window_id":10});
+    assert_eq!(call(&other, "client.action", named), handled);
+    assert_eq!(
+        next_event(&second, |kind, _| kind == "client_action"),
+        json!({"action":"font_size_increase","args":null,"window_id":10})
+    );
+    for invalid in [
+        json!({"action":"unknown"}),
+        json!({"action":"open_settings","key":"y"}),
+    ] {
+        assert_eq!(refusal(&link, "client.action", invalid).code, "not_found");
+    }
+    for (client, rx) in [(&link, &events), (&other, &second)] {
+        assert_eq!(
+            call(
+                client,
+                "client.action",
+                json!({"action":"open_settings","window_id":42})
+            ),
+            handled
+        );
+        assert_eq!(
+            next_event(rx, |kind, _| kind == "client_action")["window_id"],
+            42
+        );
+        client.close();
+    }
+}
+
+#[test]
 fn client_key_splits_once_for_a_second_client_without_a_window() {
     let home = configured_home();
     set_shortcuts(

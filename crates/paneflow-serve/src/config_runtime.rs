@@ -14,7 +14,6 @@ use paneflow_api::methods::config::{
     InvokeParams, Invoked, KEYMAP_CHANGED, KeyBindingRow, Keymap, Severity,
 };
 use paneflow_api::methods::events::EventIds;
-use paneflow_host::client_key::Chord;
 use paneflow_script::config::problem_from_message;
 use paneflow_script::{
     ActionFailure, Interrupter, Level, LoadReport, Mailbox, Options, Runtime, Sink, Stats,
@@ -176,9 +175,19 @@ impl ConfigRuntime {
         self.lock().shortcuts.list()
     }
 
-    pub fn key_binding(&self, chord: Chord) -> Option<(u64, KeyBindingRow)> {
+    pub fn key_binding(
+        &self,
+        request: paneflow_host::worker_lane::BindingRequest<'_>,
+    ) -> Option<(u64, KeyBindingRow)> {
         let active = self.lock();
-        Some((active.shortcuts.revision, active.shortcuts.lookup(chord)?))
+        use paneflow_host::worker_lane::BindingRequest;
+        let binding = match request {
+            BindingRequest::Key(chord) => active.shortcuts.lookup(chord),
+            BindingRequest::Action(params) => active
+                .shortcuts
+                .named(&params.action, params.key.as_deref()),
+        }?;
+        Some((active.shortcuts.revision, binding))
     }
 
     fn update_settings(&self, worker: &Worker, settings: HashMap<String, String>) {

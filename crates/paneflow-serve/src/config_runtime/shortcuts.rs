@@ -98,6 +98,15 @@ impl Shortcuts {
         }
     }
 
+    pub fn named(&self, name: &str, key: Option<&str>) -> Option<KeyBindingRow> {
+        self.bindings
+            .iter()
+            .rev()
+            .map(|(_, row)| &row.binding)
+            .find(|row| row.action == name && key.is_none_or(|key| row.key == key))
+            .cloned()
+    }
+
     pub fn lookup(&self, chord: Chord) -> Option<KeyBindingRow> {
         self.bindings
             .iter()

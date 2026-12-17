@@ -25,6 +25,10 @@ enum Action {
     Client,
 }
 
+pub(super) fn is_client(name: &str) -> bool {
+    destination(name) == Some(Action::Client)
+}
+
 fn destination(name: &str) -> Option<Action> {
     Some(match name {
         "split_horizontally" => Action::Split(SplitDirection::Horizontal),

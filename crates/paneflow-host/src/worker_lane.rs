@@ -45,13 +45,18 @@ pub enum BindingOutcome {
     },
 }
 
+pub enum BindingRequest<'a> {
+    Key(crate::client_key::Chord),
+    Action(&'a paneflow_api::methods::host::ClientActionParams),
+}
+
 pub trait WorkerLane: Send + Sync {
     fn handle_binding(
         &self,
         caller: &LaneCaller<'_>,
         workspace: u64,
         surface: u64,
-        chord: crate::client_key::Chord,
+        request: BindingRequest<'_>,
     ) -> Result<BindingOutcome, LaneError>;
 
     fn surface_session(

@@ -744,81 +744,133 @@ impl HostApi {
         };
         let host = &*self.host;
         let mut scope = serde_json::json!({});
-        let permissions =
-            authorize_request(host, principal, &Value::Null, "client.key", &mut scope)
-                .map_err(|error| api_error(&error))?;
+        let permissions = authorize_request(host, principal, &Value::Null, call.method, &mut scope)
+            .map_err(|error| api_error(&error))?;
         if !permissions.scripting {
-            return Err(
-                ApiError::new(ErrorCode::Refused, "client.key requires scripting access")
-                    .with_data(Some(
-                        serde_json::json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED}),
-                    )),
-            );
-        }
-        let params: paneflow_api::methods::host::ClientKeyParams =
-            serde_json::from_value(call.payload)
-                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
-        let missing = || {
-            ApiError::new(
-                ErrorCode::NotFound,
-                format!(
-                    "no terminal surface {} in workspace {}",
-                    params.surface_id, params.workspace_id
-                ),
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!("{} requires scripting access", call.method),
             )
-        };
-        let lane = host.worker_lane().ok_or_else(missing)?;
-        let session = lane
-            .surface_session(params.workspace_id, params.surface_id)
-            .ok_or_else(missing)?;
-        crate::control::authorize_write_scope(host, &scope, permissions, &session)
-            .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
-        let input = crate::client_key::from_wire(params.key)
-            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
-        let generation = host.current_generation(&session).ok_or_else(missing)?;
-        if params.attachment.is_some_and(|attachment| {
-            attachment.session != session.as_str() || attachment.generation != generation.get()
-        }) {
-            return Err(missing());
+            .with_data(Some(
+                serde_json::json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED}),
+            )));
         }
-        if let Some(chord) = crate::client_key::Chord::from_input(&input) {
-            match lane
-                .handle_binding(&caller, params.workspace_id, params.surface_id, chord)
-                .map_err(worker_error)?
-            {
-                BindingOutcome::Unbound => {}
-                BindingOutcome::Session(method) => {
-                    self.call(Call {
-                        method,
-                        payload: serde_json::json!({"session":session, "generation":generation}),
-                        ..call
-                    })?;
-                    return Ok(serde_json::json!({"handled":true}));
+        use crate::worker_lane::BindingRequest;
+        use paneflow_api::methods::host::{ClientActionParams, ClientKeyParams};
+        let invalid =
+            |error: serde_json::Error| ApiError::new(ErrorCode::BadRequest, error.to_string());
+        let lane = host
+            .worker_lane()
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no keymap"))?;
+        let missing = || ApiError::new(ErrorCode::NotFound, "no matching terminal surface");
+        let target = |workspace, surface| {
+            let session = lane
+                .surface_session(workspace, surface)
+                .ok_or_else(missing)?;
+            crate::control::authorize_write_scope(host, &scope, permissions, &session).map_err(
+                |error| api_error(&super::control_error_to_envelope(&Value::Null, error)),
+            )?;
+            let generation = host.current_generation(&session).ok_or_else(missing)?;
+            Ok::<_, ApiError>((session, generation))
+        };
+        let handled = serde_json::json!({"handled":true});
+        let (window_id, outcome, session) = if call.method == "client.action" {
+            let params: ClientActionParams =
+                serde_json::from_value(call.payload).map_err(invalid)?;
+            let workspace = params.workspace_id.unwrap_or_default();
+            let surface = params.surface_id.unwrap_or_default();
+            let mut session = if params.surface_id.is_some() && *principal != Principal::Window {
+                Some(target(workspace, surface)?)
+            } else {
+                None
+            };
+            let outcome = lane
+                .handle_binding(&caller, workspace, surface, BindingRequest::Action(&params))
+                .map_err(worker_error)?;
+            if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
+                session = Some(target(workspace, surface)?);
+            }
+            (params.window_id, outcome, session)
+        } else {
+            let params: ClientKeyParams = serde_json::from_value(call.payload).map_err(invalid)?;
+            let (session, generation) = target(params.workspace_id, params.surface_id)?;
+            if params.attachment.is_some_and(|attachment| {
+                attachment.session != session.as_str() || attachment.generation != generation.get()
+            }) {
+                return Err(missing());
+            }
+            let input = crate::client_key::from_wire(params.key)
+                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+            let outcome = match crate::client_key::Chord::from_input(&input) {
+                Some(chord) => lane
+                    .handle_binding(
+                        &caller,
+                        params.workspace_id,
+                        params.surface_id,
+                        BindingRequest::Key(chord),
+                    )
+                    .map_err(worker_error)?,
+                None => BindingOutcome::Unbound,
+            };
+            if outcome == BindingOutcome::Unbound {
+                let failed = |error| {
+                    api_error(&error_to_envelope(
+                        &Value::Null,
+                        super::DispatchError::Host(error),
+                    ))
+                };
+                let bytes = host
+                    .encode_client_key(&session, Some(generation), input, params.option_as_meta)
+                    .map_err(failed)?;
+                if !bytes.is_empty() {
+                    let origin = if *principal == Principal::Window {
+                        crate::protocol::InputOrigin::Typed
+                    } else {
+                        crate::protocol::InputOrigin::Program
+                    };
+                    host.input_from(&session, Some(generation), bytes, origin)
+                        .map_err(failed)?;
                 }
-                BindingOutcome::Handled | BindingOutcome::Client { .. } => {
-                    return Ok(serde_json::json!({"handled": true}));
+
+                return Ok(handled);
+            }
+            (params.window_id, outcome, Some((session, generation)))
+        };
+        match outcome {
+            BindingOutcome::Unbound => {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    "unknown action or stale binding",
+                ));
+            }
+            BindingOutcome::Session(method) => {
+                let (session, generation) = session.ok_or_else(missing)?;
+                self.call(Call {
+                    method,
+                    payload: serde_json::json!({"session":session,"generation":generation}),
+                    ..call
+                })?;
+            }
+            BindingOutcome::Client { action, args } => {
+                let mut payload = serde_json::json!({"action":action,"args":args});
+                if let Some(window) = window_id {
+                    payload["window_id"] = window.into();
+                }
+                if !matches!(
+                    self.shared
+                        .hub
+                        .publish(call.client_id, "client_action", payload),
+                    Delivery::Queued { .. }
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::ClientUnavailable,
+                        "the caller cannot receive this action",
+                    ));
                 }
             }
+            BindingOutcome::Handled => {}
         }
-        let failed = |error| {
-            api_error(&error_to_envelope(
-                &Value::Null,
-                super::DispatchError::Host(error),
-            ))
-        };
-        let bytes = host
-            .encode_client_key(&session, Some(generation), input, params.option_as_meta)
-            .map_err(failed)?;
-        if !bytes.is_empty() {
-            let origin = if *principal == Principal::Window {
-                crate::protocol::InputOrigin::Typed
-            } else {
-                crate::protocol::InputOrigin::Program
-            };
-            host.input_from(&session, Some(generation), bytes, origin)
-                .map_err(failed)?;
-        }
-        Ok(serde_json::json!({"handled": true}))
+        Ok(handled)
     }
 
     fn data_connect(
@@ -1212,7 +1264,7 @@ impl Service for HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
-        if method == "client.key" {
+        if matches!(method, "client.key" | "client.action") {
             return self.client_key(call);
         }
         if method == METHOD_DATA_CONNECT {
