@@ -550,6 +550,58 @@ fn a_load_that_raises_reports_the_error_with_its_line() {
 }
 
 #[test]
+fn an_expired_key_cannot_catch_its_timeout_and_block_the_next_key() {
+    let mut options = paneflow_script::Options::new(Arc::new(CaptureSink::default()));
+    options.serving = true;
+    options.clock = Arc::new(FakeClock::ticking(Duration::from_millis(5)));
+    let runtime = Runtime::new(Arc::new(FakeBackend::new()), options).unwrap();
+    let chunk = runtime
+        .compile(
+            b"paneflow.action{ name = 'spin', title = 'Spin', run = function()
+                while true do pcall(function() while true do end end) end
+              end }
+              paneflow.action{ name = 'sort', title = 'Sort', run = function()
+                table.sort({2,1}, function()
+                  while true do pcall(function() while true do end end) end
+                end)
+              end }
+              paneflow.action{ name = 'handler', title = 'Handler', run = function()
+                table.sort({2,1}, function()
+                  while true do xpcall(function() while true do end end, function() return false end) end
+                end)
+              end }
+              paneflow.action{ name = 'next', title = 'Next', run = function()
+                assert(getmetatable(io.stdout) == false)
+                assert(not pcall(setmetatable, {}, { __gc = false }))
+                return 42
+              end }",
+            "@init.lua",
+        )
+        .unwrap();
+    runtime.attach().unwrap();
+    let mailbox = runtime.mailbox();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    runtime.serve(chunk, move |report| {
+        assert!(report.ok);
+        for name in ["spin", "sort", "handler", "next"] {
+            let sender = sender.clone();
+            mailbox.invoke_key(
+                name.into(),
+                json!({}),
+                InvokeContext::default(),
+                Box::new(move |result| sender.send(result).unwrap()),
+            );
+        }
+        mailbox.retire();
+    });
+    for _ in 0..3 {
+        let failure = receiver.recv().unwrap().unwrap_err();
+        assert!(failure.timeout && failure.message.contains("5 s"));
+    }
+    assert_eq!(receiver.recv().unwrap(), Ok(Some(json!(42))));
+}
+
+#[test]
 fn the_served_runtime_runs_two_actions_concurrently_on_one_thread() {
     let (sender, receiver) = std::sync::mpsc::channel::<(String, Result<Option<Value>, String>)>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();

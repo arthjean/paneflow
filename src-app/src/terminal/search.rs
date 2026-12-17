@@ -26,7 +26,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(super) fn font_zoom_step(&mut self, delta: f32, cx: &mut Context<Self>) {
+    pub(crate) fn font_zoom_step(&mut self, delta: f32, cx: &mut Context<Self>) {
         let current = self
             .terminal
             .font_size_override
@@ -46,7 +46,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(super) fn font_zoom_reset(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn font_zoom_reset(&mut self, cx: &mut Context<Self>) {
         if self.terminal.font_size_override.take().is_some() {
             cx.emit(super::TerminalEvent::FontZoomChanged);
             cx.notify();

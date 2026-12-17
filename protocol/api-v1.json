@@ -4670,6 +4670,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "workspace_id": {
             "format": "uint64",
             "minimum": 0,
@@ -4701,7 +4709,96 @@
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Encode a raw key using the terminal modes of a workspace surface."
+      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "action": "open_settings"
+          },
+          "result": {
+            "handled": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.action",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "grant": {
+            "description": "An opaque grant the window mints for the duration of a Lua shortcut",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ClientActionParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handled"
+        ],
+        "title": "KeyResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events."
     },
     {
       "audience": "anyone",
@@ -6741,6 +6838,111 @@
       "scope_note": null,
       "stream": false,
       "summary": "Keep waiting on an action run that action.invoke returned as {status: running, run_id}: the run's result with status done, the same running status, or the action's error."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
+            "bindings": [
+              {
+                "action": "dev_layout",
+                "key": "ctrl-alt-d",
+                "source": "init.lua:9",
+                "target": "lua"
+              }
+            ],
+            "revision": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.keymap",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "BindingTarget": {
+            "enum": [
+              "lua",
+              "builtin"
+            ],
+            "type": "string"
+          },
+          "ClientBinding": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": {
+                "additionalProperties": true,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "context": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The key as written, in the syntax of paneflow.json shortcuts",
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/BindingTarget",
+                "description": "lua for an action of init.lua, builtin for a name the window resolves"
+              }
+            },
+            "required": [
+              "key",
+              "action",
+              "source",
+              "target"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/ClientBinding"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "bindings"
+        ],
+        "title": "ClientKeymap",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the active shortcuts after applying init.lua and paneflow.json."
     },
     {
       "audience": "anyone",

@@ -9,7 +9,9 @@ const WORKER: Owner = Owner::Worker;
 
 pub const CONFIG_RELOADED: &str = "config.reloaded";
 
-pub const CONFIG_EVENT_TYPES: &[&str] = &[CONFIG_RELOADED];
+pub const KEYMAP_CHANGED: &str = "keymap_changed";
+pub const CONFIG_ERROR: &str = "config_error";
+pub const CONFIG_EVENT_TYPES: &[&str] = &[CONFIG_RELOADED, KEYMAP_CHANGED, CONFIG_ERROR];
 
 pub const SLOW_REPLY_METHODS: &[&str] = &[
     "config.reload",
@@ -386,6 +388,38 @@ method! {
         params: WaitRunParams,
         result: Invoked,
         examples: [({"run_id": "6f1c0e9a2b7d4c3e8f5a1b2c3d4e5f60", "wait_ms": 20000} => {"result": {"surface_id": 12}, "status": "done"})],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientBinding {
+    #[serde(flatten)]
+    pub binding: KeyBindingRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientKeymap {
+    pub revision: u64,
+    pub bindings: Vec<ClientBinding>,
+}
+
+method! {
+    GetClientKeymap {
+        name: "client.keymap",
+        summary: "List the active shortcuts after applying init.lua and paneflow.json.",
+        owner: WORKER,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: NoParams,
+        result: ClientKeymap,
+        examples: [({} => {
+            "revision": 1,
+            "bindings": [{"key":"ctrl-alt-d","action":"dev_layout","source":"init.lua:9","target":"lua"}]
+        })],
     }
 }
 

@@ -382,6 +382,24 @@ paneflow.agent_prompt = {}
 ---@return integer? code
 paneflow.agent_prompt.resolve = function(params) end
 
+---@class paneflow.client.action.params
+---@field action string
+---@field grant? string An opaque grant the window mints for the duration of a Lua shortcut
+---@field key? string
+---@field surface_id? integer
+---@field window_id? integer
+---@field workspace_id? integer
+
+---@class paneflow.client.action.result
+---@field handled boolean
+
+---Run an action from the current keymap. Window actions return to the caller as client_action events.
+---@param params paneflow.client.action.params
+---@return paneflow.client.action.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.action = function(params) end
+
 ---@class paneflow.client.bootstrap.params
 ---@field preferred_workspace_id? integer The workspace to return the view of; the active workspace when it is absent or names no workspace
 
@@ -430,17 +448,31 @@ paneflow.client.follow = function(params) end
 ---@field key table
 ---@field option_as_meta? boolean
 ---@field surface_id integer
+---@field window_id? integer
 ---@field workspace_id integer
 
 ---@class paneflow.client.key.result
 ---@field handled boolean
 
----Encode a raw key using the terminal modes of a workspace surface.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message
 ---@return integer? code
 paneflow.client.key = function(params) end
+
+---@class paneflow.client.keymap.params
+
+---@class paneflow.client.keymap.result
+---@field bindings table[]
+---@field revision integer
+
+---List the active shortcuts after applying init.lua and paneflow.json.
+---@param params paneflow.client.keymap.params?
+---@return paneflow.client.keymap.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.keymap = function(params) end
 
 ---@class paneflow.client.list_actions.params
 

@@ -1,18 +1,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use paneflow_api::methods::config::{
-    ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, CONFIG_RELOADED,
-    ConfigProblem, ConfigStatus, InvokeContext, Keymap, Severity,
+    ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, CONFIG_RELOADED, ClientKeymap,
+    ConfigProblem, ConfigStatus, InvokeContext, KEYMAP_CHANGED, Severity,
 };
 use serde_json::{Map, Value, json};
 
 use crate::PaneFlowApp;
 use crate::app::notifications::ToastAction;
-use crate::keybindings::{LuaKeymap, LuaKeymapWarnings, RunLuaAction};
 
 const EVENTS_FOLLOW: &str = "events.follow";
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -26,7 +25,6 @@ pub(crate) const SCRIPTING_UNAVAILABLE: &str =
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ConfigSnapshot {
     pub(crate) actions: Vec<ActionSummary>,
-    pub(crate) keymap: Keymap,
     pub(crate) status: ConfigStatus,
     pub(crate) reloaded: bool,
 }
@@ -34,14 +32,18 @@ pub(crate) struct ConfigSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ConfigFrame {
     Loaded(Box<ConfigSnapshot>),
+    Keymap(ClientKeymap),
     Disconnected,
 }
 
 #[derive(Default)]
 pub(crate) struct LuaConfigView {
     frames: Option<Receiver<ConfigFrame>>,
+    pub(super) window: Option<gpui::AnyWindowHandle>,
+    client_actions: Option<crate::control_link::Subscription>,
     pub(crate) actions: Vec<ActionSummary>,
-    keymap: Keymap,
+    pub(crate) keymap: ClientKeymap,
+    chords: Vec<Option<paneflow_host::client_key::Chord>>,
     status: Option<ConfigStatus>,
     pub(crate) reachable: bool,
     outage_noticed: bool,
@@ -111,17 +113,24 @@ fn fetch(endpoint: &Path, reloaded: bool) -> Result<ConfigSnapshot, String> {
     let actions: ActionList =
         serde_json::from_value(decode(request("action.list")?, "action.list")?)
             .map_err(|error| error.to_string())?;
-    let keymap: Keymap = serde_json::from_value(decode(request("keymap.list")?, "keymap.list")?)
-        .map_err(|error| error.to_string())?;
     let status: ConfigStatus =
         serde_json::from_value(decode(request("config.status")?, "config.status")?)
             .map_err(|error| error.to_string())?;
     Ok(ConfigSnapshot {
         actions: actions.actions,
-        keymap,
         status,
         reloaded,
     })
+}
+
+pub(super) fn fetch_keymap(request: impl FnOnce(&str) -> Result<Value, String>) -> ConfigFrame {
+    let keymap = request("client.keymap")
+        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
+        .unwrap_or_else(|error| {
+            log::warn!("paneflow: cannot read shortcuts: {error}");
+            ClientKeymap::default()
+        });
+    ConfigFrame::Keymap(keymap)
 }
 
 struct Sink {
@@ -131,10 +140,7 @@ struct Sink {
 
 impl Sink {
     fn send(&self, frame: ConfigFrame) -> bool {
-        let sent = match self.tx.try_send(frame) {
-            Ok(()) | Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Disconnected(_)) => false,
-        };
+        let sent = self.tx.send(frame).is_ok();
         self.wake.notify();
         sent
     }
@@ -142,21 +148,28 @@ impl Sink {
 
 fn follow(endpoint: &Path, sink: &Sink) {
     let params = json!({});
-    let mut connected = false;
     loop {
         let stream = match crate::control_link::follow(endpoint, EVENTS_FOLLOW, params.clone()) {
             Ok((_, stream)) => stream,
             Err(_) => {
-                if connected && !sink.send(ConfigFrame::Disconnected) {
-                    return;
-                }
-                connected = false;
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
         };
+        let mut connected = false;
         let mut refetch = Some(false);
+        let mut refresh_keys = true;
         let desktop_gone = loop {
+            if refresh_keys {
+                let frame = fetch_keymap(|method| {
+                    crate::control_link::request(endpoint, method, json!({}), REQUEST_DEADLINE)
+                });
+                if !sink.send(frame) {
+                    break true;
+                }
+                connected = true;
+                refresh_keys = false;
+            }
             if let Some(reloaded) = refetch.take() {
                 match fetch(endpoint, reloaded) {
                     Ok(snapshot) => {
@@ -179,6 +192,11 @@ fn follow(endpoint: &Path, sink: &Sink) {
                 {
                     refetch = Some(true);
                 }
+                Ok(crate::control_link::StreamFrame::Frame(frame))
+                    if frame["type"] == KEYMAP_CHANGED =>
+                {
+                    refresh_keys = true;
+                }
                 Ok(crate::control_link::StreamFrame::Frame(_))
                 | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(crate::control_link::StreamFrame::Restarted(_)) => {
@@ -186,6 +204,7 @@ fn follow(endpoint: &Path, sink: &Sink) {
                         break true;
                     }
                     connected = false;
+                    refresh_keys = true;
                     refetch = Some(false);
                 }
                 Ok(crate::control_link::StreamFrame::Disconnected) => {
@@ -194,10 +213,16 @@ fn follow(endpoint: &Path, sink: &Sink) {
                     }
                     connected = false;
                 }
-                Ok(crate::control_link::StreamFrame::Resumed) => refetch = Some(false),
+                Ok(crate::control_link::StreamFrame::Resumed) => {
+                    refresh_keys = true;
+                    refetch = Some(false);
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
             }
         };
+        if connected && !desktop_gone && !sink.send(ConfigFrame::Disconnected) {
+            return;
+        }
         drop(stream);
         if desktop_gone {
             return;
@@ -250,7 +275,6 @@ pub(crate) fn warnings_notice(count: usize) -> String {
 pub(crate) fn notice_for(
     status: &ConfigStatus,
     reloaded: bool,
-    window_warnings: usize,
 ) -> Option<(String, Option<&ConfigProblem>)> {
     let error = status
         .problems
@@ -269,7 +293,7 @@ pub(crate) fn notice_for(
     if !reloaded {
         return None;
     }
-    let count = status.problems.len() + window_warnings;
+    let count = status.problems.len();
     (count > 0).then(|| (warnings_notice(count), status.problems.first()))
 }
 
@@ -315,10 +339,55 @@ impl PaneFlowApp {
         if self.lua_config.frames.is_some() {
             return;
         }
+        self.lua_config.client_actions = crate::control_link::current_endpoint().map(|endpoint| {
+            crate::control_link::listen(&endpoint, &["client_action"], Some(self.app_wake.clone()))
+        });
         self.lua_config.frames = spawn_config_thread(self.app_wake.clone());
     }
 
     pub(crate) fn process_lua_config_frames(&mut self, cx: &mut Context<Self>) {
+        if let Some(stream) = &self.lua_config.client_actions {
+            for index in 0..DRAIN_MAX_PER_TICK {
+                let Some(frame) = stream.try_recv() else {
+                    break;
+                };
+                if index + 1 == DRAIN_MAX_PER_TICK {
+                    self.app_wake.notify();
+                }
+                let crate::control_link::StreamFrame::Frame(event) = frame else {
+                    continue;
+                };
+                let payload = &event["payload"];
+                let Some(id) = payload["window_id"].as_u64() else {
+                    continue;
+                };
+                let Some(action) = payload["action"]
+                    .as_str()
+                    .and_then(crate::keybindings::action_for_name)
+                else {
+                    continue;
+                };
+                let handle = self
+                    .lua_config
+                    .window
+                    .filter(|handle| handle.window_id().as_u64() == id)
+                    .or_else(|| {
+                        self.workspaces
+                            .iter()
+                            .flat_map(|workspace| workspace.collect_panes())
+                            .filter_map(|pane| {
+                                pane.read(cx).detached.map(|placement| placement.window)
+                            })
+                            .find(|window| window.window_id().as_u64() == id)
+                    });
+                if let Some(handle) = handle {
+                    cx.defer(move |cx| {
+                        let _ =
+                            handle.update(cx, |_, window, cx| window.dispatch_action(action, cx));
+                    });
+                }
+            }
+        }
         let mut pending = Vec::new();
         if let Some(frames) = self.lua_config.frames.as_ref() {
             while pending.len() < DRAIN_MAX_PER_TICK {
@@ -338,7 +407,9 @@ impl PaneFlowApp {
 
     pub(crate) fn apply_lua_config_frame(&mut self, frame: ConfigFrame, cx: &mut Context<Self>) {
         match frame {
+            ConfigFrame::Keymap(keymap) => self.update_keymap(keymap, cx),
             ConfigFrame::Disconnected => {
+                self.update_shortcut_labels(Vec::new(), cx);
                 self.lua_config.reachable = false;
                 self.lua_config.actions.clear();
                 cx.notify();
@@ -346,25 +417,13 @@ impl PaneFlowApp {
             ConfigFrame::Loaded(snapshot) => {
                 let ConfigSnapshot {
                     actions,
-                    keymap,
                     status,
                     reloaded,
                 } = *snapshot;
                 self.lua_config.reachable = true;
                 self.lua_config.outage_noticed = false;
                 self.lua_config.actions = actions;
-                if self.lua_config.keymap != keymap {
-                    self.lua_config.keymap = keymap.clone();
-                    cx.set_global(LuaKeymap {
-                        bindings: keymap.bindings,
-                        unbound: keymap.unbound,
-                    });
-                }
-                crate::keybindings::apply_keybindings(cx, &self.cached_config.shortcuts);
-                let window_warnings = cx
-                    .try_global::<LuaKeymapWarnings>()
-                    .map_or(0, |warnings| warnings.0.len());
-                self.notify_config_status(&status, reloaded, window_warnings, cx);
+                self.notify_config_status(&status, reloaded, cx);
                 self.lua_config.status = Some(status);
                 cx.notify();
             }
@@ -375,10 +434,9 @@ impl PaneFlowApp {
         &mut self,
         status: &ConfigStatus,
         reloaded: bool,
-        window_warnings: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some((message, problem)) = notice_for(status, reloaded, window_warnings) else {
+        let Some((message, problem)) = notice_for(status, reloaded) else {
             if status.ok && reloaded {
                 self.lua_config.last_notice = None;
             }
@@ -448,6 +506,12 @@ impl PaneFlowApp {
                 context.surface_id = Some(view.read(cx).surface_id());
             }
         }
+        if origin == "key" && context.surface_id.is_none() && self.sidebar_focus.is_focused(window)
+        {
+            context.surface_id = self
+                .focused_terminal(cx)
+                .map(|terminal| terminal.read(cx).surface_id());
+        }
         context
     }
 
@@ -500,13 +564,126 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn handle_run_lua_action(
+    pub(super) fn handle_client_shortcut(
         &mut self,
-        action: &RunLuaAction,
-        window: &mut Window,
+        detached: Option<&gpui::Entity<crate::pane::Pane>>,
+        event: &gpui::KeyDownEvent,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.invoke_lua_action(action.name.clone(), action.args.clone(), "key", window, cx);
+        use paneflow_host::client_key::Chord;
+        let contexts = window.context_stack();
+        if (detached.is_none() && self.recording_shortcut.is_some())
+            || contexts
+                .last()
+                .is_some_and(|context| context.contains("Terminal") && !context.contains("Search"))
+        {
+            return;
+        }
+        let Some(chord) = Chord::parse(&event.keystroke.unparse(crate::keybindings::host_os()))
+        else {
+            return;
+        };
+        let Some((row, _)) = self
+            .lua_config
+            .keymap
+            .bindings
+            .iter()
+            .zip(&self.lua_config.chords)
+            .rev()
+            .find(|(row, key)| {
+                **key == Some(chord)
+                    && row.context.as_deref().is_none_or(|context| {
+                        gpui::KeyBindingContextPredicate::parse(context)
+                            .is_ok_and(|predicate| predicate.eval(&contexts))
+                    })
+            })
+        else {
+            return;
+        };
+        cx.stop_propagation();
+        if !self.lua_config.reachable {
+            self.notify_scripting_unavailable(cx);
+            return;
+        }
+        let (workspace_id, surface_id) = if let Some(pane) = detached {
+            let pane = pane.read(cx);
+            (
+                Some(pane.workspace_id),
+                pane.active_terminal_opt()
+                    .map(|view| view.read(cx).surface_id()),
+            )
+        } else {
+            let context = self.focused_invoke_context("key", window, cx);
+            (
+                context.workspace_id,
+                context.surface_id.or_else(|| {
+                    self.focused_terminal(cx)
+                        .map(|terminal| terminal.read(cx).surface_id())
+                }),
+            )
+        };
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
+            self.notify_scripting_unavailable(cx);
+            return;
+        };
+        let grant = (row.binding.target == paneflow_api::methods::config::BindingTarget::Lua)
+            .then(|| self.lua_config.grants.mint(Instant::now()));
+        let params = paneflow_api::methods::host::ClientActionParams {
+            grant: grant.clone(),
+            action: row.binding.action.clone(),
+            key: Some(row.binding.key.clone()),
+            workspace_id,
+            surface_id,
+            window_id: Some(window.window_handle().window_id().as_u64()),
+        };
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let result = smol::unblock(move || {
+                crate::control_link::request(
+                    &endpoint,
+                    "client.action",
+                    json!(params),
+                    ACTION_REPLY_DEADLINE,
+                )
+            })
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(grant) = grant {
+                    app.lua_config.grants.revoke(&grant);
+                }
+                if let Err(message) = result {
+                    app.show_toast(first_line(&message), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn update_keymap(&mut self, keymap: ClientKeymap, cx: &mut Context<Self>) {
+        let entries = if keymap.bindings.is_empty() && keymap.revision == 0 {
+            Vec::new()
+        } else {
+            crate::keybindings::effective_shortcuts(&keymap)
+        };
+        self.lua_config.chords = keymap
+            .bindings
+            .iter()
+            .map(|row| paneflow_host::client_key::Chord::parse(&row.binding.key))
+            .collect();
+        self.lua_config.keymap = keymap;
+        self.update_shortcut_labels(entries, cx);
+    }
+
+    fn update_shortcut_labels(
+        &mut self,
+        entries: Vec<crate::keybindings::ShortcutEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.effective_shortcuts = entries;
+        self.rebuild_shortcut_rows(cx);
+        #[cfg(target_os = "macos")]
+        crate::install_macos_menu_bar(Some(self), cx);
+        cx.notify();
     }
 }
 
@@ -581,11 +758,11 @@ mod tests {
                 "unexpected symbol\nnear end",
             )],
         );
-        let (message, problem) = notice_for(&failed, true, 0).unwrap();
+        let (message, problem) = notice_for(&failed, true).unwrap();
         assert_eq!(message, "init.lua:7: unexpected symbol");
         assert_eq!(problem.and_then(|problem| problem.line), Some(7));
         assert_eq!(
-            notice_for(&failed, false, 0).map(|(message, _)| message),
+            notice_for(&failed, false).map(|(message, _)| message),
             Some("init.lua:7: unexpected symbol".to_string()),
             "a load error present at window start is shown too"
         );
@@ -595,14 +772,17 @@ mod tests {
     fn warnings_give_a_count_only_after_a_reload_and_nothing_when_there_are_none() {
         let warned = status(
             true,
-            vec![problem(Severity::Warning, Some(2), "declared again")],
+            vec![
+                problem(Severity::Warning, Some(2), "declared again"),
+                problem(Severity::Warning, Some(3), "unbound"),
+            ],
         );
         assert_eq!(
-            notice_for(&warned, true, 1).map(|(message, _)| message),
+            notice_for(&warned, true).map(|(message, _)| message),
             Some("init.lua: 2 warnings".to_string())
         );
-        assert_eq!(notice_for(&warned, false, 1), None);
-        assert_eq!(notice_for(&status(true, Vec::new()), true, 0), None);
+        assert_eq!(notice_for(&warned, false), None);
+        assert_eq!(notice_for(&status(true, Vec::new()), true), None);
     }
 
     #[test]
@@ -615,7 +795,7 @@ mod tests {
             ],
         );
         for reloaded in [true, false] {
-            let (message, problem) = notice_for(&refused, reloaded, 0).unwrap();
+            let (message, problem) = notice_for(&refused, reloaded).unwrap();
             assert_eq!(message, "init.lua:5: 'Bad' is not an action name");
             assert_eq!(problem.and_then(|problem| problem.line), Some(5));
         }

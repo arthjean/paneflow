@@ -1,7 +1,7 @@
 use gpui::Context;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn install_macos_menu_bar(cx: &mut gpui::App) {
+pub(crate) fn install_macos_menu_bar(app: Option<&crate::PaneFlowApp>, cx: &mut gpui::App) {
     use gpui::{Menu, MenuItem, OsAction};
 
     use crate::{
@@ -9,26 +9,38 @@ pub(crate) fn install_macos_menu_bar(cx: &mut gpui::App) {
         OpenSettings, Paste, Quit, SelectAll, ShowSystemInfo,
     };
 
+    let label =
+        |title: &str, action: &str| match app.and_then(|app| app.shortcut_for_action(action)) {
+            Some(key) => format!("{title}    {key}"),
+            None => title.to_owned(),
+        };
     cx.set_menus(vec![
         Menu::new("PaneFlow").items(vec![
             MenuItem::action("About PaneFlow", About),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::action(
+                label("Check for Updates…", "check_for_updates"),
+                CheckForUpdates,
+            ),
             MenuItem::separator(),
-            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action(label("Settings…", "open_settings"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action("Quit PaneFlow", Quit),
+            MenuItem::action(label("Quit PaneFlow", "quit"), Quit),
         ]),
         Menu::new("Edit").items(vec![
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action(label("Copy", "terminal_copy"), Copy, OsAction::Copy),
+            MenuItem::os_action(label("Paste", "terminal_paste"), Paste, OsAction::Paste),
             MenuItem::separator(),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(
+                label("Select All", "terminal_select_all"),
+                SelectAll,
+                OsAction::SelectAll,
+            ),
         ]),
         Menu::new("Window").items(vec![
-            MenuItem::action("New Workspace", NewWorkspace),
-            MenuItem::action("Close Workspace", CloseWorkspace),
+            MenuItem::action(label("New Workspace", "new_workspace"), NewWorkspace),
+            MenuItem::action(label("Close Workspace", "close_workspace"), CloseWorkspace),
             MenuItem::separator(),
-            MenuItem::action("Next Workspace", NextWorkspace),
+            MenuItem::action(label("Next Workspace", "next_workspace"), NextWorkspace),
         ]),
         Menu::new("Help").items(vec![
             MenuItem::action("PaneFlow Help", OpenHelp),

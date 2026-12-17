@@ -79,6 +79,7 @@ pub(super) fn render_diff_resize_handle(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_diff_tab_strip(
+    app: &PaneFlowApp,
     tabs: &[DiffDockTab],
     active: usize,
     close_armed: Option<usize>,
@@ -183,7 +184,7 @@ pub(super) fn render_diff_tab_strip(
                         .text_color(ui.text_muted_color),
                 )
                 .when(open, |trigger| {
-                    trigger.child(render_diff_new_tab_menu(ui, can_reopen, cx))
+                    trigger.child(render_diff_new_tab_menu(app, ui, can_reopen, cx))
                 }),
         )
         .child(render_diff_header_icon_button(

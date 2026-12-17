@@ -1640,7 +1640,7 @@ mod tests {
             composing: false,
         };
         assert_eq!(
-            state.write_ghostty_key(21, 22, key.clone(), true),
+            state.write_ghostty_key(21, 22, None, key.clone(), true),
             BackendInputResult::Accepted
         );
         let saturated = runtime_pending.mailbox.drain();

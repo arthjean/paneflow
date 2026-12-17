@@ -364,6 +364,11 @@ impl Render for DetachedPaneWindow {
             });
         let content = div()
             .id("detached-pane-window")
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let _ = this.owner.update(cx, |owner, cx| {
+                    owner.handle_client_shortcut(Some(&this.pane), event, window, cx);
+                });
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -381,12 +386,12 @@ impl Render for DetachedPaneWindow {
             .on_action(cx.listener(|this, _: &crate::Quit, _, cx| {
                 let _ = this.owner.update(cx, |owner, cx| owner.request_quit(cx));
             }))
-            .on_action(|_: &crate::OpenSettings, _, cx| {
-                forward_to_workspace(crate::OpenSettings, cx)
-            })
-            .on_action(|_: &crate::OpenCommandPalette, _, cx| {
-                forward_to_workspace(crate::OpenCommandPalette, cx)
-            })
+            .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
+                this.forward_to_workspace(PaneFlowApp::open_settings_window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenCommandPalette, _, cx| {
+                this.forward_to_workspace(PaneFlowApp::open_command_palette, cx);
+            }))
             .child(titlebar)
             .child(
                 div()
@@ -408,19 +413,24 @@ impl Render for DetachedPaneWindow {
     }
 }
 
-fn forward_to_workspace(action: impl gpui::Action, cx: &mut gpui::App) {
-    cx.defer(move |cx| {
-        if let Some(handle) = cx
-            .windows()
-            .into_iter()
-            .find_map(|handle| handle.downcast::<PaneFlowApp>())
-        {
-            let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
-                window.dispatch_action(Box::new(action), cx);
-            });
-        }
-    });
+impl DetachedPaneWindow {
+    fn forward_to_workspace(
+        &self,
+        action: fn(&mut PaneFlowApp, &mut Window, &mut Context<PaneFlowApp>),
+        cx: &mut gpui::App,
+    ) {
+        let owner = self.owner.clone();
+        cx.defer(move |cx| {
+            if let Some(owner) = owner.upgrade()
+                && let Some(handle) = owner.read(cx).lua_config.window
+            {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    owner.update(cx, |app, cx| action(app, window, cx));
+                });
+            }
+        });
+    }
 }
 
 #[cfg(test)]

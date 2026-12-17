@@ -1023,6 +1023,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .wait_action(call.params, &call.authority.principal)
                 .and_then(to_value)
         })
+        .ready::<config::GetClientKeymap>(|worker, _| to_value(worker.config.client_keymap()))
         .ready::<config::ListKeymap>(|worker, _| to_value(worker.config.keymap()))
         .ready::<grant::Request>(|worker, call| {
             worker

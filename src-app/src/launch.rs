@@ -374,7 +374,7 @@ pub(crate) fn run() {
             startup_trace::mark("config_loaded");
             crate::theme::set_active_theme(config.theme.as_deref());
             cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-            keybindings::apply_keybindings(cx, &config.shortcuts);
+            keybindings::register_editing_keys(cx);
 
             if let Err(e) = assets::Assets.load_fonts(cx) {
                 log::warn!(
@@ -391,7 +391,7 @@ pub(crate) fn run() {
 
             #[cfg(target_os = "macos")]
             {
-                install_macos_menu_bar(cx);
+                install_macos_menu_bar(None, cx);
                 install_macos_menu_action_fallbacks(cx);
             }
 
