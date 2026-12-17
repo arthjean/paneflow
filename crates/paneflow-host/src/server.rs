@@ -806,7 +806,12 @@ fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
         .get("force")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    match host.request_shutdown(force) {
+    let saved = if force && params.get("save").and_then(Value::as_bool) == Some(true) {
+        host.save_for_shutdown()
+    } else {
+        Ok(())
+    };
+    match saved.and_then(|()| host.request_shutdown(force)) {
         Ok(report) => result_envelope(
             id,
             json!({

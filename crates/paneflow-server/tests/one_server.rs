@@ -44,10 +44,15 @@ fn start_server(home: &Path) -> Server {
 }
 
 fn start_from(home: &Path, executable: &Path) -> Server {
+    serve(home, executable, &[])
+}
+
+fn serve(home: &Path, executable: &Path, flags: &[&str]) -> Server {
     let child = Command::new(executable)
         .arg("--home")
         .arg(home)
         .arg("serve")
+        .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -227,6 +232,117 @@ fn own_process_connections(home: &Path) -> u64 {
     status["counters"]["own_process_connections"]
         .as_u64()
         .unwrap_or_else(|| panic!("host.status reports no own_process_connections: {status}"))
+}
+
+#[test]
+fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.join("paneflow.json"),
+        json!({
+            "default_shell": shell, "shell_integration": false, "ipc": {"orchestration": true, "scripting": true},
+            "terminal": {"program_resume": {"accept_elevated": true}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut server = start_server(home);
+    worker_identity(home);
+    let path = paneflow_home::session_path_in(home);
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let mut window =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
+    for name in ["alpha", "beta"] {
+        let cwd = home.join(name);
+        std::fs::create_dir(&cwd).unwrap();
+        HostControl::connect(&paneflow_home::serve_endpoint_path(home), "one-server-test")
+            .unwrap()
+            .request("workspace.create", json!({"name": name, "cwd": cwd}))
+            .unwrap();
+    }
+    let before = window.list(None).unwrap();
+    assert_eq!(before.len(), 2);
+    let reporter = &before[0];
+    let command = format!(
+        "\"{}\" resume-report report:paneflow-unknown-tool await\r",
+        env!("CARGO_BIN_EXE_paneflow-session-fixture")
+    );
+    window
+        .input(&reporter.session, reporter.generation, command.as_bytes())
+        .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    let record = loop {
+        let row = window.inspect(&reporter.session).unwrap();
+        if let Some(record) = row.manifest.program_resume.records().first() {
+            break record.id;
+        }
+        assert!(Instant::now() < deadline, "missing OSC 7577 report");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let pending = paneflow_config::session_file::pending_session_path(&path);
+    std::fs::create_dir(&pending).unwrap();
+    assert!(
+        window
+            .call("host.shutdown", json!({"force": true, "save": true}))
+            .is_err()
+    );
+    assert!(window.list(None).unwrap().iter().all(|row| row.live));
+    std::fs::remove_dir(&pending).unwrap();
+    drop(window);
+    let failed = paneflow_host::bootstrap::restart_host_with(home, "one-server-test", || {
+        Ok(home.join("missing-successor"))
+    });
+    assert!(
+        matches!(
+            failed,
+            Err(paneflow_host::bootstrap::BootstrapError::SpawnFailed { .. }
+                | paneflow_host::bootstrap::BootstrapError::BreakawayDenied(_))
+        ),
+        "{failed:?}"
+    );
+    assert!(server.child.take().unwrap().wait().unwrap().success());
+    let saved = std::fs::read(&path).unwrap();
+    let manifest = paneflow_host::manifest::manifest_path(home, &reporter.session);
+    let persisted = paneflow_host::manifest::read_manifest(&manifest).unwrap();
+    assert_eq!(
+        persisted.program_resume.get(record).unwrap().argv,
+        ["paneflow-unknown-tool"]
+    );
+    let layout: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(layout["workspaces"].as_array().unwrap().len(), 2);
+    let successor = serve(home, &server_executable(), &["--restore"]);
+    assert_eq!(host_identity(home).pid, successor.id());
+    let mut window =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
+    let resumed = window.inspect(&reporter.session).unwrap();
+    assert!(
+        resumed
+            .resume_attempt
+            .is_none_or(|attempt| attempt.outcome == paneflow_host::host::AttemptOutcome::Refused)
+    );
+    for prior in before {
+        let row = window.inspect(&prior.session).unwrap();
+        assert!(row.live);
+        assert_eq!(row.manifest.generation, prior.generation.next());
+        assert_eq!(row.manifest.cwd, prior.cwd);
+    }
+    let mut link = control(home);
+    let views = link.call("workspace.list", json!({})).unwrap();
+    let rows = views["payload"]["workspaces"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let view = link
+            .call(
+                "workspace.view",
+                json!({"workspace_id": row["workspace_id"]}),
+            )
+            .unwrap();
+        assert!(view["payload"]["workspace_id"].is_number(), "{view}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    stop_server(successor);
 }
 
 #[test]

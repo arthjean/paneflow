@@ -35,6 +35,8 @@ pub struct TeamSplit<'a> {
 pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 
 pub trait WorkerLane: Send + Sync {
+    fn save_layout(&self) -> Result<(), String>;
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

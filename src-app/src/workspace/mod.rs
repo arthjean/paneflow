@@ -16,7 +16,7 @@ pub use tab::{CONFINE_TIMEOUT, SpawnCwd, Tab};
 pub(crate) const MAX_TABS_PER_WORKSPACE: usize = 32;
 
 use gpui::{App, Entity, Window};
-use paneflow_config::schema::{ButtonCommand, LayoutNode, TabSession};
+use paneflow_config::schema::{ButtonCommand, LayoutNode};
 
 use crate::ai_types::AgentSession;
 use crate::launch_cwd;
@@ -347,7 +347,12 @@ impl Workspace {
             .collect()
     }
 
-    pub fn serialize_tabs_without_scrollback(&self, cx: &App) -> Vec<TabSession> {
+    #[cfg(test)]
+    pub fn serialize_tabs_without_scrollback(
+        &self,
+        cx: &App,
+    ) -> Vec<paneflow_config::schema::TabSession> {
+        use paneflow_config::schema::TabSession;
         self.tabs
             .iter()
             .map(|tab| TabSession {

@@ -213,8 +213,6 @@ fn attach(rig: &mut Rig<'_>) {
 fn finish(rig: &mut Rig<'_>, server: Running) {
     rig.act(|app, _, _| {
         app.session_exit_pending = true;
-        app.save_seq
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     });
     server.stop();
     rig.cx.run_until_parked();
@@ -1128,9 +1126,7 @@ fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut T
     assert_converged(&mut rig, elsewhere.path());
     rig.act(|app, _, cx| app.save_session(cx));
     let deadline = Instant::now() + PATIENCE;
-    while crate::app::session::session_writes_in_flight() > 0
-        || written_panes(&paneflow_home::session_path_in(elsewhere.path())) != Some(2)
-    {
+    while written_panes(&paneflow_home::session_path_in(elsewhere.path())) != Some(2) {
         assert!(
             Instant::now() < deadline,
             "the server never wrote the split"

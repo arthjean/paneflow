@@ -2232,6 +2232,50 @@ impl SessionHost {
         }
     }
 
+    pub fn wait_for_restored_session(
+        &self,
+        session: &SessionId,
+        expected: SessionGeneration,
+        deadline: Instant,
+    ) -> Result<(), HostError> {
+        let (sessions, _) = self
+            .launch_slots
+            .wait_timeout_while(
+                self.lock_sessions(),
+                deadline.saturating_duration_since(Instant::now()),
+                |sessions| {
+                    sessions
+                        .get(session)
+                        .is_some_and(|record| record.launch.is_some())
+                },
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = sessions
+            .get(session)
+            .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
+        if record.launch.is_some() {
+            return Err(HostError::LaunchPending(session.clone()));
+        }
+        let summary = self.summary_of(record);
+        if summary.manifest.generation != expected {
+            return Err(HostError::GenerationMismatch {
+                session: session.clone(),
+                current: summary.manifest.generation,
+                requested: expected,
+            });
+        }
+        if let SessionLifecycle::Failed { reason } = summary.manifest.lifecycle {
+            return Err(HostError::SpawnFailed {
+                session: session.clone(),
+                reason,
+            });
+        }
+        if !summary.live {
+            return Err(HostError::SessionNotLive(session.clone()));
+        }
+        Ok(())
+    }
+
     fn own_late_launch(
         &self,
         session: SessionId,
@@ -3169,6 +3213,18 @@ impl SessionHost {
             .into_iter()
             .filter(|s| s.owned && s.owns_process())
             .collect()
+    }
+
+    pub fn save_for_shutdown(&self) -> Result<(), HostError> {
+        if let Some(worker) = self.worker_lane() {
+            worker.save_layout().map_err(HostError::Storage)?;
+        }
+        for summary in self.owned_sessions() {
+            let session = summary.manifest.session;
+            self.persist_record(&session, WriteClass::Critical)
+                .map_err(|error| HostError::Storage(format!("cannot save {session}: {error}")))?;
+        }
+        Ok(())
     }
 
     pub fn request_shutdown(&self, force: bool) -> Result<ShutdownReport, HostError> {

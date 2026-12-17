@@ -243,10 +243,8 @@ struct PaneFlowApp {
     rename_focus_live: bool,
     pending_config:
         std::sync::Arc<std::sync::Mutex<Option<paneflow_config::schema::PaneFlowConfig>>>,
-    save_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     session_restore_failed: bool,
     session_exit_pending: bool,
-    session_save_error_shown: bool,
     cached_config: paneflow_config::schema::PaneFlowConfig,
     ipc_gates: paneflow_api::Gates,
     ipc_caller: paneflow_api::Principal,

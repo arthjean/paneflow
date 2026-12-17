@@ -73,6 +73,10 @@ pub struct ShutdownParams {
         extend("default" = false)
     )]
     pub force: Option<bool>,
+    #[schemars(
+        description = "Save the layout and live session manifests before a forced shutdown"
+    )]
+    pub save: Option<bool>,
 }
 
 method! {

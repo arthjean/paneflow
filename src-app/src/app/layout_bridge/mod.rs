@@ -684,6 +684,7 @@ impl PaneFlowApp {
         self.layout.published.borrow().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn layout_model_revision(&self) -> u64 {
         self.layout.model.revision()
     }
@@ -727,14 +728,17 @@ impl PaneFlowApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn next_layout_id(&self) -> u64 {
         self.layout.model.next_id()
     }
 
+    #[cfg(test)]
     pub(crate) fn workspace_layout_id(&self, ws: &Workspace) -> Option<u64> {
         self.layout.workspace_ids.get(&ws.id).map(|id| id.0)
     }
 
+    #[cfg(test)]
     pub(crate) fn tab_layout_ids(
         &self,
         tab: &crate::workspace::Tab,

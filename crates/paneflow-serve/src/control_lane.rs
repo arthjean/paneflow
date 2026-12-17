@@ -141,6 +141,13 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
+    fn save_layout(&self) -> Result<(), String> {
+        self.worker()
+            .map_err(|error| error.message)?
+            .layout
+            .checkpoint()
+    }
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,
