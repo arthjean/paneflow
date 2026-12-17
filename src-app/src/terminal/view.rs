@@ -1770,14 +1770,21 @@ impl TerminalView {
         if !focused {
             self.release_ghostty_pressed_keys();
         }
-        use paneflow_api::methods::surface::{FocusAction, SurfaceEvent};
-        self.write_surface_event(SurfaceEvent::Focus {
-            action: if focused {
-                FocusAction::In
-            } else {
-                FocusAction::Out
-            },
-        });
+        if self
+            .terminal
+            .session_backend()
+            .modes()
+            .contains(Modes::FOCUS_IN_OUT)
+        {
+            use paneflow_api::methods::surface::{FocusAction, SurfaceEvent};
+            self.write_surface_event(SurfaceEvent::Focus {
+                action: if focused {
+                    FocusAction::In
+                } else {
+                    FocusAction::Out
+                },
+            });
+        }
         self.was_focused = focused;
     }
 }
@@ -4948,17 +4955,20 @@ mod tests {
         let (terminal, _host, cx) = hosted_terminal(cx);
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _| {
-            view.apply_terminal_focus(false);
-            view.apply_terminal_focus(true);
-            view.terminal.write_output(b"\x1b[?1002h");
+            view.terminal.write_output(b"\x1b[?1002;1004h");
         });
         eventually(cx, true, |cx| {
             terminal.read_with(cx, |view, _| {
                 view.terminal
                     .session_backend()
                     .modes()
-                    .contains(Modes::MOUSE_DRAG)
+                    .contains(Modes::MOUSE_DRAG | Modes::FOCUS_IN_OUT)
             })
+        });
+        terminal.update(cx, |view, _| {
+            view.apply_terminal_focus(true);
+            view.apply_terminal_focus(false);
+            view.apply_terminal_focus(true);
         });
         let at = gpui::point(gpui::px(120.), gpui::px(120.));
         let end = gpui::point(gpui::px(160.), gpui::px(120.));
@@ -4986,7 +4996,6 @@ mod tests {
             assert!(matches!(
                 events.as_slice(),
                 [
-                    ..,
                     SurfaceEvent::Focus { action: FocusAction::Out },
                     SurfaceEvent::Focus { action: FocusAction::In },
                     SurfaceEvent::Mouse {
