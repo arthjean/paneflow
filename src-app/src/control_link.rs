@@ -290,11 +290,21 @@ fn answer_event(link: &Link, event: LinkEvent) {
             forward(endpoint, Some(&method), StreamFrame::Restarted(header));
             return;
         }
-        LinkEvent::Connected { resumed: true, .. } => {
-            forward(endpoint, None, StreamFrame::Resumed);
+        LinkEvent::Connected { resumed, .. } => {
+            if current_endpoint().as_deref() == Some(endpoint) {
+                crate::app::server_restart::connected();
+            }
+            if resumed {
+                forward(endpoint, None, StreamFrame::Resumed);
+            }
             return;
         }
-        LinkEvent::Connected { .. } => return,
+        LinkEvent::NoCommonRevision | LinkEvent::RevisionTooLow => {
+            if current_endpoint().as_deref() == Some(endpoint) {
+                crate::app::server_restart::notify(matches!(event, LinkEvent::NoCommonRevision));
+            }
+            return;
+        }
         LinkEvent::Disconnected => {
             forward(endpoint, None, StreamFrame::Disconnected);
             return;
@@ -362,6 +372,84 @@ mod tests {
                 _home: home,
             }
         }
+    }
+
+    #[test]
+    fn compatible_connections_clear_stale_server_restart_choices() {
+        let home = tempfile::tempdir().expect("a new server home");
+        let output = crate::app::layout_pins::isolated_child(
+            home.path(),
+            &[
+                "--ignored",
+                "--exact",
+                "control_link::tests::server_restart_window",
+            ],
+        )
+        .output()
+        .expect("the isolated window test starts");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "run by compatible_connections_clear_stale_server_restart_choices"]
+    fn server_restart_window(cx: &mut gpui::TestAppContext) {
+        use crate::PaneFlowApp;
+        use crate::app::bootstrap::Startup;
+        crate::app::layout_pins::assert_isolated_home();
+        cx.executor().allow_parking();
+        let home = paneflow_home::paneflow_home().expect("isolated test home");
+        let server = crate::test_server::TestServer::start(&home);
+        let (app, cx) = cx.add_window_view(|window, cx| {
+            PaneFlowApp::watch_server_revision(window, cx);
+            PaneFlowApp::start(Startup::Conformance, cx)
+        });
+        cx.run_until_parked();
+        let mut hello = LinkHello::new(APP_KIND, "test", "1");
+        hello.history = paneflow_api::history::History::new(2, 2, vec![]).expect("fixture history");
+        assert!(Link::open(&server.endpoint, hello, answer_event).is_err());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (sent, received) = channel();
+        let link = Link::open(
+            &server.endpoint,
+            LinkHello::new(APP_KIND, "test", "1"),
+            move |link, event| {
+                answer_event(link, event);
+                let _ = sent.send(());
+            },
+        )
+        .expect("compatible connection");
+        received.recv_timeout(WAIT).expect("connected");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| app.read(cx).server_restart.is_none()),
+            "a new connection left a stale confirmation open"
+        );
+        for resumed in [true, false] {
+            answer_event(&link, LinkEvent::NoCommonRevision);
+            cx.run_until_parked();
+            assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
+            answer_event(
+                &link,
+                LinkEvent::Connected {
+                    client_id: link.client_id(),
+                    resumed,
+                },
+            );
+            cx.run_until_parked();
+            assert!(
+                cx.update(|_, cx| app.read(cx).server_restart.is_none()),
+                "a compatible reconnect left a stale notice open"
+            );
+        }
+        link.close();
     }
 
     fn shell() -> CreateSession {

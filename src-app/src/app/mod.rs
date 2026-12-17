@@ -48,6 +48,7 @@ pub mod quit_dialog;
 pub mod recents;
 pub mod render;
 pub mod self_update_flow;
+pub mod server_restart;
 pub mod session;
 pub mod sessions_sidebar;
 pub mod settings;

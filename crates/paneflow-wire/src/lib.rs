@@ -16,3 +16,11 @@ pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};
 pub use http::{FrontDoor, FrontDoorLimits};
 pub use transport::{Duplex, Opening, Peer, Sniffed, sniff};
+
+#[cfg(test)]
+extern crate self as paneflow_wire;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_in_result)]
+#[path = "../tests/common/mod.rs"]
+mod common;

@@ -162,7 +162,7 @@ pub(super) fn forget_the_previous_pin() {
     let _ = std::fs::remove_file(&session);
 }
 
-pub(super) fn assert_isolated_home() {
+pub(crate) fn assert_isolated_home() {
     assert_eq!(
         std::env::var(CHILD_ENV).as_deref(),
         Ok("1"),

@@ -249,6 +249,7 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
     let view = cx.new(PaneFlowApp::new);
     startup_trace::mark("app_state_built");
     view.update(cx, |_, cx| {
+        PaneFlowApp::watch_server_revision(window, cx);
         let weak = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
             let Some(app) = weak.upgrade() else {
