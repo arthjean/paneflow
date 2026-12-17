@@ -1,5 +1,6 @@
 mod attach;
 mod data;
+mod hosts;
 mod tmux;
 
 use std::collections::HashMap;
@@ -86,6 +87,7 @@ impl PerformWaits {
 }
 
 pub(crate) struct ControlShared {
+    hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -100,6 +102,7 @@ impl ControlShared {
     pub(crate) fn new() -> Self {
         Self {
             hub: Hub::new(History::shipped()),
+            hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -1130,6 +1133,9 @@ impl Service for HostApi {
         let mut params = std::mem::take(&mut call.payload);
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
+            return self.shared.hosts(host.home(), method, params);
+        }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);
         }

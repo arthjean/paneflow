@@ -9,6 +9,7 @@ description = "The typed, self-describing method registry every Paneflow client 
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+unicase = "2.9.0"
 
 [lints]
 workspace = true

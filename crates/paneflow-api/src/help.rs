@@ -15,6 +15,10 @@ pub const FOLLOWED_EVENT_NOTE: &str = "Sent after client.follow names the stream
 
 pub const EVENTS: &[EventSpec] = &[
     EventSpec {
+        name: "hosts_changed",
+        summary: "The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.",
+    },
+    EventSpec {
         name: "client.perform",
         summary: "A client.perform names this client: run the action and answer with client.reply {request_id, result} or {request_id, error}. The payload carries request_id, action and args.",
     },
