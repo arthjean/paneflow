@@ -1293,3 +1293,68 @@ fn package_copy(home: &Path, package: &Path) -> PathBuf {
     }
     paneflow_serve::server_copy::publish(home, &host, package).unwrap()
 }
+
+#[test]
+fn pairing_requires_local_configuration_and_reports_the_same_device_and_code() {
+    use paneflow_host::pairing::Device;
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server(home.path());
+    let mut client = control(home.path());
+    let open = || json!({"name":"Studio & 1"});
+    let denied = client.call("server.pairing.open", open()).unwrap();
+    assert_eq!(denied["error"]["code"], "not_supported", "{denied}");
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("server.pairing.listen")
+    );
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        r#"{"server":{"pairing":{"listen":["127.0.0.1:0"]}}}"#,
+    )
+    .unwrap();
+    let link = || {
+        control(home.path())
+            .call("server.pairing.open", open())
+            .unwrap()["payload"]["link"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = link();
+    assert!(first.starts_with("paneflow://pair?a=127.0.0.1:"));
+    assert!(first.contains("&n=Studio+%26+1&t="));
+    let device = Device::generate().unwrap();
+    let request = device.request(&first, "Laptop").unwrap();
+    assert_eq!(request.name, "Laptop");
+    assert!(request.device_id.starts_with("ed25519:"));
+    assert_eq!(request.device_id.len(), 72);
+    assert_eq!(request.code.len(), 6);
+    assert!(request.code.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(
+        Device::generate()
+            .unwrap()
+            .request(&first, "Other")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    let status = || {
+        control(home.path())
+            .call("server.status", json!({}))
+            .unwrap()["payload"]["pairing"]
+            .clone()
+    };
+    assert_eq!(status(), json!(request));
+    let second = link();
+    assert_ne!(first, second);
+    assert!(status().is_null());
+    assert_eq!(
+        device.request(&first, "Laptop").unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(device.request(&second, "Laptop").is_ok());
+    drop(client);
+    stop_server(server);
+}

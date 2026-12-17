@@ -13,6 +13,40 @@ pub struct ServerStatusResult {
     pub api_min_revision: u32,
     pub endpoint: String,
     pub uptime_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<PairingRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingRequest {
+    pub device_id: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenParams {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairingOpenResult {
+    pub link: String,
+}
+
+method! {
+    PairingOpen {
+        name: "server.pairing.open",
+        summary: "Replace the local server's five-minute pairing link and discard any pending request.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::NotPane,
+        reply: Reply::Ready,
+        params: PairingOpenParams,
+        result: PairingOpenResult,
+        examples: [({"name":"Studio"} => {"link":"paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"})],
+    }
 }
 
 method! {

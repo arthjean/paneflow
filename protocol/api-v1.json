@@ -4728,6 +4728,57 @@
       "summary": "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data."
     },
     {
+      "audience": "not_pane",
+      "examples": [
+        {
+          "params": {
+            "name": "Studio"
+          },
+          "result": {
+            "link": "paneflow://pair?a=localhost:443&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Studio&t=AAAAAAAAAAAAAAAAAAAAAA"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.open",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PairingOpenParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "link": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link"
+        ],
+        "title": "PairingOpenResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Replace the local server's five-minute pairing link and discard any pending request."
+    },
+    {
       "audience": "anyone",
       "examples": [
         {
@@ -4757,6 +4808,27 @@
       },
       "reply": "ready",
       "result": {
+        "$defs": {
+          "PairingRequest": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "name",
+              "code"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "api_min_revision": {
@@ -4774,6 +4846,16 @@
           },
           "endpoint": {
             "type": "string"
+          },
+          "pairing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairingRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pid": {
             "format": "uint32",

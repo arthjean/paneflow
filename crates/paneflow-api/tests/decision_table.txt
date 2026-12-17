@@ -155,6 +155,10 @@ data.connect host window allowed:claimed allowed:claimed allowed:instance worksp
 data.connect host pane allowed:pane allowed:instance allowed:pane workspace
 data.connect host external allowed:claimed allowed:claimed allowed:instance workspace
 data.connect host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+server.pairing.open host window allowed:instance allowed:instance allowed:instance none
+server.pairing.open host pane refused:principal_refused refused:principal_refused refused:principal_refused none
+server.pairing.open host external allowed:instance allowed:instance allowed:instance none
+server.pairing.open host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 server.status host window allowed:instance allowed:instance allowed:instance none
 server.status host pane allowed:instance allowed:instance allowed:instance none
 server.status host external allowed:instance allowed:instance allowed:instance none

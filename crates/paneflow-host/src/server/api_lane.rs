@@ -92,6 +92,7 @@ impl PerformWaits {
 
 pub(crate) struct ControlShared {
     started: Instant,
+    pairing: crate::pairing::Service,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -107,6 +108,7 @@ impl ControlShared {
         Self {
             hub: Hub::new(History::shipped()),
             started: Instant::now(),
+            pairing: Default::default(),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -1182,11 +1184,23 @@ impl Service for HostApi {
         let mut params = std::mem::take(&mut call.payload);
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
+        let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
+        if method == "server.pairing.open" {
+            if !local_owner {
+                return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+            }
+            let asked: paneflow_api::methods::host::PairingOpenParams =
+                serde_json::from_value(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a server name."))?;
+            let link = self.shared.pairing.open(host.home(), &asked.name)?;
+            return Ok(serde_json::json!({"link":link}));
+        }
         if method == "server.status" {
             let identity = host.identity();
             let history = History::shipped();
             return Ok(serde_json::json!(
                 paneflow_api::methods::host::ServerStatusResult {
+                    pairing: local_owner.then(|| self.shared.pairing.pending()).flatten(),
                     pid: identity.pid,
                     version: identity.version.clone(),
                     build_id: host

@@ -926,6 +926,22 @@ paneflow.prompt.wait = function(params) end
 ---@class paneflow.server
 paneflow.server = {}
 
+---@class paneflow.server.pairing
+paneflow.server.pairing = {}
+
+---@class paneflow.server.pairing.open.params
+---@field name string
+
+---@class paneflow.server.pairing.open.result
+---@field link string
+
+---Replace the local server's five-minute pairing link and discard any pending request.
+---@param params paneflow.server.pairing.open.params
+---@return paneflow.server.pairing.open.result? result
+---@return string? message
+---@return integer? code
+paneflow.server.pairing.open = function(params) end
+
 ---@class paneflow.server.status.params
 
 ---@class paneflow.server.status.result
@@ -933,6 +949,7 @@ paneflow.server = {}
 ---@field api_revision integer
 ---@field build_id string
 ---@field endpoint string
+---@field pairing? table
 ---@field pid integer
 ---@field uptime_ms integer
 ---@field version string

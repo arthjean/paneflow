@@ -41,6 +41,12 @@ path = "tests/work_counters.rs"
 
 [dependencies]
 base64 = "0.22"
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+subtle = "2"
+url = "2"
+x509-parser = { version = "0.18", features = ["verify"] }
 getrandom = "0.4.3"
 interprocess.workspace = true
 log.workspace = true

@@ -1,0 +1,111 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+
+#[test]
+fn hashlib_vectors_cover_each_input_and_leading_zeroes() {
+    let expected = ["002229", "543406", "831036", "838997", "297221", "510088"];
+    for (changed, expected) in expected.into_iter().enumerate() {
+        let b = |i: u8| i + u8::from(usize::from(i) + 1 == changed);
+        let key = [b(1); 32];
+        let nonce = [b(2); 32];
+        let expected_hash = match changed {
+            2 => "f615b908b4fdc7a14e369ab6a16e753771c5809b0728b4d8b7383df6aa77f133",
+            3 => "095ea6d9d012542fb10beaf2d84ec6784575a5dae2ddbd51f5d225dd35f20973",
+            _ => "902a9f60c8f1a100e033cefeedb8c14fa1a6d166917b8651a196ec542f1828de",
+        };
+        assert_eq!(&device_id(commitment(key, nonce))[8..], expected_hash);
+        assert_eq!(
+            code([b(0); 32], key, nonce, [b(3); 32], [b(4); 16]),
+            expected
+        );
+    }
+}
+
+fn setup() -> (Service, tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        paneflow_home::config_path_in(dir.path()),
+        r#"{"server":{"pairing":{"listen":["127.0.0.1:0"]}}}"#,
+    )
+    .unwrap();
+    let service = Service::default();
+    let link = service.open(dir.path(), "Test").unwrap();
+    (service, dir, link)
+}
+
+#[test]
+fn wrong_pin_never_presents_the_token_and_expiration_refuses_a_fresh_link() {
+    let (service, dir, link) = setup();
+    let device = Device::generate().unwrap();
+    let (head, rest) = link.split_once("&k=").unwrap();
+    let (pin, tail) = rest.split_once("&n=").unwrap();
+    assert_eq!(pin.len(), 43);
+    assert_eq!(tail.split_once("&t=").unwrap().1.len(), 22);
+    let wrong = format!("{head}&k={}&n={tail}", BASE64.encode([0; 32]));
+    assert_eq!(
+        device.request(&wrong, "Test").unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    device.request(&link, "Test").unwrap();
+    let link = service.open(dir.path(), "Test").unwrap();
+    let state = service.0.lock().unwrap().as_ref().unwrap().state.clone();
+    assert_eq!(LIFETIME, Duration::from_secs(300));
+    state.lock().unwrap().as_mut().unwrap().expires -= LIFETIME;
+    assert_eq!(
+        device.request(&link, "Test").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(service.pending().is_none());
+}
+
+#[test]
+fn reveal_requires_a_commitment_and_the_live_challenge() {
+    let (service, dir, _) = setup();
+    for case in 0..4 {
+        service.open(dir.path(), "Test").unwrap();
+        let (mut stream, token) = {
+            let slot = service.0.lock().unwrap();
+            let listener = slot.as_ref().unwrap();
+            let token = listener.state.lock().unwrap().as_ref().unwrap().token;
+            (
+                transport::connect(&listener.addresses, listener.pin).unwrap(),
+                token,
+            )
+        };
+        let mut challenge = [0; 32];
+        if case != 0 {
+            send(
+                &mut stream,
+                Message::Commit {
+                    token,
+                    key: [1; 32],
+                    name: "Test".into(),
+                    commitment: commitment([1; 32], [2; 32]),
+                },
+            )
+            .unwrap();
+            let reply = receive(&mut stream).unwrap();
+            assert!(matches!(reply, Message::Challenge(_)));
+            if let Message::Challenge(n) = reply {
+                challenge = n
+            }
+        }
+        match case {
+            2 => challenge[0] ^= 1,
+            3 => {
+                service.open(dir.path(), "Test").unwrap();
+            }
+            _ => {}
+        }
+        send(
+            &mut stream,
+            Message::Reveal {
+                nonce: if case == 1 { [3; 32] } else { [2; 32] },
+                challenge,
+            },
+        )
+        .unwrap();
+        assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
+        assert!(service.pending().is_none());
+    }
+}
