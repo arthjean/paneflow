@@ -30,6 +30,7 @@ desktop_bin="$work/app/bin/paneflow"
 fixture_bin="$work/bin/paneflow-session-fixture"
 host_real=$(readlink -f "$host_bin")
 fixture_real=$(readlink -f "$fixture_bin")
+unset PANEFLOW_SERVER
 export PANEFLOW_HOME="$work/home"
 export XDG_RUNTIME_DIR="$work/run"
 sessions_dir="$PANEFLOW_HOME/host/sessions"
@@ -300,7 +301,7 @@ else
 fi
 
 if [ "$desktop_loads" = "yes" ]; then
-  "$desktop_bin" host stop >"$work/desktop-stop-idle.log" 2>&1
+  "$desktop_bin" server stop --yes >"$work/desktop-stop-idle.log" 2>&1
   rc=$?
   if [ "$rc" = "0" ] && wait_for 10 host_gone && [ ! -e "$endpoint" ]; then
     setsid bash -c "\"$desktop_bin\" host start >\"$work/desktop-start.json\" 2>&1" </dev/null
@@ -309,24 +310,24 @@ if [ "$desktop_loads" = "yes" ]; then
     host_sid=$(stat_field "$host_pid" 6)
     if [ -n "$host_pid" ] && [ "$host_sid" != "$(stat_field $$ 6)" ] && host_serving; then
       create idle
-      "$desktop_bin" host stop >"$work/desktop-stop-live.log" 2>&1
+      "$desktop_bin" server stop </dev/null >"$work/desktop-stop-live.log" 2>&1
       refused=$?
       if [ "$refused" != "0" ] && host_serving && alive "$spid" "$sstart"; then
         "$host_bin" session stop "$sid" >/dev/null 2>&1
-        "$desktop_bin" host stop >>"$work/desktop-stop-idle.log" 2>&1
+        "$desktop_bin" server stop --yes >>"$work/desktop-stop-idle.log" 2>&1
         if wait_for 10 host_gone && [ ! -e "$endpoint" ]; then
-          record L13 pass "paneflow host start detaches the host (session $host_sid) from its launcher; host stop is refused (exit $refused) while a session lives and then stops the host and removes the socket"
+          record L13 pass "paneflow host start detaches the host (session $host_sid) from its launcher; server stop without confirmation is refused (exit $refused) while a session lives and a confirmed stop then stops the host and removes the socket"
         else
-          record L13 fail "the host did not exit after an idle host stop"
+          record L13 fail "the host did not exit after an idle server stop"
         fi
       else
-        record L13 fail "host stop with a live session exited $refused"
+        record L13 fail "server stop with a live session exited $refused"
       fi
     else
       record L13 fail "the detached host is missing or shares the launcher session: $(tr '\n' ' ' <"$work/desktop-start.json" | cut -c1-200)"
     fi
   else
-    record L13 fail "idle host stop exited $rc"
+    record L13 fail "idle server stop exited $rc"
   fi
 else
   for pid in $(pids_of "$host_real"); do

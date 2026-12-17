@@ -696,6 +696,7 @@ pub fn run() -> i32 {
         if matches!(
             command,
             Commands::Host(_)
+                | Commands::Server(ServerCommand::Stop(_) | ServerCommand::Restart(_))
                 | Commands::Serve(_)
                 | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })
                 | Commands::Config(config_cmd::ConfigCommand::Check { .. })

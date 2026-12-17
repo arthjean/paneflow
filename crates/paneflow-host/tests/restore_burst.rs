@@ -114,14 +114,14 @@ impl BurstHost {
         }
     }
 
-    fn client(&self) -> Result<HostClient, HostClientError> {
-        HostClient::connect(&self.endpoint, &self.hello)
+    fn stream_client(&self) -> Result<HostClient, HostClientError> {
+        HostClient::connect_legacy_line(&self.endpoint, &self.hello)
     }
 }
 
 impl Drop for BurstHost {
     fn drop(&mut self) {
-        if let Ok(mut client) = self.client() {
+        if let Ok(mut client) = HostClient::connect(&self.endpoint, &self.hello) {
             let _ = client.call("host.shutdown", json!({"force": true}));
         }
         if wait_until(Duration::from_secs(10), || !self.process.is_provably_live()) {
@@ -145,7 +145,7 @@ fn restore_like_resolve_at(
     session: &SessionId,
     args: &[&str],
 ) -> Result<(), HostClientError> {
-    let mut client = host.client()?;
+    let mut client = host.stream_client()?;
     match client.inspect(session) {
         Err(error) if error.is_session_gone() => {}
         Err(error) => return Err(error),
@@ -196,7 +196,7 @@ fn a_restore_burst_against_a_real_host_is_never_refused_for_capacity() {
             .iter()
             .map(|session| {
                 scope.spawn(|| {
-                    host.client()
+                    HostClient::connect(&host.endpoint, &host.hello)
                         .unwrap()
                         .create(&fixture_request(session, &["history", HISTORY_LINES]))
                         .map(|_| ())
@@ -207,7 +207,7 @@ fn a_restore_burst_against_a_real_host_is_never_refused_for_capacity() {
             handle.join().unwrap().expect("a history session starts");
         }
     });
-    let mut reader = host.client().unwrap();
+    let mut reader = HostClient::connect(&host.endpoint, &host.hello).unwrap();
     for session in &historic {
         assert!(
             wait_until(Duration::from_secs(60), || reader
@@ -221,7 +221,7 @@ fn a_restore_burst_against_a_real_host_is_never_refused_for_capacity() {
             .iter()
             .map(|session| {
                 scope.spawn(|| {
-                    let mut client = host.client()?;
+                    let mut client = host.stream_client()?;
                     client.attach(session, None).map(|_| ())
                 })
             })

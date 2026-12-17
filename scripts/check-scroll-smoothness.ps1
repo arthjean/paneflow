@@ -153,8 +153,7 @@ try {
             Stop-Process -Id $script:launcher.Id -Force -ErrorAction SilentlyContinue
         }
         if (Test-Path -LiteralPath $homeDir) {
-            $null = Invoke-Pf serve stop
-            $null = Invoke-Pf host stop --force
+            $null = Invoke-Pf server stop --yes
         }
     }
 
@@ -810,7 +809,7 @@ try {
             Write-Host '== the instance keeps running for agent-desktop passes'
             Write-Host "display=$displayName PANEFLOW_HOME=$homeDir desktop_pid=$desktopPid surface=$surface"
             Write-Host 'stop it with:'
-            Write-Host "  Stop-Process -Id $desktopPid; `$env:PANEFLOW_HOME = '$homeDir'; & '$paneflow' serve stop; & '$paneflow' host stop --force; Remove-Item -Recurse -Force '$work'"
+            Write-Host "  Stop-Process -Id $desktopPid; `$env:PANEFLOW_HOME = '$homeDir'; & '$paneflow' server stop --yes; Remove-Item -Recurse -Force '$work'"
         }
 
         if ($RecordOnly) { Exit-Run 0 }

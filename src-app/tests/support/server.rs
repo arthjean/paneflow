@@ -109,22 +109,19 @@ impl ServerProcess {
         let endpoint = paneflow_home::host_endpoint_path(&self.home);
         let hello = paneflow_host::protocol::ClientHello::local("paneflow-app-test");
         let stopped = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow"))
-            .args(["host", "stop", "--force"])
+            .args(["server", "stop", "--yes"])
+            .env_remove(paneflow_home::SERVER_ENV)
             .env(paneflow_home::HOME_ENV, &self.home)
             .output()
-            .expect("paneflow host stop runs");
+            .expect("paneflow server stop runs");
+        let absent = paneflow_host::HostClient::connect(&endpoint, &hello)
+            .is_err_and(|error| error.is_endpoint_absent());
         assert!(
-            stopped.status.success()
-                || paneflow_host::HostClient::connect(&endpoint, &hello).is_err(),
-            "paneflow host stop failed: {}",
+            absent,
+            "paneflow server stop did not retire the endpoint ({}): {}",
+            stopped.status,
             String::from_utf8_lossy(&stopped.stderr)
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while std::time::Instant::now() < deadline
-            && paneflow_host::HostClient::connect(&endpoint, &hello).is_ok()
-        {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
     }
 }
 

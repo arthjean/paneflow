@@ -272,7 +272,9 @@ pub fn fixture(mode: &[&str]) -> CreateSession {
     }
 }
 
-fn wait_for_marker(client: &mut HostClient, session: &SessionId, marker: &str, deadline: Duration) {
+fn wait_for_marker(endpoint: &Path, session: &SessionId, marker: &str, deadline: Duration) {
+    let mut client =
+        HostClient::connect_legacy_line(endpoint, &ClientHello::local("fixture-marker")).unwrap();
     let until = Instant::now() + deadline;
     let mut offset = 0u64;
     let mut collected = Vec::new();
@@ -312,7 +314,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 fn timed_attach(endpoint: &Path, session: &SessionId) -> (f64, usize, u64) {
-    let mut client = HostClient::connect(endpoint, &ClientHello::local("w02-attach")).unwrap();
+    let mut client =
+        HostClient::connect_legacy_line(endpoint, &ClientHello::local("w02-attach")).unwrap();
     let started = Instant::now();
     let attachment = client.attach(session, None).unwrap();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -341,7 +344,7 @@ pub fn workload_history(
     let session = created.manifest.session;
     ledger.record(client, &session);
     wait_for_marker(
-        client,
+        endpoint,
         &session,
         "fixture history done",
         Duration::from_secs(60),
@@ -456,8 +459,9 @@ impl EchoProbe {
         let created = client.create(&fixture(&["echo"])).expect("echo fixture");
         let session = created.manifest.session;
         ledger.record(client, &session);
-        wait_for_marker(client, &session, "fixture echo", Duration::from_secs(30));
-        let mut follower = HostClient::connect(endpoint, &ClientHello::local("w03-echo")).unwrap();
+        wait_for_marker(endpoint, &session, "fixture echo", Duration::from_secs(30));
+        let mut follower =
+            HostClient::connect_legacy_line(endpoint, &ClientHello::local("w03-echo")).unwrap();
         let attachment = follower.attach(&session, None).unwrap();
         let generation = attachment.checkpoint.generation;
         let offset = attachment.checkpoint.offset;
@@ -584,7 +588,7 @@ struct StreamFollower {
 impl StreamFollower {
     fn start(endpoint: &Path, session: &SessionId) -> Self {
         let mut follower =
-            HostClient::connect(endpoint, &ClientHello::local("w03-stream")).unwrap();
+            HostClient::connect_legacy_line(endpoint, &ClientHello::local("w03-stream")).unwrap();
         let attachment = follower.attach(session, None).unwrap();
         let generation = attachment.checkpoint.generation;
         let offset = attachment.checkpoint.offset;
@@ -783,7 +787,8 @@ pub fn workload_churn(
         }
         for session in &sessions {
             let mut follower =
-                HostClient::connect(endpoint, &ClientHello::local("w05-attach")).unwrap();
+                HostClient::connect_legacy_line(endpoint, &ClientHello::local("w05-attach"))
+                    .unwrap();
             let _ = follower.attach(session, None);
         }
         let exit_deadline = Instant::now() + Duration::from_secs(120);

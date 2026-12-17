@@ -46,9 +46,14 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
         CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
     })?;
     let endpoint = paneflow_home::host_endpoint_path(&home);
+    let inherited_target = std::env::var_os(paneflow_home::SERVER_ENV);
     if local_endpoint()? != endpoint
-        || (std::env::var_os(paneflow_home::SERVER_ENV).is_some()
-            && named_server().as_ref() != Some(&endpoint))
+        || inherited_target.is_some_and(|target| {
+            target
+                .to_str()
+                .and_then(paneflow_home::server_endpoint_from_url)
+                .is_none_or(|path| !paneflow_home::same_endpoint(&path, &endpoint))
+        })
     {
         return Err(CliError::runtime(
             "this command only controls the local server for PANEFLOW_HOME",

@@ -101,8 +101,8 @@ fn next_projected_status(
 
 fn output_text(endpoint: &std::path::Path, session: &paneflow_config::schema::SessionId) -> String {
     let hello = ClientHello::local("worker-lifecycle-output");
-    let mut client =
-        HostClient::connect(endpoint, &hello).expect("the core accepts an output reader");
+    let mut client = HostClient::connect_legacy_line(endpoint, &hello)
+        .expect("the core accepts an output reader");
     let mut bytes = Vec::new();
     client
         .output(

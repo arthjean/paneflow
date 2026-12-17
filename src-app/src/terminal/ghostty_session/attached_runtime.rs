@@ -1428,7 +1428,8 @@ mod tests {
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, before_command) = (
@@ -1778,7 +1779,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
         #[cfg(unix)]
@@ -1835,7 +1837,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args, flood, after) = (
             "cmd.exe",
@@ -1954,7 +1957,7 @@ paneflow.bind('z','spin')
         .unwrap();
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let greeting = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &greeting).unwrap();
+        let mut client = HostClient::connect_legacy_line(&endpoint, &greeting).unwrap();
         #[cfg(windows)]
         let shell = "cmd.exe";
         #[cfg(unix)]
@@ -2053,7 +2056,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, command) = (
@@ -2143,7 +2147,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
         let created = client
             .create(&CreateSession {
                 session: None,
@@ -2240,7 +2245,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
@@ -2364,7 +2370,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, fill) = (
@@ -2528,7 +2535,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
         #[cfg(windows)]
         let (shell, args, show) = (
             "cmd.exe",
@@ -2691,7 +2699,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
@@ -2795,7 +2804,8 @@ paneflow.bind('z','spin')
         .expect("session host");
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let hello = ClientHello::local("paneflow-desktop-test");
-        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+        let mut client =
+            HostClient::connect_legacy_line(&endpoint, &hello).expect("control connection");
 
         #[cfg(windows)]
         let (shell, args, wake) = (

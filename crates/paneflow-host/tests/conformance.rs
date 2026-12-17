@@ -113,7 +113,8 @@ fn every_listed_conformance_case_passes_against_a_real_core() {
         .expect("the core serves its endpoint");
     let hello = ClientHello::local("conformance");
 
-    let mut client = HostClient::connect(&endpoint, &hello).expect("a controller connects");
+    let mut client =
+        HostClient::connect_legacy_line(&endpoint, &hello).expect("a controller connects");
     let identity = client.identity().clone();
     assert_eq!(identity.name, "paneflow-host");
     assert_eq!(identity.protocol, HOST_PROTOCOL_VERSION);
