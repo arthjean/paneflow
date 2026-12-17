@@ -176,8 +176,14 @@ pub fn end_with_owner(
         })
 }
 
-pub fn serve(host: Arc<SessionHost>, endpoint: &Path, shutdown: Arc<AtomicBool>) -> io::Result<()> {
+pub fn serve(
+    host: Arc<SessionHost>,
+    endpoint: &Path,
+    shutdown: Arc<AtomicBool>,
+    ready: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let listener = bind_owner_only(endpoint, "paneflow-host")?;
+    ready()?;
     let shared = host.control_shared();
     if let Err(error) = shared
         .pairing

@@ -77,6 +77,46 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     open(endpoint).map_err(|error| unreachable(error.message))
 }
 
+pub(super) fn dial_stdio() -> std::io::Result<()> {
+    use std::io::{self, Read, Write};
+    let home = paneflow_home::paneflow_home()
+        .ok_or_else(|| io::Error::other("cannot resolve the Paneflow state home"))?;
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    let connect = || paneflow_wire::Duplex::connect(&endpoint, CALL_DEADLINE);
+    let stream = match connect() {
+        Ok(stream) => stream,
+        Err(_) => {
+            crate::host_bootstrap::ensure(&home, &std::env::current_exe()?, CLIENT_NAME)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            connect()?
+        }
+    };
+    let (mut recv, mut send) = stream.split();
+    std::thread::Builder::new().spawn(move || {
+        let mut input = io::stdin().lock();
+        let mut bytes = vec![0; 65536];
+        while let Ok(count) = input.read(&mut bytes) {
+            if count == 0 || send.send_all(&bytes[..count], CALL_DEADLINE).is_err() {
+                break;
+            }
+        }
+        send.peer().break_off();
+    })?;
+    let mut output = io::stdout().lock();
+    let mut bytes = vec![0; 65536];
+    loop {
+        match recv.recv(&mut bytes, Instant::now() + CALL_DEADLINE) {
+            Ok(0) => return Ok(()),
+            Ok(count) => {
+                output.write_all(&bytes[..count])?;
+                output.flush()?;
+            }
+            Err(error) if paneflow_wire::transport::is_timeout(&error) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn local_endpoint() -> Result<PathBuf, CliError> {
     paneflow_home::host_endpoint_path_for_current_home().ok_or_else(|| {
         CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
@@ -101,6 +141,9 @@ pub(super) fn find_host(server: &Server, label: &str) -> Result<Host, CliError> 
 }
 
 fn remote(address: &str) -> Result<Endpoint, String> {
+    if address.starts_with("ssh://") {
+        return Endpoint::ssh(address).map_err(|error| error.to_string());
+    }
     if !remote_endpoint(address) {
         return Err("invalid remote server address".into());
     }
