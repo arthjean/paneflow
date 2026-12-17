@@ -1761,6 +1761,8 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
+    mod client_key;
+
     use super::{
         engine_pointer, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text,
     };
