@@ -275,8 +275,7 @@ stop_instance() {
     kill -9 "$desktop_pid" 2>/dev/null || true
   fi
   if [ -d "$home" ]; then
-    pf serve stop >/dev/null 2>&1 || true
-    pf host stop --force >/dev/null 2>&1 || true
+    pf server stop --yes >/dev/null 2>&1 || true
   fi
   if [ -n "$xvfb_pid" ]; then
     kill "$xvfb_pid" 2>/dev/null || true
@@ -832,8 +831,7 @@ if [ "$keep_running" = true ]; then
 == the instance keeps running for agent-desktop passes
 display=$display_name PANEFLOW_HOME=$home desktop_pid=$desktop_pid xvfb_pid=$xvfb_pid surface=$surface
 stop it with:
-  kill $desktop_pid; env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow serve stop
-  env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow host stop --force; ${xvfb_pid:+kill $xvfb_pid; }rm -rf $work
+  kill $desktop_pid; env -i HOME=\$HOME PATH=\$PATH XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR PANEFLOW_HOME=$home $paneflow server stop --yes; ${xvfb_pid:+kill $xvfb_pid; }rm -rf $work
 EOF
 fi
 

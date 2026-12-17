@@ -100,7 +100,8 @@ pub(super) fn endurance_burst(
         sessions.push(created.manifest.session);
     }
     for session in &sessions {
-        let mut follower = HostClient::connect(endpoint, &ClientHello::local("w08-burst")).unwrap();
+        let mut follower =
+            HostClient::connect_legacy_line(endpoint, &ClientHello::local("w08-burst")).unwrap();
         let _ = follower.attach(session, None);
     }
     let exit_deadline = Instant::now() + Duration::from_secs(120);

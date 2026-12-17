@@ -111,8 +111,7 @@ finish() {
     done
     kill -9 "$desktop_pid" 2>/dev/null || true
   fi
-  pf serve stop >/dev/null 2>&1 || true
-  pf host stop --force >/dev/null 2>&1 || true
+  pf server stop --yes >/dev/null 2>&1 || true
   if [ -n "$sway_pid" ]; then
     kill "$sway_pid" 2>/dev/null || true
   fi

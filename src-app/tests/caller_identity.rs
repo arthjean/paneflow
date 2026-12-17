@@ -145,8 +145,7 @@ struct DetachedWorker<'a> {
 
 impl Drop for DetachedWorker<'_> {
     fn drop(&mut self) {
-        let _ = paneflow(self.home, &["serve", "stop"]);
-        let _ = paneflow(self.home, &["host", "stop", "--force"]);
+        let _ = paneflow(self.home, &["server", "stop", "--yes"]);
     }
 }
 

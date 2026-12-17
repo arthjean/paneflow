@@ -506,7 +506,22 @@ fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_e
         );
         let over_control = control_outcome(&lane.call(method, json!({})).expect("a reply"));
         let over_call = one_shot_outcome(home.path(), method);
-        if matches!(method, "client.key" | "client.action" | "surface.event") {
+        if method == "server.status" {
+            assert_eq!(expected, Err(format!("method not found: {method}")));
+            assert_eq!(over_control, Ok(()));
+            assert_eq!(over_call, Ok(()));
+            continue;
+        }
+        if matches!(
+            method,
+            "client.key"
+                | "client.action"
+                | "surface.event"
+                | "server.pairing.open"
+                | "server.pairing.confirm"
+                | "server.pairing.reject"
+                | "server.pairing.remove"
+        ) {
             assert_eq!(expected, Err(format!("method not found: {method}")));
             assert_ne!(over_control, expected);
             assert!(over_control.is_err());

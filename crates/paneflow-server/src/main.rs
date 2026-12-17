@@ -37,7 +37,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Serve the host and worker endpoints in the foreground until `paneflow host stop`"
+        about = "Serve the host and worker endpoints in the foreground until `paneflow server stop`"
     )]
     Serve {
         #[arg(long, help = "Override the local endpoint derived from the state home")]

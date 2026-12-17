@@ -1313,7 +1313,7 @@ mod tests {
         for build in ["0.0.0-old", "999.0.0-new", env!("CARGO_PKG_VERSION")] {
             let mut hello = ClientHello::local("compatibility-live");
             hello.build = Some(build.into());
-            let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+            let mut client = HostClient::connect_legacy_line(&endpoint, &hello).unwrap();
             let attached = client
                 .attach(session, Some(created.manifest.generation))
                 .unwrap();

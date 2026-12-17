@@ -31,7 +31,7 @@ impl Core {
     pub fn connect(&self, hello: &ClientHello) -> Result<HostClient, HostClientError> {
         match self {
             Self::InServer(host) => HostClient::in_process(Arc::clone(host), hello),
-            Self::Endpoint(endpoint) => HostClient::connect(endpoint, hello),
+            Self::Endpoint(endpoint) => HostClient::connect_legacy_line(endpoint, hello),
         }
     }
 

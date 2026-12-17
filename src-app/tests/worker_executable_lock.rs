@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 fn run(executable: &Path, home: &Path, arguments: &[&str]) -> std::process::Output {
     Command::new(executable)
         .args(arguments)
+        .env_remove(paneflow_home::SERVER_ENV)
         .env(paneflow_home::HOME_ENV, home)
         .output()
         .expect("the Paneflow CLI runs")
@@ -30,11 +31,9 @@ fn wait_until_removable(path: &Path) {
 fn the_detached_server_never_locks_the_controller_executable() {
     let scratch = tempfile::tempdir().expect("scratch directory");
     let home = scratch.path().join("home");
-    let controller = scratch.path().join("paneflow-controller.exe");
-    let stopper = scratch.path().join("paneflow.exe");
+    let controller = scratch.path().join("paneflow.exe");
     let built = Path::new(env!("CARGO_BIN_EXE_paneflow"));
     std::fs::copy(built, &controller).expect("controller copy");
-    std::fs::copy(built, &stopper).expect("stopper copy");
     std::fs::copy(
         built.with_file_name(paneflow_host::bootstrap::HOST_EXECUTABLE_FILE_NAME),
         scratch
@@ -43,7 +42,9 @@ fn the_detached_server_never_locks_the_controller_executable() {
     )
     .expect("the server is built beside the app");
 
-    let started = run(&controller, &home, &["serve", "start"]);
+    let replacement = scratch.path().join("replacement.exe");
+    std::fs::copy(built, &replacement).expect("replacement copy");
+    let started = run(&controller, &home, &["ls"]);
     assert!(
         started.status.success(),
         "server start failed: {}",
@@ -51,7 +52,15 @@ fn the_detached_server_never_locks_the_controller_executable() {
     );
 
     let removable = std::fs::remove_file(&controller);
-    let stopped = run(&stopper, &home, &["host", "stop", "--force"]);
+    let status = run(built, &home, &["server", "status"]);
+    if removable.is_ok() {
+        std::fs::rename(replacement, &controller).expect("install the replacement controller");
+    }
+    let stopped = run(&controller, &home, &["server", "stop", "--yes"]);
+    assert!(
+        status.status.success(),
+        "the detached server must still be running"
+    );
     assert!(
         stopped.status.success(),
         "server stop failed: {}",

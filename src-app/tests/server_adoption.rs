@@ -50,6 +50,11 @@ fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_s
     run(&["ls"]);
     let first = instance();
     let other = isolated_home();
+    let _stop_other = StopsTheServer(other.path());
+    assert!(paneflow(other.path(), &["ls"]).status.success());
+    let other_instance = paneflow_host::bootstrap::read_instance_record(other.path())
+        .unwrap()
+        .host_instance;
     let url = paneflow_home::server_url(&paneflow_home::host_endpoint_path(other.path()));
     for action in ["stop", "restart"] {
         let mismatch = Command::new(env!("CARGO_BIN_EXE_paneflow"))
@@ -60,6 +65,22 @@ fn server_commands_require_confirmation_before_replacing_or_stopping_the_local_s
             .unwrap();
         assert!(!mismatch.status.success());
         assert!(String::from_utf8_lossy(&mismatch.stderr).contains("PANEFLOW_HOME"));
+        let selected = paneflow(home, &["-S", &url, "server", action, "--yes"]);
+        assert!(
+            !selected.status.success(),
+            "{action} accepted another server"
+        );
+        assert!(
+            paneflow(other.path(), &["server", "status"])
+                .status
+                .success()
+        );
+        assert_eq!(
+            paneflow_host::bootstrap::read_instance_record(other.path())
+                .unwrap()
+                .host_instance,
+            other_instance
+        );
         let refused = paneflow(home, &["server", action]);
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
@@ -77,7 +98,7 @@ struct StopsTheServer<'a>(&'a Path);
 
 impl Drop for StopsTheServer<'_> {
     fn drop(&mut self) {
-        let _ = paneflow(self.0, &["host", "stop", "--force"]);
+        let _ = paneflow(self.0, &["server", "stop", "--yes"]);
     }
 }
 

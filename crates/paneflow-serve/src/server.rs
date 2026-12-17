@@ -731,7 +731,7 @@ fn wake_until_finished(endpoint: &Path, thread: &JoinHandle<io::Result<()>>) {
 
 pub fn in_server_refusal(pid: u32) -> String {
     format!(
-        "the worker runs inside the Paneflow server (pid {pid}); `paneflow host stop` stops the server"
+        "the worker runs inside the Paneflow server (pid {pid}); `paneflow server stop` stops the server"
     )
 }
 
