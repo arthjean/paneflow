@@ -161,6 +161,60 @@ fn main_window_titlebar() -> gpui::TitlebarOptions {
     }
 }
 
+fn open_main_window<V: Render + 'static>(
+    cx: &mut App,
+    config: &paneflow_config::schema::PaneFlowConfig,
+    mount: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> anyhow::Result<()> {
+    let bounds = crate::window_state::initial_bounds(cx);
+    let decorations = match config.window_decorations.as_deref() {
+        Some("server") => WindowDecorations::Server,
+        Some("client") | None => WindowDecorations::Client,
+        Some(other) => {
+            log::warn!(
+                "Invalid window_decorations value '{}', using 'client'",
+                other
+            );
+            WindowDecorations::Client
+        }
+    };
+
+    let titlebar_options = main_window_titlebar();
+
+    startup_trace::mark("window_requested");
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(crate::window_state::minimum_size()),
+        window_decorations: Some(decorations),
+        titlebar: Some(titlebar_options),
+        window_background: crate::app::constants::initial_window_background(config),
+        app_id: Some("paneflow".into()),
+        icon: crate::app_icon::window_icon(config.resolved_app_icon()),
+        ..crate::frame_policy::paced_window_options()
+    };
+    cx.open_window(options, |window, cx| {
+        crate::app_icon::apply_to_window(window, config.resolved_app_icon());
+        #[cfg(target_os = "windows")]
+        if crate::app::constants::windows_supports_system_backdrop() {
+            crate::window_chrome::backdrop::apply_system_backdrop(
+                window,
+                crate::theme::active_palette().background.l > 0.5,
+                crate::window_chrome::frame_backdrop(config, window).is_blended(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        crate::window_chrome::linux_backdrop::sync_window_backdrop(
+            window,
+            crate::window_chrome::frame_backdrop(config, window).is_blended(),
+            cx,
+        );
+
+        startup_trace::mark("window_created");
+        mount(window, cx)
+    })
+    .map(|_| ())
+}
+
 pub(crate) fn run() {
     if crate::tmux_compat::is_shim_invocation(std::env::args_os().next().as_deref()) {
         let argv: Vec<String> = std::env::args_os()
@@ -399,61 +453,12 @@ pub(crate) fn run() {
                 install_macos_menu_action_fallbacks(cx);
             }
 
-            let bounds = crate::window_state::initial_bounds(cx);
-            let decorations = match config.window_decorations.as_deref() {
-                Some("server") => WindowDecorations::Server,
-                Some("client") | None => WindowDecorations::Client,
-                Some(other) => {
-                    log::warn!(
-                        "Invalid window_decorations value '{}', using 'client'",
-                        other
-                    );
-                    WindowDecorations::Client
-                }
-            };
-
-            let titlebar_options = main_window_titlebar();
-
-            startup_trace::mark("window_requested");
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(crate::window_state::minimum_size()),
-                window_decorations: Some(decorations),
-                titlebar: Some(titlebar_options),
-                window_background: crate::app::constants::initial_window_background(&config),
-                app_id: Some("paneflow".into()),
-                icon: crate::app_icon::window_icon(config.resolved_app_icon()),
-                ..crate::frame_policy::paced_window_options()
-            };
-            let setup = |window: &mut Window, _cx: &mut App| {
-                crate::app_icon::apply_to_window(window, config.resolved_app_icon());
-                #[cfg(target_os = "windows")]
-                if crate::app::constants::windows_supports_system_backdrop() {
-                    crate::window_chrome::backdrop::apply_system_backdrop(
-                        window,
-                        crate::theme::active_palette().background.l > 0.5,
-                        crate::window_chrome::frame_backdrop(&config, window).is_blended(),
-                    );
-                }
-                #[cfg(target_os = "linux")]
-                crate::window_chrome::linux_backdrop::sync_window_backdrop(
-                    window,
-                    crate::window_chrome::frame_backdrop(&config, window).is_blended(),
-                    _cx,
-                );
-
-                startup_trace::mark("window_created");
-            };
             let window_result = if let Some((home, host)) = legacy {
-                cx.open_window(options, |window, cx| {
-                    setup(window, cx);
+                open_main_window(cx, &config, |window, cx| {
                     migration::confirm(home, host, window, cx)
-                }).map(|_| ())
+                })
             } else {
-                cx.open_window(options, |window, cx| {
-                    setup(window, cx);
-                    mount_paneflow_app(window, cx)
-                }).map(|_| ())
+                open_main_window(cx, &config, mount_paneflow_app)
             };
 
             startup_trace::mark("window_open_returned");
