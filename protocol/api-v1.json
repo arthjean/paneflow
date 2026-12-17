@@ -4933,6 +4933,24 @@
             ],
             "type": "string"
           },
+          "SurfaceAttachment": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "generation"
+            ],
+            "type": "object"
+          },
           "SurfaceEvent": {
             "oneOf": [
               {
@@ -5096,6 +5114,16 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SurfaceAttachment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "event": {
             "$ref": "#/$defs/SurfaceEvent"
           },

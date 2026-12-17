@@ -13,6 +13,7 @@ use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
 };
 use paneflow_api::{Owner, Principal};
+use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_peer::PeerRead;
 use paneflow_wire::{
     Api, ApiError, Call, ClientInfo, ControlLimits, Delivery, ErrorCode, FrontDoor,
@@ -34,6 +35,20 @@ use super::{
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::LaneCaller;
+
+fn input_generation(
+    host: &SessionHost,
+    session: &SessionId,
+    attachment: Option<paneflow_api::methods::host::SurfaceAttachment>,
+) -> Option<SessionGeneration> {
+    let generation = host.current_generation(session)?;
+    if attachment.is_some_and(|attachment| {
+        attachment.session != session.as_str() || attachment.generation != generation.get()
+    }) {
+        return None;
+    }
+    Some(generation)
+}
 
 const ONE_SHOT_CLIENT: &str = "paneflow-call";
 const METHOD_CLIENT_PERFORM: &str = "client.perform";
@@ -766,12 +781,7 @@ impl HostApi {
             .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
         let input = crate::client_key::from_wire(params.key)
             .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
-        let generation = host.current_generation(&session).ok_or_else(missing)?;
-        if params.attachment.is_some_and(|attachment| {
-            attachment.session != session.as_str() || attachment.generation != generation.get()
-        }) {
-            return Err(missing());
-        }
+        let generation = input_generation(host, &session, params.attachment).ok_or_else(missing)?;
         let failed = |error| {
             api_error(&error_to_envelope(
                 &Value::Null,
@@ -1232,16 +1242,16 @@ impl Service for HostApi {
             } else {
                 crate::protocol::InputOrigin::Program
             };
-            let count =
-                host.surface_event(&session, event, origin)
-                    .map_err(|error| match error {
-                        crate::HostError::SessionNotFound(_)
-                        | crate::HostError::SessionNotLive(_)
-                        | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => {
-                            missing()
-                        }
-                        other => api_error(&error_to_envelope(&id, other.into())),
-                    })?;
+            let generation =
+                input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
+            let count = host
+                .surface_event(&session, generation, event, origin)
+                .map_err(|error| match error {
+                    crate::HostError::SessionNotFound(_)
+                    | crate::HostError::SessionNotLive(_)
+                    | crate::HostError::Runtime(crate::runtime::RuntimeError::NotLive) => missing(),
+                    other => api_error(&error_to_envelope(&id, other.into())),
+                })?;
             if origin == crate::protocol::InputOrigin::Program && count != 0 {
                 log::info!(
                     "paneflow-host: {}",

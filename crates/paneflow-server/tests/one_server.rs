@@ -744,6 +744,13 @@ fn with_the_scripting_grant_off_an_outside_caller_cannot_send_text_or_keystrokes
     let mut lane = control(home.path());
     for (method, params) in [
         (
+            "surface.event",
+            json!({
+                "workspace_id": 1, "surface_id": 1,
+                "event": {"type": "paste", "payload": {"text": "pf-refused"}}
+            }),
+        ),
+        (
             "surface.send_text",
             json!({"session": session, "text": "echo pf-refused"}),
         ),

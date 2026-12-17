@@ -944,6 +944,7 @@ paneflow.prompt.wait = function(params) end
 paneflow.surface = {}
 
 ---@class paneflow.surface.event.params
+---@field attachment? table
 ---@field event table
 ---@field surface_id integer
 ---@field workspace_id integer

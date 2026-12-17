@@ -531,6 +531,8 @@ pub const MAX_WHEEL_LINES: i32 = 256;
 pub struct EventParams {
     pub workspace_id: u64,
     pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<super::host::SurfaceAttachment>,
     pub event: SurfaceEvent,
 }
 

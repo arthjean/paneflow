@@ -495,6 +495,7 @@ impl TerminalView {
 
     pub(super) fn write_surface_event(&self, event: SurfaceEvent) {
         self.terminal.write_surface_event(EventParams {
+            attachment: None,
             workspace_id: self.launch_workspace_id(),
             surface_id: self.surface_id(),
             event,

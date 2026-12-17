@@ -1053,6 +1053,43 @@ fn wait_for_input_marker(link: &Link, session: &str, marker: &str) {
 }
 
 #[test]
+fn surface_event_rejects_stale_pastes_before_they_reach_the_program() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let workspace = create_workspace(&link, "paste", Some(format!("{} echo", fixture())));
+    let surface = first_surface(&view(&link, workspace));
+    let session = surface_session(&link, workspace, surface);
+    wait_for_input_marker(&link, &session, "fixture echo");
+    let generation = session_row(&link, &session).unwrap()["generation"]
+        .as_u64()
+        .unwrap();
+    let paste = |id: &str, generation: u64, text: &str| {
+        json!({
+            "workspace_id": workspace, "surface_id": surface,
+            "attachment": {"session":id, "generation":generation},
+            "event":{"type":"paste","payload":{"text":text}}
+        })
+    };
+    let stale = [
+        paste("previous-session", generation, "stale-session\n"),
+        paste(&session, generation + 1, "stale-generation\n"),
+    ]
+    .map(|params| link.call("surface.event", params, PATIENCE));
+    let current = paste(&session, generation, "current-paste\n");
+    assert_eq!(call(&link, "surface.event", current)["sent"], true);
+    wait_for_input_marker(&link, &session, "current-paste");
+    let screen = call(&link, "surface.read", json!({"session":session}));
+    assert!(
+        !screen["text"].as_str().unwrap().contains("stale-"),
+        "{screen}"
+    );
+    for result in stale {
+        assert_eq!(result.unwrap_err().code, "not_found");
+    }
+}
+
+#[test]
 fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
     let home = configured_home();
     let server = start_server(home.path());

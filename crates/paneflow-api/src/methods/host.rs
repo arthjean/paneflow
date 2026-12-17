@@ -243,7 +243,7 @@ pub struct ClientKeyParams {
     pub option_as_meta: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceAttachment {
     pub session: String,

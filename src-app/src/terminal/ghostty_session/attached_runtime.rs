@@ -344,16 +344,20 @@ impl HostControl {
         self.client = None;
     }
 
+    fn surface_attachment(&self) -> paneflow_api::methods::host::SurfaceAttachment {
+        paneflow_api::methods::host::SurfaceAttachment {
+            session: self.attachment.session.to_string(),
+            generation: self.attachment.generation.get(),
+        }
+    }
+
     fn send_key(
         &mut self,
         inner: &SessionInner,
         link: &HostLinkShared,
         mut params: ClientKeyParams,
     ) {
-        params.attachment = Some(paneflow_api::methods::host::SurfaceAttachment {
-            session: self.attachment.session.to_string(),
-            generation: self.attachment.generation.get(),
-        });
+        params.attachment = Some(self.surface_attachment());
         let Some(client) = self.client(link) else {
             reject_input(inner, "key", "the session is not attached; input discarded");
             return;
@@ -370,8 +374,9 @@ impl HostControl {
         &mut self,
         inner: &SessionInner,
         link: &HostLinkShared,
-        params: EventParams,
+        mut params: EventParams,
     ) {
+        params.attachment = Some(self.surface_attachment());
         let Some(client) = self.client(link) else {
             reject_input(
                 inner,
