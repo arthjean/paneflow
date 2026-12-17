@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Home {
     root: tempfile::TempDir,
@@ -83,6 +85,14 @@ impl Home {
         if let Some(handoff) = handoff {
             command.env("PANEFLOW_RESUME_HANDOFF", handoff);
         }
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let mut child = command.spawn().unwrap();
         child
             .stdin
@@ -90,7 +100,22 @@ impl Home {
             .unwrap()
             .write_all(b"true\ntrue\nexit\n")
             .unwrap();
-        assert!(child.wait().unwrap().success(), "{shell}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{shell} exited with {status}");
+                break;
+            }
+            if Instant::now() >= deadline {
+                let group = libc::pid_t::try_from(child.id()).unwrap();
+                if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
+                    child.kill().unwrap();
+                }
+                child.wait().unwrap();
+                panic!("{shell} did not exit within 5 seconds");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -130,6 +155,7 @@ fn assert_one_launch_after_the_startup_files(home: &Home) {
 #[test]
 fn bash_runs_the_launcher_once_at_its_first_prompt_after_bashrc_without_exposing_the_variable() {
     let Some(bash) = shell_on_this_machine("bash") else {
+        eprintln!("skipped: bash is not on PATH");
         return;
     };
     let home = Home::new();
