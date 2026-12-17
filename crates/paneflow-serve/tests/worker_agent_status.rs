@@ -1,14 +1,17 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, SessionSummary};
-use paneflow_ipc_client::host_control::{HostControl, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
+use paneflow_ipc_client::host_control::{METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT};
 use serde_json::{Value, json};
 
 const FX: &str = "sh.fx.cli";
@@ -31,7 +34,7 @@ struct Pane {
     _bin: tempfile::TempDir,
     _process_home: std::sync::MutexGuard<'static, ()>,
     _core_server: paneflow_host::ServerHandle,
-    _worker: paneflow_serve::worker::RunningWorker,
+    _worker: support::Server,
     owner: HostClient,
     session: SessionId,
     generation: SessionGeneration,
@@ -70,8 +73,9 @@ impl Pane {
                 .expect("a session starts"),
         )
         .unwrap();
-        let worker = paneflow_serve::open(home.path()).expect("the worker takes the home");
-        let worker_endpoint = paneflow_home::serve_endpoint_path(home.path());
+        let worker =
+            support::install(&core, Default::default()).expect("the worker takes the home");
+        let worker_endpoint = paneflow_home::host_endpoint_path(home.path());
         let snapshots =
             HostControl::connect(&worker_endpoint, name).expect("a Controller connects");
         let mut follower =
@@ -178,12 +182,10 @@ impl Pane {
     fn next_status(&mut self, status: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
-            let line = self
+            let frame = self
                 .follower
-                .read_stream_line(Duration::from_secs(5))
-                .expect("the follow stream stays readable")
-                .expect("the follow stream stays open");
-            let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
+                .frame(Duration::from_secs(5))
+                .expect("a follow event arrives");
             if frame["type"] == "event"
                 && frame["session"] == self.session.to_string()
                 && frame["status"] == status
@@ -200,12 +202,10 @@ impl Pane {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             assert!(Instant::now() < until, "{what}: the retitle never arrived");
-            let line = self
+            let frame = self
                 .follower
-                .read_stream_line(Duration::from_secs(5))
-                .expect("the follow stream stays readable")
-                .expect("the follow stream stays open");
-            let frame: Value = serde_json::from_str(&line).expect("a JSON frame");
+                .frame(Duration::from_secs(5))
+                .expect("a follow event arrives");
             if frame["type"] == "event" && frame["session"] == self.session.to_string() {
                 assert!(frame["notify"].is_null(), "{what}: {frame}");
                 if frame["title"] == marker {

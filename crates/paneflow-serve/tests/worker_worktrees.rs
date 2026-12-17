@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::support::Client as HostControl;
 use paneflow_git::fixture;
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 mod common;
@@ -22,7 +24,7 @@ fn one_worker_plans_worktrees_at_a_time() -> std::sync::MutexGuard<'static, ()> 
 
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
     HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
+        &paneflow_home::host_endpoint_path(home),
         "worker-worktrees-test",
     )
     .map_err(|error| format!("the worker does not answer: {error}"))?

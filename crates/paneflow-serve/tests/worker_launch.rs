@@ -5,8 +5,11 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
@@ -17,63 +20,13 @@ use paneflow_config::schema::{
     TabSession, WorkspaceSession,
 };
 use paneflow_host::CreateSession;
-use paneflow_ipc_client::host_control::HostControl;
 use paneflow_serve::launcher::{LaunchError, SessionLink, SessionStarter};
 use paneflow_serve::layout_authority::{ConnectionId, LayoutAuthority};
 use serde_json::{Value, json};
+use support::LaneClient;
 
-const REPLY_WAIT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const SETTLE: Duration = Duration::from_secs(20);
-
-struct Client {
-    control: HostControl,
-}
-
-impl Client {
-    fn connect(home: &Path) -> Self {
-        Self {
-            control: HostControl::connect(
-                &paneflow_home::serve_endpoint_path(home),
-                "worker-launch-test",
-            )
-            .expect("connects"),
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        let id = self
-            .control
-            .write_request(method, params)
-            .expect("the request is written");
-        loop {
-            let line = self
-                .control
-                .read_stream_line(REPLY_WAIT)
-                .expect("the worker answers")
-                .expect("the connection stays open");
-            let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-            if envelope["id"].as_u64() != Some(id) {
-                continue;
-            }
-            if envelope["error"].is_object() {
-                return Err(envelope["error"].clone());
-            }
-            return Ok(envelope["result"].clone());
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        self.call(method, params)
-            .unwrap_or_else(|error| panic!("{method} failed: {error}"))
-    }
-
-    fn lease(&mut self) -> u64 {
-        self.ok("layout.lease_ids", json!({}))["start"]
-            .as_u64()
-            .unwrap()
-    }
-}
 
 #[derive(Default)]
 struct Recorded {
@@ -220,8 +173,8 @@ fn session_of(view: &Value, surface: u64) -> Option<String> {
         .and_then(|known| known["definition"]["session"].as_str().map(str::to_owned))
 }
 
-fn open_worker(home: &Path, starter: &FakeStarter) -> paneflow_serve::worker::RunningWorker {
-    paneflow_serve::open_with(
+fn open_worker(home: &Path, starter: &FakeStarter) -> support::Server {
+    support::open_with(
         home,
         paneflow_serve::Launching {
             support: paneflow_serve::launcher::LaunchSupport::default(),
@@ -232,6 +185,21 @@ fn open_worker(home: &Path, starter: &FakeStarter) -> paneflow_serve::worker::Ru
     .expect("the worker opens")
 }
 
+fn split_terminal(endpoint: &Path) -> (Value, Value, u64) {
+    let mut cli = support::Client::connect(endpoint, "worker-launch-test").unwrap();
+    let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
+    let applied = cli
+        .request(
+            "layout.apply",
+            json!({"ops":[split_op(start,start+1,terminal_definition())]}),
+        )
+        .unwrap();
+    let surface = applied["ids"][(start + 1).to_string()].as_u64().unwrap();
+    assert!(surface < start);
+    let view = cli.request("layout.view", json!({})).unwrap();
+    (applied, view, surface)
+}
+
 #[test]
 fn an_op_from_a_client_with_no_window_starts_its_terminal_and_binds_the_session() {
     let home = tempfile::tempdir().unwrap();
@@ -239,26 +207,18 @@ fn an_op_from_a_client_with_no_window_starts_its_terminal_and_binds_the_session(
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
-    let mut cli = Client::connect(home.path());
-    let start = cli.lease();
-
-    let applied = cli.ok(
-        "layout.apply",
-        json!({"op": split_op(start, start + 1, terminal_definition()), "ids_from": start + 2}),
-    );
-
+    let (applied, view, surface) = split_terminal(&paneflow_home::host_endpoint_path(home.path()));
     let created = starter.created();
     assert_eq!(created.len(), 1, "one session for the one new terminal");
     let request = &created[0];
     assert_eq!(
         request.env.get("PANEFLOW_SURFACE_ID").map(String::as_str),
-        Some((start + 1).to_string().as_str())
+        Some(surface.to_string().as_str())
     );
     assert_eq!(request.cwd.as_deref(), Some(cwd.path().to_str().unwrap()));
     assert_eq!((request.cols, request.rows), (Some(120), Some(40)));
-    let view = cli.ok("layout.view", json!({}));
     assert_eq!(
-        session_of(&view, start + 1),
+        session_of(&view, surface),
         request.session.as_ref().map(ToString::to_string),
         "the worker applied bind_session with the session it created"
     );
@@ -273,7 +233,7 @@ fn a_new_surface_that_names_a_live_session_shows_it_without_starting_another() {
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
-    let mut cli = Client::connect(home.path());
+    let cli = LaneClient::historical(&worker);
     let start = cli.lease();
     cli.ok(
         "layout.apply",
@@ -307,7 +267,7 @@ fn a_refused_create_keeps_the_surface_without_a_session_and_reports_the_host_mes
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::refusing("the pty pool is exhausted");
     let worker = open_worker(home.path(), &starter);
-    let mut cli = Client::connect(home.path());
+    let cli = LaneClient::historical(&worker);
     let start = cli.lease();
 
     let error = cli
@@ -340,8 +300,17 @@ fn a_creating_op_with_the_host_unreachable_is_refused_and_leaves_the_model_uncha
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     prepare_home(home.path(), cwd.path());
-    let worker = paneflow_serve::open(home.path()).expect("the worker opens");
-    let mut cli = Client::connect(home.path());
+    let worker = support::open_with(
+        home.path(),
+        paneflow_serve::Launching {
+            starter: Some(paneflow_serve::launcher::HostStarter::shared(
+                paneflow_serve::core::Core::Endpoint(home.path().join("unreachable")),
+            )),
+            ..Default::default()
+        },
+    )
+    .expect("the worker opens");
+    let cli = LaneClient::historical(&worker);
     let start = cli.lease();
     let before = cli.ok("layout.view", json!({}));
 
@@ -371,7 +340,7 @@ fn an_attached_window_creates_no_session_and_launches_through_the_worker() {
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
-    let mut window = Client::connect(home.path());
+    let window = LaneClient::window(&worker);
     window.ok("layout.attach", json!({"client": "window"}));
     let start = window.lease();
 
@@ -389,7 +358,7 @@ fn an_attached_window_creates_no_session_and_launches_through_the_worker() {
         json!({"op": {"op": "bind_session", "surface": start + 1, "session": session}}),
     );
 
-    let mut other = Client::connect(home.path());
+    let other = LaneClient::historical(&worker);
     let foreign = other
         .call(
             "layout.launch",
@@ -544,7 +513,7 @@ fn a_refused_bind_names_the_op_and_the_session_the_surface_already_shows() {
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
-    let mut window = Client::connect(home.path());
+    let window = LaneClient::window(&worker);
     window.ok("layout.attach", json!({"client": "window"}));
     let start = window.lease();
     window.ok(
@@ -587,7 +556,7 @@ fn a_command_in_a_new_surface_from_a_client_with_no_window_needs_orchestration()
     prepare_home(home.path(), cwd.path());
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
-    let mut cli = Client::connect(home.path());
+    let cli = LaneClient::historical(&worker);
     let start = cli.lease();
 
     let error = cli
@@ -633,16 +602,9 @@ fn a_terminal_started_with_no_window_reads_its_own_surface_id() {
     .expect("a host opens");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
-    let worker = paneflow_serve::open(home.path()).expect("the worker opens");
-    let mut cli = Client::connect(home.path());
-    let start = cli.lease();
-
-    cli.ok(
-        "layout.apply",
-        json!({"op": split_op(start, start + 1, terminal_definition()), "ids_from": start + 2}),
-    );
-    let view = cli.ok("layout.view", json!({}));
-    let session: SessionId = session_of(&view, start + 1)
+    let worker = support::install(&core, Default::default()).expect("the worker opens");
+    let (_, view, surface) = split_terminal(&core_endpoint);
+    let session: SessionId = session_of(&view, surface)
         .expect("the new surface is bound")
         .parse()
         .unwrap();
@@ -651,7 +613,7 @@ fn a_terminal_started_with_no_window_reads_its_own_surface_id() {
         &paneflow_host::protocol::ClientHello::control("worker-launch-test"),
     )
     .unwrap();
-    let expected = format!("surface={}", start + 1);
+    let expected = format!("surface={surface}");
     let deadline = Instant::now() + SETTLE;
     loop {
         let text = host

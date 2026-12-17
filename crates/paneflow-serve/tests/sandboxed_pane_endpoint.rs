@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_host::{CreateSession, HostError};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::json;
 
 const SETTLE: Duration = Duration::from_secs(60);
@@ -48,7 +50,7 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
     .unwrap();
     core.use_sandbox_helper(stand_in_helper(tools.path()));
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint).unwrap();
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::install(&core, Default::default()).unwrap();
     let workspace = paneflow_config::schema::WorkspaceId::new();
     let created = core.create(CreateSession {
         workspace: Some(workspace.clone()),
@@ -77,10 +79,15 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
     let endpoint = paneflow_home::pane_endpoint_path(
         home.path(),
         session.as_str(),
-        paneflow_home::PaneServer::Worker,
+        paneflow_home::PaneServer::Host,
     );
-    wait_until("the worker never opened the pane endpoint", || {
+    wait_until("the server never registered the sandboxed pane", || {
         endpoint.exists()
+            && worker
+                .worker()
+                .lock_state()
+                .sandbox_request_of(session.as_str())
+                .is_some()
     });
     let mut pane = HostControl::connect(&endpoint, "sandboxed-pane").unwrap();
     assert_eq!(
@@ -131,15 +138,15 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         ),
         None
     );
-    let shared = paneflow_home::serve_endpoint_path(home.path());
+    let shared = paneflow_home::host_endpoint_path(home.path());
     let mut outside = HostControl::connect(&shared, "outside").unwrap();
     assert_eq!(
         outside.request("system.whoami", json!({})).unwrap(),
         json!({"principal": "external"})
     );
     core.stop(&session, None).unwrap();
-    wait_until("the worker kept the endpoint of an ended pane", || {
-        !endpoint.exists() && !worker.worker().pane_endpoints.is_open(session.as_str())
+    wait_until("the server kept the endpoint of an ended pane", || {
+        !endpoint.exists() && !core.pane_endpoint_open(&session)
     });
     worker.stop();
     let _ = core.request_shutdown(true);

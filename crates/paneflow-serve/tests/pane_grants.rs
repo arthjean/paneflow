@@ -5,6 +5,8 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 #[path = "../../test_support/child.rs"]
 mod child;
 
@@ -12,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::{SessionId, WorkspaceId};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient};
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 const STEPS_ENV: &str = "PANEFLOW_TEST_GRANT_STEPS";
@@ -25,30 +27,7 @@ const REPLY_WAIT: Duration = Duration::from_secs(400);
 const PATIENCE: Duration = Duration::from_secs(60);
 
 fn call(control: &mut HostControl, method: &str, params: Value) -> Result<Value, Value> {
-    let id = control
-        .write_request(method, params)
-        .expect("the request is written");
-    loop {
-        let line = control
-            .read_stream_line(REPLY_WAIT)
-            .expect("the server answers")
-            .expect("the connection stays open");
-        let envelope: Value = serde_json::from_str(&line).expect("a JSON frame");
-        if envelope["id"].as_u64() != Some(id) {
-            continue;
-        }
-        if envelope["error"].is_object() {
-            return Err(envelope["error"].clone());
-        }
-        return Ok(envelope["result"].clone());
-    }
-}
-
-fn endpoint_of(home: &Path, server: &str) -> PathBuf {
-    match server {
-        "host" => paneflow_home::host_endpoint_path(home),
-        _ => paneflow_home::serve_endpoint_path(home),
-    }
+    control.call(method, params, REPLY_WAIT)
 }
 
 #[test]
@@ -76,9 +55,7 @@ fn grant_pane_client() {
             }
             continue;
         }
-        let server = step["server"].as_str().unwrap_or("worker");
-        let mut control =
-            HostControl::connect(&endpoint_of(&home, server), "grant-pane-client").unwrap();
+        let mut control = HostControl::connect(&host_endpoint(&home), "grant-pane-client").unwrap();
         let answer = call(
             &mut control,
             step["method"].as_str().unwrap(),
@@ -98,7 +75,7 @@ struct Instance {
     home: tempfile::TempDir,
     host: Arc<paneflow_host::SessionHost>,
     server: Option<paneflow_host::ServerHandle>,
-    worker: Option<paneflow_serve::worker::RunningWorker>,
+    worker: Option<support::Server>,
 }
 
 fn host_endpoint(home: &Path) -> PathBuf {
@@ -106,7 +83,8 @@ fn host_endpoint(home: &Path) -> PathBuf {
 }
 
 impl Instance {
-    fn in_server(config: Value) -> Self {
+    fn start(mirror_grants: bool) -> Self {
+        let config = json!({"shell_integration": false, "ipc": {"scripting": false, "orchestration": false}});
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("paneflow.json"),
@@ -121,40 +99,20 @@ impl Instance {
         )
         .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let worker = paneflow_serve::open_with(
-            home.path(),
-            paneflow_serve::worker::Launching {
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(host.share_grants(worker.grant_source()));
-        Self {
-            home,
-            host,
-            server: Some(server),
-            worker: Some(worker),
-        }
-    }
-
-    fn start(config: Value) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join("paneflow.json"),
-            serde_json::to_vec(&config).unwrap(),
-        )
-        .unwrap();
-        let endpoint = host_endpoint(home.path());
-        let host = paneflow_host::SessionHost::open(
-            home.path(),
-            &endpoint,
-            paneflow_host::HostTimings::default(),
-        )
-        .unwrap();
-        let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let worker = paneflow_serve::open(home.path()).unwrap();
+        let worker = if mirror_grants {
+            let worker = paneflow_serve::open_with(
+                home.path(),
+                paneflow_serve::Launching {
+                    listen: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(host.serve_worker_lane(worker.control_lane()));
+            support::Server::running(worker)
+        } else {
+            support::install(&host, Default::default()).unwrap()
+        };
         Self {
             home,
             host,
@@ -164,10 +122,7 @@ impl Instance {
     }
 
     fn closed() -> Self {
-        Self::start(json!({
-            "shell_integration": false,
-            "ipc": {"scripting": false, "orchestration": false}
-        }))
+        Self::start(false)
     }
 
     fn client(&self) -> HostClient {
@@ -251,7 +206,7 @@ impl Instance {
     fn worker(&self, method: &str, params: Value) -> Result<Value, Value> {
         call(
             &mut HostControl::connect(
-                &paneflow_home::serve_endpoint_path(self.home.path()),
+                &paneflow_home::host_endpoint_path(self.home.path()),
                 "pane-grants-cli",
             )
             .unwrap(),
@@ -301,7 +256,7 @@ impl Human {
     fn answering(home: &Path, answers: Vec<&'static str>) -> Self {
         let home = home.to_path_buf();
         let mut follower =
-            HostControl::connect(&paneflow_home::serve_endpoint_path(&home), "window").unwrap();
+            HostControl::connect(&paneflow_home::host_endpoint_path(&home), "window").unwrap();
         let header = follower
             .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
             .unwrap();
@@ -310,15 +265,14 @@ impl Human {
             let mut shown = Vec::new();
             for answer in answers {
                 let frame = loop {
-                    let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-                    let frame: Value = serde_json::from_str(&line).unwrap();
+                    let frame = follower.frame(PATIENCE).expect("a follow event arrives");
                     if frame["type"] == "requested" {
                         break frame;
                     }
                 };
                 let prompt = frame;
                 call(
-                    &mut HostControl::connect(&paneflow_home::serve_endpoint_path(&home), "window")
+                    &mut HostControl::connect(&paneflow_home::host_endpoint_path(&home), "window")
                         .unwrap(),
                     "prompt.reply",
                     json!({"id": prompt["id"], "token": prompt["token"], "answer": answer}),
@@ -337,7 +291,7 @@ impl Human {
 }
 
 fn input(label: &str, session: &SessionId) -> Value {
-    json!({"label": label, "server": "host", "method": "session.input",
+    json!({"label": label, "method": "session.input",
            "params": {"session": session, "data": "eA=="}})
 }
 
@@ -369,7 +323,7 @@ fn a_granted_pane_writes_in_its_workspace_only_and_not_after_the_grant_expires()
         ]),
     );
     let before = labelled(&lines, "before");
-    assert_eq!(before["error"]["code"], -32601, "{before}");
+    assert_eq!(before["error"]["code"], "method_not_found", "{before}");
     let request = labelled(&lines, "request");
     assert_eq!(request["ok"]["granted"], true, "{request}");
     assert!(request["ok"]["id"].is_string(), "{request}");
@@ -382,7 +336,7 @@ fn a_granted_pane_writes_in_its_workspace_only_and_not_after_the_grant_expires()
         "{lines:?}"
     );
     let expired = labelled(&lines, "expired");
-    assert_eq!(expired["error"]["code"], -32601, "{expired}");
+    assert_eq!(expired["error"]["code"], "method_not_found", "{expired}");
     let shown = human.shown();
     let title = shown[0]["spec"]["title"].as_str().unwrap();
     assert!(title.contains("write"), "{title}");
@@ -432,10 +386,7 @@ fn a_denied_or_unanswered_request_stores_no_grant_and_only_a_pane_may_ask() {
 
 #[test]
 fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_written() {
-    let instance = Instance::in_server(json!({
-        "shell_integration": false,
-        "ipc": {"scripting": false, "orchestration": false}
-    }));
+    let instance = Instance::closed();
     let workspace = WorkspaceId::new();
     let target = instance.idle(&workspace);
     let marker = instance.home.path().join("revoked-marker");
@@ -468,7 +419,7 @@ fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_writte
     assert!(revoked.is_ok(), "{revoked:?}");
     assert!(labelled(&lines, "granted")["ok"].is_object(), "{lines:?}");
     let after = labelled(&lines, "revoked");
-    assert_eq!(after["error"]["code"], -32601, "{after}");
+    assert_eq!(after["error"]["code"], "method_not_found", "{after}");
     assert_ne!(refused_reason(after), "grants_unsynced", "{after}");
     assert!(
         !paneflow_home::serve_grants_path_in(instance.home.path()).exists(),
@@ -483,7 +434,7 @@ fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_writte
 
 #[test]
 fn the_host_applies_the_set_the_worker_pushes_and_refuses_while_it_lags() {
-    let instance = Instance::closed();
+    let instance = Instance::start(true);
     let workspace = WorkspaceId::new();
     let target = instance.idle(&workspace);
     let mirrored_marker = instance.home.path().join("mirrored-marker");
@@ -532,7 +483,7 @@ fn the_host_applies_the_set_the_worker_pushes_and_refuses_while_it_lags() {
     assert_eq!(labelled(&lines, "request")["ok"]["granted"], true);
     assert!(labelled(&lines, "synced")["ok"].is_object(), "{lines:?}");
     let lagging = labelled(&lines, "lagging");
-    assert_eq!(lagging["error"]["code"], -32601, "{lagging}");
+    assert_eq!(lagging["error"]["code"], "method_not_found", "{lagging}");
     assert_eq!(refused_reason(lagging), "grants_unsynced", "{lagging}");
     assert_eq!(
         lagging["error"]["message"],

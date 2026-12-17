@@ -5,15 +5,17 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::support::Client as HostControl;
 use paneflow_config::schema::{
     LayoutNode, SESSION_SCHEMA_VERSION, SessionState, SurfaceDefinition, TabLayoutIds, TabSession,
     WorkspaceSession,
 };
-use paneflow_ipc_client::host_control::HostControl;
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -38,15 +40,14 @@ impl log::Log for Recorder {
 }
 
 fn call(home: &Path, method: &str, params: Value) -> Result<Value, String> {
-    HostControl::connect(&paneflow_home::serve_endpoint_path(home), "token-test")
+    HostControl::connect(&paneflow_home::host_endpoint_path(home), "token-test")
         .unwrap()
         .request_with_deadline(method, params, PATIENCE)
 }
 
 fn next_requested(follower: &mut HostControl) -> Value {
     loop {
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "requested" {
             return frame;
         }
@@ -122,9 +123,9 @@ fn a_token_reaches_only_its_requested_frame_never_a_log_a_file_or_another_reply(
     log::set_max_level(log::LevelFilter::Trace);
     let home = tempfile::tempdir().unwrap();
     seed_session(home.path());
-    let worker = paneflow_serve::open(home.path()).unwrap();
+    let worker = support::open(home.path()).unwrap();
     let mut follower =
-        HostControl::connect(&paneflow_home::serve_endpoint_path(home.path()), "window").unwrap();
+        HostControl::connect(&paneflow_home::host_endpoint_path(home.path()), "window").unwrap();
     follower
         .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
         .unwrap();

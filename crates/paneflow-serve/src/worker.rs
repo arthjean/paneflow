@@ -235,16 +235,22 @@ fn open_with_owner_wait(
         usage_import: launching.usage_import,
         core_retry: launching.core_retry,
     });
-    let server = ServerHandle::spawn(Arc::clone(&worker), endpoint.clone()).map_err(|source| {
-        WorkerError::Endpoint {
-            endpoint: endpoint.clone(),
-            source,
-        }
-    })?;
+    let server = if launching.listen {
+        Some(
+            ServerHandle::spawn(Arc::clone(&worker), endpoint.clone()).map_err(|source| {
+                WorkerError::Endpoint {
+                    endpoint: endpoint.clone(),
+                    source,
+                }
+            })?,
+        )
+    } else {
+        None
+    };
     write_instance_record(&worker);
     let mut running = RunningWorker {
         worker,
-        server: Some(server),
+        server,
         pump: None,
         pump_waker: None,
         _owner: owner,
@@ -256,6 +262,7 @@ fn open_with_owner_wait(
 }
 
 pub struct Launching {
+    pub listen: bool,
     pub support: crate::launcher::LaunchSupport,
     pub starter: Option<Arc<dyn crate::launcher::SessionStarter>>,
     pub in_server: bool,
@@ -272,6 +279,7 @@ impl Default for Launching {
         Self {
             support: crate::launcher::LaunchSupport::default(),
             starter: None,
+            listen: true,
             in_server: false,
             core: None,
             follow_keepalive: Duration::from_secs(2),

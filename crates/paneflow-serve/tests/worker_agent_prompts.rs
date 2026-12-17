@@ -1,16 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
 use std::time::Duration;
 
-use paneflow_ipc_client::host_control::HostControl;
+use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
 fn call(home: &Path, method: &str, params: Value) -> Value {
     HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
+        &paneflow_home::host_endpoint_path(home),
         "agent-prompts-test",
     )
     .unwrap()
@@ -18,14 +20,14 @@ fn call(home: &Path, method: &str, params: Value) -> Value {
     .unwrap()
 }
 
-fn open(home: &Path, config: &str) -> paneflow_serve::worker::RunningWorker {
+fn open(home: &Path, config: &str) -> support::Server {
     std::fs::write(home.join("paneflow.json"), config).unwrap();
-    paneflow_serve::open(home).unwrap()
+    support::open(home).unwrap()
 }
 
 fn window(home: &Path) -> HostControl {
     let mut follower =
-        HostControl::connect(&paneflow_home::serve_endpoint_path(home), "window").unwrap();
+        HostControl::connect(&paneflow_home::host_endpoint_path(home), "window").unwrap();
     let header = follower
         .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
         .unwrap();
@@ -40,8 +42,7 @@ fn next_requested(follower: &mut HostControl) -> Value {
             std::time::Instant::now() < deadline,
             "no prompt was requested"
         );
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "requested" {
             return frame;
         }
@@ -115,10 +116,9 @@ fn with_agent_prompts_absent_or_native_nothing_is_asked_and_the_reply_is_decline
         );
         assert!(
             follower
-                .read_stream_line(Duration::from_millis(200))
+                .frame(Duration::from_millis(200))
                 .ok()
-                .flatten()
-                .is_none_or(|line| !line.contains("requested")),
+                .is_none_or(|frame| frame["type"] != "requested"),
             "no prompt reaches the window"
         );
         worker.stop();
@@ -258,7 +258,7 @@ fn a_permission_request_offers_allow_deny_or_the_terminal_titled_with_the_tool()
         "{}",
         shown["spec"]["body"]
     );
-    let refused = HostControl::connect(&paneflow_home::serve_endpoint_path(home.path()), "window")
+    let refused = HostControl::connect(&paneflow_home::host_endpoint_path(home.path()), "window")
         .unwrap()
         .request_with_deadline(
             "prompt.reply",

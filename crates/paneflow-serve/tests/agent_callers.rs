@@ -5,12 +5,14 @@
     clippy::unwrap_in_result
 )]
 
+mod support;
+
 mod pane;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use paneflow_ipc_client::host_control::HostControl;
+use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -175,7 +177,7 @@ fn loaded(home: &Path) {
 
 fn window(home: &Path) -> HostControl {
     let mut follower =
-        HostControl::connect(&paneflow_home::serve_endpoint_path(home), "window").unwrap();
+        HostControl::connect(&paneflow_home::host_endpoint_path(home), "window").unwrap();
     let header = follower
         .request("prompt.follow", json!({"kinds": ["input", "pick"]}))
         .unwrap();
@@ -185,8 +187,7 @@ fn window(home: &Path) -> HostControl {
 
 fn next_requested(follower: &mut HostControl) -> Value {
     loop {
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "requested" {
             return frame;
         }
@@ -195,8 +196,7 @@ fn next_requested(follower: &mut HostControl) -> Value {
 
 fn wait_until_ended(follower: &mut HostControl, id: u64) {
     loop {
-        let line = follower.read_stream_line(PATIENCE).unwrap().unwrap();
-        let frame: Value = serde_json::from_str(&line).unwrap();
+        let frame = follower.frame(PATIENCE).expect("a follow event arrives");
         if frame["type"] == "ended" && frame["id"] == id {
             return;
         }

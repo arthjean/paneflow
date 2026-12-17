@@ -1,0 +1,219 @@
+#![allow(
+    dead_code,
+    reason = "each integration binary uses part of the server fixture"
+)]
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use paneflow_host::{ServerHandle, SessionHost};
+use paneflow_serve::{Launching, WorkerError, core::Core, worker::RunningWorker};
+use paneflow_wire::client::{Control, Opened};
+use serde_json::{Value, json};
+
+pub struct Server {
+    running: Option<RunningWorker>,
+    listener: Option<ServerHandle>,
+}
+
+impl Server {
+    pub fn running(worker: RunningWorker) -> Self {
+        Self {
+            running: Some(worker),
+            listener: None,
+        }
+    }
+    pub fn worker(&self) -> &Arc<paneflow_serve::server::Worker> {
+        self.running.as_ref().unwrap().worker()
+    }
+
+    pub fn lane(&self) -> Arc<dyn paneflow_host::worker_lane::WorkerLane> {
+        self.running.as_ref().unwrap().control_lane()
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(worker) = self.running.take() {
+            worker.stop();
+        }
+        if let Some(listener) = self.listener.take() {
+            listener.stop().unwrap();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub fn open(home: &Path) -> Result<Server, WorkerError> {
+    open_with(home, Launching::default())
+}
+
+pub fn open_with(home: &Path, launching: Launching) -> Result<Server, WorkerError> {
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let host = SessionHost::open(home, &endpoint, Default::default())
+        .map_err(|error| WorkerError::Storage(error.to_string()))?;
+    let mut server = install(&host, launching)?;
+    server.listener = Some(
+        ServerHandle::spawn(host, endpoint.clone())
+            .map_err(|source| WorkerError::Endpoint { endpoint, source })?,
+    );
+    Ok(server)
+}
+
+pub fn install(host: &Arc<SessionHost>, launching: Launching) -> Result<Server, WorkerError> {
+    let worker = paneflow_serve::open_with(
+        host.home(),
+        Launching {
+            listen: false,
+            in_server: true,
+            core: Some(Core::InServer(Arc::clone(host))),
+            ..launching
+        },
+    )?;
+    assert!(host.share_grants(worker.grant_source()));
+    assert!(host.serve_worker_lane(worker.control_lane()));
+    Ok(Server::running(worker))
+}
+
+const WAIT: Duration = Duration::from_secs(30);
+
+pub struct Client(Box<Control>);
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.0.socket().writer().close(1000, "", WAIT);
+    }
+}
+
+impl Client {
+    pub fn connect(endpoint: &Path, name: &str) -> Result<Self, String> {
+        Self::open(endpoint, name, "cli")
+    }
+    pub fn window(endpoint: &Path, name: &str) -> Result<Self, String> {
+        Self::open(endpoint, name, "app")
+    }
+    fn open(endpoint: &Path, name: &str, kind: &str) -> Result<Self, String> {
+        let mut hello = paneflow_wire::client::hello(1, 1, None);
+        hello["client"]["name"] = json!(name);
+        hello["client"]["kind"] = json!(kind);
+        match Control::open(endpoint, &hello, WAIT).map_err(|err| err.to_string())? {
+            Opened::Welcome(control) => Ok(Self(control)),
+            _ => Err("control handshake refused".into()),
+        }
+    }
+    pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, Value> {
+        self.0.set_timeout(timeout);
+        let mut response =
+            if matches!(method, "prompt.follow" | "agent.follow" | "events.follow") {
+                self.0
+                    .call("client.follow", json!({"method":method,"params":params}))
+            } else {
+                self.0.call(method, params)
+            }
+            .unwrap_or_else(|error| panic!("{method}: {error}"));
+        if response["error"].is_object() {
+            Err(response["error"].take())
+        } else {
+            assert!(response.get("payload").is_some(), "{response}");
+            Ok(response["payload"].take())
+        }
+    }
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_with_deadline(method, params, WAIT)
+    }
+
+    pub fn request_with_deadline(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.call(method, params, timeout)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn frame(&mut self, timeout: Duration) -> std::io::Result<Value> {
+        self.0.set_timeout(timeout);
+        self.0
+            .event()
+            .map(|mut event| event["payload"]["payload"].take())
+    }
+}
+
+pub struct LaneClient {
+    lane: Arc<dyn paneflow_host::worker_lane::WorkerLane>,
+    principal: paneflow_api::Principal,
+}
+
+impl LaneClient {
+    pub fn historical(server: &Server) -> Self {
+        Self {
+            lane: server.lane(),
+            principal: paneflow_api::Principal::External,
+        }
+    }
+    pub fn window(server: &Server) -> Self {
+        Self {
+            lane: server.lane(),
+            principal: paneflow_api::Principal::Window,
+        }
+    }
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, Value> {
+        self.lane
+            .call(
+                &paneflow_host::worker_lane::LaneCaller {
+                    client_id: "lane-test",
+                    principal: &self.principal,
+                    peer: None,
+                },
+                method,
+                params,
+            )
+            .map_err(|e| json!({"code":e.code,"message":e.message,"data":e.data}))
+    }
+    pub fn ok(&self, method: &str, params: Value) -> Value {
+        self.call(method, params)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+    pub fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.call(method, params).map_err(|e| e.to_string())
+    }
+    pub fn lease(&self) -> u64 {
+        self.ok("layout.lease_ids", json!({}))["start"]
+            .as_u64()
+            .unwrap()
+    }
+}
+impl Drop for LaneClient {
+    fn drop(&mut self) {
+        self.lane.client_ended("lane-test");
+    }
+}
+
+pub fn lane_frames(
+    worker: &Server,
+    method: &str,
+    params: Value,
+) -> (Value, std::sync::mpsc::Receiver<Value>) {
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    let header = worker
+        .lane()
+        .follow(
+            &paneflow_host::worker_lane::LaneCaller {
+                client_id: "frame-probe",
+                principal: &paneflow_api::Principal::External,
+                peer: None,
+            },
+            method,
+            params,
+            Box::new(move |frame| send.send(frame).is_ok()),
+        )
+        .expect("the server starts the follow");
+    (header, recv)
+}
