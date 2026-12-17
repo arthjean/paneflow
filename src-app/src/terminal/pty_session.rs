@@ -1,3 +1,4 @@
+use paneflow_api::methods::surface::{EventParams, MouseAction, SurfaceEvent};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
@@ -62,12 +63,9 @@ fn resolved_scrollback_lines(profile: TerminalSurfaceProfile) -> usize {
 enum PendingTerminalInput {
     Raw(Cow<'static, [u8]>, InputOrigin),
     Key(paneflow_terminal_ghostty::KeyInput),
-    Mouse {
-        input: paneflow_terminal_ghostty::MouseInput,
-        repeat: usize,
-    },
-    Focus(paneflow_terminal_ghostty::FocusEvent),
+    Surface(EventParams),
     Paste {
+        target: Option<(u64, u64)>,
         text: String,
         allow_unsafe: bool,
         location: paneflow_terminal_ghostty::ClipboardLocation,
@@ -81,10 +79,7 @@ impl PendingTerminalInput {
             Self::Raw(bytes, _) => bytes.len(),
             Self::Key(input) => std::mem::size_of::<paneflow_terminal_ghostty::KeyInput>()
                 .saturating_add(input.text.len()),
-            Self::Mouse { repeat, .. } => {
-                std::mem::size_of::<paneflow_terminal_ghostty::MouseInput>().saturating_add(*repeat)
-            }
-            Self::Focus(_) => std::mem::size_of::<paneflow_terminal_ghostty::FocusEvent>(),
+            Self::Surface(params) => super::ghostty_session::surface_input_bytes(params),
             Self::Paste { text, .. } => text.len(),
         }
     }
@@ -97,13 +92,16 @@ impl PendingTerminalInput {
             Self::Key(input) if input.action == paneflow_terminal_ghostty::KeyAction::Release => {
                 MAX_PENDING_INPUT_BYTES
             }
-            Self::Mouse { input, .. }
-                if input.action == paneflow_terminal_ghostty::MouseAction::Release =>
-            {
-                MAX_PENDING_INPUT_BYTES
-            }
-            Self::Focus(_) => MAX_PENDING_INPUT_BYTES,
-            Self::Key(_) | Self::Mouse { .. } => {
+            Self::Surface(EventParams {
+                event:
+                    SurfaceEvent::Mouse {
+                        action: MouseAction::Release,
+                        ..
+                    }
+                    | SurfaceEvent::Focus { .. },
+                ..
+            }) => MAX_PENDING_INPUT_BYTES,
+            Self::Key(_) | Self::Surface(_) => {
                 MAX_PENDING_INPUT_BYTES - INPUT_CONTROL_RESERVE_BYTES
             }
         }
@@ -113,13 +111,34 @@ impl PendingTerminalInput {
         queued_bytes.saturating_add(self.queued_bytes()) <= self.queue_limit()
     }
 
+    fn paste_params(
+        (workspace_id, surface_id): (u64, u64),
+        text: &str,
+        confirmed: bool,
+    ) -> EventParams {
+        EventParams {
+            workspace_id,
+            surface_id,
+            event: SurfaceEvent::Paste {
+                text: text.to_owned(),
+                require_bracketed: !confirmed && text.contains(['\n', '\r']),
+            },
+        }
+    }
+
     fn try_send(&self, ghostty: &GhosttySession) -> GhosttyInputSendResult {
         match self {
             Self::Raw(bytes, origin) => ghostty.write_from(bytes.clone().into_owned(), *origin),
             Self::Key(input) => ghostty.write_key(input.clone()),
-            Self::Mouse { input, repeat } => ghostty.write_mouse(*input, *repeat),
-            Self::Focus(event) => ghostty.write_focus(*event),
+            Self::Surface(params) => ghostty.write_surface_event(params.clone()),
             Self::Paste {
+                target: Some(target),
+                text,
+                allow_unsafe,
+                ..
+            } => ghostty.write_surface_event(Self::paste_params(*target, text, *allow_unsafe)),
+            Self::Paste {
+                target: None,
                 text,
                 allow_unsafe,
                 location,
@@ -966,28 +985,48 @@ impl TerminalState {
         self.dispatch_ghostty_input(PendingTerminalInput::Key(input), true)
     }
 
-    pub(super) fn write_ghostty_mouse(
-        &self,
-        input: paneflow_terminal_ghostty::MouseInput,
-        repeat: usize,
-    ) -> BackendInputResult {
-        self.dispatch_ghostty_input(PendingTerminalInput::Mouse { input, repeat }, true)
+    pub(super) fn retarget_pending_events(&mut self, workspace_id: u64, surface_id: u64) {
+        let pending = self
+            .pending_input
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for input in pending {
+            match input {
+                PendingTerminalInput::Surface(params) => {
+                    params.workspace_id = workspace_id;
+                    params.surface_id = surface_id;
+                }
+                PendingTerminalInput::Paste {
+                    target: Some(target),
+                    ..
+                } => *target = (workspace_id, surface_id),
+                _ => {}
+            }
+        }
     }
 
-    pub(super) fn write_ghostty_focus(
-        &self,
-        event: paneflow_terminal_ghostty::FocusEvent,
-    ) -> BackendInputResult {
-        self.dispatch_ghostty_input(PendingTerminalInput::Focus(event), false)
+    pub(super) fn write_surface_event(&self, params: EventParams) -> BackendInputResult {
+        let user_initiated = !matches!(params.event, SurfaceEvent::Focus { .. });
+        self.dispatch_ghostty_input(PendingTerminalInput::Surface(params), user_initiated)
     }
 
     pub(super) fn write_ghostty_paste(
         &self,
+        target: (u64, u64),
         text: String,
         allow_unsafe: bool,
         location: paneflow_terminal_ghostty::ClipboardLocation,
     ) -> BackendInputResult {
-        self.write_ghostty_paste_from(text, allow_unsafe, location, InputOrigin::Typed)
+        self.dispatch_ghostty_input(
+            PendingTerminalInput::Paste {
+                target: Some(target),
+                text,
+                allow_unsafe,
+                location,
+                origin: InputOrigin::Typed,
+            },
+            true,
+        )
     }
 
     pub(super) fn write_ghostty_paste_from(
@@ -999,6 +1038,7 @@ impl TerminalState {
     ) -> BackendInputResult {
         self.dispatch_ghostty_input(
             PendingTerminalInput::Paste {
+                target: None,
                 text,
                 allow_unsafe,
                 location,
@@ -1028,23 +1068,42 @@ impl TerminalState {
     }
 
     #[cfg(test)]
-    pub(crate) fn pending_mouse_buttons(
-        &self,
-    ) -> Vec<(paneflow_terminal_ghostty::MouseButton, usize)> {
+    pub(crate) fn pending_surface_events(&self) -> Vec<EventParams> {
         self.pending_input
             .lock()
-            .map(|pending| {
-                pending
-                    .iter()
-                    .filter_map(|input| match input {
-                        PendingTerminalInput::Mouse { input, repeat } => {
-                            input.button.map(|button| (button, *repeat))
-                        }
-                        _ => None,
-                    })
-                    .collect()
+            .unwrap()
+            .iter()
+            .filter_map(|input| match input {
+                PendingTerminalInput::Surface(params) => Some(params.clone()),
+                PendingTerminalInput::Paste {
+                    target: Some(target),
+                    text,
+                    allow_unsafe,
+                    ..
+                } => Some(PendingTerminalInput::paste_params(
+                    *target,
+                    text,
+                    *allow_unsafe,
+                )),
+                _ => None,
             })
-            .unwrap_or_default()
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_wheels(&self) -> Vec<(i32, i32)> {
+        self.pending_surface_events()
+            .into_iter()
+            .filter_map(|params| match params.event {
+                SurfaceEvent::Wheel {
+                    delta_x,
+                    delta_y,
+                    unit: paneflow_api::methods::surface::WheelUnit::Lines,
+                    ..
+                } => Some((delta_x as i32, delta_y as i32)),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn foreground_command(&self) -> Option<String> {
@@ -1194,22 +1253,27 @@ mod tests {
         }
     }
 
-    fn test_mouse_input(
-        action: paneflow_terminal_ghostty::MouseAction,
-    ) -> paneflow_terminal_ghostty::MouseInput {
-        paneflow_terminal_ghostty::MouseInput {
-            action,
-            button: Some(paneflow_terminal_ghostty::MouseButton::Left),
-            modifiers: paneflow_terminal_ghostty::Modifiers::empty(),
-            x: 8.0,
-            y: 16.0,
-            screen_width: 640,
-            screen_height: 384,
-            padding_top: 0,
-            padding_bottom: 0,
-            padding_left: 0,
-            padding_right: 0,
-            any_button_pressed: action != paneflow_terminal_ghostty::MouseAction::Release,
+    fn test_mouse_input(action: MouseAction) -> EventParams {
+        EventParams {
+            workspace_id: 1,
+            surface_id: 2,
+            event: SurfaceEvent::Mouse {
+                action,
+                button: paneflow_api::methods::surface::MouseButton::Left,
+                x_px: 8.,
+                y_px: 16.,
+                mods: String::new(),
+            },
+        }
+    }
+
+    fn test_focus_input() -> EventParams {
+        EventParams {
+            workspace_id: 1,
+            surface_id: 2,
+            event: SurfaceEvent::Focus {
+                action: paneflow_api::methods::surface::FocusAction::Out,
+            },
         }
     }
 
@@ -1221,11 +1285,8 @@ mod tests {
         let key_release = PendingTerminalInput::Key(test_key_input(
             paneflow_terminal_ghostty::KeyAction::Release,
         ));
-        let mouse_release = PendingTerminalInput::Mouse {
-            input: test_mouse_input(paneflow_terminal_ghostty::MouseAction::Release),
-            repeat: 1,
-        };
-        let focus = PendingTerminalInput::Focus(paneflow_terminal_ghostty::FocusEvent::Lost);
+        let mouse_release = PendingTerminalInput::Surface(test_mouse_input(MouseAction::Release));
+        let focus = PendingTerminalInput::Surface(test_focus_input());
 
         assert!(!press.fits_after(general_limit));
         assert!(key_release.fits_after(general_limit));
@@ -1235,25 +1296,23 @@ mod tests {
 
     #[test]
     fn structured_input_is_queued_in_order_before_promotion() {
-        let (state, _pending) = TerminalState::new_pending(80, 24);
+        let (mut state, _pending) = TerminalState::new_pending(80, 24);
 
         assert_eq!(
             state.write_ghostty_key(test_key_input(paneflow_terminal_ghostty::KeyAction::Press)),
             BackendInputResult::Accepted
         );
         assert_eq!(
-            state.write_ghostty_mouse(
-                test_mouse_input(paneflow_terminal_ghostty::MouseAction::Press),
-                2,
-            ),
+            state.write_surface_event(test_mouse_input(MouseAction::Press)),
             BackendInputResult::Accepted
         );
         assert_eq!(
-            state.write_ghostty_focus(paneflow_terminal_ghostty::FocusEvent::Gained),
+            state.write_surface_event(test_focus_input()),
             BackendInputResult::Accepted
         );
         assert_eq!(
             state.write_ghostty_paste(
+                (1, 2),
                 "paste".to_string(),
                 false,
                 paneflow_terminal_ghostty::ClipboardLocation::Primary,
@@ -1261,11 +1320,31 @@ mod tests {
             BackendInputResult::Accepted
         );
 
+        state.retarget_pending_events(11, 12);
+        let events = state.pending_surface_events();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|p| p.workspace_id == 11 && p.surface_id == 12)
+        );
         let queued = state.pending_input.lock().expect("pending_input lock");
         assert_eq!(queued.len(), 4);
         assert!(matches!(queued[0], PendingTerminalInput::Key(_)));
-        assert!(matches!(queued[1], PendingTerminalInput::Mouse { .. }));
-        assert!(matches!(queued[2], PendingTerminalInput::Focus(_)));
+        assert!(matches!(
+            queued[1],
+            PendingTerminalInput::Surface(EventParams {
+                event: SurfaceEvent::Mouse { .. },
+                ..
+            })
+        ));
+        assert!(matches!(
+            queued[2],
+            PendingTerminalInput::Surface(EventParams {
+                event: SurfaceEvent::Focus { .. },
+                ..
+            })
+        ));
         assert!(matches!(
             queued[3],
             PendingTerminalInput::Paste {

@@ -4787,6 +4787,9 @@
                   "payload": {
                     "additionalProperties": false,
                     "properties": {
+                      "require_bracketed": {
+                        "type": "boolean"
+                      },
                       "text": {
                         "type": "string"
                       }

@@ -1072,12 +1072,23 @@ fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
     ] {
         assert_eq!(refusal(&link, "surface.event", bad).code, "bad_request");
     }
+    let guarded = params(
+        "paste",
+        json!({"text":"pf-unconfirmed\nsecond\n","require_bracketed":true}),
+    );
+    let refused = call(&link, "surface.event", guarded);
     let paste = params("paste", json!({"text":"pf-event-test\n"}));
     let mut wrong = paste.clone();
     wrong["workspace_id"] = json!(workspace + 1);
     assert_eq!(refusal(&link, "surface.event", wrong).code, "not_found");
     assert_eq!(call(&link, "surface.event", paste.clone())["sent"], true);
     wait_for_input_marker(&link, &session, "pf-event-test");
+    let screen = call(&link, "surface.read", json!({"session":session}));
+    assert!(
+        !screen["text"].as_str().unwrap().contains("pf-unconfirmed"),
+        "{screen}"
+    );
+    assert_eq!(refused["sent"], false);
     split_running(&link, pane, PLACEHOLDER + 20, format!("{} idle", fixture()));
     call(
         &link,

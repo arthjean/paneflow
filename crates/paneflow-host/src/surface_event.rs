@@ -7,7 +7,10 @@ use paneflow_terminal_ghostty as ghostty;
 use crate::host::CellSize;
 
 pub(crate) enum Event {
-    Paste(String),
+    Paste {
+        text: String,
+        require_bracketed: bool,
+    },
     Focus(ghostty::FocusEvent),
     Pointer(ghostty::MouseInput, Option<(f32, f32, WheelUnit)>),
 }
@@ -52,7 +55,13 @@ impl TryFrom<SurfaceEvent> for Event {
 
     fn try_from(event: SurfaceEvent) -> Result<Self, Self::Error> {
         Ok(match event {
-            SurfaceEvent::Paste { text } => Self::Paste(text),
+            SurfaceEvent::Paste {
+                text,
+                require_bracketed,
+            } => Self::Paste {
+                text,
+                require_bracketed,
+            },
             SurfaceEvent::Focus { action } => Self::Focus(match action {
                 FocusAction::In => ghostty::FocusEvent::Gained,
                 FocusAction::Out => ghostty::FocusEvent::Lost,
@@ -105,8 +114,13 @@ impl Event {
         cell: CellSize,
     ) -> ghostty::Result<Vec<u8>> {
         match self {
-            Self::Paste(text) => Ok(if terminal.modes()?.bracketed_paste {
+            Self::Paste {
+                text,
+                require_bracketed,
+            } => Ok(if terminal.modes()?.bracketed_paste {
                 bracketed_paste_frame(&text)
+            } else if require_bracketed {
+                return Ok(Vec::new());
             } else {
                 normalize_paste_text(&text).replace('\n', "\r")
             }
@@ -142,7 +156,15 @@ impl Event {
                     };
                     input.button = Some(if delta > 0.0 { positive } else { negative });
                     let report = terminal.encode_mouse(input)?;
-                    bytes.extend(report.repeat(lines.abs().round().clamp(1.0, 256.0) as usize));
+                    bytes.extend(
+                        report.repeat(
+                            lines
+                                .abs()
+                                .round()
+                                .clamp(1.0, paneflow_api::methods::surface::MAX_WHEEL_LINES as f32)
+                                as usize,
+                        ),
+                    );
                 }
                 Ok(bytes)
             }
@@ -184,6 +206,14 @@ mod tests {
         let wheel =
             json!({"delta_x":0,"delta_y":-42,"unit":"pixels","x_px":20,"y_px":37,"mods":""});
         let paste = json!({"text":"first\r\nsecond\n"});
+        let guarded = json!({"text":"first\nsecond","require_bracketed":true});
+        term.feed(b"\x1b[?2004h").unwrap();
+        assert_eq!(
+            send(&mut term, "paste", guarded.clone()),
+            b"\x1b[200~first\nsecond\x1b[201~"
+        );
+        term.feed(b"\x1b[?2004l").unwrap();
+        assert!(send(&mut term, "paste", guarded).is_empty());
         let focus = json!({"action":"in"});
         assert!(send(&mut term, "mouse", click.clone()).is_empty());
         assert!(send(&mut term, "focus", focus.clone()).is_empty());
@@ -200,6 +230,18 @@ mod tests {
         assert_eq!(
             send(&mut term, "wheel", wheel.clone()),
             b"\x1b[<65;2;2M\x1b[<65;2;2M"
+        );
+        let mut scroll = |lines| {
+            send(
+                &mut term,
+                "wheel",
+                json!({"delta_x":0,"delta_y":lines,"unit":"lines","x_px":20,"y_px":37,"mods":""}),
+            )
+        };
+        assert_eq!(scroll(300), b"\x1b[<64;2;2M".repeat(256));
+        assert_eq!(
+            [scroll(256), scroll(44)].concat(),
+            b"\x1b[<64;2;2M".repeat(300)
         );
         term.feed(b"\x1b[?1016h").unwrap();
         assert_eq!(send(&mut term, "mouse", click), b"\x1b[<0;20;37M");

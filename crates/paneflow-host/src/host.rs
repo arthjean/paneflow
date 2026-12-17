@@ -2928,7 +2928,7 @@ impl SessionHost {
         event: crate::surface_event::Event,
         origin: InputOrigin,
     ) -> Result<usize, HostError> {
-        let paste = matches!(event, crate::surface_event::Event::Paste(_));
+        let paste = matches!(event, crate::surface_event::Event::Paste { .. });
         let count =
             self.with_live_runtime(session, None, |runtime| runtime.surface_event(event))?;
         if paste && count != 0 && origin == InputOrigin::Typed {

@@ -525,6 +525,8 @@ method! {
     }
 }
 
+pub const MAX_WHEEL_LINES: i32 = 256;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventParams {
     pub workspace_id: u64,
@@ -542,6 +544,8 @@ pub struct EventParams {
 pub enum SurfaceEvent {
     Paste {
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_bracketed: bool,
     },
     Focus {
         action: FocusAction,
