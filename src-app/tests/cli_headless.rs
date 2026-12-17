@@ -410,6 +410,142 @@ fn a_read_verb_starts_the_server_through_the_app_start_path() {
     server.stop();
 }
 
+fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
+    let exe = bin.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new("rustc")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/ssh.rs"))
+            .arg("-o")
+            .arg(exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::env::join_paths(
+        std::iter::once(bin.to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap()
+}
+
+#[test]
+fn ssh_reaches_the_remote_control_and_data_lanes() {
+    use paneflow_wire::client::{Control, Opened, hello};
+    use paneflow_wire::data::{DataStream, StreamRead, TERMINAL_SUBPROTOCOL, Ticket};
+    use paneflow_wire::link::{Link, LinkHello};
+    const TARGET: &str = "ssh://probe@lab:2222";
+    if std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").is_some() {
+        let endpoint = paneflow_wire::Endpoint::ssh(TARGET).unwrap();
+        let Opened::Closed(Some((_, reason))) =
+            Control::open(&endpoint, &hello(99999, 99999, None), SETTLE).unwrap()
+        else {
+            panic!("expected incompatible revisions")
+        };
+        assert!(
+            reason.contains("client speaks 99999 to 99999") && reason.contains("server speaks"),
+            "{reason}"
+        );
+        let (link, _events) =
+            Link::open_with_channel(&endpoint, LinkHello::new("cli", "test", "1")).unwrap();
+        let created = link
+            .call(
+                "session.create",
+                json!({"shell": SHELL, "cwd": std::env::temp_dir()}),
+                SETTLE,
+            )
+            .unwrap();
+        let session = created["session"]
+            .as_str()
+            .expect("session.create returns a session");
+        let reply = link
+            .call(
+                "data.connect",
+                json!({"session":session, "subprotocol":TERMINAL_SUBPROTOCOL}),
+                SETTLE,
+            )
+            .unwrap();
+        let ticket = Ticket::decode(reply["ticket"].as_str().unwrap()).unwrap();
+        let mut data = DataStream::hello(&endpoint, TERMINAL_SUBPROTOCOL, ticket, SETTLE).unwrap();
+        link.call(
+            "session.input",
+            json!({"session":session,"data":"ZWNobyBzc2hwcm9iZQ0="}),
+            SETTLE,
+        )
+        .unwrap();
+        let deadline = Instant::now() + SETTLE;
+        let mut bytes = Vec::new();
+        while !bytes.windows(8).any(|s| s == b"sshprobe") {
+            assert!(Instant::now() < deadline);
+            match data.read(deadline.saturating_duration_since(Instant::now())) {
+                StreamRead::Bytes(chunk) => bytes.extend(chunk),
+                other => panic!("missing terminal bytes: {other:?}"),
+            }
+        }
+        data.close(1000);
+        link.close();
+        return;
+    }
+    let home = configured_home(json!({}));
+    let remote = configured_home(json!({"ipc":{"scripting":true,"orchestration":true}}));
+    let path = ssh_fixture(home.path());
+    let _server = ServerProcess::adopt(remote.path());
+    let run = |target| {
+        command(home.path(), &["-S", target, "ls", "--raw"])
+            .env("PATH", &path)
+            .env(
+                "PANEFLOW_TEST_SSH_CONTROLLER",
+                env!("CARGO_BIN_EXE_paneflow"),
+            )
+            .env("PANEFLOW_TEST_SSH_REMOTE", remote.path())
+            .output()
+            .unwrap()
+    };
+    for (target, detail) in [
+        ("ssh://lab", "Permission denied"),
+        ("ssh://missing", "Paneflow is not installed"),
+    ] {
+        let output = run(target);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains("ssh:") && errors.contains(detail),
+            "{errors}"
+        );
+        if target == "ssh://lab" {
+            assert!(errors.contains("ssh lab"), "{errors}");
+        }
+    }
+    let output = run(TARGET);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&output.stdout)
+            .unwrap()
+            .is_object()
+    );
+    assert!(paneflow_host::bootstrap::read_instance_record(remote.path()).is_some());
+    assert!(paneflow_host::bootstrap::read_instance_record(home.path()).is_none());
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ssh_reaches_the_remote_control_and_data_lanes",
+                "--nocapture"
+            ])
+            .env("PATH", path)
+            .env(
+                "PANEFLOW_TEST_SSH_CONTROLLER",
+                env!("CARGO_BIN_EXE_paneflow")
+            )
+            .env("PANEFLOW_TEST_SSH_REMOTE", remote.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[test]
 fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
     let local = configured_home(json!({}));
@@ -418,8 +554,10 @@ fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
     let there = support::InProcessServer::start(other.path());
     let url = paneflow_home::server_url(&there.endpoint());
     let inherited = paneflow_home::server_url(&here.endpoint());
+    let path = ssh_fixture(local.path());
     let at = |target: &str, args: &[&str]| {
         command(local.path(), &["-S", target])
+            .env("PATH", &path)
             .args(args)
             .env(paneflow_home::SERVER_ENV, &inherited)
             .output()
@@ -448,7 +586,12 @@ fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
         ok(other.path(), &["hosts", "ls"])["hosts"],
         json!([stored["host"]])
     );
-    let report = ok_text(other.path(), &["hosts", "check"]);
+    let output = command(other.path(), &["hosts", "check"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
     for detail in ["Étage down", "ssh://lab:", "wss://lab:"] {
         assert!(report.contains(detail), "{report}");
     }
@@ -474,6 +617,7 @@ fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
     }
     assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
     let failed = command(other.path(), &["-S", "étage", "hosts", "rm", "Étage"])
+        .env("PATH", &path)
         .output()
         .unwrap();
     assert!(!failed.status.success());

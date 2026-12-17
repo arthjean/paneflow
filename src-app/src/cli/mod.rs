@@ -646,6 +646,16 @@ impl CliError {
     }
 }
 
+pub fn dial_stdio() -> i32 {
+    match server::dial_stdio() {
+        Ok(()) => EXIT_OK,
+        Err(error) => {
+            eprintln!("paneflow: {error}");
+            EXIT_RUNTIME
+        }
+    }
+}
+
 pub fn run() -> i32 {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
