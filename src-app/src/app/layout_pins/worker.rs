@@ -12,7 +12,7 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 21;
+pub(super) const PINS: usize = 22;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -1405,6 +1405,101 @@ fn pin_a_tab_moved_to_another_workspace_keeps_its_detached_pane_when_the_source_
         saved,
         [model_pane.0],
         "the window placement saved for a restart names the moved pane"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by the isolated worker shard"]
+fn pin_an_update_restarts_only_the_window_even_when_quit_stops_everything(cx: &mut TestAppContext) {
+    let mut rig = Rig::mount(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    let host = server.host.as_ref().unwrap();
+    let session = host
+        .create(paneflow_host::CreateSession {
+            shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+            cwd: Some(home.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+        .manifest
+        .session;
+
+    let restarted = std::rc::Rc::new(std::cell::Cell::new(false));
+    rig.act(|app, window, cx| {
+        use crate::app::diff_dock::{DiffDockTab, code::view::CodeView};
+        use gpui::{AppContext as _, EntityInputHandler as _};
+
+        let signal = restarted.clone();
+        gpui::App::on_app_restart(cx, move |_| signal.set(true)).detach();
+        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
+        app.self_update.self_update_status = crate::update::SelfUpdateStatus::ReadyToRestart;
+        let dirty = cx.new(|cx| CodeView::ready_for_test(home.join("draft.txt"), "draft", cx));
+        dirty.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "edited ", window, cx);
+        });
+        app.diff_dock
+            .diff_tabs
+            .push(DiffDockTab::File(dirty.clone()));
+        app.kickoff_self_update_install(cx);
+        assert!(app.unsaved_dialog.is_some());
+        app.close_unsaved_dialog(window, cx);
+        assert!(dirty.read(cx).is_dirty());
+        assert!(!app.session_exit_pending && !restarted.get());
+        app.diff_dock.diff_tabs.pop();
+        app.kickoff_self_update_install(cx);
+    });
+    pump(&mut rig, "update exit", |app| {
+        restarted.get() || !app.session_exit_pending
+    });
+    assert!(restarted.get(), "the window must restart");
+    let reconnect = || {
+        use paneflow_wire::client::{Control, Opened};
+        let mut hello = paneflow_wire::link::LinkHello::new("app", "updated", "next").message(None);
+        let revision = paneflow_api::history::API_REVISION;
+        hello["api_revision"] = json!(revision + 1);
+        let Opened::Welcome(mut client) =
+            Control::open(&server.endpoint, &hello, PATIENCE).unwrap()
+        else {
+            panic!("the updated client could not attach");
+        };
+        assert_eq!(client.welcome["api_revision"], revision);
+        let reply = client
+            .call("host.hello", json!(crate::terminal::host_link::hello()))
+            .unwrap();
+        assert_eq!(reply["payload"]["pid"], host.identity().pid, "{reply}");
+        assert_eq!(reply["payload"]["host_instance"], json!(host.instance()));
+        assert!(
+            host.list(None)
+                .iter()
+                .any(|row| row.manifest.session == session && row.live)
+        );
+    };
+    reconnect();
+    #[cfg(windows)]
+    crate::update::windows::msi::exercise_relay(&home, reconnect);
+    host.input(
+        &session,
+        None,
+        b"echo alive > update-proof.txt\rexit\r".to_vec(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while host
+        .list(None)
+        .iter()
+        .any(|row| row.manifest.session == session && row.live)
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("update-proof.txt"))
+            .unwrap()
+            .trim(),
+        "alive"
     );
     finish(&mut rig, server);
 }

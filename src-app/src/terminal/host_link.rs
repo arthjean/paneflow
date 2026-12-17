@@ -1094,22 +1094,6 @@ fn remove_stopped_sessions(stopped: &[(PathBuf, SessionId)], deadline: std::time
     }
 }
 
-pub(crate) fn host_is_serving() -> Option<usize> {
-    let target = host_endpoint()?;
-    let mut client = match connect(&target.endpoint) {
-        Ok(client) => client,
-        Err(error) if error.is_endpoint_absent() => return Some(0),
-        Err(_) => return None,
-    };
-    let listed = client.list(None).ok()?;
-    Some(
-        listed
-            .iter()
-            .filter(|summary| summary.live || summary.lifecycle.holds_ownership())
-            .count(),
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveSession {
     pub(crate) session: SessionId,
