@@ -70,14 +70,16 @@ pub enum LinkEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkError {
+    transport: bool,
     pub code: String,
     pub message: String,
-    pub data: Option<Value>,
+    pub data: Option<Box<Value>>,
 }
 
 impl LinkError {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    fn transport(code: &str, message: impl Into<String>) -> Self {
         Self {
+            transport: true,
             code: code.to_string(),
             message: message.into(),
             data: None,
@@ -86,17 +88,22 @@ impl LinkError {
 
     pub fn of_response(error: &Value) -> Self {
         Self {
+            transport: false,
             code: error["code"].as_str().unwrap_or("internal").to_string(),
             message: error["message"]
                 .as_str()
                 .unwrap_or("the server refused the call")
                 .to_string(),
-            data: error.get("data").filter(|data| !data.is_null()).cloned(),
+            data: error
+                .get("data")
+                .filter(|data| !data.is_null())
+                .cloned()
+                .map(Box::new),
         }
     }
 
     pub fn is_transport(&self) -> bool {
-        matches!(self.code.as_str(), DISCONNECTED | UNREACHABLE | TIMED_OUT)
+        self.transport
     }
 
     pub fn reason(&self) -> Option<&str> {
@@ -191,9 +198,11 @@ impl Link {
         };
         let welcome = match greet(endpoint, &link.inner.hello.message(None)) {
             Ok(Greeted::Welcome(control)) => control,
-            Ok(Greeted::Refused(message)) => return Err(LinkError::new(UNREACHABLE, message)),
+            Ok(Greeted::Refused(message)) => {
+                return Err(LinkError::transport(UNREACHABLE, message));
+            }
             Err(error) => {
-                return Err(LinkError::new(
+                return Err(LinkError::transport(
                     UNREACHABLE,
                     format!("{}: {error}", endpoint.display()),
                 ));
@@ -211,7 +220,7 @@ impl Link {
                     }
                 }
             })
-            .map_err(|error| LinkError::new(UNREACHABLE, error.to_string()))?;
+            .map_err(|error| LinkError::transport(UNREACHABLE, error.to_string()))?;
         Ok(link)
     }
 
@@ -343,7 +352,7 @@ impl Link {
                 connection.peer.break_off();
             }
             for (_, waiter) in state.pending.drain() {
-                let _ = waiter.try_send(Err(LinkError::new(
+                let _ = waiter.try_send(Err(LinkError::transport(
                     DISCONNECTED,
                     "the control connection to the Paneflow server dropped",
                 )));
@@ -397,14 +406,14 @@ impl Link {
         let mut state = lock(&self.inner.state);
         loop {
             if state.closed {
-                return Err(LinkError::new(DISCONNECTED, "the link is closed"));
+                return Err(LinkError::transport(DISCONNECTED, "the link is closed"));
             }
             if let Some(connection) = &state.connection {
                 return Ok(Arc::clone(&connection.writer));
             }
             let now = Instant::now();
             if now >= deadline {
-                return Err(LinkError::new(
+                return Err(LinkError::transport(
                     DISCONNECTED,
                     "the control connection to the Paneflow server is down",
                 ));
@@ -433,7 +442,7 @@ impl Link {
         let sent = lock(&writer).text(&request.to_string(), WRITE_DEADLINE);
         if let Err(error) = sent {
             lock(&self.inner.state).pending.remove(&id);
-            return Err(LinkError::new(
+            return Err(LinkError::transport(
                 DISCONNECTED,
                 format!("{method} could not be sent: {error}"),
             ));
@@ -442,7 +451,7 @@ impl Link {
         lock(&self.inner.state).pending.remove(&id);
         match waited {
             Ok(reply) => reply,
-            Err(_) => Err(LinkError::new(
+            Err(_) => Err(LinkError::transport(
                 TIMED_OUT,
                 format!(
                     "the Paneflow server did not answer {method} within {} ms",
@@ -488,7 +497,10 @@ impl Link {
             connection.peer.break_off();
         }
         for (_, waiter) in state.pending.drain() {
-            let _ = waiter.try_send(Err(LinkError::new(DISCONNECTED, "the link is closed")));
+            let _ = waiter.try_send(Err(LinkError::transport(
+                DISCONNECTED,
+                "the link is closed",
+            )));
         }
         self.inner.changed.notify_all();
     }
