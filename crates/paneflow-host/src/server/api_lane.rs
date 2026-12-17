@@ -1,6 +1,7 @@
 mod access;
 mod attach;
 mod data;
+mod hosts;
 mod tmux;
 
 use access::Origin;
@@ -93,6 +94,7 @@ impl PerformWaits {
 pub(crate) struct ControlShared {
     started: Instant,
     pairing: crate::pairing::Service,
+    hosts: Mutex<()>,
     hub: Arc<Hub>,
     data: Arc<data::DataBook>,
     performs: Mutex<HashMap<String, Pending>>,
@@ -109,6 +111,7 @@ impl ControlShared {
             hub: Hub::new(History::shipped()),
             started: Instant::now(),
             pairing: Default::default(),
+            hosts: Mutex::new(()),
             data: Arc::new(data::DataBook::default()),
             performs: Mutex::new(HashMap::new()),
             perform_waits: PerformWaits::default(),
@@ -1109,15 +1112,16 @@ impl Service for HostApi {
         let name = client
             .and_then(|client| client.name.clone())
             .unwrap_or_else(|| ONE_SHOT_CLIENT.to_string());
+        let app = client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND);
         if let Origin::Remote(access) = &self.origin {
             return Caller {
-                principal: access.principal(),
+                principal: access.principal(app),
                 client: name,
                 peer: None,
                 _control: Some(access.register(peer)),
             };
         }
-        let claim = if client.and_then(|client| client.kind.as_deref()) == Some(APP_KIND) {
+        let claim = if app {
             crate::peer::WINDOW_CLIENT_PREFIX
         } else {
             CONTROL_CLAIM
@@ -1140,7 +1144,11 @@ impl Service for HostApi {
 
     fn caller_key(&self, caller: &Caller) -> String {
         if let Origin::Remote(access) = &self.origin {
-            return access.control_key();
+            return format!(
+                "{}:{}",
+                access.control_key(),
+                caller.principal.whoami_value()
+            );
         }
         caller.principal.whoami_value().to_string()
     }
@@ -1214,6 +1222,9 @@ impl Service for HostApi {
                         .unwrap_or(u64::MAX),
                 }
             ));
+        }
+        if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
+            return self.shared.hosts(host.home(), method, params);
         }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);

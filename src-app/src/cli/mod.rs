@@ -12,6 +12,7 @@ mod flow_spec;
 mod grants_cmd;
 mod headless;
 mod host_cmd;
+mod hosts_cmd;
 mod poll_profile;
 mod read_cmds;
 mod resume_cmd;
@@ -59,6 +60,7 @@ const VERBS: &[&str] = &[
     "key",
     "flow",
     "host",
+    "hosts",
     "resume",
     "serve",
     "server",
@@ -71,7 +73,7 @@ const VERBS: &[&str] = &[
 ];
 
 pub fn is_cli_verb(arg: Option<&str>) -> bool {
-    matches!(arg, Some(v) if VERBS.contains(&v))
+    matches!(arg, Some(v) if v.starts_with("-S") || VERBS.contains(&v))
 }
 
 const HELP_VERB: &str = "help";
@@ -167,6 +169,7 @@ pub fn global_help(version: &str, macos: bool) -> String {
          Run `paneflow <VERB> --help` for a verb's options.\n\
          \n\
          Options:\n\
+         \x20 -S <SERVER>       Use a server URL or saved host label instead of PANEFLOW_SERVER\n\
          \x20 -h, --help         Print this help message\n\
          \x20 -v, --version      Print version\n\
          \x20 --update-and-exit  Check for an update and exit (CI harness)\n\
@@ -192,6 +195,12 @@ pub fn global_help(version: &str, macos: bool) -> String {
     arg_required_else_help = false
 )]
 struct Cli {
+    #[arg(
+        short = 'S',
+        value_name = "SERVER",
+        help = "Use a server URL or saved host label instead of PANEFLOW_SERVER"
+    )]
+    server: Option<String>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -204,6 +213,8 @@ enum ServerCommand {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(subcommand, about = "List, add, remove, or check saved servers")]
+    Hosts(hosts_cmd::HostsCommand),
     #[command(
         subcommand,
         about = "List, describe and call every Paneflow method on the process that owns it"
@@ -654,8 +665,29 @@ pub fn run() -> i32 {
     };
 
     let Some(command) = cli.command else {
+        if cli.server.is_some() {
+            eprintln!("paneflow: -S requires a command");
+            return EXIT_TARGET;
+        }
         return EXIT_OK;
     };
+
+    if let Some(target) = cli.server {
+        if matches!(
+            command,
+            Commands::Host(_)
+                | Commands::Serve(_)
+                | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })
+                | Commands::Config(config_cmd::ConfigCommand::Check { .. })
+        ) {
+            eprintln!("paneflow: -S cannot target a local-only command");
+            return EXIT_TARGET;
+        }
+        if let Err(error) = server::select(&target) {
+            eprintln!("paneflow: {}", error.message);
+            return error.code;
+        }
+    }
 
     if let Commands::Api(command) = command {
         return match api_cmd::run(command) {
@@ -969,6 +1001,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Config(command) => config_cmd::run(command),
         Commands::Grants(command) => grants_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
+        Commands::Hosts(command) => hosts_cmd::run(command, client),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
         Commands::Server(ServerCommand::Status) => {

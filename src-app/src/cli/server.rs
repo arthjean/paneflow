@@ -3,7 +3,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::hosts::{Host, HostList, labels_match, remote_endpoint};
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
+use paneflow_wire::Endpoint;
 use paneflow_wire::link::{
     DISCONNECTED, Link, LinkError, LinkEvent, LinkHello, TIMED_OUT, UNREACHABLE,
 };
@@ -34,7 +36,7 @@ fn hello() -> LinkHello {
     LinkHello::new(CLIENT_KIND, CLIENT_NAME, env!("CARGO_PKG_VERSION"))
 }
 
-fn open(endpoint: &Path) -> Result<Server, LinkError> {
+fn open(endpoint: impl Into<Endpoint>) -> Result<Server, LinkError> {
     let (link, events) = Link::open_with_channel(endpoint, hello())?;
     Ok(Server {
         link,
@@ -48,14 +50,6 @@ fn honored_server(url: Option<&str>, reserved: Option<&Path>, allow: bool) -> Op
         None,
         reserved,
         allow,
-    )
-}
-
-fn named_server() -> Option<PathBuf> {
-    honored_server(
-        std::env::var(paneflow_home::SERVER_ENV).ok().as_deref(),
-        paneflow_home::reserved_host_endpoint().as_deref(),
-        paneflow_home::endpoint_override_allowed(),
     )
 }
 
@@ -89,27 +83,119 @@ fn local_endpoint() -> Result<PathBuf, CliError> {
     })
 }
 
-fn connect_running() -> Option<Server> {
-    if let Some(named) = named_server()
-        && let Ok(server) = open(&named)
-    {
-        return Some(server);
+fn local(start: bool) -> Result<Server, CliError> {
+    let path = local_endpoint()?;
+    match open(path.as_path()) {
+        Err(_) if start => start_local(&path),
+        result => result.map_err(|error| cli_error(&error)),
     }
-    open(&local_endpoint().ok()?).ok()
 }
 
-fn connect() -> Result<Server, CliError> {
-    if let Some(server) = connect_running() {
+pub(super) fn find_host(server: &Server, label: &str) -> Result<Host, CliError> {
+    server
+        .hosts()?
+        .hosts
+        .into_iter()
+        .find(|host| labels_match(&host.label, label))
+        .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
+}
+
+fn remote(address: &str) -> Result<Endpoint, String> {
+    if !remote_endpoint(address) {
+        return Err("invalid remote server address".into());
+    }
+    if let Some(authority) = address.strip_prefix("ws://")
+        && let Ok(socket) = authority.parse::<std::net::SocketAddr>()
+        && socket.ip().is_loopback()
+    {
+        return Endpoint::websocket(&socket.to_string(), socket).map_err(|error| error.to_string());
+    }
+    if let Some(authority) = address.strip_prefix("ws://") {
+        return paneflow_wire::tailnet::endpoint(authority).map_err(|error| error.to_string());
+    }
+    Err("remote transport unavailable in this build".into())
+}
+
+fn dial(address: &str) -> Result<Server, String> {
+    open(remote(address)?).map_err(|error| error_text(&error))
+}
+
+fn first_available<T>(
+    host: &Host,
+    mut try_address: impl FnMut(&str) -> Result<T, String>,
+) -> Result<(T, &str, Vec<String>), CliError> {
+    let mut failures = Vec::new();
+    for address in &host.endpoints {
+        match try_address(address) {
+            Ok(value) => return Ok((value, address, failures)),
+            Err(error) => failures.push(format!("{address}: {error}")),
+        }
+    }
+    Err(CliError::target(format!(
+        "{} down: {}",
+        host.label,
+        failures.join("; ")
+    )))
+}
+
+pub(super) fn check(host: &Host) -> String {
+    match first_available(host, dial) {
+        Ok((_, address, failures)) => {
+            let mut report = format!("{} up: {address}", host.label);
+            for failure in failures {
+                report.push_str(&format!("; {failure}"));
+            }
+            report
+        }
+        Err(error) => error.message,
+    }
+}
+
+fn resolve(target: &str, start: bool) -> Result<Server, CliError> {
+    if target.is_empty() {
+        return Err(CliError::target("missing server address or label"));
+    }
+    if !target.contains("://") {
+        let host = find_host(&local(start)?, target)?;
+        return first_available(&host, dial).map(|(server, _, _)| server);
+    }
+    if let Some(path) = honored_server(
+        Some(target),
+        paneflow_home::reserved_host_endpoint().as_deref(),
+        paneflow_home::endpoint_override_allowed(),
+    ) {
+        return open(path.as_path())
+            .map_err(|error| CliError::target(format!("{target}: {}", error_text(&error))));
+    }
+    dial(target).map_err(|error| CliError::target(format!("{target}: {error}")))
+}
+
+pub(super) fn select(target: &str) -> Result<(), CliError> {
+    SERVER
+        .set(Ok(resolve(target, true)?))
+        .map_err(|_| CliError::runtime("server already selected"))
+}
+
+pub(super) fn selected_elsewhere() -> bool {
+    running_server().is_some_and(|server| {
+        !matches!((server.endpoint().local_path(), local_endpoint()), (Some(path), Ok(local)) if paneflow_home::same_endpoint(path, &local))
+    })
+}
+
+fn connect(start: bool) -> Result<Server, CliError> {
+    if let Ok(target) = std::env::var(paneflow_home::SERVER_ENV)
+        && let Ok(server) = resolve(&target, start)
+    {
         return Ok(server);
     }
-    start_local(&local_endpoint()?)
+    local(start)
 }
 
 static SERVER: OnceLock<Result<Server, (i32, String)>> = OnceLock::new();
 
 pub(super) fn server() -> Result<&'static Server, CliError> {
     SERVER
-        .get_or_init(|| connect().map_err(|error| (error.code, error.message)))
+        .get_or_init(|| connect(true).map_err(|error| (error.code, error.message)))
         .as_ref()
         .map_err(|(code, message)| CliError {
             code: *code,
@@ -121,7 +207,7 @@ pub(super) fn running_server() -> Option<&'static Server> {
     if let Some(Ok(server)) = SERVER.get() {
         return Some(server);
     }
-    let server = connect_running()?;
+    let server = connect(false).ok()?;
     let _ = SERVER.set(Ok(server));
     SERVER.get().and_then(|server| server.as_ref().ok())
 }
@@ -151,6 +237,11 @@ fn deadline_of(method: &str) -> Duration {
 }
 
 impl Server {
+    pub(super) fn hosts(&self) -> Result<HostList, CliError> {
+        serde_json::from_value(self.call("hosts.list", json!({}))?)
+            .map_err(|error| CliError::runtime(format!("invalid hosts.list response: {error}")))
+    }
+
     pub(super) fn endpoint(&self) -> &paneflow_wire::Endpoint {
         self.link.endpoint()
     }
@@ -287,6 +378,46 @@ impl IpcTransport for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_websocket_requires_a_literal_local_socket() {
+        for authority in ["127.0.0.1:8080", "[::1]:8080"] {
+            let endpoint = remote(&format!("ws://{authority}")).unwrap();
+            assert_eq!(endpoint.to_string(), authority);
+            assert!(endpoint.local_path().is_none());
+        }
+        assert!(remote("ws://127.0.0.1").is_err());
+        assert_eq!(
+            remote("ws://Lab.tail.ts.net:8080").unwrap().to_string(),
+            "lab.tail.ts.net:8080"
+        );
+        assert!(remote("tcp://127.0.0.1:8080").is_err());
+    }
+
+    #[test]
+    fn saved_addresses_stop_at_the_first_available_transport() {
+        let host = Host {
+            label: "lab".into(),
+            endpoints: ["ssh://dev@lab:22", "ws://[::1]:8080", "wss://lab"]
+                .map(String::from)
+                .into(),
+            ..Host::default()
+        };
+        let mut attempted = Vec::new();
+        let result = first_available(&host, |address| {
+            assert!(remote_endpoint(address));
+            attempted.push(address.to_owned());
+            match address {
+                "ssh://dev@lab:22" => Err("offline".into()),
+                _ => Ok(42),
+            }
+        });
+        let (connection, address, failures) = result.expect("second endpoint connects");
+        assert_eq!(connection, 42);
+        assert_eq!(address, host.endpoints[1]);
+        assert_eq!(attempted, host.endpoints[..2]);
+        assert_eq!(failures, ["ssh://dev@lab:22: offline"]);
+    }
 
     #[test]
     fn paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed() {

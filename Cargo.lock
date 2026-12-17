@@ -4541,6 +4541,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "unicase",
 ]
 
 [[package]]

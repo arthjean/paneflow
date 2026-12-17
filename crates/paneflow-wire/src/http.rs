@@ -349,6 +349,10 @@ impl FrontDoor {
     }
 
     pub fn serve(&self, duplex: Duplex) {
+        self.serve_if(duplex, |_| true);
+    }
+
+    pub fn serve_if(&self, duplex: Duplex, admit: impl FnOnce(&Head) -> bool) {
         let peer = duplex.peer();
         let (mut recv, mut send) = duplex.split();
         let write_deadline = self.limits.write_deadline;
@@ -379,6 +383,12 @@ impl FrontDoor {
             }
             Ok(HeadRead::Closed) | Err(_) => return,
         };
+        if !admit(&head) {
+            let error = ApiError::new(ErrorCode::Refused, "request refused by listener");
+            let _ = write_json(&mut send, 403, &error_body(&error), write_deadline);
+            self.linger(&mut recv);
+            return;
+        }
         let matching: Vec<&Route> = self
             .routes
             .iter()

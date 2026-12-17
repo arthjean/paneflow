@@ -1,0 +1,508 @@
+use std::collections::HashMap;
+use std::io;
+use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use paneflow_wire::{Duplex, FrontDoor, http::Head, tailnet};
+use serde::Deserialize;
+
+use super::{ConnectionGuard, MAX_CONNECTIONS, RemoteAccess, SessionHost, remote_front_door};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Config {
+    server: Server,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Server {
+    listen: Vec<String>,
+    allow_anonymous: bool,
+    allowed_origins: Vec<String>,
+    tailnet: Tailnet,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Tailnet {
+    enabled: bool,
+    port: Option<u16>,
+}
+
+impl Tailnet {
+    fn listener(&self, socket: PathBuf) -> io::Result<Option<(u16, Admission)>> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let port = self
+            .port
+            .filter(|p| *p != 0)
+            .ok_or_else(|| io::Error::other("server.tailnet.port must be set to a nonzero port"))?;
+        let node = tailnet::Node::local(&socket)?;
+        Ok(Some((port, Admission::Tailnet { node, socket })))
+    }
+}
+
+enum Admission {
+    Loopback,
+    Tailnet {
+        node: tailnet::Node,
+        socket: PathBuf,
+    },
+}
+
+struct Listener {
+    host: Arc<SessionHost>,
+    shutdown: Arc<AtomicBool>,
+    allowed: Vec<String>,
+    admission: Admission,
+    grants: Mutex<HashMap<String, (RemoteAccess, FrontDoor)>>,
+}
+
+impl Listener {
+    fn serve(&self, addr: SocketAddr, peer: SocketAddr, duplex: Duplex) {
+        let identity = match &self.admission {
+            Admission::Loopback => peer.ip().is_loopback().then(|| addr.to_string()),
+            Admission::Tailnet { node, socket } => node.caller(socket, peer),
+        };
+        let Some(identity) = identity else {
+            FrontDoor::new(Default::default()).serve_if(duplex, |_| false);
+            return;
+        };
+        let door = {
+            let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            grants
+                .entry(identity.clone())
+                .or_insert_with(|| {
+                    let access = match &self.admission {
+                        Admission::Loopback => RemoteAccess::anonymous(),
+                        Admission::Tailnet { .. } => RemoteAccess::tailnet(&identity),
+                    };
+                    let door =
+                        remote_front_door(self.host.clone(), self.shutdown.clone(), access.clone());
+                    (access, door)
+                })
+                .1
+                .clone()
+        };
+        door.serve_if(duplex, |head| match &self.admission {
+            Admission::Loopback => admits(head, &addr.to_string(), &self.allowed),
+            Admission::Tailnet { node, .. } => node
+                .names()
+                .any(|name| admits(head, &format!("{name}:{}", addr.port()), &self.allowed)),
+        });
+    }
+
+    fn revoke(&self) {
+        for (_, (access, _)) in self
+            .grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+        {
+            access.revoke();
+        }
+    }
+}
+
+fn address(url: &str, allow_anonymous: bool) -> Result<SocketAddr, &'static str> {
+    let addr = url
+        .strip_prefix("tcp://")
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .ok_or("expected tcp://<loopback IP>:<port>")?;
+    if !addr.ip().is_loopback() {
+        return Err("only loopback addresses are allowed");
+    }
+    if !allow_anonymous {
+        return Err("server.allow_anonymous must be true because TCP cannot identify local users");
+    }
+    Ok(addr)
+}
+
+fn admits(head: &Head, authority: &str, allowed: &[String]) -> bool {
+    let mut host = false;
+    let mut origin = false;
+    for (name, value) in &head.headers {
+        if name.eq_ignore_ascii_case("host") {
+            if host || !value.eq_ignore_ascii_case(authority) {
+                return false;
+            }
+            host = true;
+        } else if name.eq_ignore_ascii_case("origin") {
+            if origin || value.is_empty() || value == "null" || !allowed.contains(value) {
+                return false;
+            }
+            origin = true;
+        }
+    }
+    host
+}
+
+pub(super) fn start(
+    host: &Arc<SessionHost>,
+    shutdown: &Arc<AtomicBool>,
+) -> Vec<(SocketAddr, thread::JoinHandle<()>)> {
+    let path = host.home().join("paneflow.json");
+    let config = paneflow_config::loader::read_config_string(&path).and_then(|contents| {
+        Ok(serde_json::from_str::<Config>(
+            contents.as_deref().unwrap_or("{}"),
+        )?)
+    });
+    let server = match config {
+        Ok(config) => config.server,
+        Err(error) => {
+            log::warn!("server.listen disabled: {error}");
+            return Vec::new();
+        }
+    };
+    let active = Arc::new(AtomicUsize::new(0));
+    let make_listener = |admission| {
+        Arc::new(Listener {
+            host: host.clone(),
+            shutdown: shutdown.clone(),
+            allowed: server.allowed_origins.clone(),
+            admission,
+            grants: Mutex::default(),
+        })
+    };
+    let mut handles = Vec::new();
+    for url in server.listen {
+        let addr = match address(&url, server.allow_anonymous) {
+            Ok(addr) => addr,
+            Err(reason) => {
+                log::warn!("server.listen refused {url:?}: {reason}");
+                continue;
+            }
+        };
+        match listen(addr, make_listener(Admission::Loopback), active.clone()) {
+            Ok(handle) => handles.push(handle),
+            Err(error) => log::warn!("server.listen failed for {addr}: {error}"),
+        }
+    }
+    match server.tailnet.listener(tailnet::SOCKET.into()) {
+        Ok(Some((port, admission))) => {
+            let policy = make_listener(admission);
+            if let Admission::Tailnet { node, .. } = &policy.admission {
+                for ip in node.addresses() {
+                    let addr = SocketAddr::new(ip, port);
+                    match listen(addr, policy.clone(), active.clone()) {
+                        Ok(handle) => handles.push(handle),
+                        Err(error) => log::warn!("server.tailnet failed for {addr}: {error}"),
+                    }
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => log::warn!("server.tailnet disabled: {error}"),
+    }
+    handles
+}
+
+fn listen(
+    addr: SocketAddr,
+    policy: Arc<Listener>,
+    active: Arc<AtomicUsize>,
+) -> io::Result<(SocketAddr, thread::JoinHandle<()>)> {
+    let listener = TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let handle = thread::Builder::new()
+        .name("paneflow-listener".into())
+        .spawn(move || {
+            while !policy.shutdown.load(Ordering::Acquire) {
+                let (stream, peer) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        if error.kind() != io::ErrorKind::WouldBlock {
+                            log::warn!("server.listen accept failed: {error}");
+                        }
+                        thread::park_timeout(Duration::from_millis(20));
+                        continue;
+                    }
+                };
+                let Some(guard) = ConnectionGuard::try_acquire(active.clone(), MAX_CONNECTIONS)
+                else {
+                    continue;
+                };
+                let policy = policy.clone();
+                if let Err(error) =
+                    thread::Builder::new()
+                        .name("paneflow-tcp".into())
+                        .spawn(move || {
+                            let _guard = guard;
+                            if stream.set_nonblocking(false).is_ok() {
+                                let _ = stream.set_nodelay(true);
+                                policy.serve(addr, peer, Duplex::remote(stream));
+                            }
+                        })
+                {
+                    log::warn!("server.listen cannot start connection: {error}");
+                }
+            }
+            policy.revoke();
+        })?;
+    log::info!("server listening at {addr}");
+    Ok((addr, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+
+    use paneflow_wire::client::{Control, Opened, hello};
+    use paneflow_wire::{CONTROL_PATH, CONTROL_SUBPROTOCOL, Endpoint};
+    use serde_json::json;
+
+    use super::*;
+    use crate::server::{METHOD_WHOAMI, tests::test_endpoint};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn tailnet_requires_opt_in_and_port_before_contacting_the_service() {
+        assert!(
+            Tailnet::default()
+                .listener(PathBuf::new())
+                .unwrap()
+                .is_none()
+        );
+        for port in [None, Some(0)] {
+            let config = Tailnet {
+                enabled: true,
+                port,
+            };
+            assert!(
+                config
+                    .listener(PathBuf::new())
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("server.tailnet.port")
+            );
+        }
+    }
+
+    #[test]
+    fn tailnet_rechecks_the_socket_peer_before_control_and_data() {
+        use interprocess::local_socket::traits::Listener as _;
+        use paneflow_wire::data::DATA_PATH;
+        use paneflow_wire::http::{self, HeadRead};
+        use std::time::Instant;
+
+        let home = tempfile::tempdir().unwrap();
+        let socket = test_endpoint(home.path());
+        let local = crate::server::bind_owner_only(&socket, "paneflow-host").unwrap();
+        let status = json!({"BackendState":"Running","Self":{
+            "ID":"server","UserID":42,"DNSName":"desk.lab.ts.net.",
+            "TailscaleIPs":["100.70.1.1","0.0.0.0","127.0.0.1","fd7a:115c:a1e0::1"]
+        }});
+        let owner = json!({"UserProfile":{"ID":42},"Node":{
+            "StableID":"phone","User":42,"Addresses":["100.70.1.2/32"]
+        }});
+        let mut other = owner.clone();
+        other["Node"]["User"] = json!(17);
+        other["UserProfile"]["ID"] = json!(17);
+        let mut tagged = owner.clone();
+        tagged["Node"]["Tags"] = json!(["tag:test"]);
+        let mut mismatched = owner.clone();
+        mismatched["UserProfile"]["ID"] = json!(17);
+        let mut wrong_address = owner.clone();
+        wrong_address["Node"]["Addresses"] = json!(["100.70.1.9/32"]);
+        let mut responses = vec![("status?peers=false", status.clone())];
+        for reply in [
+            other,
+            tagged,
+            json!({}),
+            mismatched,
+            wrong_address,
+            owner.clone(),
+            owner.clone(),
+            owner,
+        ] {
+            responses.push(("status?peers=false", status.clone()));
+            responses.push(("whois?proto=tcp&addr=100.70.1.2:5179", reply));
+        }
+        let service = thread::spawn(move || {
+            for (route, response) in responses {
+                let mut pipe = Duplex::accepted(local.accept().unwrap(), Vec::new()).unwrap();
+                let HeadRead::Head(head) =
+                    http::read_head(pipe.recv_half(), 4096, Instant::now() + WAIT).unwrap()
+                else {
+                    panic!("missing LocalAPI request")
+                };
+                assert_eq!(head.header("host"), Some("local-tailscaled.sock"));
+                assert_eq!(
+                    format!("{}?{}", head.path, head.query.unwrap()),
+                    format!("/localapi/v0/{route}")
+                );
+                http::write_json(pipe.send_half(), 200, &response, WAIT).unwrap();
+            }
+        });
+        let config: Config =
+            serde_json::from_value(json!({"server":{"tailnet":{"enabled":true,"port":8080}}}))
+                .unwrap();
+        let (port, admission) = config.server.tailnet.listener(socket).unwrap().unwrap();
+        let Admission::Tailnet { node, .. } = &admission else {
+            panic!("expected tailnet")
+        };
+        assert_eq!(
+            node.addresses()
+                .map(|ip| ip.to_string())
+                .collect::<Vec<_>>(),
+            ["100.70.1.1", "fd7a:115c:a1e0::1"]
+        );
+        let policy = Arc::new(Listener {
+            host: SessionHost::open(
+                home.path(),
+                &test_endpoint(home.path()),
+                crate::HostTimings::default(),
+            )
+            .unwrap(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            allowed: Vec::new(),
+            admission,
+            grants: Mutex::default(),
+        });
+        let connect = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let policy = policy.clone();
+            thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                policy.serve(
+                    SocketAddr::from(([100, 70, 1, 1], port)),
+                    "100.70.1.2:5179".parse().unwrap(),
+                    Duplex::remote(stream),
+                );
+            });
+            addr
+        };
+        let refuse = |path, host| {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}:8080\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+            );
+            let endpoint = Endpoint::websocket("desk:8080", connect()).unwrap();
+            assert_eq!(
+                paneflow_wire::client::exchange(endpoint, request.as_bytes(), WAIT)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                403
+            );
+        };
+        for path in [
+            CONTROL_PATH,
+            DATA_PATH,
+            CONTROL_PATH,
+            DATA_PATH,
+            CONTROL_PATH,
+        ] {
+            refuse(path, "desk");
+        }
+        refuse(DATA_PATH, "foreign.test");
+        for (kind, authority, principal) in [
+            ("cli", "desk:8080", "external"),
+            ("app", "desk.lab.ts.net:8080", "window"),
+        ] {
+            let mut request = hello(1, 1, None);
+            request["client"]["kind"] = json!(kind);
+            let endpoint = Endpoint::websocket(authority, connect()).unwrap();
+            let Opened::Welcome(mut client) = Control::open(endpoint, &request, WAIT).unwrap()
+            else {
+                panic!("expected welcome")
+            };
+            let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
+            assert_eq!(who["payload"]["principal"], principal);
+        }
+        service.join().unwrap();
+        refuse(DATA_PATH, "desk");
+        policy.revoke();
+    }
+
+    #[test]
+    fn only_explicit_anonymous_loopback_can_bind() {
+        assert!(address("tcp://[::1]:8000", true).is_ok());
+        assert!(
+            address("tcp://127.0.0.1:8000", false)
+                .unwrap_err()
+                .contains("allow_anonymous")
+        );
+        for url in [
+            "tcp://0.0.0.0:8000",
+            "tcp://[::]:8000",
+            "tcp://192.0.2.1:8000",
+            "tcp://localhost:8000",
+            "ws://127.0.0.1:8000",
+        ] {
+            assert!(address(url, true).is_err());
+        }
+    }
+
+    fn handshake(addr: SocketAddr, headers: &str) -> String {
+        let mut stream = TcpStream::connect_timeout(&addr, WAIT).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET {CONTROL_PATH} HTTP/1.1\r\n{headers}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {CONTROL_SUBPROTOCOL}\r\n\r\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn listener_checks_the_handshake_and_never_grants_window_access() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        assert!(start(&host, &shutdown).is_empty());
+        let path = home.path().join("paneflow.json");
+        let mut config = json!({"server": {
+            "listen": ["tcp://127.0.0.1:0"],
+            "allowed_origins": ["null", "https://example.test"]
+        }});
+        std::fs::write(&path, config.to_string()).unwrap();
+        assert!(start(&host, &shutdown).is_empty());
+        config["server"]["allow_anonymous"] = json!(true);
+        std::fs::write(&path, config.to_string()).unwrap();
+        let (addr, handle) = start(&host, &shutdown).pop().unwrap();
+        let host = format!("Host: {addr}\r\n");
+        for headers in [
+            String::new(),
+            "Host: foreign.test\r\n".to_owned(),
+            format!("{host}{host}"),
+            format!("{host}Origin: null\r\n"),
+            format!("{host}Origin: https://example.test.evil\r\n"),
+            format!("{host}Origin: https://example.test\r\noRigin: null\r\n"),
+        ] {
+            assert_eq!(handshake(addr, &headers), "HTTP/1.1 403 Forbidden\r\n");
+        }
+        assert!(
+            handshake(addr, &format!("{host}Origin: https://example.test\r\n"))
+                .starts_with("HTTP/1.1 101 ")
+        );
+        let mut request = hello(1, 1, None);
+        request["client"]["kind"] = json!("app");
+        let endpoint = Endpoint::websocket(&addr.to_string(), addr).unwrap();
+        let Opened::Welcome(mut client) = Control::open(endpoint, &request, WAIT).unwrap() else {
+            panic!("expected welcome");
+        };
+        let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
+        assert_eq!(who["payload"]["principal"], "external");
+        shutdown.store(true, Ordering::Release);
+        handle.join().unwrap();
+        assert!(TcpStream::connect_timeout(&addr, WAIT).is_err());
+    }
+}

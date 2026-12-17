@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{TIMEOUT, default_server, endpoint, listen};
-use paneflow_wire::client::call_once;
+use paneflow_wire::client::{Control, Opened, call_once, hello};
 use paneflow_wire::data::{
     DATA_PATH, DataStream, Handshake, TERMINAL_SUBPROTOCOL, Ticket, Welcome,
 };
 use paneflow_wire::link::{Link, LinkEvent, LinkHello};
 use paneflow_wire::transport::RemoteStream;
 use paneflow_wire::ws::{Message, MessageRead};
-use paneflow_wire::{CALL_PATH, CONTROL_PATH, Duplex, Endpoint, FrontDoorLimits};
+use paneflow_wire::{
+    CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Duplex, Endpoint, FrontDoor, FrontDoorLimits,
+};
 use serde_json::json;
 
 struct TestStream {
@@ -107,6 +109,151 @@ fn an_authority_cannot_add_headers_or_include_credentials() {
     for bad in ["", "host\r\nX: injected", "user@host", "host/path"] {
         assert!(Endpoint::remote::<TestStream>(bad, |_| unreachable!()).is_err());
     }
+}
+
+fn scripted_control(timeout: Duration) -> (Box<Control>, paneflow_wire::http::Upgrade) {
+    let (connected, peer) = channel();
+    let target = Endpoint::remote("test.example", move |_| {
+        let (client, server) = pair();
+        let connected = connected.clone();
+        let door = FrontDoor::new(FrontDoorLimits::default()).websocket(
+            CONTROL_PATH,
+            CONTROL_SUBPROTOCOL,
+            Arc::new(move |mut upgrade| {
+                upgrade
+                    .writer
+                    .text(r#"{"type":"welcome"}"#, TIMEOUT)
+                    .unwrap();
+                connected.send(upgrade).unwrap();
+            }),
+        );
+        std::thread::spawn(move || door.serve(Duplex::remote(server)));
+        Ok(client)
+    })
+    .unwrap();
+    let Opened::Welcome(client) = Control::open(target, &hello(1, 1, None), timeout).unwrap()
+    else {
+        panic!("missing welcome");
+    };
+    (client, peer.recv_timeout(TIMEOUT).unwrap())
+}
+
+#[test]
+fn control_retries_an_expired_wait_after_receiving_its_reply_during_another_wait() {
+    let (mut client, mut server) = scripted_control(Duration::from_secs(2));
+    let first = client.send_request("echo", json!({})).unwrap();
+    let second = client.send_request("echo", json!({})).unwrap();
+    assert_eq!(
+        client.response(&first).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    for _ in 2..64 {
+        client.send_request("echo", json!({})).unwrap();
+    }
+    assert_eq!(
+        client.send_request("echo", json!({})).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    for (id, payload) in [(&first, 1), (&second, 2)] {
+        server
+            .writer
+            .text(
+                &json!({"type":"response","id":id,"payload":payload}).to_string(),
+                TIMEOUT,
+            )
+            .unwrap();
+    }
+    drop(server);
+    assert_eq!(client.response(&second).unwrap()["payload"], 2);
+    assert_eq!(client.response(&first).unwrap()["payload"], 1);
+}
+
+#[test]
+fn control_releases_an_expired_call_slot_and_ignores_its_late_reply() {
+    let (mut client, mut server) = scripted_control(Duration::from_secs(2));
+    for _ in 0..63 {
+        client.send_request("echo", json!({})).unwrap();
+    }
+    assert_eq!(
+        client.call("echo", json!({})).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let read = |peer: &mut paneflow_wire::http::Upgrade| {
+        let MessageRead::Message(Message::Text(text)) =
+            peer.reader.read(1024, Instant::now() + TIMEOUT).unwrap()
+        else {
+            panic!("expected a control message");
+        };
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    assert_eq!(read(&mut server)["type"], "hello");
+    for _ in 0..63 {
+        assert_eq!(read(&mut server)["type"], "request");
+    }
+    let expired = read(&mut server);
+    for id in [expired["id"].clone(), json!("r65")] {
+        server
+            .writer
+            .text(
+                &json!({"type":"response","id":id,"payload":"stale"}).to_string(),
+                TIMEOUT,
+            )
+            .unwrap();
+    }
+    let responder = std::thread::spawn(move || {
+        let request = read(&mut server);
+        assert_eq!(request["type"], "request");
+        server
+            .writer
+            .text(
+                &json!({"type":"response","id":request["id"],"payload":"fresh"}).to_string(),
+                TIMEOUT,
+            )
+            .unwrap();
+    });
+    let response = client.call("echo", json!({})).unwrap();
+    responder.join().unwrap();
+    assert_eq!(response["payload"], "fresh");
+}
+
+#[test]
+fn control_delivers_reordered_responses_once_and_keeps_interleaved_events() {
+    let (mut client, mut server) = scripted_control(TIMEOUT);
+    let first = client.send_request("echo", json!({})).unwrap();
+    client
+        .send_request_with_id("second", "echo", json!({}))
+        .unwrap();
+    for message in [
+        json!({"type":"event","seq":1}),
+        json!({"type":"response","id":"second","payload":2}),
+        json!({"type":"response","id":"second","payload":99}),
+        json!({"type":"response","id":"future","payload":99}),
+        json!({"type":"event","seq":2}),
+        json!({"type":"response","id":first,"payload":1}),
+        json!({"type":"response","id":"second","payload":99}),
+    ] {
+        server.writer.text(&message.to_string(), TIMEOUT).unwrap();
+    }
+    assert_eq!(client.response(&first).unwrap()["payload"], 1);
+    assert_eq!(client.event().unwrap()["seq"], 1);
+    assert_eq!(client.event().unwrap()["seq"], 2);
+    client
+        .send_request_with_id("future", "echo", json!({}))
+        .unwrap();
+    server
+        .writer
+        .text(r#"{"type":"response","id":"future","payload":3}"#, TIMEOUT)
+        .unwrap();
+    server
+        .writer
+        .text(r#"{"type":"event","seq":3}"#, TIMEOUT)
+        .unwrap();
+    drop(server);
+    assert_eq!(client.response("second").unwrap()["payload"], 2);
+    assert!(client.response("second").is_err());
+    assert_eq!(client.event().unwrap()["seq"], 3);
+    assert_eq!(client.response("future").unwrap()["payload"], 3);
+    assert!(client.response("second").is_err());
 }
 
 fn exercise(remote: bool) {
