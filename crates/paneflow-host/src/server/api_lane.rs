@@ -791,7 +791,14 @@ impl HostApi {
         let ticket = self
             .shared
             .data
-            .issue(session, generation, subprotocol, data::LOCAL_USER);
+            .issue(
+                session,
+                generation,
+                subprotocol,
+                data::LOCAL_USER,
+                principal,
+            )
+            .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
         Ok(serde_json::json!({"ticket": ticket.encode()}))
     }
 

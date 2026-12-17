@@ -576,6 +576,22 @@ fn a_program_that_learns_its_own_stream_nonce_cannot_forge_a_message_into_anothe
 }
 
 #[test]
+fn data_connect_refuses_excess_tickets_and_preserves_every_live_ticket() {
+    let mut harness = harness();
+    let (session, _) = harness.create(&["idle"]);
+    harness.wait_text(&session, "fixture idle");
+    let tickets: Vec<_> = (0..64).map(|_| harness.ticket(&session)).collect();
+    let refused = harness.connect_reply(json!({"session": session}));
+    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    assert_eq!(refused["error"]["message"], "too many unused data tickets");
+    for ticket in tickets {
+        DataStream::hello(&harness.endpoint, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
+            .expect("saturation preserves earlier tickets");
+    }
+    harness.ticket(&session);
+}
+
+#[test]
 fn bad_tickets_and_handshakes_are_rejected() {
     let mut harness = harness();
     let (session, _) = harness.create(&["idle"]);
