@@ -61,6 +61,7 @@ const VERBS: &[&str] = &[
     "host",
     "resume",
     "serve",
+    "server",
     "sessions",
     "events",
     "agent",
@@ -193,6 +194,12 @@ pub fn global_help(version: &str, macos: bool) -> String {
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ServerCommand {
+    #[command(about = "Print the running server's identity and uptime as JSON")]
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -508,6 +515,8 @@ enum Commands {
         about = "Start, inspect or stop the per-home worker that owns agent activity and serves Controllers"
     )]
     Serve(serve_cmd::ServeCommand),
+    #[command(subcommand, about = "Inspect the running Paneflow server")]
+    Server(ServerCommand),
     #[command(
         about = "Read the worker's session projection as a Controller: a bootstrap carrying its advertised capabilities, then one frame per reduced transition"
     )]
@@ -773,7 +782,12 @@ pub fn run() -> i32 {
         };
     }
 
-    let client = match server::server() {
+    let connection = match command {
+        Commands::Server(ServerCommand::Status) => server::running_server()
+            .ok_or_else(|| CliError::runtime("no running Paneflow server is reachable")),
+        _ => server::server(),
+    };
+    let client = match connection {
         Ok(client) => client,
         Err(e) => {
             eprintln!("paneflow: {}", e.message);
@@ -957,6 +971,10 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Host(command) => host_cmd::run(command),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
+        Commands::Server(ServerCommand::Status) => {
+            print_json(&client.call("server.status", serde_json::json!({}))?)?;
+            Ok(EXIT_OK)
+        }
         Commands::Sessions {
             command,
             follow,

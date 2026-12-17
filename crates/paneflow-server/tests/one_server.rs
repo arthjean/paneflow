@@ -1260,6 +1260,25 @@ fn the_versioned_server_keeps_its_helpers_after_the_package_is_replaced() {
     package.close().unwrap();
 
     let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let response = control(home.path())
+        .call("server.status", json!({}))
+        .unwrap();
+    let identity = &response["payload"];
+    let history = paneflow_api::history::History::shipped();
+    assert_eq!(identity["pid"], server.id(), "{response}");
+    assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(identity["api_revision"], history.newest());
+    assert_eq!(identity["api_min_revision"], history.min());
+    assert_eq!(identity["endpoint"], endpoint.display().to_string());
+    assert_eq!(
+        dir,
+        paneflow_home::server_build_dir_in(
+            home.path(),
+            env!("CARGO_PKG_VERSION"),
+            identity["build_id"].as_str().unwrap()
+        )
+    );
+    assert!(identity["uptime_ms"].as_u64().is_some());
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
     let status = client.call("host.status", json!({})).unwrap();

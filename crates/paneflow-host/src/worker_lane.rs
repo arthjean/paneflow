@@ -37,6 +37,8 @@ pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
 pub trait WorkerLane: Send + Sync {
     fn save_layout(&self) -> Result<(), String>;
 
+    fn server_build_id(&self) -> &str;
+
     fn follow(
         &self,
         caller: &LaneCaller<'_>,

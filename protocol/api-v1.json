@@ -4733,6 +4733,85 @@
         {
           "params": {},
           "result": {
+            "api_min_revision": 1,
+            "api_revision": 1,
+            "build_id": "abc123",
+            "endpoint": "paneflow.sock",
+            "pid": 4242,
+            "uptime_ms": 60000,
+            "version": "0.19.0"
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.status",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "api_min_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "api_revision": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "build_id": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pid",
+          "version",
+          "build_id",
+          "api_revision",
+          "api_min_revision",
+          "endpoint",
+          "uptime_ms"
+        ],
+        "title": "ServerStatusResult",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Report the running server's identity, supported API revisions, endpoint, and uptime."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {},
+          "result": {
             "build_id": "9f2c",
             "capabilities": [
               "agent.follow"
