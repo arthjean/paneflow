@@ -157,6 +157,7 @@ fn one_server_process_serves_the_host_endpoint_the_worker_endpoint_and_api_contr
 
     let host = host_identity(home.path());
     let worker = worker_identity(home.path());
+    assert!(paneflow_host::bootstrap::legacy_host(home.path()).is_none());
     let response = control(home.path())
         .call("session.list", json!({}))
         .expect("session.list answers on /api/control");

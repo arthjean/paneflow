@@ -356,8 +356,12 @@ pub(crate) fn run() {
     crate::tmux_compat::ensure_shim_link();
     startup_trace::mark("helpers_extracted");
 
-    host_bootstrap::start_in_background();
-    worker_bootstrap::start_in_background();
+    let legacy = paneflow_home::paneflow_home()
+        .and_then(|home| paneflow_host::bootstrap::legacy_host(&home).map(|host| (home, host)));
+    if legacy.is_none() {
+        host_bootstrap::start_in_background();
+        worker_bootstrap::start_in_background();
+    }
 
     #[cfg(target_os = "windows")]
     if let Err(err) = windows_app_identity::ensure_process_app_user_model_id() {
@@ -368,7 +372,7 @@ pub(crate) fn run() {
 
     application()
         .with_assets(assets::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             startup_trace::mark("gpui_app_ready");
             let config = paneflow_config::loader::load_config();
             startup_trace::mark("config_loaded");
@@ -411,38 +415,46 @@ pub(crate) fn run() {
             let titlebar_options = main_window_titlebar();
 
             startup_trace::mark("window_requested");
-            let window_result = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(crate::window_state::minimum_size()),
-                    window_decorations: Some(decorations),
-                    titlebar: Some(titlebar_options),
-                    window_background: crate::app::constants::initial_window_background(&config),
-                    app_id: Some("paneflow".into()),
-                    icon: crate::app_icon::window_icon(config.resolved_app_icon()),
-                    ..crate::frame_policy::paced_window_options()
-                },
-                |window, cx| {
-                    crate::app_icon::apply_to_window(window, config.resolved_app_icon());
-                    #[cfg(target_os = "windows")]
-                    if crate::app::constants::windows_supports_system_backdrop() {
-                        crate::window_chrome::backdrop::apply_system_backdrop(
-                            window,
-                            crate::theme::active_palette().background.l > 0.5,
-                            crate::window_chrome::frame_backdrop(&config, window).is_blended(),
-                        );
-                    }
-                    #[cfg(target_os = "linux")]
-                    crate::window_chrome::linux_backdrop::sync_window_backdrop(
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(crate::window_state::minimum_size()),
+                window_decorations: Some(decorations),
+                titlebar: Some(titlebar_options),
+                window_background: crate::app::constants::initial_window_background(&config),
+                app_id: Some("paneflow".into()),
+                icon: crate::app_icon::window_icon(config.resolved_app_icon()),
+                ..crate::frame_policy::paced_window_options()
+            };
+            let setup = |window: &mut Window, _cx: &mut App| {
+                crate::app_icon::apply_to_window(window, config.resolved_app_icon());
+                #[cfg(target_os = "windows")]
+                if crate::app::constants::windows_supports_system_backdrop() {
+                    crate::window_chrome::backdrop::apply_system_backdrop(
                         window,
+                        crate::theme::active_palette().background.l > 0.5,
                         crate::window_chrome::frame_backdrop(&config, window).is_blended(),
-                        cx,
                     );
+                }
+                #[cfg(target_os = "linux")]
+                crate::window_chrome::linux_backdrop::sync_window_backdrop(
+                    window,
+                    crate::window_chrome::frame_backdrop(&config, window).is_blended(),
+                    _cx,
+                );
 
-                    startup_trace::mark("window_created");
+                startup_trace::mark("window_created");
+            };
+            let window_result = if let Some((home, host)) = legacy {
+                cx.open_window(options, |window, cx| {
+                    setup(window, cx);
+                    migration::confirm(home, host, window, cx)
+                }).map(|_| ())
+            } else {
+                cx.open_window(options, |window, cx| {
+                    setup(window, cx);
                     mount_paneflow_app(window, cx)
-                },
-            );
+                }).map(|_| ())
+            };
 
             startup_trace::mark("window_open_returned");
             match window_result {
@@ -470,6 +482,8 @@ pub(crate) fn run() {
             }
         });
 }
+
+mod migration;
 
 #[cfg(target_os = "linux")]
 fn linux_window_failure_message(underlying: &str) -> String {

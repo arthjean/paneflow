@@ -109,6 +109,29 @@ pub struct HostClient {
 }
 
 impl HostClient {
+    pub(crate) fn legacy(endpoint: &Path) -> Option<Self> {
+        let mut wire =
+            Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE).ok()?;
+        wire.write_raw_with_timeout(b"GET /api/control HTTP/1.0\r\n\r\n", REQUEST_DEADLINE)
+            .ok()?;
+        let LineRead::Line(line) = wire.read_line(REQUEST_DEADLINE).ok()? else {
+            return None;
+        };
+        let response: Value = serde_json::from_str(&line).ok()?;
+        if response["jsonrpc"] != "2.0"
+            || response.get("id") != Some(&Value::Null)
+            || response["error"]["code"] != protocol::ERR_PARSE
+        {
+            return None;
+        }
+        Self::greet(
+            Transport::Wire(wire),
+            &ClientHello::control("paneflow-desktop-bootstrap"),
+            REQUEST_DEADLINE,
+        )
+        .ok()
+    }
+
     pub fn connect(endpoint: &Path, hello: &ClientHello) -> Result<Self, HostClientError> {
         Self::connect_within(endpoint, hello, REQUEST_DEADLINE)
     }

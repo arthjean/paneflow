@@ -523,6 +523,64 @@ pub fn restore_wait() -> Duration {
     RESTORE_WAIT
 }
 
+fn legacy_client(home: &Path) -> Option<HostClient> {
+    let recorded = read_instance_record(home)?;
+    let endpoint = host_endpoint_path(home);
+    if recorded.name != "paneflow-host"
+        || Path::new(&recorded.endpoint) != endpoint
+        || paneflow_home::home_fingerprint(Path::new(&recorded.home))
+            != paneflow_home::home_fingerprint(home)
+    {
+        return None;
+    }
+    let client = HostClient::legacy(&endpoint)?;
+    (client.identity() == &recorded).then_some(client)
+}
+
+pub fn legacy_host(home: &Path) -> Option<HostIdentity> {
+    legacy_client(home).map(|client| client.identity().clone())
+}
+
+pub fn migrate_legacy_host(
+    home: &Path,
+    confirmed: &HostIdentity,
+    client_name: &str,
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
+    let _lock = BootstrapLock::acquire(home)?;
+    let executable = prepare()?;
+    let mut client = legacy_client(home)
+        .filter(|client| client.identity() == confirmed)
+        .ok_or_else(|| {
+            BootstrapError::Prepare(
+                "The previous host changed or stopped responding. Open Paneflow again.".into(),
+            )
+        })?;
+    let reply = client
+        .call(
+            "host.shutdown",
+            serde_json::json!({"force": true, "save": true}),
+        )
+        .map_err(|error| BootstrapError::Prepare(format!("host.shutdown: {error}")))?;
+    if reply["stopping"] != true || reply["host_instance"] != confirmed.host_instance.as_str() {
+        return Err(BootstrapError::Prepare(
+            "The previous host did not confirm shutdown.".into(),
+        ));
+    }
+    drop(client);
+    drop(
+        OwnerLock::acquire(home, RETIRE_WAIT)
+            .map_err(|error| BootstrapError::Prepare(error.to_string()))?,
+    );
+    start_host(
+        home,
+        client_name,
+        HostLifetime::OutlivesCaller,
+        executable,
+        true,
+    )
+}
+
 pub fn restart_host_with(
     home: &Path,
     client_name: &str,
@@ -1034,6 +1092,84 @@ fn classify_spawn_error(executable: &Path, source: io::Error) -> BootstrapError 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_migration_requires_the_same_line_only_host_before_and_after_consent() {
+        use interprocess::local_socket::prelude::*;
+        use paneflow_ipc_client::line_wire::{LineRead, Wire};
+        use serde_json::{Value, json};
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let endpoint = host_endpoint_path(home);
+        let host =
+            crate::SessionHost::open(home, &endpoint, crate::HostTimings::default()).unwrap();
+        let identity = host.identity().clone();
+        let listener = crate::server::bind_owner_only(&endpoint, "legacy-test").unwrap();
+        let fixture = std::thread::spawn(move || {
+            for attempt in 0..4 {
+                let mut wire = Wire::new(
+                    listener.accept().unwrap(),
+                    crate::protocol::MAX_CONTROL_FRAME_BYTES,
+                )
+                .unwrap();
+                let mut read = || wire.read_line(PROBE_PATIENCE).unwrap();
+                assert!(
+                    matches!(read(), LineRead::Line(line) if line.starts_with("GET /api/control "))
+                );
+                assert!(matches!(read(), LineRead::Line(line) if line.trim().is_empty()));
+                if attempt == 0 {
+                    continue;
+                }
+                wire.write_json(&json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32700}}))
+                    .unwrap();
+                let LineRead::Line(line) = wire.read_line(PROBE_PATIENCE).unwrap() else {
+                    panic!("no hello")
+                };
+                let hello: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(hello["method"], "host.hello");
+                assert_eq!(hello["params"]["client"], "paneflow-desktop-bootstrap");
+                wire.write_json(&crate::protocol::result_envelope(
+                    &hello["id"],
+                    json!(identity),
+                ))
+                .unwrap();
+                if attempt < 3 {
+                    assert!(matches!(
+                        wire.read_line(PROBE_PATIENCE),
+                        Ok(LineRead::Eof) | Err(_)
+                    ));
+                    continue;
+                }
+                let LineRead::Line(line) = wire.read_line(PROBE_PATIENCE).unwrap() else {
+                    panic!("no shutdown")
+                };
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], "host.shutdown");
+                assert_eq!(request["params"]["force"], true);
+                wire.write_json(&crate::protocol::error_envelope(
+                    &request["id"],
+                    -32035,
+                    "cannot save",
+                    None,
+                ))
+                .unwrap();
+            }
+        });
+        assert!(legacy_host(home).is_none());
+        let confirmed = legacy_host(home).unwrap();
+        let mut stale = confirmed.clone();
+        stale.host_instance = crate::HostInstanceToken::new();
+        let migrate =
+            |identity| migrate_legacy_host(home, identity, "test", || Ok(home.join("missing")));
+        assert!(migrate(&stale).unwrap_err().to_string().contains("changed"));
+        assert!(
+            migrate(&confirmed)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot save")
+        );
+        fixture.join().unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
