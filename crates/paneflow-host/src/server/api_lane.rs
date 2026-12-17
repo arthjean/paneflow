@@ -1441,6 +1441,11 @@ impl Service for HostApi {
             if !local_owner {
                 return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
             }
+            if method == "server.pairing.list" {
+                return Ok(serde_json::json!(crate::pairing::Service::devices(
+                    host.home()
+                )?));
+            }
             if method != "server.pairing.open" {
                 if !matches!(
                     method,

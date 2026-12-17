@@ -34,6 +34,8 @@ paneflow-home = { workspace = true }
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-program-resume.workspace = true
 paneflow-resume-handoff.workspace = true
+gethostname = "1.1"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 paneflow-host = { workspace = true }
 paneflow-terminal-ghostty = { path = "../crates/paneflow-terminal-ghostty", features = [
     "native",

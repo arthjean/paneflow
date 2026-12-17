@@ -96,6 +96,17 @@ impl Registry {
         }
     }
 
+    pub(super) fn devices(home: &Path) -> Result<BTreeMap<String, String>, ApiError> {
+        match load::<Identity>(home, "server") {
+            Ok(identity) => Ok(identity.devices),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(_) => Err(ApiError::new(
+                ErrorCode::Internal,
+                "Could not read paired devices.",
+            )),
+        }
+    }
+
     pub(super) fn remove_offline(home: &Path, id: &str) -> Result<(), ApiError> {
         let identity = load(home, "server").map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => missing(),

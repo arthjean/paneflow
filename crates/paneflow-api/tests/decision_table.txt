@@ -199,6 +199,10 @@ server.pairing.remove host window allowed:instance allowed:instance allowed:inst
 server.pairing.remove host pane refused:principal_refused refused:principal_refused refused:principal_refused none
 server.pairing.remove host external allowed:instance allowed:instance allowed:instance none
 server.pairing.remove host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+server.pairing.list host window allowed:instance allowed:instance allowed:instance none
+server.pairing.list host pane refused:principal_refused refused:principal_refused refused:principal_refused none
+server.pairing.list host external allowed:instance allowed:instance allowed:instance none
+server.pairing.list host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 server.pairing.open host window allowed:instance allowed:instance allowed:instance none
 server.pairing.open host pane refused:principal_refused refused:principal_refused refused:principal_refused none
 server.pairing.open host external allowed:instance allowed:instance allowed:instance none

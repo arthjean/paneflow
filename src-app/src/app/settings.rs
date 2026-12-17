@@ -51,6 +51,9 @@ impl PaneFlowApp {
             self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
+        if section == SettingsSection::Devices {
+            self.open_devices(cx);
+        }
         if section == SettingsSection::Usage {
             self.open_usage_page(cx);
         }

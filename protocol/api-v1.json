@@ -5873,6 +5873,50 @@
       "audience": "not_pane",
       "examples": [
         {
+          "params": {},
+          "result": {
+            "devices": {}
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "server.pairing.list",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "NoParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "devices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "devices"
+        ],
+        "title": "PairedDevices",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List paired devices by public key and name on the local server."
+    },
+    {
+      "audience": "not_pane",
+      "examples": [
+        {
           "params": {
             "name": "Studio"
           },

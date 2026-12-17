@@ -9,6 +9,7 @@ pub(crate) enum SettingsSection {
     Editor,
     Agents,
     Usage,
+    Devices,
     Workspaces,
     Spaces,
     Worktrees,
