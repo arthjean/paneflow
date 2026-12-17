@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::workspace::{Bootstrap, WorkspaceList, WorkspaceRow, WorkspaceView};
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
@@ -15,7 +16,8 @@ use crate::control_link::StreamFrame;
 const RETRY: Duration = Duration::from_millis(500);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
 const IDLE_CHECK: Duration = Duration::from_millis(500);
-pub(crate) const VIEW_EVENTS: [&str; 5] = [
+pub(crate) const VIEW_EVENTS: [&str; 6] = [
+    "hosts_changed",
     "workspace_view_changed",
     "workspaces_changed",
     "surface_event",
@@ -28,6 +30,7 @@ pub(crate) enum Request {
     Apply { token: u64, ops: Vec<Value> },
     View { workspace: u64 },
     List,
+    Hosts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +42,9 @@ pub(crate) struct Connected {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Incoming {
     Unavailable,
+    HostsChanged,
+    Hosts(HostList),
+    RemoteError(String),
     Connected(Box<Connected>),
     Disconnected,
     Resumed,
@@ -70,6 +76,7 @@ pub(crate) enum Incoming {
 #[derive(Default)]
 struct Outbox {
     queue: VecDeque<Request>,
+    remote: Option<Link>,
     closed: bool,
 }
 
@@ -157,6 +164,98 @@ impl LayoutLink {
         Some(Self { shared, incoming })
     }
 
+    pub(crate) fn remote(
+        addresses: Vec<String>,
+        connection: Arc<Mutex<()>>,
+        wake: AppWake,
+        resolve: impl Fn(&str) -> Result<paneflow_wire::Endpoint, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        use paneflow_wire::link::{LinkEvent, LinkHello};
+        let shared = Arc::new(Shared::default());
+        let (tx, incoming) = channel();
+        let inbox = Inbox {
+            tx,
+            wake: Some(wake),
+        };
+        let serving = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("paneflow-remote-layout".into())
+            .spawn(move || {
+                let _connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut failures = Vec::new();
+                for address in addresses {
+                    if serving.closed() {
+                        return;
+                    }
+                    let events = inbox.clone();
+                    let hello = LinkHello::new(
+                        crate::control_link::APP_KIND,
+                        crate::terminal::host_link::CLIENT_NAME,
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                    let result = resolve(&address).and_then(|endpoint| {
+                        Link::open(endpoint, hello, move |_, event| match event {
+                            LinkEvent::Event {
+                                event_type,
+                                payload,
+                            } if matches!(
+                                event_type.as_str(),
+                                "workspace_view_changed" | "workspaces_changed"
+                            ) =>
+                            {
+                                if let Some(change) =
+                                    relayed(&json!({"event": event_type, "payload": payload}))
+                                {
+                                    events.send(change);
+                                }
+                            }
+                            LinkEvent::Disconnected => {
+                                events.send(Incoming::Disconnected);
+                            }
+                            _ => {}
+                        })
+                        .map_err(|error| error.message)
+                    });
+                    let link = match result {
+                        Ok(link) => link,
+                        Err(error) => {
+                            failures.push(format!("{address}: {error}"));
+                            continue;
+                        }
+                    };
+                    {
+                        let mut outbox = serving.lock();
+                        if outbox.closed {
+                            drop(outbox);
+                            link.close();
+                            return;
+                        }
+                        outbox.remote = Some(link.clone());
+                    }
+                    let id = link.client_id();
+                    match bootstrap(&link, None, &serving) {
+                        Ok(connected) => {
+                            serving.relaying.store(true, Ordering::Release);
+                            if inbox.send(Incoming::Connected(Box::new(connected)))
+                                && drain(&serving, &link, &id, &inbox)
+                            {
+                                inbox.send(Incoming::Disconnected);
+                            }
+                        }
+                        Err(error) => {
+                            inbox.send(Incoming::RemoteError(error.message));
+                        }
+                    }
+                    link.close();
+                    serving.lock().remote = None;
+                    return;
+                }
+                inbox.send(Incoming::RemoteError(failures.join("; ")));
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self { shared, incoming })
+    }
+
     pub(crate) fn send(&self, request: Request) {
         self.shared.lock().queue.push_back(request);
         self.shared.ready.notify_all();
@@ -169,7 +268,14 @@ impl LayoutLink {
 
 impl Drop for LayoutLink {
     fn drop(&mut self) {
-        self.shared.lock().closed = true;
+        let remote = {
+            let mut outbox = self.shared.lock();
+            outbox.closed = true;
+            outbox.remote.take()
+        };
+        if let Some(link) = remote {
+            smol::spawn(smol::unblock(move || link.close())).detach();
+        }
         self.shared.ready.notify_all();
     }
 }
@@ -178,7 +284,17 @@ fn call(link: &Link, method: &str, params: Value) -> Result<Value, LinkError> {
     link.call(method, params, CALL_DEADLINE)
 }
 
-fn bootstrap(link: &Link, preferred: Option<u64>) -> Result<Connected, LinkError> {
+fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Connected, LinkError> {
+    let check_open = || {
+        if shared.closed() {
+            Err(LinkError::of_response(
+                &json!({"code": "cancelled", "message": "Layout connection cancelled"}),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check_open()?;
     let answered = call(
         link,
         "client.bootstrap",
@@ -186,6 +302,7 @@ fn bootstrap(link: &Link, preferred: Option<u64>) -> Result<Connected, LinkError
     )?;
     let bootstrap: Bootstrap = serde_json::from_value(answered)
         .map_err(|error| LinkError::of_response(&json!({"message": error.to_string()})))?;
+    check_open()?;
     call(link, "workspace.attach_all", json!({"event_scope": "all"}))?;
     let mut views = Vec::with_capacity(bootstrap.workspaces.len());
     let first = bootstrap.view.as_ref().map(|view| view.workspace_id);
@@ -196,6 +313,7 @@ fn bootstrap(link: &Link, preferred: Option<u64>) -> Result<Connected, LinkError
         if Some(row.workspace_id) == first {
             continue;
         }
+        check_open()?;
         match read_view(link, row.workspace_id)? {
             Some(view) => views.push(view),
             None => continue,
@@ -244,7 +362,7 @@ fn serve(shared: Arc<Shared>, endpoint: &Path, preferred: Option<u64>, inbox: &I
         if !shared.relaying.load(Ordering::Acquire) {
             start_relay(endpoint, inbox.clone(), &shared);
         }
-        let connected = match bootstrap(&link, preferred) {
+        let connected = match bootstrap(&link, preferred, &shared) {
             Ok(connected) => connected,
             Err(error) => {
                 log::debug!("paneflow: the layout bootstrap failed: {error:?}");
@@ -310,6 +428,16 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                 Err(error) => {
                     log::debug!("paneflow: workspace.view failed: {error:?}");
                     return true;
+                }
+            },
+            Request::Hosts => match call(link, "hosts.list", json!({})).and_then(|value| {
+                serde_json::from_value(value)
+                    .map_err(|error| LinkError::of_response(&json!({"message":error.to_string()})))
+            }) {
+                Ok(list) => Incoming::Hosts(list),
+                Err(error) => {
+                    log::warn!("paneflow: hosts.list failed: {error}");
+                    continue;
                 }
             },
             Request::List => match call(link, "workspace.list", json!({})) {
@@ -386,6 +514,7 @@ pub(crate) fn relayed(tagged: &Value) -> Option<Incoming> {
             workspace: payload["workspace_id"].as_u64()?,
             revision: payload["data"]["revision"].as_u64()?,
         },
+        "hosts_changed" => Incoming::HostsChanged,
         "workspaces_changed" => Incoming::ListChanged,
         "surface_event" => Incoming::Surface(payload.clone()),
         "agent_changed" => Incoming::Agent(payload.clone()),
