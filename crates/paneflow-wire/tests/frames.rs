@@ -18,6 +18,39 @@ use tungstenite::protocol::frame::coding::{Data, OpCode};
 
 const FRAME_BYTES: usize = 64 * 1024;
 
+#[cfg(windows)]
+#[test]
+fn a_server_can_rebind_after_both_peers_abort_with_unread_data() {
+    use interprocess::local_socket::traits::Listener as _;
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
+
+    let endpoint = endpoint();
+    let bind = || {
+        ListenerOptions::new()
+            .name(
+                endpoint
+                    .path
+                    .as_path()
+                    .to_fs_name::<GenericFilePath>()
+                    .unwrap(),
+            )
+            .create_sync()
+    };
+    let listener = bind().unwrap();
+    let client = Duplex::connect(&endpoint.path, TIMEOUT).unwrap();
+    let server = Duplex::accepted(listener.accept().unwrap(), Vec::new()).unwrap();
+    drop(listener);
+    {
+        let (_, mut client) = client.split();
+        let (_, mut server) = server.split();
+        client.send_all(b"request", TIMEOUT).unwrap();
+        server.send_all(b"event", TIMEOUT).unwrap();
+        client.peer().break_off();
+        server.peer().break_off();
+    }
+    common::wait_until("the server can bind its pipe again", || bind().is_ok());
+}
+
 fn pattern(side: u8, index: usize) -> Vec<u8> {
     (0..FRAME_BYTES)
         .map(|offset| (offset as u8).wrapping_mul(31) ^ side ^ (index as u8))
