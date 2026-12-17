@@ -33,7 +33,14 @@ pub fn cwd(pid: u32) -> Option<String> {
 }
 
 pub fn user(pid: u32) -> Fact<String> {
-    os::user(pid).into()
+    live_user(pid).unwrap_or(Fact::Unreadable)
+}
+
+pub(crate) fn live_user(pid: u32) -> Option<Fact<String>> {
+    #[cfg(windows)]
+    return os::live_user(pid);
+    #[cfg(not(windows))]
+    Some(os::user(pid).into())
 }
 
 pub fn search_paths<'a>(
@@ -266,13 +273,14 @@ mod os {
 
     use paneflow_program_resume::rules::PathStyle;
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-    use windows_sys::Win32::Foundation::{HANDLE, LocalFree, UNICODE_STRING};
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree, UNICODE_STRING, WAIT_TIMEOUT};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, OpenProcessToken, PEB, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_READ,
+        QueryFullProcessImageNameW, WaitForSingleObject,
     };
 
     const MAX_ENVIRONMENT_BYTES: usize = 1024 * 1024;
@@ -430,8 +438,14 @@ mod os {
         path
     }
 
-    pub fn user(pid: u32) -> Option<String> {
-        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    pub fn live_user(pid: u32) -> Option<super::Fact<String>> {
+        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
+        let user = token_user(&process);
+        (unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT)
+            .then(|| user.into())
+    }
+
+    fn token_user(process: &OwnedHandle) -> Option<String> {
         let mut token: HANDLE = std::ptr::null_mut();
         if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
             return None;
@@ -750,7 +764,6 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
-        drop(child);
         let facts = read(pid, Fact::Unreadable);
         assert_eq!(facts, OwnerFacts::default());
         assert_eq!(user(pid), Fact::Unreadable);

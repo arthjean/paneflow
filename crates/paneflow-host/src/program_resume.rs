@@ -262,8 +262,9 @@ pub fn owner_facts_of(
     parents: Fact<Vec<ParentKind>>,
 ) -> (OwnerFacts, Fact<String>) {
     let facts = crate::owner_facts::read(pid, parents);
-    let user = crate::owner_facts::user(pid);
-    if paneflow_peer::process_start_time(pid) == Some(started_at) {
+    if let Some(user) = crate::owner_facts::live_user(pid)
+        && paneflow_peer::process_start_time(pid) == Some(started_at)
+    {
         (facts, user)
     } else {
         log::debug!("paneflow-host: OSC 7577 owner {pid} ended while its facts were read");
@@ -749,7 +750,6 @@ mod tests {
         let pid = child.id();
         let started_at = paneflow_peer::process_start_time(pid).unwrap();
         child.wait().unwrap();
-        drop(child);
         let (facts, user) = owner_facts_of(pid, started_at, Fact::Known(vec![ParentKind::Shell]));
         assert_eq!(facts, OwnerFacts::default());
         assert_eq!(user, Fact::Unreadable);

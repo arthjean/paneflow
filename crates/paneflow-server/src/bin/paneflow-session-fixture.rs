@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes>|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|flood <bytes> [--wait]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -39,7 +39,10 @@ fn main() -> ExitCode {
         "input-reports" => input_reports(),
         "replay" => replay(args.get(1).map(String::as_str).unwrap_or("")),
         "query" => query(),
-        "flood" => flood(arg_u64(&args, 1).unwrap_or(1 << 20)),
+        "flood" => flood(
+            arg_u64(&args, 1).unwrap_or(1 << 20),
+            args.get(2).is_some_and(|arg| arg == "--wait"),
+        ),
         "stream" => stream(
             arg_u64(&args, 1).unwrap_or(1 << 20),
             arg_u64(&args, 2).unwrap_or(60),
@@ -397,7 +400,16 @@ fn query() -> Result<(), u8> {
     }
 }
 
-fn flood(bytes: u64) -> Result<(), u8> {
+fn flood(bytes: u64, wait: bool) -> Result<(), u8> {
+    if wait {
+        silence_terminal_echo();
+        announce("fixture flood ready")?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+        if line.trim() != "go" {
+            return Err(3);
+        }
+    }
     let mut stdout = std::io::stdout().lock();
     let mut written = 0u64;
     while written < bytes {
