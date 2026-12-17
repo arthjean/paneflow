@@ -88,15 +88,14 @@ pub struct ServerProcess {
 #[allow(dead_code)]
 impl ServerProcess {
     pub fn start(home: &Path) -> Self {
-        paneflow_host::ensure_host_running(
+        paneflow_host::ensure_host_running_for(
             home,
             Path::new(env!("CARGO_BIN_EXE_paneflow")),
             "paneflow-app-test",
+            paneflow_host::HostLifetime::EndsWithCaller,
         )
         .expect("the server starts through the app's start path");
-        Self {
-            home: home.to_path_buf(),
-        }
+        Self::adopt(home)
     }
 
     pub fn adopt(home: &Path) -> Self {
@@ -105,7 +104,11 @@ impl ServerProcess {
         }
     }
 
-    pub fn stop(&self) {
+    pub fn stop(self) {
+        drop(self);
+    }
+
+    fn try_stop(&self) -> Result<(), String> {
         let endpoint = paneflow_home::host_endpoint_path(&self.home);
         let hello = paneflow_host::protocol::ClientHello::local("paneflow-app-test");
         let stopped = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow"))
@@ -113,20 +116,28 @@ impl ServerProcess {
             .env_remove(paneflow_home::SERVER_ENV)
             .env(paneflow_home::HOME_ENV, &self.home)
             .output()
-            .expect("paneflow server stop runs");
+            .map_err(|error| format!("cannot run paneflow server stop: {error}"))?;
         let absent = paneflow_host::HostClient::connect(&endpoint, &hello)
             .is_err_and(|error| error.is_endpoint_absent());
-        assert!(
-            absent,
-            "paneflow server stop did not retire the endpoint ({}): {}",
-            stopped.status,
-            String::from_utf8_lossy(&stopped.stderr)
-        );
+        if !stopped.status.success() || !absent {
+            return Err(format!(
+                "paneflow server stop failed ({}, endpoint absent: {absent}): {}",
+                stopped.status,
+                String::from_utf8_lossy(&stopped.stderr)
+            ));
+        }
+        Ok(())
     }
 }
 
 impl Drop for ServerProcess {
     fn drop(&mut self) {
-        self.stop();
+        if let Err(error) = self.try_stop() {
+            if std::thread::panicking() {
+                eprintln!("{error}");
+            } else {
+                panic!("{error}");
+            }
+        }
     }
 }
