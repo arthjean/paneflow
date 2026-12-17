@@ -1,12 +1,13 @@
 use std::sync::{Arc, Mutex};
 
-use paneflow_api::Gates;
+use paneflow_api::{Gates, Principal};
 use serde_json::{Value, json};
 
 use super::{
     ConnectionAliases, ERR_INCOMPATIBLE, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
     METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_HOST_GRANTS_SET,
-    SessionHost, answer_request, error_envelope, handshake, result_envelope,
+    METHOD_PEER_CLASSIFY, SessionHost, answer_request, classify_for, error_envelope, handshake,
+    result_envelope,
 };
 
 const STREAMED: &[&str] = &[
@@ -63,6 +64,9 @@ impl InProcess {
                 ),
                 None,
             );
+        }
+        if method == METHOD_PEER_CLASSIFY {
+            return classify_for(&self.host, &Principal::Worker, &id, &params);
         }
         if method == METHOD_HOST_GRANTS_SET {
             return match serde_json::from_value::<paneflow_api::grants::GrantSet>(params) {
