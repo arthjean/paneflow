@@ -428,10 +428,245 @@ fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
     .unwrap()
 }
 
+fn assert_terminal_round_trip(link: &paneflow_wire::link::Link) {
+    use paneflow_wire::data::{DataStream, StreamRead, TERMINAL_SUBPROTOCOL, Ticket};
+    let created = link
+        .call(
+            "session.create",
+            json!({"shell": SHELL, "cwd": std::env::temp_dir()}),
+            SETTLE,
+        )
+        .unwrap();
+    let session = created["session"]
+        .as_str()
+        .expect("session.create returns a session");
+    let reply = link
+        .call(
+            "data.connect",
+            json!({"session":session, "subprotocol":TERMINAL_SUBPROTOCOL}),
+            SETTLE,
+        )
+        .unwrap();
+    let ticket = Ticket::decode(reply["ticket"].as_str().unwrap()).unwrap();
+    let mut data =
+        DataStream::hello(link.endpoint(), TERMINAL_SUBPROTOCOL, ticket, SETTLE).unwrap();
+    link.call(
+        "session.input",
+        json!({"session":session,"data":"ZWNobyBzc2hwcm9iZQ0="}),
+        SETTLE,
+    )
+    .unwrap();
+    let deadline = Instant::now() + SETTLE;
+    let mut bytes = Vec::new();
+    while !bytes.windows(8).any(|s| s == b"sshprobe") {
+        assert!(Instant::now() < deadline);
+        match data.read(deadline.saturating_duration_since(Instant::now())) {
+            StreamRead::Bytes(chunk) => bytes.extend(chunk),
+            other => panic!("missing terminal bytes: {other:?}"),
+        }
+    }
+    data.close(1000);
+}
+
+fn start_remote_server(home: &Path) -> ServerProcess {
+    #[cfg(windows)]
+    {
+        static DESKTOP_JOB: std::sync::Once = std::sync::Once::new();
+        DESKTOP_JOB.call_once(|| {
+            let mut limits = win32job::ExtendedLimitInfo::default();
+            limits.limit_kill_on_job_close().limit_breakaway_ok();
+            let job = win32job::Job::create_with_limit_info(&limits).unwrap();
+            job.assign_current_process().unwrap();
+            let _ = job.into_handle();
+        });
+    }
+    ServerProcess::start(home)
+}
+
+#[test]
+fn unreadable_hosts_never_redirect_an_inherited_write_to_the_local_server() {
+    let home = configured_home(json!({"ipc":{"scripting":true,"orchestration":true}}));
+    let _server = start_remote_server(home.path());
+    let hosts = paneflow_home::hosts_path_in(home.path());
+    let params = json!({"shell": SHELL, "cwd": home.path()}).to_string();
+    let create = || {
+        command(
+            home.path(),
+            &["api", "call", "session.create", "--args", &params],
+        )
+        .env(paneflow_home::SERVER_ENV, "Studio")
+        .output()
+        .unwrap()
+    };
+    let sessions = || ok(home.path(), &["api", "call", "session.list"])["sessions"].clone();
+    std::fs::write(&hosts, "{").unwrap();
+    let refused = create();
+    assert_eq!(sessions(), json!([]));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("host list"));
+    std::fs::write(hosts, r#"{"hosts":[],"hash":"empty"}"#).unwrap();
+    assert!(create().status.success());
+    assert_eq!(sessions().as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
+    use paneflow_host::pairing::Device;
+    use paneflow_wire::link::{Link, LinkHello};
+
+    let local = configured_home(json!({}));
+    let client = start_remote_server(local.path());
+    let remote = || {
+        configured_home(
+            json!({"ipc":{"scripting":true,"orchestration":true},"server":{"pairing":{"listen":["127.0.0.1:0"]}}}),
+        )
+    };
+    let studio = remote();
+    let office = remote();
+    let _studio = start_remote_server(studio.path());
+    let _office = start_remote_server(office.path());
+    let hello = || LinkHello::new("cli", "test", "1");
+    let control = |home: &Path| {
+        Link::open(&paneflow_home::host_endpoint_path(home), hello(), |_, _| {}).unwrap()
+    };
+    let here = control(local.path());
+    let offline = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let begin = |home: &Path| {
+        let reply = control(home)
+            .call("server.pairing.open", json!({"name":"Studio"}), SETTLE)
+            .unwrap();
+        let link = reply["link"]
+            .as_str()
+            .unwrap()
+            .replace("?a=", &format!("?a={offline},"));
+        Device::generate().unwrap().begin(&link, "Laptop").unwrap()
+    };
+    let decide = |home: &Path, method: &str, id: &str| {
+        control(home)
+            .call(method, json!({"device_id":id}), SETTLE)
+            .unwrap();
+    };
+    let pending = begin(studio.path());
+    decide(
+        studio.path(),
+        "server.pairing.reject",
+        &pending.request.device_id,
+    );
+    assert!(pending.wait(local.path()).is_err());
+    assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
+    let pair = |home: &Path| {
+        let pending = begin(home);
+        let id = pending.request.device_id.clone();
+        decide(home, "server.pairing.confirm", &id);
+        (pending.wait(local.path()).unwrap(), id)
+    };
+    let (first, id) = pair(studio.path());
+    let (second, _) = pair(office.path());
+    first.register(&here, first.name()).unwrap();
+    assert_eq!(
+        second.register(&here, "studio").unwrap_err().code,
+        "conflict"
+    );
+    second.register(&here, "Office").unwrap();
+    here.close();
+    drop(client);
+    let _client = start_remote_server(local.path());
+    let list = ok(local.path(), &["hosts", "ls"]);
+    assert_eq!(list["hosts"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("paneflow://"));
+    let host: paneflow_api::methods::hosts::Host =
+        serde_json::from_value(list["hosts"][0].clone()).unwrap();
+    let replaced = json!({"host":{"id":host.id,"label":host.label,"endpoints":["ssh://lab"]}});
+    assert_eq!(
+        control(local.path())
+            .call("hosts.put", replaced, SETTLE)
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    assert!(
+        paneflow_host::remote::connect(&host, office.path(), |_| -> Result<(), String> {
+            panic!("a different home cannot dial a paired host")
+        })
+        .is_err()
+    );
+    let check = ok_text(local.path(), &["hosts", "check"]);
+    assert!(
+        check.contains(&format!("Studio up: {}", host.endpoints[1])),
+        "{check}"
+    );
+    assert!(check.contains("Office up: wss://"), "{check}");
+    for (label, home) in [("studio", studio.path()), ("Office", office.path())] {
+        let status = ok(local.path(), &["-S", label, "api", "call", "server.status"]);
+        assert_eq!(
+            status["pid"],
+            ok(home, &["api", "call", "server.status"])["pid"]
+        );
+    }
+    let (link, selected, failures) =
+        paneflow_host::remote::connect(&host, local.path(), |endpoint| {
+            Link::open(endpoint, hello(), |_, _| {}).map_err(|e| e.message)
+        })
+        .unwrap();
+    assert_eq!(selected, host.endpoints[1]);
+    assert_eq!(failures.len(), 1);
+    for (method, params) in [
+        ("hosts.put", json!({"host":host})),
+        ("hosts.remove", json!({"id":host.id})),
+    ] {
+        assert!(link.call(method, params, SETTLE).is_err());
+    }
+    assert_terminal_round_trip(&link);
+    link.close();
+    decide(studio.path(), "server.pairing.remove", &id);
+    for args in [
+        &["-S", "Studio", "hosts", "add", "wrong", "ssh://lab"][..],
+        &["hosts", "add", "wrong", "ssh://lab"],
+    ] {
+        assert!(
+            !command(local.path(), args)
+                .env(paneflow_home::SERVER_ENV, "Studio")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert_eq!(ok(local.path(), &["hosts", "ls"]), list);
+    assert_eq!(ok(office.path(), &["hosts", "ls"])["hosts"], json!([]));
+}
+
+#[test]
+fn saved_loopback_uses_the_selected_control_endpoint_for_terminal_data() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let home = configured_home(
+        json!({"ipc":{"scripting":true,"orchestration":true},"server":{"allow_anonymous":true,"listen":[format!("tcp://{addr}")]}}),
+    );
+    let _server = start_remote_server(home.path());
+    let host = paneflow_api::methods::hosts::Host {
+        label: "Studio".into(),
+        endpoints: vec![format!("ws://{addr}")],
+        ..Default::default()
+    };
+    let (link, _, _) = paneflow_host::remote::connect(&host, home.path(), |endpoint| {
+        Link::open(endpoint, LinkHello::new("cli", "test", "1"), |_, _| {})
+            .map_err(|error| error.message)
+    })
+    .unwrap();
+    assert_terminal_round_trip(&link);
+    link.close();
+}
+
 #[test]
 fn ssh_reaches_the_remote_control_and_data_lanes() {
     use paneflow_wire::client::{Control, Opened, hello};
-    use paneflow_wire::data::{DataStream, StreamRead, TERMINAL_SUBPROTOCOL, Ticket};
     use paneflow_wire::link::{Link, LinkHello};
     const TARGET: &str = "ssh://probe@lab:2222";
     if std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").is_some() {
@@ -447,41 +682,7 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
         );
         let (link, _events) =
             Link::open_with_channel(&endpoint, LinkHello::new("cli", "test", "1")).unwrap();
-        let created = link
-            .call(
-                "session.create",
-                json!({"shell": SHELL, "cwd": std::env::temp_dir()}),
-                SETTLE,
-            )
-            .unwrap();
-        let session = created["session"]
-            .as_str()
-            .expect("session.create returns a session");
-        let reply = link
-            .call(
-                "data.connect",
-                json!({"session":session, "subprotocol":TERMINAL_SUBPROTOCOL}),
-                SETTLE,
-            )
-            .unwrap();
-        let ticket = Ticket::decode(reply["ticket"].as_str().unwrap()).unwrap();
-        let mut data = DataStream::hello(&endpoint, TERMINAL_SUBPROTOCOL, ticket, SETTLE).unwrap();
-        link.call(
-            "session.input",
-            json!({"session":session,"data":"ZWNobyBzc2hwcm9iZQ0="}),
-            SETTLE,
-        )
-        .unwrap();
-        let deadline = Instant::now() + SETTLE;
-        let mut bytes = Vec::new();
-        while !bytes.windows(8).any(|s| s == b"sshprobe") {
-            assert!(Instant::now() < deadline);
-            match data.read(deadline.saturating_duration_since(Instant::now())) {
-                StreamRead::Bytes(chunk) => bytes.extend(chunk),
-                other => panic!("missing terminal bytes: {other:?}"),
-            }
-        }
-        data.close(1000);
+        assert_terminal_round_trip(&link);
         link.close();
         return;
     }

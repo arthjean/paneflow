@@ -4853,7 +4853,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address."
+      "summary": "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing."
     },
     {
       "audience": "not_pane",
@@ -4909,7 +4909,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Remove a saved server by ID."
+      "summary": "Remove a saved server by ID. Paired servers require local control."
     },
     {
       "audience": "anyone",
