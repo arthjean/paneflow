@@ -60,29 +60,30 @@ fn follow_agents(worker: &Arc<Worker>, mut sink: FrameSink) -> Result<Value, Ser
     }
     let weak = Arc::downgrade(worker);
     let shutdown = Arc::clone(&worker.shutdown);
+    let period = worker.follow_keepalive;
     spawn("paneflow-follow-agents", move || {
-        let unsubscribe = |weak: &Weak<Worker>| {
-            if let Some(worker) = weak.upgrade() {
-                worker.bus.unsubscribe(subscription.id);
+        let reason = loop {
+            if shutdown.load(Ordering::Acquire) {
+                break Some("the worker is stopping");
+            }
+            let received = subscription.frames.recv_timeout(period);
+            if shutdown.load(Ordering::Acquire) {
+                break Some("the worker is stopping");
+            }
+            let frame = match received {
+                Ok(frame) => frame,
+                Err(RecvTimeoutError::Timeout) => keepalive(),
+                Err(RecvTimeoutError::Disconnected) => break Some("the stream was dropped"),
+            };
+            if !sink(frame) {
+                break None;
             }
         };
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                return unsubscribe(&weak);
-            }
-            let alive = match subscription.frames.recv_timeout(LIVENESS_CHECK) {
-                Ok(frame) => sink(frame),
-                Err(RecvTimeoutError::Timeout) => sink(keepalive()),
-                Err(RecvTimeoutError::Disconnected) => {
-                    if !shutdown.load(Ordering::Acquire) {
-                        sink(end("the stream was dropped"));
-                    }
-                    false
-                }
-            };
-            if !alive {
-                return unsubscribe(&weak);
-            }
+        if let Some(worker) = weak.upgrade() {
+            worker.bus.unsubscribe(subscription.id);
+        }
+        if let Some(reason) = reason {
+            sink(end(reason));
         }
     })?;
     Ok(header)
@@ -219,4 +220,46 @@ fn follow_prompts(
         }
     })?;
     Ok(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_follow_stopping_during_delivery_ends_before_the_next_keepalive() {
+        let home = tempfile::tempdir().unwrap();
+        let running = crate::open_with(
+            home.path(),
+            crate::Launching {
+                follow_keepalive: Duration::ZERO,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (send, frames) = std::sync::mpsc::channel();
+        let worker = Arc::clone(running.worker());
+        follow(
+            running.worker(),
+            "agent.follow",
+            &json!({}),
+            &Principal::External,
+            Box::new(move |frame| {
+                match frame["type"].as_str() {
+                    Some("keepalive") => worker.request_shutdown(),
+                    Some("end") => {}
+                    _ => return true,
+                }
+                send.send(frame).is_ok()
+            }),
+        )
+        .unwrap();
+        let next = || frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), json!({"type": "keepalive"}));
+        assert_eq!(
+            next(),
+            json!({"type": "end", "reason": "the worker is stopping"})
+        );
+        running.stop();
+    }
 }
