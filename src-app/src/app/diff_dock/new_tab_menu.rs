@@ -32,15 +32,12 @@ impl PaneFlowApp {
 }
 
 pub(super) fn render_diff_new_tab_menu(
+    app: &PaneFlowApp,
     ui: crate::theme::ColorPalette,
     can_reopen: bool,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
-    let shortcut = |key: &str| {
-        Some(SharedString::from(crate::keybindings::format_keystroke(
-            key,
-        )))
-    };
+    let shortcut = |action| app.shortcut_for_action(action).map(SharedString::from);
     let menu = ActionMenu::new()
         .item(
             MenuItem::new("Changes", NewTabAction::Changes)
@@ -53,14 +50,14 @@ pub(super) fn render_diff_new_tab_menu(
                 .id("diff-dock-new-tab-file")
                 .icon(icon::FILE_CODE)
                 .mnemonic('f')
-                .shortcut(shortcut("secondary-g")),
+                .shortcut(shortcut("diff_new_file_tab")),
         )
         .item(
             MenuItem::new("Terminal", NewTabAction::Terminal)
                 .id("diff-dock-new-tab-terminal")
                 .icon(icon::TERMINAL)
                 .mnemonic('t')
-                .shortcut(shortcut("secondary-j")),
+                .shortcut(shortcut("diff_new_terminal_tab")),
         )
         .separator()
         .item(super::tab_menu::reopen_item(

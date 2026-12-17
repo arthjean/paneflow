@@ -161,6 +161,11 @@ fn type_into_prompt(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext, text:
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &mut TestAppContext) {
     let (app, cx, home, worker) = start(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx)
+        })
+    });
     let surface = cx.update(|window, cx| {
         app.read(cx)
             .focused_invoke_context("key", window, cx)

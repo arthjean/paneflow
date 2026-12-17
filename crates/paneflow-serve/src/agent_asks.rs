@@ -247,9 +247,19 @@ impl crate::server::Worker {
 
     pub fn invoke_action(
         self: &std::sync::Arc<Self>,
+        params: InvokeParams,
+        principal: &Principal,
+        connection: ConnectionId,
+    ) -> Result<Invoked, ServeError> {
+        self.run_action(params, principal, connection, None)
+    }
+
+    pub(crate) fn run_action(
+        self: &std::sync::Arc<Self>,
         mut params: InvokeParams,
         principal: &Principal,
         connection: ConnectionId,
+        key_revision: Option<u64>,
     ) -> Result<Invoked, ServeError> {
         let mut context = params.ctx.take().unwrap_or_default();
         let wait_ms = agent_run_wait(params.wait_ms.take())?;
@@ -274,11 +284,15 @@ impl crate::server::Worker {
                 return Ok(Invoked::rate_limited());
             }
         }
-        let acting = crate::authority::acting_principal(principal, &context);
+        let acting = if key_revision.is_some() {
+            principal.clone()
+        } else {
+            crate::authority::acting_principal(principal, &context)
+        };
         let Some(wait_ms) = wait_ms else {
             let _run = self.acting.start(acting, &mut context);
             params.ctx = Some(context);
-            return self.config.invoke(params);
+            return self.config.invoke_at(params, key_revision);
         };
         let run_id = self.action_runs.open(asker.clone())?;
         let token = self.acting.start_detached(acting, &mut context);

@@ -989,6 +989,7 @@ impl TerminalState {
         &self,
         workspace_id: u64,
         surface_id: u64,
+        window_id: Option<u64>,
         input: paneflow_terminal_ghostty::KeyInput,
         option_as_meta: bool,
     ) -> BackendInputResult {
@@ -999,6 +1000,7 @@ impl TerminalState {
             PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
                 workspace_id,
                 surface_id,
+                window_id,
                 attachment: None,
                 key,
                 option_as_meta,
@@ -1312,6 +1314,7 @@ mod tests {
             PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
                 workspace_id: 1,
                 surface_id: 2,
+                window_id: None,
                 attachment: None,
                 key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
                 option_as_meta: false,
@@ -1336,6 +1339,7 @@ mod tests {
             state.write_ghostty_key(
                 1,
                 2,
+                None,
                 test_key_input(paneflow_terminal_ghostty::KeyAction::Press),
                 false
             ),

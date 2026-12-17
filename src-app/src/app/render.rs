@@ -197,6 +197,7 @@ impl Render for PaneFlowApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::work_counters::count(&crate::work_counters::ROOT_RENDERS);
         startup_trace::on_app_render(window);
+        self.lua_config.window = Some(window.window_handle());
         let sidebar_view = self.sidebar_view(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
             self.workspaces
@@ -631,6 +632,21 @@ impl Render for PaneFlowApp {
             .flex_col()
             .size_full()
             .cursor(CursorStyle::Arrow)
+            .on_action(cx.listener(|this, _: &FontSizeIncrease, _, cx| {
+                if let Some(terminal) = this.focused_terminal(cx) {
+                    terminal.update(cx, |view, cx| view.font_zoom_step(1., cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FontSizeDecrease, _, cx| {
+                if let Some(terminal) = this.focused_terminal(cx) {
+                    terminal.update(cx, |view, cx| view.font_zoom_step(-1., cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FontSizeReset, _, cx| {
+                if let Some(terminal) = this.focused_terminal(cx) {
+                    terminal.update(cx, |view, cx| view.font_zoom_reset(cx));
+                }
+            }))
             .on_action(cx.listener(Self::handle_split_h))
             .on_action(cx.listener(Self::handle_split_v))
             .on_action(cx.listener(Self::handle_fork_conversation))
@@ -727,7 +743,6 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_toggle_diff_dock))
             .on_action(cx.listener(Self::handle_toggle_diff_dock_maximize))
             .on_action(cx.listener(Self::handle_open_command_palette))
-            .on_action(cx.listener(Self::handle_run_lua_action))
             .on_action(cx.listener(Self::handle_clone_repository))
             .on_action(cx.listener(Self::handle_diff_new_file_tab))
             .on_action(cx.listener(Self::handle_open_file_finder))
@@ -737,6 +752,8 @@ impl Render for PaneFlowApp {
                     this.cancel_sidebar_tab_drag(cx);
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
+                } else {
+                    this.handle_client_shortcut(None, e, window, cx);
                 }
             }))
             .capture_any_mouse_down(

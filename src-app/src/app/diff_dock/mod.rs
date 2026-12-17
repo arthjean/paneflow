@@ -478,6 +478,7 @@ impl PaneFlowApp {
         let toolbar_clearance = self.diff_dock.toolbar_clearance;
         let header = (!in_title_bar).then(|| {
             render_diff_tab_strip(
+                self,
                 &tabs,
                 active,
                 self.diff_dock.diff_tab_close_armed.map(|(index, _)| index),
@@ -657,6 +658,7 @@ impl PaneFlowApp {
             .min(self.diff_dock.diff_tabs.len().saturating_sub(1));
         let tabs = self.diff_dock.diff_tabs.clone();
         Some(render_diff_tab_strip(
+            self,
             &tabs,
             active,
             self.diff_dock.diff_tab_close_armed.map(|(index, _)| index),

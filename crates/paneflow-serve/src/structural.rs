@@ -224,7 +224,7 @@ pub fn target_space(
         .ok_or_else(|| invalid(format!("unknown space: {value}")))
 }
 
-fn terminal_definition(
+pub(crate) fn terminal_definition(
     cwd: Option<&Path>,
     env: Option<HashMap<String, String>>,
     command: Option<String>,
@@ -426,7 +426,28 @@ pub(crate) fn surface_split(
     worker: &Arc<Worker>,
     call: Call<'_, surface::SplitParams>,
 ) -> Result<Value, ServeError> {
-    let params = call.params;
+    split(worker, call.params, call.authority, false)
+}
+
+pub(crate) fn split_by_key(
+    worker: &Arc<Worker>,
+    principal: &paneflow_api::Principal,
+    surface_id: u64,
+    direction: surface::SplitDirection,
+) -> Result<Value, ServeError> {
+    let descriptor = paneflow_api::Descriptor::of::<surface::Split>();
+    let mut raw = json!({"surface_id":surface_id, "direction":direction});
+    let authority = crate::authority::authorize_call(worker, principal, &descriptor, &mut raw)?;
+    let params = serde_json::from_value(raw).map_err(|error| invalid(error.to_string()))?;
+    split(worker, params, &authority, true)
+}
+
+fn split(
+    worker: &Arc<Worker>,
+    params: surface::SplitParams,
+    authority: &crate::authority::Authority,
+    focus: bool,
+) -> Result<Value, ServeError> {
     let (direction, direction_name) = match params.direction {
         surface::SplitDirection::Horizontal => (Direction::Horizontal, "horizontal"),
         surface::SplitDirection::Vertical => (Direction::Vertical, "vertical"),
@@ -434,7 +455,7 @@ pub(crate) fn surface_split(
     let spawning = non_empty(params.command.as_ref())
         || non_empty(params.prompt.as_ref())
         || env_has_strings(params.env.as_ref());
-    if spawning && !call.authority.may_spawn() {
+    if spawning && !authority.may_spawn() {
         return Err(orchestration_refused("surface.split"));
     }
     if params.worktree.is_some() && params.managed_worktree.is_some() {
@@ -443,10 +464,10 @@ pub(crate) fn surface_split(
     let state = worker.layout.current_state();
     let (ws_index, anchor_tab, anchor) = anchor_pane(&state, params.surface_id)?;
     let ws = &state.workspaces[ws_index];
-    let outside_own_workspace = call.authority.spawns_in_own_workspace_only()
-        && caller_workspace(&state, &call.authority.principal) != Some(ws.id.get());
+    let outside_own_workspace = authority.spawns_in_own_workspace_only()
+        && caller_workspace(&state, &authority.principal) != Some(ws.id.get());
     if spawning && outside_own_workspace {
-        return Err(spawn_outside_workspace("surface.split", call.authority));
+        return Err(spawn_outside_workspace("surface.split", authority));
     }
     let request = params.worktree.clone().map(|request| {
         let anchor_worktree = ws
@@ -465,7 +486,7 @@ pub(crate) fn surface_split(
         ws.space.as_ref(),
         vec![request],
         "surface.split",
-        call.authority.may_spawn() && !outside_own_workspace,
+        authority.may_spawn() && !outside_own_workspace,
     )?;
     let created = match prepared.plans.first().and_then(Option::as_ref) {
         Some(plan) => Some((created_worktree(plan)?, created_worktree_cwd(plan)?)),
@@ -497,7 +518,7 @@ pub(crate) fn surface_split(
     let pane = PaneId(worker.layout.reserve_id());
     let definition = terminal_definition(
         decision.cwd.as_deref(),
-        inherit_sandbox(worker, &call.authority.principal, env_map(params.env)),
+        inherit_sandbox(worker, &authority.principal, env_map(params.env)),
         params.command.clone(),
         None,
         label_of(params.label.as_ref(), params.name.as_ref()),
@@ -530,7 +551,7 @@ pub(crate) fn surface_split(
                     direction,
                     edge: Edge::After,
                     pane: new_pane,
-                    focus: false,
+                    focus,
                 },
             )
         }
@@ -559,7 +580,7 @@ pub(crate) fn surface_split(
             session: parent, ..
         },
         Some(child),
-    ) = (&call.authority.principal, session_of(&built.state, surface))
+    ) = (&authority.principal, session_of(&built.state, surface))
     {
         worker.pane_grants.record_spawn(parent, child.as_str());
     }

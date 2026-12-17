@@ -236,6 +236,8 @@ pub struct Unfollowed {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientKeyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
     pub workspace_id: u64,
     pub surface_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,10 +259,44 @@ pub struct KeyResult {
     pub handled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientActionParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "An opaque grant the window mints for the duration of a Lua shortcut"
+    )]
+    pub grant: Option<String>,
+    pub action: String,
+    pub key: Option<String>,
+    pub workspace_id: Option<u64>,
+    pub surface_id: Option<u64>,
+    pub window_id: Option<u64>,
+}
+
+method! {
+    ClientAction {
+        name: "client.action",
+        summary: "Run an action from the current keymap. Window actions return to the caller as client_action events.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "client.action disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: ClientActionParams,
+        result: KeyResult,
+        examples: [({"action":"open_settings"} => {"handled":true})],
+    }
+}
+
 method! {
     ClientKey {
         name: "client.key",
-        summary: "Encode a raw key using the terminal modes of a workspace surface.",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {

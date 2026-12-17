@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::Keystroke;
 
-use super::apply::canonical_keystroke;
 use super::defaults::{DEFAULTS, PLATFORM_DEFAULTS};
 use super::registry::{ACTIONS, action_description};
+use paneflow_api::methods::config::{BindingTarget, ClientKeymap};
 
 pub struct ShortcutEntry {
     pub key: String,
@@ -38,7 +38,8 @@ fn split_keystroke(raw_key: &str) -> (&str, &str) {
 
 pub fn format_keystroke(key: &str) -> String {
     let is_macos = cfg!(target_os = "macos");
-    let (modifier_part, key) = split_keystroke(key);
+    let normalized = super::apply::normalize_keystroke(key);
+    let (modifier_part, key) = split_keystroke(&normalized);
     let tokens = modifier_part
         .split('-')
         .filter(|part| !part.is_empty())
@@ -136,84 +137,36 @@ fn ascii_key_forms(raw_key: &str) -> String {
     forms.join(" ").to_lowercase()
 }
 
-pub fn effective_shortcuts(user_shortcuts: &HashMap<String, String>) -> Vec<ShortcutEntry> {
-    let mut user_by_action: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (key, action_name) in user_shortcuts {
-        if action_name != "none" && ACTIONS.iter().any(|a| a.name == action_name) {
-            user_by_action
-                .entry(action_name.as_str())
-                .or_default()
-                .push(key.as_str());
+pub fn effective_shortcuts(keymap: &ClientKeymap) -> Vec<ShortcutEntry> {
+    let mut by_action: HashMap<&str, Vec<_>> = HashMap::new();
+    for row in &keymap.bindings {
+        let binding = &row.binding;
+        if binding.target == BindingTarget::Builtin {
+            by_action.entry(&binding.action).or_default().push(binding);
         }
     }
-    for keys in user_by_action.values_mut() {
-        keys.sort_unstable();
-    }
-
-    let unbound_canonical: HashSet<Keystroke> = user_shortcuts
-        .iter()
-        .filter(|(_, v)| v.as_str() == "none")
-        .filter_map(|(k, _)| canonical_keystroke(k))
-        .collect();
-    let user_bound_canonical: HashSet<Keystroke> = user_shortcuts
-        .iter()
-        .filter(|(_, v)| v.as_str() != "none")
-        .filter(|(_, action_name)| ACTIONS.iter().any(|a| a.name == *action_name))
-        .filter_map(|(k, _)| canonical_keystroke(k))
-        .collect();
-    let is_unbound =
-        |key: &str| canonical_keystroke(key).is_some_and(|k| unbound_canonical.contains(&k));
-    let is_user_claimed =
-        |key: &str| canonical_keystroke(key).is_some_and(|k| user_bound_canonical.contains(&k));
-
     let mut entries = Vec::new();
-    let mut seen_actions: HashSet<&'static str> = HashSet::new();
-
-    let platform_key_by_action: HashMap<&str, &str> = PLATFORM_DEFAULTS
-        .iter()
-        .map(|d| (d.action_name, d.key))
-        .collect();
-
-    for d in DEFAULTS.iter().chain(PLATFORM_DEFAULTS.iter()) {
-        let Some(meta) = ACTIONS.iter().find(|a| a.name == d.action_name) else {
-            continue;
-        };
-
-        if seen_actions.contains(meta.name) {
-            continue;
-        }
-
-        let default_key = match platform_key_by_action.get(d.action_name).copied() {
-            Some(native) if !is_unbound(native) && !is_user_claimed(native) => native,
-            _ => d.key,
-        };
-
-        let user_keys = user_by_action.get(d.action_name);
-        let keys: &[&str] = match user_keys {
-            Some(user_keys) => user_keys,
-            None => {
-                if is_unbound(default_key) || is_user_claimed(default_key) {
-                    continue;
-                }
-                std::slice::from_ref(&default_key)
-            }
-        };
-
-        let Some((primary, extras)) = keys.split_first() else {
-            continue;
-        };
-        seen_actions.insert(meta.name);
-        entries.push(bound_entry(meta, primary, extras, user_keys.is_some()));
-    }
-
+    let mut seen_actions = HashSet::new();
     for meta in ACTIONS {
-        if let Some((primary, extras)) = user_by_action
-            .get(meta.name)
-            .and_then(|keys| keys.split_first())
-            && seen_actions.insert(meta.name)
-        {
-            entries.push(bound_entry(meta, primary, extras, true));
-        }
+        let Some(mut rows) = by_action.remove(meta.name) else {
+            continue;
+        };
+        rows.sort_by_key(|row| match row.source.as_str() {
+            "paneflow.json" => (0, row.key.as_str()),
+            "default"
+                if PLATFORM_DEFAULTS
+                    .iter()
+                    .any(|d| d.action_name == meta.name && d.key == row.key) =>
+            {
+                (2, "")
+            }
+            "default" => (3, ""),
+            _ => (1, row.key.as_str()),
+        });
+        let keys: Vec<_> = rows.iter().map(|row| row.key.as_str()).collect();
+        let customized = rows.iter().any(|row| row.source != "default");
+        seen_actions.insert(meta.name);
+        entries.push(bound_entry(meta, keys[0], &keys[1..], customized));
     }
 
     for meta in ACTIONS {
@@ -267,6 +220,66 @@ pub fn is_bare_modifier(keystroke: &Keystroke) -> bool {
 mod tests {
     use super::*;
 
+    fn server_shortcuts(overrides: &HashMap<String, String>) -> Vec<ShortcutEntry> {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            paneflow_home::config_path_in(home.path()),
+            serde_json::json!({"shortcuts": overrides}).to_string(),
+        )
+        .unwrap();
+        let runtime = paneflow_serve::config_runtime::ConfigRuntime::new(
+            home.path(),
+            std::time::Duration::ZERO,
+            0,
+        );
+        effective_shortcuts(&runtime.client_keymap())
+    }
+
+    #[test]
+    fn an_invalid_user_chord_is_skipped_and_every_other_binding_applies() {
+        let entries = server_shortcuts(&HashMap::from([
+            ("ctrl-".into(), "close_pane".into()),
+            ("ctrl-alt-shift-y".into(), "split_horizontally".into()),
+        ]));
+        let key = |action| {
+            entries
+                .iter()
+                .find(|row| row.action_name == action)
+                .unwrap()
+                .raw_key
+                .as_deref()
+        };
+        assert_eq!(
+            key("close_pane"),
+            default_keys("close_pane").first().copied()
+        );
+        assert_eq!(key("split_horizontally"), Some("ctrl-alt-shift-y"));
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.raw_key.as_deref() == Some("ctrl-"))
+        );
+    }
+
+    #[test]
+    fn user_override_of_a_tab_shortcut_wins_over_the_default() {
+        let entries = server_shortcuts(&HashMap::from([(
+            "secondary+]".into(),
+            "split_horizontally".into(),
+        )]));
+        assert!(
+            entries
+                .iter()
+                .any(|row| row.action_name == "next_tab" && row.raw_key.is_none())
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|row| row.action_name == "split_horizontally"
+                    && row.key == format_keystroke("secondary-]"))
+        );
+    }
+
     #[test]
     fn paste_shortcut_display_tracks_available_bindings() {
         let native = if cfg!(target_os = "macos") {
@@ -289,7 +302,7 @@ mod tests {
                 .into_iter()
                 .map(|(key, action)| (key.to_string(), action.to_string()))
                 .collect();
-            let entries = effective_shortcuts(&overrides);
+            let entries = server_shortcuts(&overrides);
             let paste: Vec<_> = entries
                 .iter()
                 .filter(|entry| entry.action_name == "terminal_paste")
@@ -302,7 +315,11 @@ mod tests {
             );
             assert_eq!(
                 paste[0].search_key,
-                expected.map_or_else(String::new, ascii_key_forms),
+                if overrides.is_empty() {
+                    format!("{} {}", ascii_key_forms(native), ascii_key_forms(alternate))
+                } else {
+                    expected.map_or_else(String::new, ascii_key_forms)
+                },
                 "overrides: {overrides:?}"
             );
         }
@@ -323,7 +340,7 @@ mod tests {
         let mut user = HashMap::new();
         user.insert("ctrl-alt-h".to_string(), "split_horizontally".to_string());
         user.insert("secondary-shift-e".to_string(), "none".to_string());
-        let entries = effective_shortcuts(&user);
+        let entries = server_shortcuts(&user);
         let split_h = entries
             .iter()
             .find(|e| e.action_name == "split_horizontally")
@@ -356,7 +373,7 @@ mod tests {
     fn effective_shortcuts_user_override_replaces_key() {
         let mut overrides = HashMap::new();
         overrides.insert("ctrl-alt-h".to_string(), "split_horizontally".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         let split_h = entries
             .iter()
             .find(|e| e.description == "Split horizontal")
@@ -374,7 +391,7 @@ mod tests {
 
     #[test]
     fn effective_shortcuts_expose_tab_cycling() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         let row = |action: &str| {
             entries
                 .iter()
@@ -390,7 +407,7 @@ mod tests {
 
         let mut overrides = HashMap::new();
         overrides.insert("ctrl-alt-n".to_string(), "next_tab".to_string());
-        let overridden = effective_shortcuts(&overrides);
+        let overridden = server_shortcuts(&overrides);
         let next_tab = overridden
             .iter()
             .find(|e| e.action_name == "next_tab")
@@ -405,7 +422,7 @@ mod tests {
 
     #[test]
     fn effective_shortcuts_carry_matching_action_name() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         for e in &entries {
             assert_eq!(
                 e.description,
@@ -420,7 +437,7 @@ mod tests {
     fn effective_shortcuts_action_name_survives_unbind_shift() {
         let mut overrides = HashMap::new();
         overrides.insert("secondary-shift-d".to_string(), "none".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         assert_eq!(
             entries[0].action_name, "split_vertically",
             "first row should be the second default after the first is unbound"
@@ -435,7 +452,7 @@ mod tests {
     fn effective_shortcuts_none_unbinds_key() {
         let mut overrides = HashMap::new();
         overrides.insert("secondary-shift-d".to_string(), "none".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         let split_h = entries
             .iter()
             .find(|e| e.action_name == "split_horizontally")
@@ -518,7 +535,7 @@ mod tests {
 
     #[test]
     fn the_page_lists_each_action_exactly_once() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         let mut seen: HashSet<&str> = HashSet::new();
         for entry in &entries {
             assert!(
@@ -537,7 +554,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_rows_show_the_platform_native_chord() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         let copy = entries
             .iter()
             .find(|e| e.action_name == "terminal_copy")
@@ -547,7 +564,7 @@ mod tests {
 
     #[test]
     fn every_entry_carries_its_registry_group() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         for entry in &entries {
             let meta = ACTIONS
                 .iter()
@@ -569,7 +586,7 @@ mod tests {
 
     #[test]
     fn bound_entries_have_a_searchable_ascii_key() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         for entry in entries.iter().filter(|e| e.key != "Unassigned") {
             assert!(
                 !entry.search_key.is_empty(),
@@ -584,7 +601,7 @@ mod tests {
     fn effective_shortcuts_none_unbinds_canonical_equivalent_key() {
         let mut overrides = HashMap::new();
         overrides.insert("ctrl+shift+d".to_string(), "none".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         let split_h = entries
             .iter()
             .find(|e| e.action_name == "split_horizontally")
@@ -602,11 +619,11 @@ mod tests {
         };
         let mut overrides = HashMap::new();
         overrides.insert(DEFAULTS[0].key.to_string(), "bogus_action".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         assert!(entries.iter().all(|e| e.action_name != "bogus_action"));
         assert_eq!(
             bindings(entries),
-            bindings(effective_shortcuts(&HashMap::new())),
+            bindings(server_shortcuts(&HashMap::new())),
             "an unknown action neither adds a row nor takes a default's key"
         );
     }
@@ -616,7 +633,7 @@ mod tests {
     fn effective_shortcuts_preserves_unoverridden_defaults() {
         let mut overrides = HashMap::new();
         overrides.insert("ctrl+alt+h".to_string(), "split_horizontally".to_string());
-        let entries = effective_shortcuts(&overrides);
+        let entries = server_shortcuts(&overrides);
         let close = entries
             .iter()
             .find(|e| e.description == "Close pane (stops its sessions)")
@@ -664,7 +681,7 @@ mod tests {
 
     #[test]
     fn font_size_decrease_shows_its_minus_key_in_the_shortcut_list() {
-        let entries = effective_shortcuts(&HashMap::new());
+        let entries = server_shortcuts(&HashMap::new());
         let decrease = entries
             .iter()
             .find(|entry| entry.action_name == "font_size_decrease")
@@ -684,7 +701,7 @@ mod tests {
         .map(|(key, action)| (key.to_string(), action.to_string()))
         .collect();
         for _ in 0..8 {
-            let entries = effective_shortcuts(&user);
+            let entries = server_shortcuts(&user);
             let split: Vec<_> = entries
                 .iter()
                 .filter(|entry| entry.action_name == "split_horizontally")
@@ -712,7 +729,7 @@ mod tests {
         .into_iter()
         .map(|(key, action)| (key.to_string(), action.to_string()))
         .collect();
-        let entries = effective_shortcuts(&user);
+        let entries = server_shortcuts(&user);
         let entry = entries
             .iter()
             .find(|entry| entry.action_name == unbound_by_default.name)

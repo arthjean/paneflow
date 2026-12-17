@@ -1,3 +1,5 @@
+mod shortcuts;
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
@@ -8,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::config::{
-    ActionList, ActionSummary, CONFIG_RELOADED, ConfigProblem, ConfigStatus, InvokeParams, Invoked,
-    Keymap, Severity,
+    ActionList, ActionSummary, CONFIG_RELOADED, ClientKeymap, ConfigProblem, ConfigStatus,
+    InvokeParams, Invoked, KEYMAP_CHANGED, KeyBindingRow, Keymap, Severity,
 };
 use paneflow_api::methods::events::EventIds;
 use paneflow_script::config::problem_from_message;
@@ -20,6 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::ServeError;
 use crate::server::Worker;
+use shortcuts::Shortcuts;
 
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub const ERR_ACTION_FAILED: i64 = -32050;
@@ -58,9 +61,23 @@ struct Active {
     status: ConfigStatus,
     actions: Vec<ActionSummary>,
     keymap: Keymap,
+    shortcuts: Shortcuts,
     required: Vec<PathBuf>,
     loaded: bool,
     loaded_contents: HashMap<PathBuf, Option<u64>>,
+}
+
+impl Active {
+    fn rebuild(&mut self, worker: &Worker, settings: HashMap<String, String>) {
+        let revision = self.shortcuts.revision + 1;
+        self.shortcuts = Shortcuts::build(revision, &self.keymap, settings);
+        self.shortcuts.report(worker);
+        worker.events.append(
+            KEYMAP_CHANGED,
+            EventIds::default(),
+            Map::from_iter([("revision".into(), json!(revision))]),
+        );
+    }
 }
 
 pub struct ConfigRuntime {
@@ -102,6 +119,14 @@ impl ConfigRuntime {
         let path = paneflow_home::init_lua_path_in(home);
         Self {
             active: Mutex::new(Active {
+                shortcuts: Shortcuts::build(
+                    1,
+                    &Keymap::default(),
+                    paneflow_config::loader::load_config_from_path(&paneflow_home::config_path_in(
+                        home,
+                    ))
+                    .shortcuts,
+                ),
                 status: ConfigStatus {
                     path: path.display().to_string(),
                     ok: true,
@@ -143,6 +168,36 @@ impl ConfigRuntime {
     pub fn actions(&self) -> ActionList {
         ActionList {
             actions: self.lock().actions.clone(),
+        }
+    }
+
+    pub fn client_keymap(&self) -> ClientKeymap {
+        self.lock().shortcuts.list()
+    }
+
+    pub fn key_binding(
+        &self,
+        request: paneflow_host::worker_lane::BindingRequest<'_>,
+    ) -> Option<(u64, KeyBindingRow)> {
+        let active = self.lock();
+        use paneflow_host::worker_lane::BindingRequest;
+        let binding = match request {
+            BindingRequest::Key(chord) => active.shortcuts.lookup(chord),
+            BindingRequest::Action(params) => active
+                .shortcuts
+                .named(&params.action, params.key.as_deref()),
+        }?;
+        Some((active.shortcuts.revision, binding))
+    }
+
+    fn update_settings(&self, worker: &Worker, settings: HashMap<String, String>) {
+        let _serial = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut active = self.lock();
+        if active.shortcuts.settings != settings {
+            active.rebuild(worker, settings);
         }
     }
 
@@ -326,6 +381,10 @@ impl ConfigRuntime {
             })
             .collect();
         self.lock().loaded_contents = contents;
+        let settings = paneflow_config::loader::load_config_from_path(
+            &paneflow_home::config_path_in(&self.home),
+        )
+        .shortcuts;
         if !self.path.exists() {
             let had_config = {
                 let mut active = self.lock();
@@ -338,6 +397,7 @@ impl ConfigRuntime {
                 }
                 active.actions.clear();
                 active.keymap = Keymap::default();
+                active.rebuild(worker, settings);
                 active.required.clear();
                 active.loaded = false;
                 active.status = ConfigStatus {
@@ -404,6 +464,7 @@ impl ConfigRuntime {
                     }
                 }
             }
+            active.rebuild(worker, settings);
             reap(&mut active.retiring);
         }
         self.signal(Signal::Rescan);
@@ -452,8 +513,22 @@ impl ConfigRuntime {
     }
 
     pub fn begin(&self, params: InvokeParams, done: ActionDone) -> Result<(), ServeError> {
+        self.begin_at(params, None, done)
+    }
+
+    fn begin_at(
+        &self,
+        params: InvokeParams,
+        key_revision: Option<u64>,
+        done: ActionDone,
+    ) -> Result<(), ServeError> {
         let mailbox = {
             let active = self.lock();
+            if key_revision.is_some_and(|revision| active.shortcuts.revision != revision) {
+                return Err(ServeError::invalid_params(
+                    "the keymap changed before the action ran".to_string(),
+                ));
+            }
             if !active
                 .actions
                 .iter()
@@ -472,7 +547,13 @@ impl ConfigRuntime {
                 params.name
             )));
         };
-        mailbox.invoke(
+        let invoke = if key_revision.is_some() {
+            Mailbox::invoke_key
+        } else {
+            Mailbox::invoke
+        };
+        invoke(
+            &mailbox,
             params.name,
             Value::Object(params.args.unwrap_or_default()),
             params.ctx.unwrap_or_default(),
@@ -490,9 +571,18 @@ impl ConfigRuntime {
     }
 
     pub fn invoke(&self, params: InvokeParams) -> Result<Invoked, ServeError> {
+        self.invoke_at(params, None)
+    }
+
+    pub(crate) fn invoke_at(
+        &self,
+        params: InvokeParams,
+        key_revision: Option<u64>,
+    ) -> Result<Invoked, ServeError> {
         let (reply_tx, reply_rx) = channel();
-        self.begin(
+        self.begin_at(
             params,
+            key_revision,
             Box::new(move |result| {
                 let _ = reply_tx.send(result);
             }),
@@ -523,6 +613,8 @@ impl ConfigRuntime {
     pub fn initial_load(&self, worker: &Arc<Worker>) {
         if self.path.exists() {
             self.reload_as(worker, true);
+        } else {
+            self.lock().shortcuts.report(worker);
         }
     }
 
@@ -771,8 +863,11 @@ fn watch(
         }
         if settings_pending.is_some_and(|at| Instant::now() >= at) {
             settings_pending = None;
-            let now = paneflow_config::loader::load_config_from_path(&settings_file)
-                .agent_prompts_in_paneflow();
+            let settings = paneflow_config::loader::load_config_from_path(&settings_file);
+            let now = settings.agent_prompts_in_paneflow();
+            if let Some(worker) = worker.upgrade() {
+                runtime.update_settings(&worker, settings.shortcuts);
+            }
             if now != agent_prompts {
                 agent_prompts = now;
                 if let Some(worker) = worker.upgrade() {

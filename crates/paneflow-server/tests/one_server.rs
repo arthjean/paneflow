@@ -382,7 +382,7 @@ fn every_host_and_worker_request_answers_on_api_control_and_api_call_as_on_its_e
         );
         let over_control = control_outcome(&lane.call(method, json!({})).expect("a reply"));
         let over_call = one_shot_outcome(home.path(), method);
-        if matches!(method, "client.key" | "surface.event") {
+        if matches!(method, "client.key" | "client.action" | "surface.event") {
             assert_eq!(expected, Err(format!("method not found: {method}")));
             assert_ne!(over_control, expected);
             assert!(over_control.is_err());

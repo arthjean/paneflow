@@ -1163,6 +1163,9 @@ impl TerminalView {
         self.terminal.write_ghostty_key(
             self.launch.workspace_id,
             self.launch.surface_id,
+            self.focus_subscriptions
+                .as_ref()
+                .map(|(id, _, _)| id.as_u64()),
             input,
             self.option_as_meta,
         )

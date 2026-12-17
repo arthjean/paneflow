@@ -1,7 +1,11 @@
+mod builtin;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use paneflow_host::worker_lane::{FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane};
+use paneflow_host::worker_lane::{
+    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
+};
 use serde_json::Value;
 
 use crate::layout_authority::ConnectionId;
@@ -145,6 +149,92 @@ impl WorkerLane for ControlLane {
         self.worker.upgrade()?.layout.terminal_address(session)
     }
 
+    fn handle_binding(
+        &self,
+        caller: &LaneCaller<'_>,
+        workspace: u64,
+        surface: u64,
+        request: BindingRequest<'_>,
+    ) -> Result<BindingOutcome, LaneError> {
+        use paneflow_api::methods::config::{
+            BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
+        };
+        use paneflow_api::methods::events::EventIds;
+        use serde_json::json;
+
+        let worker = self.worker()?;
+        let grant = match &request {
+            BindingRequest::Action(params)
+                if *caller.principal == paneflow_api::Principal::Window =>
+            {
+                params.grant.clone()
+            }
+            _ => None,
+        };
+        let Some((revision, binding)) = worker.config.key_binding(request) else {
+            return Ok(BindingOutcome::Unbound);
+        };
+        if surface == 0
+            && *caller.principal != paneflow_api::Principal::Window
+            && !(binding.target == BindingTarget::Builtin && builtin::is_client(&binding.action))
+        {
+            return Err(LaneError {
+                code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+                message: "a server action requires a terminal surface".into(),
+                data: None,
+            });
+        }
+        if binding.target == BindingTarget::Builtin {
+            return builtin::dispatch(&worker, caller.principal, workspace, surface, binding);
+        }
+        let connection = self.connection_of(&worker, caller);
+        let params = InvokeParams {
+            name: binding.action,
+            args: binding.args,
+            ctx: Some(InvokeContext {
+                origin: Some("key".into()),
+                grant,
+                workspace_id: Some(workspace),
+                surface_id: Some(surface),
+                client_id: Some(caller.client_id.into()),
+                ..InvokeContext::default()
+            }),
+            wait_ms: None,
+        };
+        match worker.run_action(
+            params,
+            &worker.principal_of(connection),
+            connection,
+            Some(revision),
+        ) {
+            Ok(result) if result.status == Some(RunStatus::RateLimited) => Err(LaneError {
+                code: crate::config_runtime::ERR_ACTION_FAILED,
+                message: "agent action rate limit reached".into(),
+                data: Some(json!({"reason":"rate_limited"})),
+            }),
+            Ok(_) => Ok(BindingOutcome::Handled),
+            Err(error) => {
+                let (file, line) = paneflow_script::config::split_location(&binding.source);
+                worker.events.append(
+                    CONFIG_ERROR,
+                    EventIds::default(),
+                    serde_json::Map::from_iter([
+                        ("source".into(), json!(binding.source)),
+                        ("file".into(), json!(file)),
+                        ("line".into(), json!(line)),
+                        ("key".into(), json!(binding.key)),
+                        ("message".into(), json!(error.message)),
+                    ]),
+                );
+                let mut error = lane_error(error);
+                if error.code == crate::config_runtime::ERR_ACTION_TIMEOUT {
+                    error.code = paneflow_host::protocol::ERR_DEADLINE;
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn surface_session(
         &self,
         workspace: u64,
@@ -285,6 +375,55 @@ mod tests {
             Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
             _ => "allowed".to_string(),
         }
+    }
+
+    #[test]
+    fn builtins_keep_the_callers_authority_and_return_window_actions_to_the_host() {
+        use paneflow_host::client_key::Chord;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            r#"{"shortcuts":{"x":"split_horizontally","y":"open_settings"}}"#,
+        )
+        .unwrap();
+        let running = crate::open(home.path()).unwrap();
+        let worker = running.worker();
+        let lane = ControlLane::new(worker);
+        let before = worker.layout.revision();
+        let caller = LaneCaller {
+            client_id: "unverified",
+            principal: &table_principal("unverified"),
+            peer: None,
+        };
+        let refused = lane
+            .handle_binding(
+                &caller,
+                1,
+                1,
+                BindingRequest::Key(Chord::parse("x").unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(refused.data.unwrap()["reason"], "unverified_caller");
+        assert_eq!(worker.layout.revision(), before);
+        let caller = LaneCaller {
+            client_id: "window",
+            principal: &Principal::Window,
+            peer: None,
+        };
+        assert_eq!(
+            lane.handle_binding(
+                &caller,
+                1,
+                1,
+                BindingRequest::Key(Chord::parse("y").unwrap())
+            )
+            .unwrap(),
+            BindingOutcome::Client {
+                action: "open_settings".into(),
+                args: None
+            }
+        );
+        running.stop();
     }
 
     #[test]
