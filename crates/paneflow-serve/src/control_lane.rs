@@ -400,6 +400,80 @@ mod tests {
     }
 
     #[test]
+    fn lua_classifies_peers_with_the_action_callers_rights() {
+        use paneflow_host::{HostClient, ServerHandle, SessionHost, protocol::ClientHello};
+        use std::time::{Duration, Instant};
+
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            paneflow_home::init_lua_path_in(home.path()),
+            r#"paneflow.action{ name = 'classify', title = 'Classify', agents = true, run = function()
+                local answer, message = paneflow.call('peer.classify', { pid = 1, started_at = 1 })
+                return answer or message
+            end }"#,
+        )
+        .unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let host = SessionHost::open(home.path(), &endpoint, Default::default()).unwrap();
+        let running = crate::open_with(
+            home.path(),
+            crate::Launching {
+                in_server: true,
+                core: Some(crate::core::Core::InServer(Arc::clone(&host))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let lane = running.control_lane();
+        assert!(host.serve_worker_lane(Arc::clone(&lane)));
+        let server = ServerHandle::spawn(host, endpoint.clone()).unwrap();
+        let mut cli =
+            HostClient::connect(&endpoint, &ClientHello::control("classification-test")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = cli.call("config.status", json!({})).unwrap();
+            if status["loaded_at_ms"].is_u64() {
+                assert_eq!(status["problems"], json!([]));
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let invoke = json!({"name": "classify", "ctx": {"origin": "cli"}});
+        let as_caller = |kind: &str| {
+            lane.call(
+                &LaneCaller {
+                    client_id: kind,
+                    principal: &table_principal(kind),
+                    peer: None,
+                },
+                "action.invoke",
+                invoke.clone(),
+            )
+        };
+        assert_eq!(
+            as_caller("unverified").unwrap_err().data.unwrap()["reason"],
+            "unverified_caller"
+        );
+        let pane = as_caller("pane").unwrap();
+        assert!(
+            pane["result"]
+                .as_str()
+                .unwrap()
+                .contains("does not answer a caller identified as pane"),
+            "{pane}"
+        );
+        let direct = cli
+            .call("peer.classify", json!({"pid": 1, "started_at": 1}))
+            .unwrap();
+        let action = cli.call("action.invoke", invoke).unwrap();
+        assert_eq!(action["result"], direct);
+        drop(cli);
+        running.stop();
+        server.stop().unwrap();
+    }
+    #[test]
     fn builtins_keep_the_callers_authority_and_return_window_actions_to_the_host() {
         use paneflow_host::client_key::Chord;
         let home = tempfile::tempdir().unwrap();
