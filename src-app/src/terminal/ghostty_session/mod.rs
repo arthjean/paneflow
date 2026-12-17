@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use paneflow_api::methods::host::ClientKeyParams;
+use paneflow_api::methods::surface::{EventParams, SurfaceEvent};
 use paneflow_terminal_ghostty as ghostty;
 
 pub(super) fn key_input_bytes(params: &ClientKeyParams) -> usize {
@@ -264,6 +265,14 @@ struct GestureUpdateState {
     in_flight: Option<(u64, DragTarget)>,
     applied: Option<DragTarget>,
     queued_generation: Option<u64>,
+}
+
+pub(super) fn surface_input_bytes(params: &EventParams) -> usize {
+    std::mem::size_of::<EventParams>().saturating_add(match &params.event {
+        SurfaceEvent::Mouse { mods, .. } | SurfaceEvent::Wheel { mods, .. } => mods.len(),
+        SurfaceEvent::Paste { text, .. } => text.len(),
+        SurfaceEvent::Focus { .. } => 0,
+    })
 }
 
 struct SessionInner {
@@ -568,19 +577,8 @@ impl GhosttySession {
         self.enqueue_input(RuntimeMessage::KeyInput(Box::new(input)))
     }
 
-    pub(super) fn write_mouse(
-        &self,
-        input: ghostty::MouseInput,
-        repeat: usize,
-    ) -> GhosttyInputSendResult {
-        if repeat == 0 {
-            return GhosttyInputSendResult::Sent;
-        }
-        self.enqueue_input(RuntimeMessage::MouseInput { input, repeat })
-    }
-
-    pub(super) fn write_focus(&self, event: ghostty::FocusEvent) -> GhosttyInputSendResult {
-        self.enqueue_input(RuntimeMessage::FocusInput(event))
+    pub(super) fn write_surface_event(&self, params: EventParams) -> GhosttyInputSendResult {
+        self.enqueue_input(RuntimeMessage::Surface(params))
     }
 
     pub(super) fn write_paste(

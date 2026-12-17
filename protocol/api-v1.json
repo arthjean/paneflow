@@ -4885,6 +4885,263 @@
       "audience": "anyone",
       "examples": [
         {
+          "params": {
+            "event": {
+              "payload": {
+                "text": "hello"
+              },
+              "type": "paste"
+            },
+            "surface_id": 7,
+            "workspace_id": 1
+          },
+          "result": {
+            "sent": true
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "surface.event",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "FocusAction": {
+            "enum": [
+              "in",
+              "out"
+            ],
+            "type": "string"
+          },
+          "MouseAction": {
+            "enum": [
+              "press",
+              "release",
+              "motion"
+            ],
+            "type": "string"
+          },
+          "MouseButton": {
+            "enum": [
+              "left",
+              "middle",
+              "right",
+              "none"
+            ],
+            "type": "string"
+          },
+          "SurfaceEvent": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "require_bracketed": {
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "paste",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "$ref": "#/$defs/FocusAction"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "focus",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "$ref": "#/$defs/MouseAction"
+                      },
+                      "button": {
+                        "$ref": "#/$defs/MouseButton"
+                      },
+                      "mods": {
+                        "type": "string"
+                      },
+                      "x_px": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "y_px": {
+                        "format": "float",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "button",
+                      "x_px",
+                      "y_px",
+                      "mods"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "mouse",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "delta_x": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "delta_y": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "mods": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "$ref": "#/$defs/WheelUnit"
+                      },
+                      "x_px": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "y_px": {
+                        "format": "float",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "delta_x",
+                      "delta_y",
+                      "unit",
+                      "x_px",
+                      "y_px",
+                      "mods"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "const": "wheel",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "WheelUnit": {
+            "enum": [
+              "lines",
+              "pixels"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "event": {
+            "$ref": "#/$defs/SurfaceEvent"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "surface_id",
+          "event"
+        ],
+        "title": "EventParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "sent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ],
+        "title": "Sent",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Send mouse, wheel, paste, or focus input using the terminal's active modes."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
           "params": {},
           "result": {
             "build_id": "9f2c",

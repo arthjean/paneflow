@@ -2935,6 +2935,21 @@ impl SessionHost {
         self.with_live_runtime(session, generation, |runtime| runtime.encode_key(input))
     }
 
+    pub(crate) fn surface_event(
+        &self,
+        session: &SessionId,
+        event: crate::surface_event::Event,
+        origin: InputOrigin,
+    ) -> Result<usize, HostError> {
+        let paste = matches!(event, crate::surface_event::Event::Paste { .. });
+        let count =
+            self.with_live_runtime(session, None, |runtime| runtime.surface_event(event))?;
+        if paste && count != 0 && origin == InputOrigin::Typed {
+            self.settle_started_attempt(session);
+        }
+        Ok(count)
+    }
+
     pub fn input(
         &self,
         session: &SessionId,

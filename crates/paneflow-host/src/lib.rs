@@ -45,6 +45,7 @@ pub mod runtime_observer;
 pub mod sandbox;
 pub mod server;
 pub mod stream;
+mod surface_event;
 pub mod tail;
 pub mod timings;
 pub mod tmux_compat;

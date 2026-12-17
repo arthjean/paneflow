@@ -6,11 +6,7 @@ pub(super) enum RuntimeMessage {
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
     KeyInput(Box<ClientKeyParams>),
-    MouseInput {
-        input: ghostty::MouseInput,
-        repeat: usize,
-    },
-    FocusInput(ghostty::FocusEvent),
+    Surface(EventParams),
     PasteInput {
         text: String,
         allow_unsafe: bool,
@@ -101,10 +97,7 @@ impl RuntimeMessage {
         match self {
             Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
             Self::KeyInput(input) => Some(key_input_bytes(input)),
-            Self::MouseInput { repeat, .. } => {
-                Some(std::mem::size_of::<ghostty::MouseInput>().saturating_add(*repeat))
-            }
-            Self::FocusInput(_) => Some(std::mem::size_of::<ghostty::FocusEvent>()),
+            Self::Surface(params) => Some(surface_input_bytes(params)),
             Self::PasteInput { text, .. } => Some(text.len()),
             _ => None,
         }

@@ -51,6 +51,7 @@ impl ReconnectBackoff {
 
 enum ControlRequest {
     Key(ClientKeyParams),
+    Surface(EventParams),
     Input(Vec<u8>, InputOrigin),
     BindRuntime(Option<&'static str>),
     Resize {
@@ -91,6 +92,9 @@ impl ControlLink {
                         }
                         ControlRequest::Key(params) => {
                             control.send_key(&inner, &link, params);
+                        }
+                        ControlRequest::Surface(params) => {
+                            control.send_surface_event(&inner, &link, params);
                         }
                         ControlRequest::BindRuntime(runtime_id) => {
                             control.bind_runtime(&link, runtime_id);
@@ -362,6 +366,46 @@ impl HostControl {
         }
     }
 
+    fn send_surface_event(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        params: EventParams,
+    ) {
+        let Some(client) = self.client(link) else {
+            reject_input(
+                inner,
+                "surface",
+                "the session is not attached; input discarded",
+            );
+            return;
+        };
+        match client.call("surface.event", serde_json::json!(params)) {
+            Ok(reply)
+                if reply["sent"] == false
+                    && matches!(
+                        params.event,
+                        SurfaceEvent::Paste {
+                            require_bracketed: true,
+                            ..
+                        }
+                    ) =>
+            {
+                let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostNotice(
+                    "The program turned off bracketed paste. Paste again to confirm the lines."
+                        .to_owned(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if error.is_connection_loss() {
+                    self.note_failure(&error);
+                }
+                reject_input(inner, "surface", format!("{error}; input not resent"));
+            }
+        }
+    }
+
     fn send_input(
         &mut self,
         inner: &SessionInner,
@@ -620,7 +664,7 @@ pub(super) fn run_attached_runtime(
                     RuntimeMessage::Input(_)
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
-                        | RuntimeMessage::MouseInput { .. }
+                        | RuntimeMessage::Surface(_)
                         | RuntimeMessage::PasteInput { .. }
                 ) {
                     publish_gate.interactive_until =
@@ -779,28 +823,12 @@ pub(super) fn run_attached_runtime(
                 control.enqueue_input(&inner, ControlRequest::Key(*params));
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::MouseInput { input, repeat })) => {
-                release_queued_input_bytes(
-                    &inner,
-                    std::mem::size_of::<ghostty::MouseInput>().saturating_add(repeat),
-                );
-                for _ in 0..repeat {
-                    match terminal.encode_mouse(input) {
-                        Ok(bytes) => control.send_input(&inner, &bytes),
-                        Err(error) => {
-                            reject_input(&inner, "mouse", error);
-                            break;
-                        }
-                    }
+            Ok(Some(RuntimeMessage::Surface(params))) => {
+                release_queued_input_bytes(&inner, surface_input_bytes(&params));
+                if let SurfaceEvent::Paste { text, .. } = &params.event {
+                    paste_trace.note_paste(text.len());
                 }
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::FocusInput(event))) => {
-                release_queued_input_bytes(&inner, std::mem::size_of::<ghostty::FocusEvent>());
-                match terminal.encode_focus(event) {
-                    Ok(bytes) => control.send_input(&inner, &bytes),
-                    Err(error) => reject_input(&inner, "focus", error),
-                }
+                control.enqueue_input(&inner, ControlRequest::Surface(params));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::PasteInput {

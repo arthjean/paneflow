@@ -943,6 +943,21 @@ paneflow.prompt.wait = function(params) end
 ---@class paneflow.surface
 paneflow.surface = {}
 
+---@class paneflow.surface.event.params
+---@field event table
+---@field surface_id integer
+---@field workspace_id integer
+
+---@class paneflow.surface.event.result
+---@field sent boolean
+
+---Send mouse, wheel, paste, or focus input using the terminal's active modes.
+---@param params paneflow.surface.event.params
+---@return paneflow.surface.event.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.event = function(params) end
+
 ---@class paneflow.surface.focus.params
 ---@field surface_id integer
 

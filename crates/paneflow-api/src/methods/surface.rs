@@ -525,6 +525,98 @@ method! {
     }
 }
 
+pub const MAX_WHEEL_LINES: i32 = 256;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventParams {
+    pub workspace_id: u64,
+    pub surface_id: u64,
+    pub event: SurfaceEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    content = "payload",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum SurfaceEvent {
+    Paste {
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_bracketed: bool,
+    },
+    Focus {
+        action: FocusAction,
+    },
+    Mouse {
+        action: MouseAction,
+        button: MouseButton,
+        x_px: f32,
+        y_px: f32,
+        mods: String,
+    },
+    Wheel {
+        delta_x: f32,
+        delta_y: f32,
+        unit: WheelUnit,
+        x_px: f32,
+        y_px: f32,
+        mods: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusAction {
+    In,
+    Out,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WheelUnit {
+    Lines,
+    Pixels,
+}
+
+method! {
+    Event {
+        name: "surface.event",
+        summary: "Send mouse, wheel, paste, or focus input using the terminal's active modes.",
+        owner: crate::descriptor::Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "surface.event disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: EventParams,
+        result: Sent,
+        examples: [({"workspace_id": 1, "surface_id": 7, "event": {"type": "paste", "payload": {"text": "hello"}}} => {"sent": true})],
+    }
+}
+
 method! {
     SendKeystroke {
         name: "surface.send_keystroke",

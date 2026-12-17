@@ -1,3 +1,7 @@
+use paneflow_api::methods::surface::{
+    EventParams, MouseAction as ReportedMouseAction, MouseButton as ReportedMouseButton,
+    SurfaceEvent, WheelUnit,
+};
 use std::path::PathBuf;
 
 use gpui::{
@@ -41,37 +45,13 @@ fn open_link_modifier_held(modifiers: &gpui::Modifiers) -> bool {
     }
 }
 
-struct EnginePointer {
-    x: f32,
-    y: f32,
-    screen_width: u32,
-    screen_height: u32,
-}
-
-fn engine_pointer(
-    offset: (f32, f32),
-    measured_cell: (f32, f32),
-    grid: (usize, usize),
-) -> EnginePointer {
-    let (x, screen_width) = engine_axis(offset.0, measured_cell.0, grid.0);
-    let (y, screen_height) = engine_axis(offset.1, measured_cell.1, grid.1);
-    EnginePointer {
-        x,
-        y,
-        screen_width,
-        screen_height,
-    }
-}
-
-fn engine_axis(offset: f32, measured_cell: f32, cells: usize) -> (f32, u32) {
+fn engine_axis(offset: f32, measured_cell: f32) -> f32 {
     let engine_cell = f32::from(terminal_metric_to_u16(measured_cell).max(1));
-    let scaled = if measured_cell > 0.0 {
+    if measured_cell > 0.0 {
         offset * engine_cell / measured_cell
     } else {
         offset
-    };
-    let extent = (cells as f32 * engine_cell).clamp(1.0, u32::MAX as f32) as u32;
-    (scaled, extent)
+    }
 }
 
 fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
@@ -257,40 +237,33 @@ fn ghostty_release_id(keystroke: &gpui::Keystroke) -> String {
     keystroke.key.clone()
 }
 
-#[derive(Clone, Copy)]
-enum ReportedMouseAction {
-    Press,
-    Release,
-    Motion,
-}
-
-#[derive(Clone, Copy)]
-enum ReportedMouseButton {
-    Left,
-    Middle,
-    Right,
-    WheelUp,
-    WheelDown,
-}
-
 struct ReportedMouseInput {
     position: gpui::Point<gpui::Pixels>,
     action: ReportedMouseAction,
     reported_button: Option<ReportedMouseButton>,
     modifiers: gpui::Modifiers,
-    any_button_pressed: bool,
-    repeat: usize,
 }
 
-impl ReportedMouseButton {
-    fn from_gpui(button: MouseButton) -> Option<Self> {
-        match button {
-            MouseButton::Left => Some(Self::Left),
-            MouseButton::Middle => Some(Self::Middle),
-            MouseButton::Right => Some(Self::Right),
-            MouseButton::Navigate(_) => None,
-        }
+fn reported_mouse_button(button: MouseButton) -> Option<ReportedMouseButton> {
+    match button {
+        MouseButton::Left => Some(ReportedMouseButton::Left),
+        MouseButton::Middle => Some(ReportedMouseButton::Middle),
+        MouseButton::Right => Some(ReportedMouseButton::Right),
+        MouseButton::Navigate(_) => None,
     }
+}
+
+fn pointer_mods(modifiers: gpui::Modifiers) -> String {
+    [
+        (modifiers.shift, "shift"),
+        (modifiers.control, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.platform, "super"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then_some(name))
+    .collect::<Vec<_>>()
+    .join("+")
 }
 
 fn paths_to_pty_text(paths: &[std::path::PathBuf], shell_quoting: ShellQuoting) -> Option<String> {
@@ -520,55 +493,40 @@ impl TerminalView {
             .selection_geometry(f32::from(self.cell_width), f32::from(self.line_height))
     }
 
+    pub(super) fn write_surface_event(&self, event: SurfaceEvent) {
+        self.terminal.write_surface_event(EventParams {
+            workspace_id: self.launch_workspace_id(),
+            surface_id: self.surface_id(),
+            event,
+        });
+    }
+
+    fn pointer_position(&self, position: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+        let origin = *self
+            .element_origin
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            engine_axis(
+                (position.x - origin.x).max(gpui::px(0.)).as_f32(),
+                self.cell_width.as_f32(),
+            ),
+            engine_axis(
+                (position.y - origin.y).max(gpui::px(0.)).as_f32(),
+                self.line_height.as_f32(),
+            ),
+        )
+    }
+
     fn write_mouse_report(&self, report: ReportedMouseInput) {
-        let ReportedMouseInput {
-            position,
-            action,
-            reported_button,
-            modifiers,
-            any_button_pressed,
-            repeat,
-        } = report;
-        {
-            let origin = *self
-                .element_origin
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let metrics = self.terminal.session_backend().grid_metrics();
-            let pointer = engine_pointer(
-                (
-                    (position.x - origin.x).max(gpui::px(0.0)).as_f32(),
-                    (position.y - origin.y).max(gpui::px(0.0)).as_f32(),
-                ),
-                (self.cell_width.as_f32(), self.line_height.as_f32()),
-                (metrics.columns, metrics.screen_lines),
-            );
-            let input = ghostty::MouseInput {
-                action: match action {
-                    ReportedMouseAction::Press => ghostty::MouseAction::Press,
-                    ReportedMouseAction::Release => ghostty::MouseAction::Release,
-                    ReportedMouseAction::Motion => ghostty::MouseAction::Motion,
-                },
-                button: reported_button.map(|button| match button {
-                    ReportedMouseButton::Left => ghostty::MouseButton::Left,
-                    ReportedMouseButton::Middle => ghostty::MouseButton::Middle,
-                    ReportedMouseButton::Right => ghostty::MouseButton::Right,
-                    ReportedMouseButton::WheelUp => ghostty::MouseButton::Four,
-                    ReportedMouseButton::WheelDown => ghostty::MouseButton::Five,
-                }),
-                modifiers: ghostty_modifiers(modifiers),
-                x: pointer.x,
-                y: pointer.y,
-                screen_width: pointer.screen_width,
-                screen_height: pointer.screen_height,
-                padding_top: 0,
-                padding_bottom: 0,
-                padding_left: 0,
-                padding_right: 0,
-                any_button_pressed,
-            };
-            self.terminal.write_ghostty_mouse(input, repeat);
-        }
+        let (x_px, y_px) = self.pointer_position(report.position);
+        self.write_surface_event(SurfaceEvent::Mouse {
+            action: report.action,
+            button: report.reported_button.unwrap_or(ReportedMouseButton::None),
+            x_px,
+            y_px,
+            mods: pointer_mods(report.modifiers),
+        });
     }
 
     fn scrollbar_hit(
@@ -841,14 +799,12 @@ impl TerminalView {
         let mode = self.terminal.session_backend().modes();
 
         if mode.intersects(Modes::MOUSE_MODE) && !event.modifiers.shift {
-            if let Some(reported_button) = ReportedMouseButton::from_gpui(event.button) {
+            if let Some(reported_button) = reported_mouse_button(event.button) {
                 self.write_mouse_report(ReportedMouseInput {
                     position: event.position,
                     action: ReportedMouseAction::Press,
                     reported_button: Some(reported_button),
                     modifiers: event.modifiers,
-                    any_button_pressed: true,
-                    repeat: 1,
                 });
             }
             return;
@@ -945,7 +901,7 @@ impl TerminalView {
                 || (mode.contains(Modes::MOUSE_DRAG) && event.pressed_button.is_some()))
         {
             let reported_button = match event.pressed_button {
-                Some(button) => match ReportedMouseButton::from_gpui(button) {
+                Some(button) => match reported_mouse_button(button) {
                     Some(reported) => Some(reported),
                     None => return,
                 },
@@ -956,8 +912,6 @@ impl TerminalView {
                 action: ReportedMouseAction::Motion,
                 reported_button,
                 modifiers: event.modifiers,
-                any_button_pressed: event.pressed_button.is_some(),
-                repeat: 1,
             });
             return;
         }
@@ -1120,14 +1074,12 @@ impl TerminalView {
         if mode.intersects(Modes::MOUSE_MODE) && !event.modifiers.shift {
             self.mouse_down_link = None;
             self.mouse_down_cell = None;
-            if let Some(reported_button) = ReportedMouseButton::from_gpui(event.button) {
+            if let Some(reported_button) = reported_mouse_button(event.button) {
                 self.write_mouse_report(ReportedMouseInput {
                     position: event.position,
                     action: ReportedMouseAction::Release,
                     reported_button: Some(reported_button),
                     modifiers: event.modifiers,
-                    any_button_pressed: false,
-                    repeat: 1,
                 });
             }
             return;
@@ -1328,13 +1280,26 @@ impl TerminalView {
         });
     }
 
+    fn write_surface_paste(
+        &self,
+        text: String,
+        confirmed: bool,
+        location: ghostty::ClipboardLocation,
+    ) -> BackendInputResult {
+        self.terminal.write_ghostty_paste(
+            (self.launch_workspace_id(), self.surface_id()),
+            text,
+            confirmed,
+            location,
+        )
+    }
+
     pub(super) fn write_paste_text(&self, text: &str) {
         self.write_paste_text_from(text, ghostty::ClipboardLocation::Standard);
     }
 
     fn write_paste_text_from(&self, text: &str, location: ghostty::ClipboardLocation) {
-        self.terminal
-            .write_ghostty_paste(normalize_paste_text(text), false, location);
+        self.write_surface_paste(normalize_paste_text(text), false, location);
     }
 
     fn paste_with_confirmation(
@@ -1346,7 +1311,7 @@ impl TerminalView {
     ) {
         let text = normalize_paste_text(text);
         if !paste_needs_confirmation(&text, self.bracketed_paste_enabled()) {
-            self.terminal.write_ghostty_paste(text, false, location);
+            self.write_surface_paste(text, false, location);
             return;
         }
         self.confirm_multiline_paste(text, location, |_, _, _| {}, window, cx);
@@ -1379,9 +1344,7 @@ impl TerminalView {
                 let confirmed = answer.await == Ok(0);
                 let Ok(outcome) = this.update(cx, |view, _cx| {
                     if confirmed {
-                        super::view::input_outcome(
-                            view.terminal.write_ghostty_paste(text, true, location),
-                        )
+                        super::view::input_outcome(view.write_surface_paste(text, true, location))
                     } else {
                         Err(PREFILL_CANCELLED)
                     }
@@ -1422,7 +1385,7 @@ impl TerminalView {
             );
             return Ok(Prefill::Confirming);
         }
-        super::view::input_outcome(self.terminal.write_ghostty_paste(
+        super::view::input_outcome(self.write_surface_paste(
             text,
             false,
             ghostty::ClipboardLocation::Standard,
@@ -1468,23 +1431,33 @@ impl TerminalView {
         }
 
         if mode.intersects(Modes::MOUSE_MODE) && !event.modifiers.shift {
-            let Some(lines) = self.take_app_scroll_lines(event) else {
-                return;
+            let mut delta_y = self.take_app_scroll_lines(event).unwrap_or_default();
+            let horizontal = match event.delta {
+                gpui::ScrollDelta::Lines(point) => point.x,
+                gpui::ScrollDelta::Pixels(point) => point.x / self.cell_width,
             };
-
-            let count = lines.unsigned_abs() as usize;
-            self.write_mouse_report(ReportedMouseInput {
-                position: event.position,
-                action: ReportedMouseAction::Press,
-                reported_button: Some(if lines > 0 {
-                    ReportedMouseButton::WheelUp
-                } else {
-                    ReportedMouseButton::WheelDown
-                }),
-                modifiers: event.modifiers,
-                any_button_pressed: false,
-                repeat: count,
-            });
+            self.horizontal_scroll_remainder =
+                (self.horizontal_scroll_remainder + horizontal).clamp(-500., 500.);
+            let mut delta_x = self.horizontal_scroll_remainder as i32;
+            self.horizontal_scroll_remainder -= delta_x as f32;
+            if delta_x != 0 || delta_y != 0 {
+                let (x_px, y_px) = self.pointer_position(event.position);
+                let limit = paneflow_api::methods::surface::MAX_WHEEL_LINES;
+                while delta_x != 0 || delta_y != 0 {
+                    let x = delta_x.clamp(-limit, limit);
+                    let y = delta_y.clamp(-limit, limit);
+                    self.write_surface_event(SurfaceEvent::Wheel {
+                        delta_x: x as f32,
+                        delta_y: y as f32,
+                        unit: WheelUnit::Lines,
+                        x_px,
+                        y_px,
+                        mods: pointer_mods(event.modifiers),
+                    });
+                    delta_x -= x;
+                    delta_y -= y;
+                }
+            }
             return;
         }
 
@@ -1732,9 +1705,7 @@ mod tests {
     mod client_key;
     use paneflow_terminal_ghostty as ghostty;
 
-    use super::{
-        engine_pointer, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text,
-    };
+    use super::{engine_axis, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text};
     use crate::terminal::types::{Modes, ShellQuoting};
     use std::path::PathBuf;
 
@@ -1755,16 +1726,16 @@ mod tests {
         .unwrap();
         terminal.feed(b"\x1b[?1000h\x1b[?1006h").unwrap();
 
-        let pointer = engine_pointer((79.5 * measured.0, 0.5 * measured.1), measured, (80, 24));
         let report = terminal
             .encode_mouse(ghostty::MouseInput {
                 action: ghostty::MouseAction::Press,
                 button: Some(ghostty::MouseButton::Left),
                 modifiers: ghostty::Modifiers::empty(),
-                x: pointer.x,
-                y: pointer.y,
-                screen_width: pointer.screen_width,
-                screen_height: pointer.screen_height,
+                x: engine_axis(79.5 * measured.0, measured.0),
+                y: engine_axis(0.5 * measured.1, measured.1),
+                screen_width: 80
+                    * u32::from(crate::terminal::types::terminal_metric_to_u16(measured.0)),
+                screen_height: 24 * 17,
                 padding_top: 0,
                 padding_bottom: 0,
                 padding_left: 0,

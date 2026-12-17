@@ -91,6 +91,8 @@ pub enum MouseButton {
     Middle,
     Four,
     Five,
+    Six,
+    Seven,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

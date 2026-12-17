@@ -159,6 +159,10 @@ data.connect host window allowed:claimed allowed:claimed allowed:instance worksp
 data.connect host pane allowed:pane allowed:instance allowed:pane workspace
 data.connect host external allowed:claimed allowed:claimed allowed:instance workspace
 data.connect host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+surface.event host window allowed:claimed allowed:claimed allowed:instance workspace
+surface.event host pane refused:gate_closed allowed:instance refused:gate_closed workspace
+surface.event host external refused:gate_closed allowed:claimed refused:gate_closed workspace
+surface.event host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
 worker.hello worker window allowed:instance allowed:instance allowed:instance none
 worker.hello worker pane allowed:instance allowed:instance allowed:instance none
 worker.hello worker external allowed:instance allowed:instance allowed:instance none
