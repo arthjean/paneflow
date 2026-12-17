@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::history::History;
 use serde_json::{Value, json};
 
 use crate::client::{Control, Opened};
@@ -24,11 +25,12 @@ const READ_SLICE: Duration = Duration::from_secs(1);
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 const OPEN_DEADLINE: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct LinkHello {
     pub kind: String,
     pub name: String,
     pub version: String,
+    pub history: History,
 }
 
 impl LinkHello {
@@ -37,11 +39,12 @@ impl LinkHello {
             kind: kind.to_string(),
             name: name.to_string(),
             version: version.to_string(),
+            history: History::shipped(),
         }
     }
 
     pub fn message(&self, token: Option<&str>) -> Value {
-        let history = paneflow_api::history::History::shipped();
+        let history = &self.history;
         let mut hello = json!({
             "type": "hello",
             "api_revision": history.newest(),
@@ -66,6 +69,8 @@ pub enum LinkEvent {
     Followed { method: String, header: Value },
     Connected { client_id: String, resumed: bool },
     Disconnected,
+    NoCommonRevision,
+    RevisionTooLow,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +123,7 @@ impl std::error::Error for LinkError {}
 type Reply = Result<Value, LinkError>;
 
 struct Connection {
+    revision: u32,
     writer: Arc<Mutex<MessageWriter>>,
     peer: Peer,
     generation: u64,
@@ -155,6 +161,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Greeted {
     Welcome(Box<Control>),
     Refused(String),
+    NoCommonRevision(String),
 }
 
 fn greet(endpoint: &Path, hello: &Value) -> Result<Greeted, std::io::Error> {
@@ -165,6 +172,11 @@ fn greet(endpoint: &Path, hello: &Value) -> Result<Greeted, std::io::Error> {
             response.status,
             String::from_utf8_lossy(&response.body)
         )),
+        Opened::Closed(Some((crate::control::CLOSE_POLICY, reason)))
+            if reason.starts_with("no common API revision:") =>
+        {
+            Greeted::NoCommonRevision(reason)
+        }
         Opened::Closed(reason) => Greeted::Refused(format!(
             "the server closed the control connection: {reason:?}"
         )),
@@ -191,6 +203,10 @@ impl Link {
         };
         let welcome = match greet(endpoint, &link.inner.hello.message(None)) {
             Ok(Greeted::Welcome(control)) => control,
+            Ok(Greeted::NoCommonRevision(reason)) => {
+                handler(&link, LinkEvent::NoCommonRevision);
+                return Err(LinkError::new("no_common_revision", reason));
+            }
             Ok(Greeted::Refused(message)) => return Err(LinkError::new(UNREACHABLE, message)),
             Err(error) => {
                 return Err(LinkError::new(
@@ -251,21 +267,20 @@ impl Link {
         let client_id = control.client_id().to_string();
         let token = control.reconnect_token().to_string();
         let resumed = control.welcome["client"]["resumed"] == true;
+        let revision = control.welcome["api_revision"]
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or_default();
         let (reader, writer, peer) = control.into_socket().into_parts();
         let writer = Arc::new(Mutex::new(writer));
-        let generation = {
-            let mut state = lock(&self.inner.state);
-            state.generation += 1;
-            state.client_id.clone_from(&client_id);
-            state.token = token;
-            state.connection = Some(Connection {
-                writer: Arc::clone(&writer),
-                peer,
-                generation: state.generation,
-            });
-            self.inner.changed.notify_all();
-            state.generation
-        };
+        let generation = self.publish_connection(
+            Arc::clone(&writer),
+            peer,
+            revision,
+            client_id,
+            token,
+            resumed,
+        );
         let link = self.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-link-reader".into())
@@ -273,8 +288,31 @@ impl Link {
         if spawned.is_err() {
             self.connection_lost(generation);
         }
-        self.emit(LinkEvent::Connected { client_id, resumed });
         resumed
+    }
+
+    fn publish_connection(
+        &self,
+        writer: Arc<Mutex<MessageWriter>>,
+        peer: Peer,
+        revision: u32,
+        client_id: String,
+        token: String,
+        resumed: bool,
+    ) -> u64 {
+        let mut state = lock(&self.inner.state);
+        state.generation += 1;
+        state.client_id.clone_from(&client_id);
+        state.token = token;
+        state.connection = Some(Connection {
+            writer,
+            peer,
+            revision,
+            generation: state.generation,
+        });
+        self.emit(LinkEvent::Connected { client_id, resumed });
+        self.inner.changed.notify_all();
+        state.generation
     }
 
     fn read(self, mut reader: MessageReader, writer: Arc<Mutex<MessageWriter>>, generation: u64) {
@@ -372,7 +410,11 @@ impl Link {
                     .then(|| state.token.clone())
             };
             let hello = self.inner.hello.message(token.as_deref());
-            if let Ok(Greeted::Welcome(control)) = greet(&self.inner.endpoint, &hello) {
+            let greeted = greet(&self.inner.endpoint, &hello);
+            if let Ok(Greeted::NoCommonRevision(_)) = greeted {
+                self.emit(LinkEvent::NoCommonRevision);
+            }
+            if let Ok(Greeted::Welcome(control)) = greeted {
                 if lock(&self.inner.state).closed {
                     return;
                 }
@@ -393,13 +435,23 @@ impl Link {
         }
     }
 
-    fn wait_connection(&self, deadline: Instant) -> Result<Arc<Mutex<MessageWriter>>, LinkError> {
+    fn wait_connection(
+        &self,
+        required: u32,
+        deadline: Instant,
+    ) -> Result<Arc<Mutex<MessageWriter>>, LinkError> {
         let mut state = lock(&self.inner.state);
         loop {
             if state.closed {
                 return Err(LinkError::new(DISCONNECTED, "the link is closed"));
             }
             if let Some(connection) = &state.connection {
+                if required > connection.revision {
+                    return Err(LinkError::new(
+                        "revision_too_low",
+                        format!("this call requires API revision {required}"),
+                    ));
+                }
                 return Ok(Arc::clone(&connection.writer));
             }
             let now = Instant::now();
@@ -424,8 +476,32 @@ impl Link {
         payload: Value,
         timeout: Duration,
     ) -> Result<Value, LinkError> {
+        let action = if method == METHOD_CLIENT_FOLLOW {
+            payload["method"].as_str().unwrap_or(method)
+        } else {
+            method
+        };
+        let history = &self.inner.hello.history;
+        let required = history
+            .method_since(method)
+            .max(history.method_since(action));
+        self.send_request(method, payload, timeout, required)
+            .inspect_err(|error| {
+                if error.code == "revision_too_low" {
+                    self.emit(LinkEvent::RevisionTooLow);
+                }
+            })
+    }
+
+    fn send_request(
+        &self,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+        required: u32,
+    ) -> Reply {
         let deadline = Instant::now() + timeout;
-        let writer = self.wait_connection(deadline)?;
+        let writer = self.wait_connection(required, deadline)?;
         let id = format!("l{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         let (answer, answered) = sync_channel(1);
         lock(&self.inner.state).pending.insert(id.clone(), answer);
@@ -509,5 +585,67 @@ struct WeakLink(std::sync::Weak<Inner>);
 impl WeakLink {
     fn upgrade(&self) -> Option<Link> {
         self.0.upgrade().map(|inner| Link { inner })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paneflow_api::history::{Revision, unchanged};
+
+    #[test]
+    fn publishing_a_connection_queues_connected_before_a_call_can_report_its_revision() {
+        let server = crate::common::serve_api(
+            crate::ControlLimits::default(),
+            History::new(1, 1, vec![]).expect("revision one"),
+        );
+        let mut hello = LinkHello::new("app", "test", "1");
+        hello.history = History::new(
+            1,
+            1,
+            vec![Revision {
+                number: 2,
+                added_methods: &["demo.newer"],
+                up: unchanged,
+                down_result: unchanged,
+                down_event: unchanged,
+            }],
+        )
+        .expect("test revisions");
+        let (link, events) =
+            Link::open_with_channel(server.path(), hello).expect("initial connection");
+        assert!(matches!(
+            events.recv_timeout(OPEN_DEADLINE).expect("connected"),
+            LinkEvent::Connected { .. }
+        ));
+        let connection = lock(&link.inner.state)
+            .connection
+            .take()
+            .expect("live connection");
+        let client_id = link.client_id();
+        link.publish_connection(
+            connection.writer,
+            connection.peer,
+            connection.revision,
+            client_id.clone(),
+            String::new(),
+            true,
+        );
+        let refused = link
+            .call("demo.newer", Value::Null, OPEN_DEADLINE)
+            .expect_err("requires revision two");
+        assert_eq!(refused.code, "revision_too_low");
+        assert_eq!(
+            events.recv_timeout(OPEN_DEADLINE).expect("first event"),
+            LinkEvent::Connected {
+                client_id,
+                resumed: true
+            }
+        );
+        assert_eq!(
+            events.recv_timeout(OPEN_DEADLINE).expect("second event"),
+            LinkEvent::RevisionTooLow
+        );
+        link.close();
     }
 }

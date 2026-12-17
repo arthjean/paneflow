@@ -406,7 +406,7 @@ impl HostLinkEnd {
     }
 
     pub(crate) fn secondary_action_label(&self) -> Option<&'static str> {
-        matches!(self.kind, HostLinkEndKind::Incompatible).then_some("Stop host and restart")
+        matches!(self.kind, HostLinkEndKind::Incompatible).then_some("Restart server")
     }
 
     pub(crate) fn intent(&self, observed: Option<SessionGeneration>) -> SessionIntent {
@@ -819,13 +819,6 @@ pub(crate) fn shutdown_host(endpoint: &Path) -> Result<(), HostClientError> {
     connect(endpoint)?.call("host.shutdown", serde_json::json!({}))?;
     crate::control_link::forget(endpoint);
     Ok(())
-}
-
-pub(crate) fn stop_incompatible_host() -> Result<(), String> {
-    let target = host_endpoint().ok_or_else(|| HostLinkError::NoHome.to_string())?;
-    let controller = std::env::current_exe().map_err(|error| error.to_string())?;
-    crate::host_bootstrap::prepare(&controller, &target.home).map_err(|error| error.to_string())?;
-    paneflow_host::bootstrap::stop_incompatible_host(&target.home, &target.endpoint)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1289,7 +1282,7 @@ mod tests {
         assert_eq!(incompatible.action_label(), Some("Retry"));
         assert_eq!(
             incompatible.secondary_action_label(),
-            Some("Stop host and restart")
+            Some("Restart server")
         );
         assert_eq!(incompatible.intent(None), SessionIntent::Reattach);
 
