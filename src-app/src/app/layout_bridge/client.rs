@@ -170,6 +170,7 @@ impl LayoutLink {
 
     pub(crate) fn remote(
         connection: Arc<Mutex<()>>,
+        delay: Duration,
         wake: AppWake,
         connect: impl FnOnce(
             &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
@@ -189,6 +190,9 @@ impl LayoutLink {
             .name("paneflow-remote-layout".into())
             .spawn(move || {
                 let _connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
+                if !serving.pause(delay) {
+                    return;
+                }
                 let result = connect(&mut |endpoint| {
                     if serving.closed() {
                         return Err("Connection cancelled".into());
@@ -200,7 +204,7 @@ impl LayoutLink {
                         env!("CARGO_PKG_VERSION"),
                     );
 
-                    Link::open(endpoint, hello, move |_, event| match event {
+                    Link::open_once(endpoint, hello, move |_, event| match event {
                         LinkEvent::Event {
                             event_type,
                             payload,
@@ -252,7 +256,15 @@ impl LayoutLink {
                     outbox.remote = Some(link.clone());
                 }
                 let id = link.client_id();
-                match bootstrap(&link, None, &serving) {
+                let ready = bootstrap(&link, None, &serving).and_then(|connected| {
+                    let table = call(&link, "client.keymap", json!({}))?;
+                    serde_json::from_value::<paneflow_api::methods::config::ClientKeymap>(table)
+                        .map_err(|error| {
+                            LinkError::of_response(&json!({"message": error.to_string()}))
+                        })?;
+                    Ok(connected)
+                });
+                match ready {
                     Ok(connected) => {
                         serving.relaying.store(true, Ordering::Release);
                         if inbox.send(Incoming::Connected(Box::new(connected)))

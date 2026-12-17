@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, Role, SharedString, Window,
@@ -122,6 +123,13 @@ impl RemoteHosts {
     }
 
     pub(crate) fn select(&mut self, id: &str, workspace: u64) {
+        if self
+            .hosts
+            .iter()
+            .any(|item| item.host.id == id && item.reconnecting())
+        {
+            return;
+        }
         self.local();
         if let Some(item) = self.hosts.iter_mut().find(|item| {
             item.host.id == id
@@ -129,6 +137,7 @@ impl RemoteHosts {
                 && item.rows().iter().any(|row| row.workspace_id == workspace)
         }) {
             self.current = Some(Route {
+                selection: Arc::new(()),
                 id: id.to_owned(),
                 workspace,
             });
@@ -156,6 +165,7 @@ impl RemoteHosts {
             self.local();
             return None;
         };
+        let reconnecting = item.reconnecting();
         let page = &mut item.page;
         let ui = crate::theme::active_palette();
         let body = div()
@@ -170,10 +180,16 @@ impl RemoteHosts {
             return Some(body.child("Loading workspace").into_any_element());
         };
 
-        if page
-            .workspace
-            .as_ref()
-            .is_none_or(|(revision, _)| *revision != view.revision)
+        if reconnecting {
+            for (_, terminal) in page.terminals.values() {
+                terminal.update(cx, |view, cx| view.suspend_remote(cx));
+            }
+        }
+        if !reconnecting
+            && page
+                .workspace
+                .as_ref()
+                .is_none_or(|(revision, _)| *revision != view.revision)
         {
             let Ok(ws) = serde_json::from_value::<Workspace>(serde_json::Value::Object(
                 view.layout.0.clone(),
@@ -243,7 +259,9 @@ impl RemoteHosts {
             }
             page.workspace = Some((view.revision, ws));
         }
-        let (_, ws) = page.workspace.as_ref()?;
+        let Some((_, ws)) = page.workspace.as_ref() else {
+            return Some(body.child("Reconnecting").into_any_element());
+        };
         let mut header = div()
             .flex()
             .items_center()
@@ -252,6 +270,7 @@ impl RemoteHosts {
             .px_2()
             .py_1()
             .child(format!("{} / {}", item.host.label, ws.title))
+            .when(reconnecting, |header| header.child("Reconnecting"))
             .child(button("Local", cx, |app| app.remote_hosts.local()));
         for feature in ["Dock", "Files", "Diff", "Editor", "Git"] {
             header = header.child(button(feature, cx, |app| app.remote_hosts.notice(true)));
@@ -337,19 +356,26 @@ fn button(
 
 #[derive(Clone)]
 pub(super) struct Route {
+    selection: Arc<()>,
     id: String,
     workspace: u64,
 }
 
 impl Route {
+    pub(super) fn refresh(&mut self, host: &str) {
+        if self.id == host {
+            self.selection = Arc::new(());
+        }
+    }
+
     fn host<'a>(&self, hosts: &'a mut RemoteHosts) -> Option<&'a mut super::RemoteHost> {
-        if !hosts.selected(&self.id, self.workspace) {
+        if !Arc::ptr_eq(&self.selection, &hosts.current.as_ref()?.selection) {
             return None;
         }
         hosts
             .hosts
             .iter_mut()
-            .find(|item| item.host.id == self.id && item.sync.is_live())
+            .find(|item| item.host.id == self.id && item.sync.phase == super::Phase::Live)
     }
 
     pub(super) fn apply(&self, hosts: &mut RemoteHosts, op: Op) {
