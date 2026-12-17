@@ -33,6 +33,22 @@ pub trait RemoteStream: Send + Sync {
     fn break_off(&self);
 }
 
+impl RemoteStream for std::net::TcpStream {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        self.set_read_timeout(Some(timeout))?;
+        io::Read::read(&mut &*self, buffer)
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        self.set_write_timeout(Some(timeout))?;
+        io::Write::write_all(&mut &*self, payload)
+    }
+
+    fn break_off(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 enum Transport {
     #[cfg(windows)]
     Local(Pipe),
