@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use super::{NO_FALLBACK, NoParams};
 use crate::descriptor::{Audience, Gate, Owner, Reply};
 
+pub const PAIRED_PREFIX: &str = "paired:";
+
 pub struct SshAddress<'a> {
     pub destination: String,
     pub port: Option<&'a str>,
@@ -58,10 +60,18 @@ pub fn ssh_address(address: &str) -> Option<SshAddress<'_>> {
 }
 
 pub fn remote_endpoint(address: &str) -> bool {
+    valid_endpoint(address, false)
+}
+
+pub fn paired_endpoint(address: &str) -> bool {
+    valid_endpoint(address, true)
+}
+
+fn valid_endpoint(address: &str, paired: bool) -> bool {
     let Some((scheme, authority)) = address.split_once("://") else {
         return false;
     };
-    if scheme == "ssh" {
+    if scheme == "ssh" && !paired {
         return ssh_address(address).is_some();
     }
     if authority.contains(['/', '\\', '?', '#'])
@@ -70,6 +80,9 @@ pub fn remote_endpoint(address: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control())
     {
         return false;
+    }
+    if paired {
+        return scheme == "wss" && matches!(host_port(authority), Some((_, Some(_))));
     }
     matches!(
         (scheme, host_port(authority)),
@@ -143,7 +156,7 @@ method! {
 method! {
     HostsPut {
         name: "hosts.put",
-        summary: "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address.",
+        summary: "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Open,
@@ -159,7 +172,7 @@ method! {
 method! {
     HostsRemove {
         name: "hosts.remove",
-        summary: "Remove a saved server by ID.",
+        summary: "Remove a saved server by ID. Paired servers require local control.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Open,

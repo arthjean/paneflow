@@ -5,6 +5,7 @@ mod transport;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use paneflow_api::methods::host::PairingRequest;
+use paneflow_api::methods::hosts::PAIRED_PREFIX;
 use paneflow_wire::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -472,8 +473,43 @@ impl Entry {
         }
         Ok(Self(entry))
     }
+    pub fn register(
+        &self,
+        local: &paneflow_wire::link::Link,
+        label: &str,
+    ) -> Result<serde_json::Value, paneflow_wire::link::LinkError> {
+        if local.endpoint().local_path().is_none() {
+            return Err(paneflow_wire::link::LinkError {
+                code: "refused".into(),
+                message: "Register paired servers on the local server.".into(),
+                data: None,
+            });
+        }
+        local.call(
+            "hosts.put",
+            serde_json::json!({"host":{
+                "id":format!("{PAIRED_PREFIX}{}", self.fingerprint()),
+                "label":label,
+                "endpoints":self.addresses(),
+            }}),
+            Duration::from_secs(30),
+        )
+    }
+
+    pub(crate) fn addresses(&self) -> Vec<String> {
+        self.0
+            .addresses
+            .split(',')
+            .map(|addr| format!("wss://{addr}"))
+            .collect()
+    }
+
     pub fn endpoint(&self) -> io::Result<paneflow_wire::Endpoint> {
-        let addresses = self.0.addresses.clone();
+        self.endpoint_for(&self.0.addresses)
+    }
+
+    pub(crate) fn endpoint_for(&self, address: &str) -> io::Result<paneflow_wire::Endpoint> {
+        let addresses = address.to_owned();
         let pin = self.0.pin;
         let key = rcgen::KeyPair::try_from(self.0.key.as_slice()).map_err(io::Error::other)?;
         paneflow_wire::Endpoint::remote("pair.invalid", move |timeout| {

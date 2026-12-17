@@ -3,7 +3,8 @@ use std::path::Path;
 use std::sync::PoisonError;
 
 use paneflow_api::methods::hosts::{
-    Host, HostList, PutParams, RemoveParams, labels_match, remote_endpoint,
+    Host, HostList, PAIRED_PREFIX, PutParams, RemoveParams, labels_match, paired_endpoint,
+    remote_endpoint,
 };
 use paneflow_wire::{ApiError, ErrorCode};
 use serde_json::{Value, json};
@@ -22,7 +23,12 @@ fn storage_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorCode::Internal, format!("host list: {error}"))
 }
 
-fn put(list: &mut HostList, params: Value) -> Result<(Value, bool), ApiError> {
+fn put(
+    list: &mut HostList,
+    params: Value,
+    home: &Path,
+    local_owner: bool,
+) -> Result<(Value, bool), ApiError> {
     let PutParams { host } = serde_json::from_value(params).map_err(|e| invalid("host", e))?;
     if host.label.contains("://") {
         return Err(invalid(
@@ -36,7 +42,28 @@ fn put(list: &mut HostList, params: Value) -> Result<(Value, bool), ApiError> {
             "expected 1 to 64 characters without surrounding whitespace",
         ));
     }
-    if host.endpoints.is_empty()
+    if let Some(pin) = host
+        .id
+        .as_deref()
+        .and_then(|id| id.strip_prefix(PAIRED_PREFIX))
+    {
+        if !local_owner {
+            return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+        }
+        let entry = crate::pairing::Entry::load(home, pin)
+            .map_err(|_| invalid("host.id", "unknown pairing"))?;
+        if entry.addresses() != host.endpoints
+            || !host
+                .endpoints
+                .iter()
+                .all(|address| paired_endpoint(address))
+        {
+            return Err(invalid(
+                "host.endpoints",
+                "expected the confirmed TLS addresses",
+            ));
+        }
+    } else if host.endpoints.is_empty()
         || !host
             .endpoints
             .iter()
@@ -90,6 +117,7 @@ impl ControlShared {
         home: &Path,
         method: &str,
         params: Value,
+        local_owner: bool,
     ) -> Result<Value, ApiError> {
         let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let path = paneflow_home::hosts_path_in(home);
@@ -100,10 +128,13 @@ impl ControlShared {
         };
         let (mut result, changed) = match method {
             "hosts.list" => return serde_json::to_value(list).map_err(storage_error),
-            "hosts.put" => put(&mut list, params)?,
+            "hosts.put" => put(&mut list, params, home, local_owner)?,
             "hosts.remove" => {
                 let RemoveParams { id } =
                     serde_json::from_value(params).map_err(|e| invalid("id", e))?;
+                if id.starts_with(PAIRED_PREFIX) && !local_owner {
+                    return Err(ApiError::new(ErrorCode::Refused, "Local control required."));
+                }
                 let before = list.hosts.len();
                 list.hosts.retain(|host| host.id != id);
                 let removed = before != list.hosts.len();

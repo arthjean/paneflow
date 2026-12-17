@@ -27,12 +27,12 @@ pub(super) fn run(command: HostsCommand, client: &server::Server) -> Result<i32,
             json!({"host": {"label": label, "endpoints": addresses}}),
         )?)?,
         HostsCommand::Rm { label } => {
-            let host = server::find_host(client, &label)?;
+            let host = server::find_host(client.hosts()?, &label)?;
             print_json(&client.call("hosts.remove", json!({"id": host.id}))?)?;
         }
         HostsCommand::Check => {
             for host in client.hosts()?.hosts {
-                println!("{}", server::check(&host));
+                println!("{}", server::check(client, &host));
             }
         }
     }

@@ -39,6 +39,7 @@ pub mod program_resume;
 pub mod program_status;
 pub mod protocol;
 pub mod pty;
+pub mod remote;
 pub mod resume_launch;
 pub mod resume_rules;
 pub mod runtime;

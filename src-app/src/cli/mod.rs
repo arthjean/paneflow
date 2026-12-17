@@ -21,7 +21,7 @@ mod selector;
 mod send_cmd;
 mod serve_cmd;
 mod server;
-pub(crate) use server::remote;
+pub(crate) use paneflow_host::remote::address_endpoint as remote;
 mod sessions_cmd;
 mod sliced_wait;
 mod surface_read;

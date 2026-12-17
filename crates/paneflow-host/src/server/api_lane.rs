@@ -1481,7 +1481,7 @@ impl Service for HostApi {
             ));
         }
         if matches!(method, "hosts.list" | "hosts.put" | "hosts.remove") {
-            return self.shared.hosts(host.home(), method, params);
+            return self.shared.hosts(host.home(), method, params, local_owner);
         }
         if method == METHOD_CLIENT_FOLLOW {
             return self.follow(&call, params);

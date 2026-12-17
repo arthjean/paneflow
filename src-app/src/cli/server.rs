@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use paneflow_api::methods::hosts::{Host, HostList, labels_match, remote_endpoint};
+use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
 use paneflow_wire::Endpoint;
 use paneflow_wire::link::{
@@ -131,58 +131,38 @@ fn local(start: bool) -> Result<Server, CliError> {
     }
 }
 
-pub(super) fn find_host(server: &Server, label: &str) -> Result<Host, CliError> {
-    server
-        .hosts()?
-        .hosts
+pub(super) fn find_host(list: HostList, label: &str) -> Result<Host, CliError> {
+    list.hosts
         .into_iter()
         .find(|host| labels_match(&host.label, label))
         .ok_or_else(|| CliError::target(format!("unknown host {label:?}")))
 }
 
-pub(crate) fn remote(address: &str) -> Result<Endpoint, String> {
-    if address.starts_with("ssh://") {
-        return Endpoint::ssh(address).map_err(|error| error.to_string());
-    }
-    if !remote_endpoint(address) {
-        return Err("invalid remote server address".into());
-    }
-    if let Some(authority) = address.strip_prefix("ws://")
-        && let Ok(socket) = authority.parse::<std::net::SocketAddr>()
-        && socket.ip().is_loopback()
-    {
-        return Endpoint::websocket(&socket.to_string(), socket).map_err(|error| error.to_string());
-    }
-    if let Some(authority) = address.strip_prefix("ws://") {
-        return paneflow_wire::tailnet::endpoint(authority).map_err(|error| error.to_string());
-    }
-    Err("remote transport unavailable in this build".into())
-}
-
 fn dial(address: &str) -> Result<Server, String> {
-    open(remote(address)?).map_err(|error| error_text(&error))
+    open(paneflow_host::remote::address_endpoint(address)?).map_err(|error| error_text(&error))
 }
 
-fn first_available<T>(
-    host: &Host,
-    mut try_address: impl FnMut(&str) -> Result<T, String>,
-) -> Result<(T, &str, Vec<String>), CliError> {
-    let mut failures = Vec::new();
-    for address in &host.endpoints {
-        match try_address(address) {
-            Ok(value) => return Ok((value, address, failures)),
-            Err(error) => failures.push(format!("{address}: {error}")),
-        }
+fn saved(host: &Host) -> Result<(Server, &str, Vec<String>), CliError> {
+    let home = paneflow_home::paneflow_home()
+        .ok_or_else(|| CliError::runtime("cannot resolve the Paneflow state home"))?;
+    paneflow_host::remote::connect(host, &home, |endpoint| {
+        open(endpoint).map_err(|error| error_text(&error))
+    })
+    .map_err(CliError::target)
+}
+
+fn is_local(server: &Server) -> bool {
+    matches!((server.endpoint().local_path(), local_endpoint()), (Some(path), Ok(local)) if paneflow_home::same_endpoint(path, &local))
+}
+
+pub(super) fn check(client: &Server, host: &Host) -> String {
+    if host.id.starts_with(PAIRED_PREFIX) && !is_local(client) {
+        return format!(
+            "{} down: pairing credentials belong to another home",
+            host.label
+        );
     }
-    Err(CliError::target(format!(
-        "{} down: {}",
-        host.label,
-        failures.join("; ")
-    )))
-}
-
-pub(super) fn check(host: &Host) -> String {
-    match first_available(host, dial) {
+    match saved(host) {
         Ok((_, address, failures)) => {
             let mut report = format!("{} up: {address}", host.label);
             for failure in failures {
@@ -194,14 +174,7 @@ pub(super) fn check(host: &Host) -> String {
     }
 }
 
-fn resolve(target: &str, start: bool) -> Result<Server, CliError> {
-    if target.is_empty() {
-        return Err(CliError::target("missing server address or label"));
-    }
-    if !target.contains("://") {
-        let host = find_host(&local(start)?, target)?;
-        return first_available(&host, dial).map(|(server, _, _)| server);
-    }
+fn resolve_address(target: &str) -> Result<Server, CliError> {
     if let Some(path) = honored_server(
         Some(target),
         paneflow_home::reserved_host_endpoint().as_deref(),
@@ -213,25 +186,44 @@ fn resolve(target: &str, start: bool) -> Result<Server, CliError> {
     dial(target).map_err(|error| CliError::target(format!("{target}: {error}")))
 }
 
+fn resolve(target: &str, start: bool, inherited: bool) -> Result<Server, CliError> {
+    if target.contains("://") {
+        return match resolve_address(target) {
+            Err(_) if inherited => local(start),
+            result => result,
+        };
+    }
+    if target.is_empty() && !inherited {
+        return Err(CliError::target("missing server address or label"));
+    }
+    let client = local(start)?;
+    let host = match find_host(client.hosts()?, target) {
+        Ok(host) => host,
+        Err(_) if inherited => return Ok(client),
+        Err(error) => return Err(error),
+    };
+    match saved(&host) {
+        Ok((server, _, _)) => Ok(server),
+        Err(_) if inherited && !host.id.starts_with(PAIRED_PREFIX) => Ok(client),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn select(target: &str) -> Result<(), CliError> {
     SERVER
-        .set(Ok(resolve(target, true)?))
+        .set(Ok(resolve(target, true, false)?))
         .map_err(|_| CliError::runtime("server already selected"))
 }
 
 pub(super) fn selected_elsewhere() -> bool {
-    running_server().is_some_and(|server| {
-        !matches!((server.endpoint().local_path(), local_endpoint()), (Some(path), Ok(local)) if paneflow_home::same_endpoint(path, &local))
-    })
+    running_server().is_some_and(|server| !is_local(server))
 }
 
 fn connect(start: bool) -> Result<Server, CliError> {
-    if let Ok(target) = std::env::var(paneflow_home::SERVER_ENV)
-        && let Ok(server) = resolve(&target, start)
-    {
-        return Ok(server);
+    match std::env::var(paneflow_home::SERVER_ENV) {
+        Ok(target) => resolve(&target, start, true),
+        Err(_) => local(start),
     }
-    local(start)
 }
 
 static SERVER: OnceLock<Result<Server, (i32, String)>> = OnceLock::new();
@@ -421,46 +413,6 @@ impl IpcTransport for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn loopback_websocket_requires_a_literal_local_socket() {
-        for authority in ["127.0.0.1:8080", "[::1]:8080"] {
-            let endpoint = remote(&format!("ws://{authority}")).unwrap();
-            assert_eq!(endpoint.to_string(), authority);
-            assert!(endpoint.local_path().is_none());
-        }
-        assert!(remote("ws://127.0.0.1").is_err());
-        assert_eq!(
-            remote("ws://Lab.tail.ts.net:8080").unwrap().to_string(),
-            "lab.tail.ts.net:8080"
-        );
-        assert!(remote("tcp://127.0.0.1:8080").is_err());
-    }
-
-    #[test]
-    fn saved_addresses_stop_at_the_first_available_transport() {
-        let host = Host {
-            label: "lab".into(),
-            endpoints: ["ssh://dev@lab:22", "ws://[::1]:8080", "wss://lab"]
-                .map(String::from)
-                .into(),
-            ..Host::default()
-        };
-        let mut attempted = Vec::new();
-        let result = first_available(&host, |address| {
-            assert!(remote_endpoint(address));
-            attempted.push(address.to_owned());
-            match address {
-                "ssh://dev@lab:22" => Err("offline".into()),
-                _ => Ok(42),
-            }
-        });
-        let (connection, address, failures) = result.expect("second endpoint connects");
-        assert_eq!(connection, 42);
-        assert_eq!(address, host.endpoints[1]);
-        assert_eq!(attempted, host.endpoints[..2]);
-        assert_eq!(failures, ["ssh://dev@lab:22: offline"]);
-    }
 
     #[test]
     fn paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed() {

@@ -737,7 +737,7 @@ paneflow.hosts.list = function(params) end
 ---@field hash string
 ---@field host table
 
----Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address.
+---Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing.
 ---@param params paneflow.hosts.put.params
 ---@return paneflow.hosts.put.result? result
 ---@return string? message
@@ -751,7 +751,7 @@ paneflow.hosts.put = function(params) end
 ---@field hash string
 ---@field removed boolean
 
----Remove a saved server by ID.
+---Remove a saved server by ID. Paired servers require local control.
 ---@param params paneflow.hosts.remove.params
 ---@return paneflow.hosts.remove.result? result
 ---@return string? message
