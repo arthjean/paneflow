@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use paneflow_host::protocol::ClientHello;
-use paneflow_host::{CreateSession, HostClient, HostLifetime, ProcessIdentity, bootstrap};
+use paneflow_host::{
+    CreateSession, HostClient, HostClientError, HostLifetime, ProcessIdentity, bootstrap,
+};
 use serde_json::json;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
@@ -206,11 +208,6 @@ fn a_foreign_process_that_claims_an_engine_cannot_decide_approvals_type_or_stop_
         ),
         ("engine", "host.shutdown", json!({"force": true})),
         ("worker", "host.shutdown", json!({"force": true})),
-        (
-            "engine",
-            "host.grants.set",
-            json!({"revision": 1, "grants": []}),
-        ),
     ] {
         let lines = fixture_lines(
             &[
@@ -258,5 +255,41 @@ fn a_foreign_process_that_claims_an_engine_cannot_decide_approvals_type_or_stop_
             .contains("pf-foreign-typed"),
         "the refused input never reached the pane"
     );
+    assert!(host.process.is_provably_live(), "the host still serves");
+}
+
+#[test]
+fn no_caller_can_hand_the_host_a_grant_set_of_its_own() {
+    let host = DetachedHost::start();
+    let endpoint = endpoint_arg(&host.endpoint);
+    let set = json!({"revision": u64::MAX, "grants": []});
+    let refused = host.spawner().call("host.grants.set", set.clone());
+    assert_eq!(
+        refused.as_ref().err().and_then(HostClientError::code),
+        Some(paneflow_host::protocol::ERR_METHOD_NOT_FOUND),
+        "the window that started the server: {refused:?}"
+    );
+    for claim in ["engine", "worker"] {
+        let lines = fixture_lines(
+            &[
+                "call",
+                "host",
+                &endpoint,
+                claim,
+                "host.grants.set",
+                &set.to_string(),
+            ],
+            "call done",
+        );
+        assert_eq!(
+            value_of(&lines, "call code="),
+            Some(
+                paneflow_host::protocol::ERR_METHOD_NOT_FOUND
+                    .to_string()
+                    .as_str()
+            ),
+            "a {claim} hello: {lines:?}"
+        );
+    }
     assert!(host.process.is_provably_live(), "the host still serves");
 }

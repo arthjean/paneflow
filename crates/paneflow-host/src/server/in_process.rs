@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use paneflow_api::{Gates, Principal};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
-    ConnectionAliases, ERR_INCOMPATIBLE, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
-    METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_HOST_GRANTS_SET,
-    METHOD_PEER_CLASSIFY, SessionHost, answer_request, classify_for, error_envelope, handshake,
-    result_envelope,
+    ConnectionAliases, ERR_INCOMPATIBLE, ERR_INVALID_REQUEST, METHOD_AGENT_FOLLOW,
+    METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, SessionHost,
+    answer_request, classify_for, error_envelope, handshake, result_envelope,
 };
 
 const STREAMED: &[&str] = &[
@@ -67,21 +66,6 @@ impl InProcess {
         }
         if method == METHOD_PEER_CLASSIFY {
             return classify_for(&self.host, &Principal::Worker, &id, &params);
-        }
-        if method == METHOD_HOST_GRANTS_SET {
-            return match serde_json::from_value::<paneflow_api::grants::GrantSet>(params) {
-                Ok(set) => {
-                    let revision = set.revision;
-                    let installed = self.host.pane_grants().install(set);
-                    result_envelope(&id, json!({"revision": revision, "installed": installed}))
-                }
-                Err(error) => error_envelope(
-                    &id,
-                    ERR_INVALID_PARAMS,
-                    format!("invalid grant set: {error}"),
-                    None,
-                ),
-            };
         }
         let permissions = self.host.permissions_for(Gates::OPEN);
         match answer_request(

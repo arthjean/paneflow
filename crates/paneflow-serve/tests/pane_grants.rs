@@ -368,7 +368,7 @@ fn a_denied_or_unanswered_request_stores_no_grant_and_only_a_pane_may_ask() {
 }
 
 #[test]
-fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_written() {
+fn in_the_server_a_revoked_grant_binds_the_next_call_on_the_host_too() {
     let instance = Instance::closed();
     let workspace = WorkspaceId::new();
     let target = instance.idle(&workspace);
@@ -405,13 +405,8 @@ fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_writte
     assert_eq!(after["error"]["code"], "method_not_found", "{after}");
     assert_ne!(refused_reason(after), "grants_unsynced", "{after}");
     assert!(
-        !paneflow_home::serve_grants_path_in(instance.home.path()).exists(),
-        "the server writes no grant file"
-    );
-    assert_eq!(
-        instance.host.pane_grants().held_revision(),
-        0,
-        "no grant set was pushed to a host mirror"
+        instance.host.pane_grants().is_empty(),
+        "the host enforces the revocation from the server's own grant set"
     );
 }
 
@@ -441,9 +436,7 @@ fn a_grant_ends_when_its_holder_session_stops() {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let listed = instance.worker("grant.list", json!({})).unwrap();
-            if listed["grants"] == json!([])
-                && instance.host.pane_grants().snapshot().grants.is_empty()
-            {
+            if listed["grants"] == json!([]) && instance.host.pane_grants().is_empty() {
                 break;
             }
             assert!(

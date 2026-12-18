@@ -33,11 +33,11 @@ use super::{
     ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER,
     ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
     ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, METHOD_AGENT_EVENT,
-    METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_HOST_GRANTS_SET,
-    METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_WHOAMI, SessionHost, agent_event_envelope,
-    answer_request, authorize_request, classify_for, classify_read, closed_gate_refusal,
-    decide_approval, error_envelope, error_to_envelope, grants_set_envelope, handshake,
-    refuse_resume_from_outside, result_envelope, resume_attempt, shutdown_envelope, stop_serving,
+    METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY,
+    METHOD_RESUME_ATTEMPT, METHOD_WHOAMI, SessionHost, agent_event_envelope, answer_request,
+    authorize_request, classify_for, classify_read, closed_gate_refusal, decide_approval,
+    error_envelope, error_to_envelope, handshake, refuse_resume_from_outside, result_envelope,
+    resume_attempt, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
@@ -1627,7 +1627,6 @@ impl Service for HostApi {
                 envelope
             }
             METHOD_AGENT_EVENT => agent_event_envelope(host, &id, &params),
-            METHOD_HOST_GRANTS_SET => grants_set_envelope(host, &id, &params),
             METHOD_RESUME_ATTEMPT => match resume_attempt(host, principal, &params) {
                 Ok(result) => result_envelope(&id, result),
                 Err(error) => error_to_envelope(&id, error),

@@ -221,7 +221,7 @@ pub(crate) fn assemble(
         agent_callers: Mutex::new(Default::default()),
         policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
-        pane_grants: crate::pane_grants::PaneGrantStore::in_memory(home, now_ms()),
+        pane_grants: crate::pane_grants::PaneGrantStore::new(now_ms()),
         grant_profiles: crate::grant_methods::ProfileSource::new(paneflow_home::config_path_in(
             home,
         )),

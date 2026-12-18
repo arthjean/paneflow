@@ -447,10 +447,6 @@ agent.event host window allowed:instance allowed:instance allowed:instance none
 agent.event host pane allowed:instance allowed:instance allowed:instance none
 agent.event host external allowed:instance allowed:instance allowed:instance none
 agent.event host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
-host.grants.set host window allowed:instance allowed:instance allowed:instance none
-host.grants.set host pane refused:principal_refused refused:principal_refused refused:principal_refused none
-host.grants.set host external refused:principal_refused refused:principal_refused refused:principal_refused none
-host.grants.set host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 # prompt.follow and prompt.reply against the prompt's asker: method principal asker decision
 prompt.follow window agent shown_with_a_token
 prompt.follow window action_run_by_agent shown_with_a_token

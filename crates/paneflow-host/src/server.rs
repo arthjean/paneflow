@@ -470,22 +470,6 @@ pub fn serve_pane_stream(host: Arc<SessionHost>, stream: Stream, principal: Prin
     }
 }
 
-fn grants_set_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
-    match serde_json::from_value::<paneflow_api::grants::GrantSet>(params.clone()) {
-        Ok(set) => {
-            let revision = set.revision;
-            let installed = host.pane_grants().install(set);
-            result_envelope(id, json!({"revision": revision, "installed": installed}))
-        }
-        Err(error) => error_envelope(
-            id,
-            ERR_INVALID_PARAMS,
-            format!("invalid grant set: {error}"),
-            None,
-        ),
-    }
-}
-
 fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
     let force = params
         .get("force")
@@ -588,7 +572,6 @@ fn answer_request(
     }
 }
 
-const METHOD_HOST_GRANTS_SET: &str = "host.grants.set";
 const METHOD_RESUME_ATTEMPT: &str = "session.resume_attempt";
 
 fn refuse_resume_from_outside(
@@ -790,6 +773,17 @@ fn check_target_scope(
         })
 }
 
+fn caller_grants(
+    host: &SessionHost,
+    principal: &Principal,
+) -> (Vec<paneflow_api::grants::PaneGrant>, Option<u64>) {
+    let generation = match principal {
+        Principal::Pane { session, .. } => host.session_generation(session),
+        _ => None,
+    };
+    (host.pane_grants(), generation)
+}
+
 pub(crate) fn closed_gate_refusal(
     host: &SessionHost,
     principal: &Principal,
@@ -798,12 +792,13 @@ pub(crate) fn closed_gate_refusal(
 ) -> Option<Value> {
     let descriptor = CATALOG.as_ref()?.get(method)?;
     let policy = host.policy();
-    let mirror = host.grant_snapshot();
-    let generation = match principal {
-        Principal::Pane { session, .. } => host.session_generation(session),
-        _ => None,
+    let (grants, generation) = caller_grants(host, principal);
+    let view = paneflow_api::grants::GrantView {
+        grants: &grants,
+        now_ms: crate::manifest::now_ms(),
+        generation,
+        synced: true,
     };
-    let view = mirror.view(crate::manifest::now_ms(), generation);
     match paneflow_api::authorize_with(principal, descriptor, params, &policy, &view) {
         Decision::Refused {
             reason: reason @ Refusal::GateClosed { .. },
@@ -823,12 +818,13 @@ pub(crate) fn authorize_request(
     let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method)) else {
         return Ok(host.permissions_for(policy.gates_for(principal)));
     };
-    let mirror = host.grant_snapshot();
-    let generation = match principal {
-        Principal::Pane { session, .. } => host.session_generation(session),
-        _ => None,
+    let (grants, generation) = caller_grants(host, principal);
+    let view = paneflow_api::grants::GrantView {
+        grants: &grants,
+        now_ms: crate::manifest::now_ms(),
+        generation,
+        synced: true,
     };
-    let view = mirror.view(crate::manifest::now_ms(), generation);
     let ungated = paneflow_api::grants::pane_gates(
         principal,
         &descriptor.spec,
@@ -962,12 +958,6 @@ fn control_error_to_envelope(id: &Value, error: ControlError) -> Value {
             ERR_METHOD_NOT_FOUND,
             message,
             Some(json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED})),
-        ),
-        ControlError::GrantsUnsynced => error_envelope(
-            id,
-            ERR_METHOD_NOT_FOUND,
-            paneflow_api::grants::GRANTS_UNSYNCED_MESSAGE.to_string(),
-            Some(json!({"reason": paneflow_api::grants::REASON_GRANTS_UNSYNCED})),
         ),
         ControlError::NoController(message) => error_envelope(id, ERR_NO_CONTROLLER, message, None),
         ControlError::Host(error) => error_to_envelope(id, DispatchError::Host(error)),
@@ -3832,7 +3822,6 @@ mod tests {
             scripting,
             orchestration,
             reach: orchestration,
-            stale_grants: false,
             fenced_reads: true,
         }
     }

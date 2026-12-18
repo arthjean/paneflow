@@ -45,15 +45,11 @@ impl Core {
 pub struct WorkerGrants(pub std::sync::Weak<crate::server::Worker>);
 
 impl paneflow_host::pane_grants::GrantSource for WorkerGrants {
-    fn snapshot(&self) -> paneflow_host::pane_grants::MirrorSnapshot {
-        paneflow_host::pane_grants::MirrorSnapshot {
-            grants: self
-                .0
-                .upgrade()
-                .map(|worker| worker.pane_grants.set().grants)
-                .unwrap_or_default(),
-            synced: true,
-        }
+    fn grants(&self) -> Vec<paneflow_api::grants::PaneGrant> {
+        self.0
+            .upgrade()
+            .map(|worker| worker.pane_grants.set().grants)
+            .unwrap_or_default()
     }
 }
 

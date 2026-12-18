@@ -250,8 +250,7 @@ pub struct SessionHost {
     helper_dir: Option<PathBuf>,
     fenced_reads: bool,
     policy: crate::policy::PolicySource,
-    pane_grants: crate::pane_grants::GrantMirror,
-    shared_grants: std::sync::OnceLock<Arc<dyn crate::pane_grants::GrantSource>>,
+    pane_grants: std::sync::OnceLock<Arc<dyn crate::pane_grants::GrantSource>>,
     #[cfg(test)]
     pub(crate) test_projections: std::sync::OnceLock<Vec<serde_json::Value>>,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
@@ -434,8 +433,7 @@ impl SessionHost {
             helper_dir,
             fenced_reads,
             policy: crate::policy::PolicySource::for_home(home),
-            pane_grants: crate::pane_grants::GrantMirror::for_home(home),
-            shared_grants: std::sync::OnceLock::new(),
+            pane_grants: std::sync::OnceLock::new(),
             #[cfg(test)]
             test_projections: Default::default(),
             worker_lane: std::sync::OnceLock::new(),
@@ -706,12 +704,8 @@ impl SessionHost {
         self.genuine_callers.vouch_for_executable(executable)
     }
 
-    pub fn pane_grants(&self) -> &crate::pane_grants::GrantMirror {
-        &self.pane_grants
-    }
-
     pub fn share_grants(&self, source: Arc<dyn crate::pane_grants::GrantSource>) -> bool {
-        self.shared_grants.set(source).is_ok()
+        self.pane_grants.set(source).is_ok()
     }
 
     pub fn serve_worker_lane(&self, lane: Arc<dyn crate::worker_lane::WorkerLane>) -> bool {
@@ -745,11 +739,11 @@ impl SessionHost {
         self.worker_lane.get()
     }
 
-    pub fn grant_snapshot(&self) -> crate::pane_grants::MirrorSnapshot {
-        match self.shared_grants.get() {
-            Some(source) => source.snapshot(),
-            None => self.pane_grants.snapshot(),
-        }
+    pub fn pane_grants(&self) -> Vec<paneflow_api::grants::PaneGrant> {
+        self.pane_grants
+            .get()
+            .map(|source| source.grants())
+            .unwrap_or_default()
     }
 
     pub fn session_generation(&self, session: &str) -> Option<u64> {
@@ -780,7 +774,6 @@ impl SessionHost {
             scripting: gates.scripting,
             orchestration: gates.orchestration && !gates.spawn_confined,
             reach: gates.reach,
-            stale_grants: gates.stale_grants,
             fenced_reads: self.fenced_reads(),
         }
     }

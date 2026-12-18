@@ -2,15 +2,73 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use paneflow_api::grants::{GrantSet, GrantView, PaneGrant};
 use paneflow_api::methods::grant::GRANT_CHANGED;
 use paneflow_api::{Policy, Principal};
-use paneflow_host::pane_grants::GrantMirror;
 use serde_json::{Value, json};
 
 use crate::app::ipc_handler::Admission;
 
 const RETRY: Duration = Duration::from_secs(2);
 const EVENT_SLICE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Default)]
+struct MirrorState {
+    held: Option<GrantSet>,
+    announced: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GrantMirror {
+    state: Mutex<MirrorState>,
+}
+
+struct MirrorSnapshot {
+    grants: Vec<PaneGrant>,
+    synced: bool,
+}
+
+impl GrantMirror {
+    fn lock(&self) -> std::sync::MutexGuard<'_, MirrorState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn install(&self, set: GrantSet) {
+        let mut state = self.lock();
+        if state
+            .held
+            .as_ref()
+            .is_some_and(|held| held.revision > set.revision)
+        {
+            return;
+        }
+        state.announced = state.announced.max(set.revision);
+        state.held = Some(set);
+    }
+
+    fn announce(&self, revision: u64) {
+        let mut state = self.lock();
+        state.announced = state.announced.max(revision);
+    }
+
+    #[cfg(test)]
+    fn held_revision(&self) -> u64 {
+        self.lock().held.as_ref().map_or(0, |held| held.revision)
+    }
+
+    fn snapshot(&self) -> MirrorSnapshot {
+        let state = self.lock();
+        let held = state.held.as_ref().map_or(0, |held| held.revision);
+        MirrorSnapshot {
+            grants: state
+                .held
+                .as_ref()
+                .map(|held| held.grants.clone())
+                .unwrap_or_default(),
+            synced: held >= state.announced,
+        }
+    }
+}
 
 pub(crate) struct WindowGrants {
     mirror: Arc<GrantMirror>,
@@ -19,7 +77,7 @@ pub(crate) struct WindowGrants {
 
 const EVENTS_FOLLOW: &str = "events.follow";
 
-fn read_set(endpoint: &Path) -> Option<paneflow_api::grants::GrantSet> {
+fn read_set(endpoint: &Path) -> Option<GrantSet> {
     let listed =
         crate::control_link::request(endpoint, "grant.list", json!({}), EVENT_SLICE).ok()?;
     serde_json::from_value(listed).ok()
@@ -27,9 +85,7 @@ fn read_set(endpoint: &Path) -> Option<paneflow_api::grants::GrantSet> {
 
 fn sync(mirror: &GrantMirror, endpoint: &Path) {
     match read_set(endpoint) {
-        Some(set) => {
-            mirror.install(set);
-        }
+        Some(set) => mirror.install(set),
         None => log::debug!("paneflow: cannot read the worker's grant set yet"),
     }
 }
@@ -83,7 +139,7 @@ fn followed_mirror(home: &Path) -> Arc<GrantMirror> {
     if let Some((_, mirror)) = followed.iter().find(|(known, _)| known == home) {
         return Arc::clone(mirror);
     }
-    let mirror = Arc::new(GrantMirror::for_home(home));
+    let mirror = Arc::new(GrantMirror::default());
     let endpoint = paneflow_home::host_endpoint_path(home);
     let follower = Arc::clone(&mirror);
     match std::thread::Builder::new()
@@ -100,7 +156,7 @@ impl WindowGrants {
     pub(crate) fn start(home: Option<PathBuf>) -> Arc<Self> {
         let mirror = match home.as_deref() {
             Some(home) => followed_mirror(home),
-            None => Arc::new(GrantMirror::new(None)),
+            None => Arc::new(GrantMirror::default()),
         };
         Arc::new(Self { mirror, home })
     }
@@ -131,20 +187,25 @@ impl WindowGrants {
         let holds = matches!(principal, Principal::Pane { session, .. }
             if snapshot.grants.iter().any(|grant| grant.holder.session == *session));
         let generation = self.generation_of(principal, holds);
-        let view = snapshot.view(paneflow_host::manifest::now_ms(), generation);
+        let view = GrantView {
+            grants: &snapshot.grants,
+            now_ms: paneflow_host::manifest::now_ms(),
+            generation,
+            synced: snapshot.synced,
+        };
         crate::app::ipc_handler::admit_with(principal, method, params, policy, &view)
     }
 }
 
 #[cfg(test)]
 pub(crate) fn detached_grants() -> WindowGrants {
-    WindowGrants::detached(Arc::new(GrantMirror::new(None)), None)
+    WindowGrants::detached(Arc::new(GrantMirror::default()), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paneflow_api::grants::{GrantHolder, GrantOrigin, GrantScope, GrantSet, PaneGrant, Right};
+    use paneflow_api::grants::{GrantHolder, GrantOrigin, GrantScope, Right};
     use std::time::Instant;
 
     fn pane(session: &str, workspace: Option<&str>) -> Principal {
@@ -204,8 +265,29 @@ mod tests {
     }
 
     #[test]
+    fn a_window_mirror_is_stale_until_it_holds_the_announced_revision_and_keeps_the_newest() {
+        let mirror = GrantMirror::default();
+        assert!(mirror.snapshot().synced);
+        mirror.announce(3);
+        assert!(!mirror.snapshot().synced);
+        mirror.install(GrantSet {
+            revision: 3,
+            grants: vec![write_grant("s-1", 1)],
+        });
+        let snapshot = mirror.snapshot();
+        assert!(snapshot.synced);
+        assert_eq!(snapshot.grants.len(), 1);
+        mirror.install(GrantSet {
+            revision: 2,
+            grants: Vec::new(),
+        });
+        assert_eq!(mirror.held_revision(), 3);
+        assert_eq!(mirror.snapshot().grants.len(), 1);
+    }
+
+    #[test]
     fn a_window_holding_an_older_set_refuses_a_request_that_needs_a_grant_and_answers_the_rest() {
-        let mirror = Arc::new(GrantMirror::new(None));
+        let mirror = Arc::new(GrantMirror::default());
         let grants = WindowGrants::detached(Arc::clone(&mirror), None);
         mirror.announce(5);
         let caller = pane("s-1", Some("w-1"));
@@ -244,10 +326,31 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_file_left_in_the_home_has_no_say_in_what_a_window_admits() {
+        let home = tempfile::tempdir().unwrap();
+        let leftover = home.path().join("serve").join("grants.json");
+        std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+        std::fs::write(&leftover, r#"{"revision": 7, "grants": []}"#).unwrap();
+        let grants = WindowGrants::start(Some(home.path().to_path_buf()));
+        let admitted = grants.admit(
+            &pane("s-1", Some("w-1")),
+            "surface.send_text",
+            &mut json!({"text": "x"}),
+            &Policy::default(),
+        );
+        let Admission::Allowed(gates) = admitted else {
+            panic!(
+                "a closed gate is decided on the app thread, not left to a grant file: {admitted:?}"
+            );
+        };
+        assert!(!gates.scripting && !gates.stale_grants);
+    }
+
+    #[test]
     fn a_grant_of_the_pane_at_its_current_generation_opens_its_write_gate_in_the_window() {
         let home = tempfile::tempdir().unwrap();
         let (session, workspace) = real_session(home.path());
-        let mirror = Arc::new(GrantMirror::new(None));
+        let mirror = Arc::new(GrantMirror::default());
         let grants = WindowGrants::detached(Arc::clone(&mirror), Some(home.path().to_path_buf()));
         let caller = pane(session.as_str(), workspace.as_deref());
         for (generation, opens) in [(1, true), (2, false)] {
@@ -273,7 +376,7 @@ mod tests {
     fn an_instance_write_grant_reaches_every_workspace_in_the_window_without_opening_a_spawn() {
         let home = tempfile::tempdir().unwrap();
         let (session, workspace) = real_session(home.path());
-        let mirror = Arc::new(GrantMirror::new(None));
+        let mirror = Arc::new(GrantMirror::default());
         let grants = WindowGrants::detached(Arc::clone(&mirror), Some(home.path().to_path_buf()));
         let caller = pane(session.as_str(), workspace.as_deref());
         let everywhere = |scope| {
