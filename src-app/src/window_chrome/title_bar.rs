@@ -21,7 +21,6 @@ pub struct TitleBar {
     pub diff_dock_open: Option<bool>,
     pub left_rail_width: f32,
     pub main_menu_open: bool,
-    pub ipc_state: crate::ipc::IpcState,
     pub update_pill: Option<UpdatePill>,
     pub cockpit: bool,
     pub cockpit_material_active: bool,
@@ -218,7 +217,6 @@ impl TitleBar {
             diff_dock_open: None,
             left_rail_width: SIDEBAR_WIDTH,
             main_menu_open: false,
-            ipc_state: crate::ipc::IpcState::Online,
             update_pill: None,
             cockpit: false,
             cockpit_material_active: !cfg!(target_os = "windows"),
@@ -341,7 +339,6 @@ impl TitleBar {
 
     pub(crate) fn has_trailing(&self, window: &Window) -> bool {
         self.update_pill.is_some()
-            || (!self.cockpit && self.ipc_state == crate::ipc::IpcState::Disabled)
             || self.diff_dock_open.is_some()
             || Self::renders_window_controls(window)
     }
@@ -400,35 +397,6 @@ impl TitleBar {
             None
         };
         let right_controls_present = right_controls.is_some();
-
-        let ipc_pill =
-            (!self.cockpit && self.ipc_state == crate::ipc::IpcState::Disabled).then(|| {
-                div()
-                    .id("ipc-offline-pill")
-                    .mr_2()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.))
-                    .px(px(8.))
-                    .h(px(24.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(ui.divider_color)
-                    .bg(ui.surface_hover_color)
-                    .text_color(ui.text_color)
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(
-                        svg()
-                            .size(px(11.))
-                            .flex_none()
-                            .path("icons/triangle-alert.svg")
-                            .text_color(ui.text_muted_color),
-                    )
-                    .child("IPC offline")
-            });
 
         let update_pill = self.render_update_pill(ui);
 
@@ -494,7 +462,6 @@ impl TitleBar {
                         .items_center()
                         .gap(TITLE_BAR_EDGE_INSET)
                         .children(update_pill)
-                        .children(ipc_pill)
                         .children(diff_dock_toggle),
                 )
                 .children(right_controls.map(|controls| {
@@ -531,7 +498,6 @@ impl TitleBar {
             )
             .child(position_probe(self.trailing_origin.clone()))
             .children(update_pill)
-            .children(ipc_pill)
             .children(diff_dock_toggle)
             .children(right_controls)
             .into_any_element()

@@ -85,7 +85,7 @@ pub trait Backend: Send + Sync {
     }
     fn follow(&self) -> Result<Box<dyn EventFeed>, CallError>;
     fn resolve_session(&self, session: &str) -> Option<SessionIds>;
-    fn window_attached(&self) -> bool {
+    fn window_attached(&self, _grant: Option<&str>) -> bool {
         true
     }
 }
@@ -222,6 +222,7 @@ pub(crate) struct Shared {
     pub config: crate::config::Config,
     pub tasks:
         RefCell<std::collections::HashMap<crate::executor::TaskId, crate::config::TaskScope>>,
+    pub inherited: RefCell<std::collections::HashMap<crate::executor::TaskId, String>>,
     pub stats: Arc<crate::config::Stats>,
     pub serving: bool,
     pub script_name: Option<String>,
@@ -355,6 +356,7 @@ impl Runtime {
             processes: crate::exec::Processes::default(),
             config: crate::config::Config::default(),
             tasks: RefCell::new(std::collections::HashMap::new()),
+            inherited: RefCell::new(std::collections::HashMap::new()),
             stats: Arc::new(crate::config::Stats::default()),
             serving: options.serving,
             script_name: options.script_name.clone().or_else(|| {
@@ -407,6 +409,13 @@ impl Runtime {
         shared.executor.on_task_end(move |task| {
             if let Some(shared) = processes_shared.upgrade() {
                 shared.processes.end_scope(&shared, task);
+                shared.inherited.borrow_mut().remove(&task);
+            }
+        });
+        let lineage = Rc::downgrade(&shared);
+        shared.executor.on_task_spawn(move |parent, child, kind| {
+            if let Some(shared) = lineage.upgrade() {
+                crate::config::inherit_grant(&shared, parent, child, kind);
             }
         });
         Ok(Self {

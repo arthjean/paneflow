@@ -2,18 +2,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, Entity, PlatformInput, Window, WindowHandle};
-use paneflow_api::methods::debug::{ReplayView, ScrollReplayParams, ScrollReplayed};
+use paneflow_api::methods::debug::{
+    ReplayView, SCROLL_REPLAY_RETURN_TO_BOTTOM_SETTLE as RETURN_TO_BOTTOM_SETTLE,
+    SCROLL_REPLAY_VIEW_READY_POLL as VIEW_READY_POLL,
+    SCROLL_REPLAY_VIEW_READY_SETTLE as VIEW_READY_SETTLE,
+    SCROLL_REPLAY_VIEW_READY_TIMEOUT as VIEW_READY_TIMEOUT, ScrollReplayParams, ScrollReplayed,
+};
 
 use super::registry::Call;
 use super::{IpcReply, JsonRpcError};
 use crate::PaneFlowApp;
 use crate::widgets::scrollbar::ScrollableHandle;
 use crate::widgets::smooth_scroll::SmoothScroll;
-
-const RETURN_TO_BOTTOM_SETTLE: Duration = Duration::from_millis(250);
-const VIEW_READY_TIMEOUT: Duration = Duration::from_secs(8);
-const VIEW_READY_POLL: Duration = Duration::from_millis(50);
-const VIEW_READY_SETTLE: Duration = Duration::from_millis(600);
 
 type ReplayScroll = (Box<dyn ScrollableHandle>, SmoothScroll);
 

@@ -38,10 +38,6 @@ impl SpawnParams {
     }
 }
 
-pub(crate) fn paneflow_socket_path() -> Option<String> {
-    crate::runtime_paths::socket_path().map(|p| p.display().to_string())
-}
-
 pub(in crate::terminal) struct SpawnHome {
     shell_integration_dir: Option<std::path::PathBuf>,
     helper_bin_dir: anyhow::Result<std::path::PathBuf>,
@@ -151,7 +147,6 @@ impl TerminalState {
                 initial_size,
                 space_env,
                 user_env,
-                socket_path: paneflow_socket_path(),
             },
             home.launch_home(),
         );
@@ -229,9 +224,6 @@ mod tests {
         };
         let created = crate::terminal::host_link::create_request(&request);
         let mut text = serde_json::to_string_pretty(&created).expect("the request serializes");
-        if let Some(socket) = created.env.get("PANEFLOW_SOCKET_PATH") {
-            text = text.replace(socket.as_str(), "{socket}");
-        }
         let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         text = text.replace(&canonical.display().to_string(), "{root}");
         text = text.replace(&root.display().to_string(), "{root}");

@@ -201,7 +201,7 @@ fn surface_meta_for(
         scope: "workspace",
         tab_id: entry.tab.as_ref().map(|(id, _, _)| *id),
         tab_title: entry.tab.as_ref().map(|(_, title, _)| title.clone()),
-        sandboxed: crate::ipc_panes::is_sandboxed(view.terminal.session_id.as_str()),
+        sandboxed: crate::sandbox_panes::is_sandboxed(view.terminal.session_id.as_str()),
         space,
         program_title: entry.program_title.clone(),
         facts: entry.facts.clone(),
@@ -258,6 +258,31 @@ fn scoped_workspace_id(
             "scope session {session} is not open in any workspace of this window"
         ))
     })
+}
+
+fn authorize_own_session_only(
+    params: &serde_json::Value,
+    surface_id: u64,
+    target_session: Option<&str>,
+) -> Result<(), JsonRpcError> {
+    if params
+        .get(paneflow_api::authorize::SCOPE_SESSION_ONLY)
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Ok(());
+    }
+    let own = params
+        .get("scope_session")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim);
+    if own.is_some() && own == target_session {
+        return Ok(());
+    }
+    Err(JsonRpcError::invalid_params(format!(
+        "surface_id {surface_id} is not the calling pane's own surface: its session belongs to no workspace on the server, so it reaches only itself; {}",
+        paneflow_api::policy::cross_workspace_read_hint()
+    )))
 }
 
 fn authorize_write_scope(
@@ -744,6 +769,10 @@ impl PaneFlowApp {
         surface_id: u64,
         cx: &App,
     ) -> Result<(), JsonRpcError> {
+        let session = self
+            .terminal_for_surface(surface_id)
+            .map(|terminal| terminal.read(cx).terminal.session_id.to_string());
+        authorize_own_session_only(params, surface_id, session.as_deref())?;
         let target = self
             .surface_workspace_idx(surface_id)
             .and_then(|idx| self.workspaces.get(idx))
@@ -832,6 +861,8 @@ impl PaneFlowApp {
         let named_in = expected_workspace_id.filter(|_| source == ReadScopeSource::CallingPane);
         let terminal = self.resolve_surface_within(params, named_in, cx)?;
         let surface_id = terminal.read(cx).surface_id();
+        let session = terminal.read(cx).terminal.session_id.to_string();
+        authorize_own_session_only(params, surface_id, Some(&session))?;
         let actual_workspace_id = self
             .surface_workspace_idx(surface_id)
             .and_then(|idx| self.workspace_id_for_workspace_idx(idx));
@@ -2278,7 +2309,7 @@ mod tests {
         assert_eq!(
             listed_title(cx, &terminal),
             format!("node {}", tilde(&["dev", "x"])),
-            "an OSC 7 report wins, as Rex's pwd does"
+            "an OSC 7 report wins over the probed working directory"
         );
     }
 

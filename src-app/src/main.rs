@@ -48,10 +48,7 @@ use paneflow_git::fixture as git_fixture;
 mod goose_sessions;
 mod grok_sessions;
 mod host_bootstrap;
-mod ipc;
-mod ipc_events;
-mod ipc_grants;
-mod ipc_panes;
+mod instance;
 mod keybindings;
 mod keys;
 mod launch;
@@ -66,11 +63,13 @@ mod pane;
 mod pane_drag;
 mod pane_state;
 mod pane_text;
+mod perform_queue;
 mod pi_sessions;
 mod probe_log;
 #[cfg(test)]
 mod redraw_guard;
 mod runtime_paths;
+mod sandbox_panes;
 #[cfg(all(test, target_os = "linux"))]
 mod scene_export;
 #[cfg(debug_assertions)]
@@ -249,9 +248,6 @@ struct PaneFlowApp {
     ipc_gates: paneflow_api::Gates,
     ipc_caller: paneflow_api::Principal,
     app_wake: app::wake::AppWake,
-    ipc_status: ipc::IpcStatus,
-    event_bus: std::sync::Arc<ipc_events::EventBus>,
-    last_broadcast_gen: std::collections::HashMap<u64, u64>,
     tmux_teams: tmux_compat::teams::TmuxTeams,
     deferred_submits: std::collections::HashMap<u64, usize>,
     title_bar: Entity<title_bar::TitleBar>,

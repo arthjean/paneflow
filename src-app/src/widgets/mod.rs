@@ -1,4 +1,3 @@
-pub mod callout;
 pub(crate) mod editor_scrollbar;
 pub(crate) mod ime_caret;
 pub mod scrollbar;

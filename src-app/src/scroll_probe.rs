@@ -281,8 +281,8 @@ mod tests {
             replay_bounds(&over),
             Err("the trace holds 10001 events; debug.scroll_replay takes at most 10000".into())
         );
-        assert_eq!(replay_bounds(&[notch_at(60_000_000)]), Ok(()));
-        assert!(replay_bounds(&[notch_at(60_000_001)]).is_err());
+        assert_eq!(replay_bounds(&[notch_at(20_000_000)]), Ok(()));
+        assert!(replay_bounds(&[notch_at(20_000_001)]).is_err());
     }
 
     #[test]

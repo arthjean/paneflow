@@ -1199,7 +1199,6 @@ impl SessionHost {
         cwd: &Path,
         user: &BTreeMap<String, String>,
     ) -> crate::sandbox::SandboxPlan {
-        let window = user.get(paneflow_home::SOCKET_PATH_ENV).map(String::as_str);
         let mut plan = crate::sandbox::SandboxPlan::new(
             &self.home,
             session.as_str(),
@@ -1207,7 +1206,7 @@ impl SessionHost {
             crate::sandbox::shared_endpoints_for(
                 &self.home,
                 Path::new(&self.identity.endpoint),
-                window,
+                None,
             ),
         );
         if let Some(sid) = test_sandbox_sid(user) {

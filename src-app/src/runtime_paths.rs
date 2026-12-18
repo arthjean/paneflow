@@ -2,37 +2,15 @@ use std::path::{Path, PathBuf};
 
 use paneflow_home::SOCKET_PATH_ENV;
 
-#[cfg(unix)]
-pub(crate) const MAX_SOCKET_PATH_BYTES: usize = 104;
-
 pub const APP_SUBDIR: &str = if cfg!(debug_assertions) {
     "paneflow-dev"
 } else {
     "paneflow"
 };
 
-pub(crate) fn socket_path_spec() -> Option<paneflow_home::IpcEndpoint> {
-    socket_path_spec_in(&paneflow_home::EndpointEnv::from_process())
-}
-
-fn socket_path_spec_in(env: &paneflow_home::EndpointEnv) -> Option<paneflow_home::IpcEndpoint> {
-    let spec = paneflow_home::ipc_endpoint_in(env)?;
-    #[cfg(unix)]
-    if !check_sun_path_fits(&spec.path) {
-        return None;
-    }
-    Some(spec)
-}
-
-pub(crate) fn socket_path() -> Option<PathBuf> {
-    socket_path_spec().map(|spec| spec.path)
-}
-
 pub(crate) unsafe fn shed_inherited_instance_env() {
     let foreign_home = std::env::var_os(paneflow_home::HOME_ENV)
         .is_some_and(|raw| paneflow_home::paneflow_home().as_deref() != Some(Path::new(&raw)));
-    let foreign_socket = std::env::var_os(SOCKET_PATH_ENV)
-        .is_some_and(|raw| socket_path().as_deref() != Some(Path::new(&raw)));
     let shed_path = std::env::var_os(BIN_DIR_ENV).and_then(|bin_dir| {
         std::env::var_os("PATH").and_then(|path| path_without_dir(&path, Path::new(&bin_dir)))
     });
@@ -46,9 +24,7 @@ pub(crate) unsafe fn shed_inherited_instance_env() {
         if foreign_home {
             std::env::remove_var(paneflow_home::HOME_ENV);
         }
-        if foreign_socket {
-            std::env::remove_var(SOCKET_PATH_ENV);
-        }
+        std::env::remove_var(SOCKET_PATH_ENV);
     }
 }
 
@@ -187,22 +163,6 @@ fn helper_binary_path_in(home: &std::path::Path, name: &str) -> PathBuf {
     home.join("bin").join(format!("{name}{suffix}"))
 }
 
-#[cfg(unix)]
-fn check_sun_path_fits(path: &std::path::Path) -> bool {
-    let bytes = path.as_os_str().len();
-    if bytes >= MAX_SOCKET_PATH_BYTES {
-        log::warn!(
-            "paneflow: computed IPC socket path does not fit sun_path ({} >= {} bytes, no room for the NUL terminator): {} - IPC will be disabled. Set $XDG_RUNTIME_DIR (Linux) or shorten $TMPDIR (macOS) to enable it.",
-            bytes,
-            MAX_SOCKET_PATH_BYTES,
-            path.display()
-        );
-        false
-    } else {
-        true
-    }
-}
-
 pub use paneflow_launch::cwd::strip_verbatim_prefix;
 
 #[cfg(unix)]
@@ -326,72 +286,9 @@ mod socket_env_tests {
     }
 
     #[test]
-    fn shedding_pane_context_never_drops_an_honored_home_or_socket() {
+    fn shedding_pane_context_never_drops_an_honored_home() {
         for key in paneflow_host::env::PANE_CONTEXT_ENV {
-            assert_ne!(*key, SOCKET_PATH_ENV);
             assert_ne!(*key, paneflow_home::HOME_ENV);
         }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use paneflow_home::EndpointEnv;
-
-    const SOCKET_FILE: &str = if cfg!(debug_assertions) {
-        "paneflow-dev.sock"
-    } else {
-        "paneflow.sock"
-    };
-
-    fn env(xdg_runtime_dir: Option<&str>) -> EndpointEnv {
-        EndpointEnv {
-            user_home: Some(PathBuf::from("/home/u")),
-            xdg_runtime_dir: xdg_runtime_dir.map(Into::into),
-            ..EndpointEnv::default()
-        }
-    }
-
-    #[test]
-    fn a_usable_xdg_runtime_dir_wins_on_linux() {
-        let runtime = tempfile::tempdir().expect("runtime dir");
-        let runtime_str = runtime.path().to_str().expect("utf-8 tempdir");
-        let spec = socket_path_spec_in(&env(Some(runtime_str))).expect("socket spec");
-        if cfg!(target_os = "macos") {
-            assert!(!spec.path.starts_with(runtime.path()));
-        } else {
-            assert_eq!(spec.path, runtime.path().join(APP_SUBDIR).join(SOCKET_FILE));
-        }
-        assert!(
-            spec.owned_parent,
-            "default runtime-dir socket is Paneflow-owned"
-        );
-    }
-
-    #[test]
-    fn tmpdir_is_the_fallback_when_xdg_runtime_dir_is_missing() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let spec = socket_path_spec_in(&EndpointEnv {
-            tmpdir: Some(tmpdir.path().as_os_str().to_owned()),
-            ..env(None)
-        })
-        .expect("socket spec");
-        assert_eq!(spec.path, tmpdir.path().join(APP_SUBDIR).join(SOCKET_FILE));
-    }
-
-    #[test]
-    fn overlong_path_returns_none() {
-        let long = std::env::temp_dir().join("x".repeat(119));
-        std::fs::create_dir_all(&long).expect("long runtime dir");
-        let spec = socket_path_spec_in(&EndpointEnv {
-            tmpdir: Some(long.as_os_str().to_owned()),
-            ..env(None)
-        });
-        let _ = std::fs::remove_dir(&long);
-        assert!(
-            spec.is_none(),
-            "AC6: over-long sun_path must return None rather than a bind-time error"
-        );
     }
 }

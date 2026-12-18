@@ -47,6 +47,11 @@ pub fn is_forbidden_child_env_key(key: &str) -> bool {
     is_inherited_agent_session_env_key(key)
         || is_loader_influencing_env_key(key)
         || is_resume_env_key(key)
+        || is_retired_window_env_key(key)
+}
+
+pub fn is_retired_window_env_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case(paneflow_home::SOCKET_PATH_ENV)
 }
 
 pub fn is_resume_env_key(key: &str) -> bool {
@@ -71,6 +76,7 @@ pub fn inherited_env_keys_to_strip() -> Vec<std::ffi::OsString> {
                 is_inherited_host_terminal_env_key(key)
                     || is_inherited_agent_session_env_key(key)
                     || is_resume_env_key(key)
+                    || is_retired_window_env_key(key)
             })
         })
         .collect()

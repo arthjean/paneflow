@@ -202,29 +202,6 @@ impl Sink for StderrSink {
     }
 }
 
-pub(super) fn error_code(message: &str) -> i64 {
-    message
-        .split("paneflow error ")
-        .nth(1)
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|code| code.trim().parse().ok())
-        .unwrap_or(CallError::UNAVAILABLE)
-}
-
-fn window_socket() -> Option<PathBuf> {
-    if super::server::selected_elsewhere() {
-        return None;
-    }
-    match paneflow_ipc_client::host_control::resolve_control_target(
-        paneflow_home::ipc_endpoint(),
-        paneflow_host::endpoint::host_endpoint_path_for_current_home(),
-        paneflow_home::reserved_host_endpoint(),
-    ) {
-        Some(paneflow_ipc_client::host_control::ControlTarget::Controller(socket)) => Some(socket),
-        _ => None,
-    }
-}
-
 fn link_code(message: &str) -> i64 {
     let code = message
         .rsplit_once('(')
@@ -260,8 +237,6 @@ impl EventFeed for EventsFeed {
     }
 }
 
-const WINDOW_ONLY: &[&str] = &["client.dispatch_action"];
-
 pub(crate) struct CliBackend {
     catalog: Catalog,
     sessions: Mutex<HashMap<String, SessionIds>>,
@@ -276,19 +251,6 @@ impl CliBackend {
     }
 
     fn send(&self, method: &str, params: Value) -> Result<Value, CallError> {
-        if WINDOW_ONLY.contains(&method)
-            && let Some(socket) = window_socket()
-        {
-            return paneflow_ipc_client::IpcTransport::call(
-                &paneflow_ipc_client::IpcClient::new(socket),
-                method,
-                params,
-            )
-            .map_err(|message| {
-                let code = error_code(&message);
-                CallError::new(message, code)
-            });
-        }
         let server = super::server::server()
             .map_err(|error| CallError::new(error.message, CallError::UNAVAILABLE))?;
         paneflow_ipc_client::IpcTransport::try_call(server, method, params).map_err(|error| {
@@ -450,8 +412,8 @@ impl Backend for CliBackend {
             .map_err(|error| CallError::new(error.message, CallError::UNAVAILABLE))
     }
 
-    fn window_attached(&self) -> bool {
-        window_socket().is_some()
+    fn window_attached(&self, _grant: Option<&str>) -> bool {
+        false
     }
 
     fn resolve_session(&self, session: &str) -> Option<SessionIds> {
@@ -983,18 +945,6 @@ mod tests {
             "short.lua:1: x"
         );
         assert_eq!(with_full_path("...x:1: y", None), "...x:1: y");
-    }
-
-    #[test]
-    fn a_wire_error_keeps_its_numeric_code() {
-        assert_eq!(
-            error_code("paneflow error -32004: Surface not found: 9"),
-            -32004
-        );
-        assert_eq!(
-            error_code("surface.read is served by the Paneflow window, which is not reachable: x"),
-            CallError::UNAVAILABLE
-        );
     }
 
     #[test]

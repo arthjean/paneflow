@@ -254,6 +254,30 @@ impl crate::server::Worker {
         self.run_action(params, principal, connection, None)
     }
 
+    fn run_client(
+        &self,
+        context: &InvokeContext,
+        principal: &Principal,
+        connection: ConnectionId,
+    ) -> Result<Option<String>, ServeError> {
+        let own = self.client_of(connection);
+        match context.client_id.as_deref() {
+            None if *principal == Principal::Window => Ok(own),
+            None => Ok(None),
+            Some(claimed) if own.as_deref() == Some(claimed) => Ok(own),
+            Some(claimed) => Err(ServeError {
+                code: paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+                message: format!(
+                    "action.invoke names the client {claimed}, but a run can only be bound to the client that starts it"
+                ),
+                data: Some(serde_json::json!({
+                    "reason": paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
+                    "principal": principal.kind(),
+                })),
+            }),
+        }
+    }
+
     pub(crate) fn run_action(
         self: &std::sync::Arc<Self>,
         mut params: InvokeParams,
@@ -262,6 +286,7 @@ impl crate::server::Worker {
         key_revision: Option<u64>,
     ) -> Result<Invoked, ServeError> {
         let mut context = params.ctx.take().unwrap_or_default();
+        context.client_id = self.run_client(&context, principal, connection)?;
         let wait_ms = agent_run_wait(params.wait_ms.take())?;
         let mut asker = None;
         let recognized = self.agent_caller(connection, principal);
@@ -284,11 +309,7 @@ impl crate::server::Worker {
                 return Ok(Invoked::rate_limited());
             }
         }
-        let acting = if key_revision.is_some() {
-            principal.clone()
-        } else {
-            crate::authority::acting_principal(principal, &context)
-        };
+        let acting = principal.clone();
         let Some(wait_ms) = wait_ms else {
             let _run = self.acting.start(acting, &mut context);
             params.ctx = Some(context);

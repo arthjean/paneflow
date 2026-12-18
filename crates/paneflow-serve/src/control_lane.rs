@@ -33,7 +33,12 @@ impl ControlLane {
             return *connection;
         }
         let connection = crate::server::next_connection();
-        worker.admit_connection(connection, caller.principal.clone(), caller.peer);
+        worker.admit_connection(
+            connection,
+            caller.principal.clone(),
+            caller.client_id,
+            caller.peer,
+        );
         clients.insert(caller.client_id.to_string(), connection);
         connection
     }
@@ -69,7 +74,7 @@ fn workspace_value(
     })
 }
 
-fn read_workspaces(
+pub(crate) fn read_workspaces(
     worker: &Worker,
     principal: &paneflow_api::Principal,
     method: &str,
@@ -177,14 +182,6 @@ impl WorkerLane for ControlLane {
         use serde_json::json;
 
         let worker = self.worker()?;
-        let grant = match &request {
-            BindingRequest::Action(params)
-                if *caller.principal == paneflow_api::Principal::Window =>
-            {
-                params.grant.clone()
-            }
-            _ => None,
-        };
         let Some((revision, binding)) = worker.config.key_binding(request) else {
             return Ok(BindingOutcome::Unbound);
         };
@@ -207,10 +204,8 @@ impl WorkerLane for ControlLane {
             args: binding.args,
             ctx: Some(InvokeContext {
                 origin: Some("key".into()),
-                grant,
                 workspace_id: Some(workspace),
                 surface_id: Some(surface),
-                client_id: Some(caller.client_id.into()),
                 ..InvokeContext::default()
             }),
             wait_ms: None,

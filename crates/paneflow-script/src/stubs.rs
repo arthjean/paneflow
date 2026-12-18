@@ -368,7 +368,7 @@ function paneflow.log(level, message) end
 
 ---@class paneflow.action.ctx: paneflow.ctx
 ---@field origin "key"|"palette"|"cli"|"api"|"script"|"agent"|"timer"|"event"|string What started the run
----@field client_id string? The client that asked for the run
+---@field client_id string? The client the run belongs to, set by the server: the window that started it, or the caller that named its own id
 
 ---@class paneflow.action.spec
 ---@field name string Lowercase letters, digits and underscores

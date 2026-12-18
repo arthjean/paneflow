@@ -28,7 +28,6 @@ pub struct LaunchSpec<'a> {
     pub initial_size: Option<(usize, usize)>,
     pub space_env: Option<&'a HashMap<String, String>>,
     pub user_env: Option<HashMap<String, String>>,
-    pub socket_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +49,6 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
         initial_size,
         space_env,
         user_env,
-        socket_path,
     } = spec;
     let (shell, shell_notice) = {
         let configured = config
@@ -77,7 +75,6 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
         env,
         workspace_id,
         surface_id,
-        socket_path,
         merged_env,
         home.helper_bin_dir,
     );

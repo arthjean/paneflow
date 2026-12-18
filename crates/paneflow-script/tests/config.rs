@@ -467,6 +467,46 @@ fn queued_built_in_actions_dispatch_in_order_after_run_and_are_dropped_when_it_f
 }
 
 #[test]
+fn a_queued_built_in_action_asks_for_its_window_and_dispatches_with_the_run_grant() {
+    let (harness, _root) = config_harness(FakeBackend::new());
+    load(
+        &harness,
+        "paneflow.action{ name = 'zoom', title = 'Zoom', run = function()\n\
+           paneflow.client.queue('toggle_zoom') end }",
+    );
+    let keyed = InvokeContext {
+        origin: Some("key".to_string()),
+        client_id: Some("app-1".to_string()),
+        grant: Some("g-1".to_string()),
+        ..InvokeContext::default()
+    };
+    assert_eq!(
+        harness.runtime.run_action("zoom".into(), json!({}), keyed),
+        Outcome::Returned(None)
+    );
+    assert_eq!(
+        *harness.backend.attach_grants.lock().unwrap(),
+        [Some("g-1".to_string())]
+    );
+    let dispatched: Vec<(String, Option<String>)> = harness
+        .backend
+        .grants
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "client.dispatch_action")
+        .cloned()
+        .collect();
+    assert_eq!(
+        dispatched,
+        [(
+            "client.dispatch_action".to_string(),
+            Some("g-1".to_string())
+        )]
+    );
+}
+
+#[test]
 fn a_script_dispatches_a_queued_action_at_once_and_raises_with_no_window() {
     let harness = support::harness(FakeBackend::new());
     assert_eq!(
@@ -704,7 +744,7 @@ fn a_retired_runtime_cancels_its_timers_and_handlers_and_lets_running_actions_fi
 }
 
 #[test]
-fn a_gesture_grant_rides_on_the_window_calls_of_its_run_only_and_never_reaches_lua() {
+fn a_run_grant_rides_on_the_calls_of_its_run_only_and_never_reaches_lua() {
     let (harness, _root) = config_harness(FakeBackend::new());
     let report = load(
         &harness,
@@ -719,7 +759,7 @@ fn a_gesture_grant_rides_on_the_window_calls_of_its_run_only_and_never_reaches_l
     let granted = InvokeContext {
         origin: Some("key".to_string()),
         surface_id: Some(4),
-        client_id: Some("window".to_string()),
+        client_id: Some("app-1".to_string()),
         grant: Some("g-1".to_string()),
         ..InvokeContext::default()
     };

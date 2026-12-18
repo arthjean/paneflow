@@ -107,8 +107,6 @@ flate2 = "1"
 
 tempfile.workspace = true
 
-interprocess.workspace = true
-
 unicode-segmentation = "1"
 
 unicode-width = "0.2"

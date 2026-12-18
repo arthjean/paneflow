@@ -380,36 +380,6 @@ fn an_unreadable_session_file_starts_an_empty_model_and_is_kept_aside_before_the
     assert!(!missing.path().join("session.json").exists());
 }
 
-#[cfg(unix)]
-#[test]
-fn a_window_listening_on_the_home_endpoint_owns_no_layout_and_never_blocks_a_client() {
-    use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
-    let home = tempfile::tempdir().unwrap();
-    write_session(home.path(), &session_file("alpha", 3));
-    let worker = support::open(home.path()).unwrap();
-    let window_socket = paneflow_home::ipc_endpoint_path(home.path());
-    if let Some(parent) = window_socket.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let listener = ListenerOptions::new()
-        .name(
-            window_socket
-                .clone()
-                .to_fs_name::<GenericFilePath>()
-                .unwrap(),
-        )
-        .create_sync()
-        .expect("a window listens on the home's IPC endpoint");
-    let client = support::LaneClient::historical(&worker);
-    client.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
-    let lease = client.ok("layout.lease_ids", json!({}));
-    assert!(lease["end"].as_u64() > lease["start"].as_u64(), "{lease}");
-    let view = client.ok("layout.view", json!({}));
-    assert_eq!(surface_names(&view), ["cli"]);
-    drop(listener);
-    worker.stop();
-}
-
 #[test]
 fn a_lease_is_a_contiguous_block_and_only_its_unused_ids_create_elements() {
     let home = tempfile::tempdir().unwrap();
@@ -579,23 +549,9 @@ fn a_session_file_rewritten_behind_an_unattached_worker_is_read_again_before_an_
 
 #[test]
 fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_refusal() {
-    use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
     let worker = support::open(home.path()).unwrap();
-    let window_socket = paneflow_home::ipc_endpoint_path(home.path());
-    if let Some(parent) = window_socket.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let listener = ListenerOptions::new()
-        .name(
-            window_socket
-                .clone()
-                .to_fs_name::<GenericFilePath>()
-                .unwrap(),
-        )
-        .create_sync()
-        .expect("a window listens before it attaches");
     let cli = support::LaneClient::historical(&worker);
     cli.ok("layout.apply", json!({"op": rename_op(13, "cli")}));
 
@@ -616,7 +572,6 @@ fn a_model_a_window_handed_over_is_not_replaced_by_the_file_after_an_earlier_ref
         "the op after the handover reloaded session.json over the window's model"
     );
     assert_eq!(surface_names(&held), ["kept"]);
-    drop(listener);
     worker.stop();
 }
 

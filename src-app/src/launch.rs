@@ -216,6 +216,9 @@ fn open_main_window<V: Render + 'static>(
 }
 
 pub(crate) fn run() {
+    if let Some(notice) = paneflow_home::retired_socket_notice_from_process() {
+        eprintln!("{notice}");
+    }
     if crate::tmux_compat::is_shim_invocation(std::env::args_os().next().as_deref()) {
         let argv: Vec<String> = std::env::args_os()
             .skip(1)

@@ -537,16 +537,6 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let section = self.settings_section.unwrap_or(SettingsSection::General);
 
-        let ipc_banner = self.ipc_status.is_disabled().then(|| {
-            use crate::widgets::callout::{Callout, CalloutIcon, CalloutSeverity};
-            div().pb(px(16.)).child(
-                Callout::new(CalloutSeverity::Warning, "IPC offline")
-                    .icon(CalloutIcon::TriangleAlert)
-                    .description("External clients (paneflow-ai-hook) will not connect.")
-                    .render(),
-            )
-        });
-
         let title_text = div()
             .text_color(ui.text_color)
             .child(settings_page_heading(section));
@@ -579,7 +569,6 @@ impl PaneFlowApp {
             .flex_col()
             .flex_none()
             .child(title)
-            .when_some(ipc_banner, |d, b| d.child(b))
             .into_any_element();
 
         let shell = settings_page_panel(section)

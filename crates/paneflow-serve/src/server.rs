@@ -44,6 +44,7 @@ pub struct Worker {
     pub integration_refreshes: std::sync::atomic::AtomicU64,
     pub layout: Arc<crate::layout_authority::LayoutAuthority>,
     pub principals: Mutex<std::collections::HashMap<ConnectionId, Principal>>,
+    pub(crate) connection_clients: Mutex<std::collections::HashMap<ConnectionId, String>>,
     pub agent_callers:
         Mutex<std::collections::HashMap<ConnectionId, crate::agent_caller::CallerVerdict>>,
     pub policy: paneflow_host::policy::PolicySource,
@@ -95,8 +96,13 @@ impl Worker {
         &self,
         connection: ConnectionId,
         principal: Principal,
+        client_id: &str,
         peer: Option<&paneflow_peer::PeerIdentity>,
     ) {
+        self.connection_clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection, client_id.to_string());
         if let (Principal::Pane { session, .. }, Some(identity)) = (&principal, peer) {
             let verdict = crate::agent_caller::classify_caller(
                 &paneflow_peer::LiveLineage,
@@ -131,7 +137,19 @@ impl Worker {
         }
     }
 
+    pub(crate) fn client_of(&self, connection: ConnectionId) -> Option<String> {
+        self.connection_clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&connection)
+            .cloned()
+    }
+
     pub(crate) fn forget_connection(&self, connection: ConnectionId) {
+        self.connection_clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&connection);
         self.lock_principals().remove(&connection);
         self.lock_agent_callers().remove(&connection);
     }

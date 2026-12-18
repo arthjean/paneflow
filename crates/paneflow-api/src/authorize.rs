@@ -14,6 +14,7 @@ pub const UNVERIFIED_ANSWERS: [&str; 3] =
     ["system.whoami", "system.capabilities", "system.describe"];
 
 const SCOPE_SESSION: &str = "scope_session";
+pub const SCOPE_SESSION_ONLY: &str = "scope_session_only";
 const SOURCE_SESSION: &str = "source_session";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

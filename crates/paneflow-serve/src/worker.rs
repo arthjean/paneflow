@@ -218,6 +218,7 @@ pub(crate) fn assemble(
         integration_refreshes: Default::default(),
         layout,
         principals: Mutex::new(Default::default()),
+        connection_clients: Mutex::new(Default::default()),
         agent_callers: Mutex::new(Default::default()),
         policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
@@ -1262,7 +1263,7 @@ mod tests {
                 .message,
             crate::config_runtime::runtime_stopped().message
         );
-        let (principal, _) = worker.acting.resolve(context.grant.as_deref());
+        let principal = worker.acting.resolve(context.grant.as_deref()).principal;
         assert_ne!(
             principal,
             Principal::External,

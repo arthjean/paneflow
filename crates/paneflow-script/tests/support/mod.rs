@@ -24,6 +24,7 @@ pub struct FakeBackend {
     pub follow_refused: Option<CallError>,
     pub extra_methods: Vec<Value>,
     pub window: bool,
+    pub attach_grants: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeBackend {
@@ -39,6 +40,7 @@ impl FakeBackend {
             follow_refused: None,
             extra_methods: Vec::new(),
             window: true,
+            attach_grants: Mutex::new(Vec::new()),
         }
     }
 
@@ -132,7 +134,11 @@ impl Backend for FakeBackend {
         self.sessions.get(session).cloned()
     }
 
-    fn window_attached(&self) -> bool {
+    fn window_attached(&self, grant: Option<&str>) -> bool {
+        self.attach_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(grant.map(str::to_string));
         self.window
     }
 }

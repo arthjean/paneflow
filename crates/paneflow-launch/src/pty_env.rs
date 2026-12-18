@@ -10,7 +10,6 @@ pub const PROTECTED_ENV_KEYS: &[&str] = &[
     "SHLVL",
     "PANEFLOW_WORKSPACE_ID",
     "PANEFLOW_SURFACE_ID",
-    "PANEFLOW_SOCKET_PATH",
     "PANEFLOW_BIN_DIR",
     "ZDOTDIR",
     "PANEFLOW_ORIG_ZDOTDIR",
@@ -172,7 +171,6 @@ pub fn assemble_pty_env(
     mut env: std::collections::HashMap<String, String>,
     workspace_id: u64,
     surface_id: u64,
-    socket_path: Option<String>,
     user_env: Option<std::collections::HashMap<String, String>>,
     helper_bin_dir: Result<std::path::PathBuf, String>,
 ) -> std::collections::HashMap<String, String> {
@@ -180,9 +178,6 @@ pub fn assemble_pty_env(
         env.insert("PANEFLOW_WORKSPACE_ID".into(), workspace_id.to_string());
     }
     env.insert("PANEFLOW_SURFACE_ID".into(), surface_id.to_string());
-    if let Some(socket_path) = socket_path {
-        env.insert("PANEFLOW_SOCKET_PATH".into(), socket_path);
-    }
 
     if let Some(log_path) = std::env::var_os("PANEFLOW_HOOK_LOG")
         .filter(|v| !v.is_empty())
@@ -256,7 +251,7 @@ mod tests {
     ) -> HashMap<String, String> {
         let home = tempfile::tempdir().expect("temporary Paneflow home");
         let bins = Ok(home.path().join("cache").join("bin"));
-        assemble_pty_env(env, workspace_id, surface_id, None, user_env, bins)
+        assemble_pty_env(env, workspace_id, surface_id, user_env, bins)
     }
     use std::path::PathBuf;
 
@@ -273,7 +268,6 @@ mod tests {
                     initial_size: None,
                     space_env: None,
                     user_env: None,
-                    socket_path: None,
                 },
                 test_home(home.path()),
             )
@@ -321,7 +315,6 @@ mod tests {
                 initial_size: None,
                 space_env: Some(&space),
                 user_env: Some(surface),
-                socket_path: None,
             },
             test_home(home.path()),
         )
@@ -420,7 +413,6 @@ mod tests {
                     initial_size,
                     space_env: None,
                     user_env: None,
-                    socket_path: None,
                 },
                 test_home(home.path()),
             )

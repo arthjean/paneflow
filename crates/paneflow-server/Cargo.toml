@@ -21,6 +21,10 @@ name = "one_server"
 path = "tests/one_server.rs"
 
 [[test]]
+name = "protocol_listeners"
+path = "tests/protocol_listeners.rs"
+
+[[test]]
 name = "data_streams"
 path = "tests/data_streams.rs"
 

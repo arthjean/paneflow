@@ -211,11 +211,13 @@ fn open_caller_scope(shared: &Shared, task: TaskId) -> bool {
         Some(TaskKind::Handler) => "event",
         _ => shared.origin.as_str(),
     };
+    let grant = shared.inherited.borrow().get(&task).cloned();
     tasks.insert(
         task,
         TaskScope {
             ids: shared.context.borrow().clone(),
             origin: origin.to_string(),
+            grant,
             dispatches_at_once: true,
             ..TaskScope::default()
         },
@@ -237,12 +239,35 @@ pub(crate) fn current_ids(shared: &Shared) -> Option<PaneContext> {
 }
 
 pub(crate) fn current_grant(shared: &Shared) -> Option<String> {
-    let task = current_task(shared)?;
-    shared
-        .tasks
-        .borrow()
-        .get(&task)
-        .and_then(|scope| scope.grant.clone())
+    task_grant(shared, current_task(shared)?)
+}
+
+const UNTRACED_GRANT: &str = "acting:untraced";
+
+fn task_grant(shared: &Shared, task: TaskId) -> Option<String> {
+    let own = match shared.tasks.try_borrow() {
+        Ok(tasks) => tasks.get(&task).and_then(|scope| scope.grant.clone()),
+        Err(_) => Some(UNTRACED_GRANT.to_string()),
+    };
+    own.or_else(|| match shared.inherited.try_borrow() {
+        Ok(inherited) => inherited.get(&task).cloned(),
+        Err(_) => Some(UNTRACED_GRANT.to_string()),
+    })
+}
+
+pub(crate) fn inherit_grant(
+    shared: &Shared,
+    parent: Option<TaskId>,
+    child: TaskId,
+    kind: TaskKind,
+) {
+    if kind == TaskKind::Handler {
+        return;
+    }
+    let Some(grant) = parent.and_then(|parent| task_grant(shared, parent)) else {
+        return;
+    };
+    shared.inherited.borrow_mut().insert(child, grant);
 }
 
 pub(crate) fn expired_limit(shared: &Shared) -> Option<Duration> {
@@ -840,10 +865,12 @@ async fn queue(lua: Lua, (name, args): (String, LuaValue)) -> mlua::Result<Multi
             format!("paneflow.client.queue {name}: built-in actions take no arguments"),
         ));
     }
+    let grant = current_grant(&shared);
     let backend = shared.backend.clone();
+    let asked = grant.clone();
     let attached = shared
         .executor
-        .offload("window", move || backend.window_attached())
+        .offload("window", move || backend.window_attached(asked.as_deref()))
         .await
         .unwrap_or(false);
     if !attached {
@@ -871,7 +898,11 @@ async fn queue(lua: Lua, (name, args): (String, LuaValue)) -> mlua::Result<Multi
     let answer = shared
         .executor
         .offload("dispatch", move || {
-            backend.call("client.dispatch_action", json!({"name": name}))
+            backend.call_granted(
+                "client.dispatch_action",
+                json!({"name": name}),
+                grant.as_deref(),
+            )
         })
         .await;
     match answer {
@@ -1071,11 +1102,19 @@ pub(crate) fn spawn_action(
         };
         let result = match outcome {
             Some(Ok(value)) => {
-                for queued in scope.map(|scope| scope.queue).unwrap_or_default() {
+                let (queue, grant) = scope
+                    .map(|scope| (scope.queue, scope.grant))
+                    .unwrap_or_default();
+                for queued in queue {
                     let backend = shared.backend.clone();
+                    let grant = grant.clone();
                     let answer = executor
                         .offload("dispatch", move || {
-                            backend.call("client.dispatch_action", json!({"name": queued}))
+                            backend.call_granted(
+                                "client.dispatch_action",
+                                json!({"name": queued}),
+                                grant.as_deref(),
+                            )
                         })
                         .await;
                     if let Some(Err(error)) = answer {

@@ -174,7 +174,7 @@ function paneflow.log(level, message) end
 
 ---@class paneflow.action.ctx: paneflow.ctx
 ---@field origin "key"|"palette"|"cli"|"api"|"script"|"agent"|"timer"|"event"|string What started the run
----@field client_id string? The client that asked for the run
+---@field client_id string? The client the run belongs to, set by the server: the window that started it, or the caller that named its own id
 
 ---@class paneflow.action.spec
 ---@field name string Lowercase letters, digits and underscores
@@ -384,7 +384,7 @@ paneflow.agent_prompt.resolve = function(params) end
 
 ---@class paneflow.client.action.params
 ---@field action string
----@field grant? string An opaque grant the window mints for the duration of a Lua shortcut
+---@field grant? string Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does
 ---@field key? string
 ---@field surface_id? integer
 ---@field window_id? integer
@@ -501,7 +501,7 @@ paneflow.client.list = function(params) end
 paneflow.client.list_actions = function(params) end
 
 ---@class paneflow.client.perform.params
----@field action string The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for
+---@field action string The client action to run: counters, scroll_replay, list_actions, surface_read or dispatch_action, each authorized as the method it stands for
 ---@field args? any
 ---@field client_id string The client_id client.list names, or that a client received in its welcome
 ---@field timeout_ms? integer How long to wait for the answer, 10000 by default and 30000 at most
@@ -808,7 +808,7 @@ paneflow.layout.adopt = function(params) end
 ---@field ids_from? integer The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here
 ---@field op? table One op, applied with ids the client leased; exclusive with ops
 ---@field ops? table[] Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids
----@field spawned_by? string The session of the pane that asked the window for this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it
+---@field spawned_by? string The session of the pane that requested this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it
 
 ---@class paneflow.layout.apply.result
 ---@field events table[]

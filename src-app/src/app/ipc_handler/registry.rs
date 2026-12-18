@@ -1,9 +1,9 @@
 use std::sync::{LazyLock, OnceLock};
 
 use gpui::Context;
-use paneflow_api::{
-    Decision, Descriptor, Gate, Gates, Method, Owner, Policy, Principal, Refusal, Reply, Spec,
-};
+#[cfg(test)]
+use paneflow_api::{Decision, Policy, Refusal};
+use paneflow_api::{Descriptor, Gate, Gates, Method, Owner, Principal, Reply, Spec};
 use serde_json::Value;
 
 use super::{IpcReply, JsonRpcError};
@@ -36,12 +36,6 @@ pub(crate) struct Entry {
     serve: Serve,
 }
 
-pub(crate) enum Route<'a> {
-    Inline(&'a Entry),
-    Stream(&'a Entry),
-    App,
-}
-
 impl Entry {
     pub(crate) fn spec(&self) -> &Spec {
         &self.descriptor.spec
@@ -51,20 +45,6 @@ impl Entry {
         let schema = self.schema.get_or_init(|| self.descriptor.params_schema());
         paneflow_api::schema::validate(schema, params)
             .map_err(|violation| JsonRpcError::invalid_params(violation.message))
-    }
-
-    pub(crate) fn answer_inline(&self, params: &Value, caller: &Principal) -> Value {
-        if let Err(error) = self.validate(params) {
-            return error.into_value();
-        }
-        match &self.serve {
-            Serve::Inline(answer) => answer(params, caller),
-            Serve::App(_) | Serve::Stream => JsonRpcError::method_not_found(format!(
-                "{} is not answered inline",
-                self.spec().name
-            ))
-            .into_value(),
-        }
     }
 }
 
@@ -83,6 +63,7 @@ pub(crate) fn spawn_gate_open(spec: &Spec, gates: Gates) -> bool {
         || (gates.orchestration && !gates.spawn_confined)
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Admission {
     Allowed(Gates),
@@ -109,6 +90,7 @@ pub(crate) fn admit(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn admit_with(
     principal: &Principal,
     method: &str,
@@ -349,17 +331,6 @@ impl Registry {
 
     pub(crate) fn get(&self, name: &str) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.spec().name == name)
-    }
-
-    pub(crate) fn route(&self, name: &str) -> Route<'_> {
-        match self.get(name) {
-            Some(entry) => match entry.serve {
-                Serve::Inline(_) => Route::Inline(entry),
-                Serve::Stream => Route::Stream(entry),
-                Serve::App(_) => Route::App,
-            },
-            None => Route::App,
-        }
     }
 
     #[cfg(test)]

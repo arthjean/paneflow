@@ -4055,7 +4055,7 @@
                 "type": "string"
               },
               "owner": {
-                "description": "The process that serves the method: window, worker or host",
+                "description": "Where the method runs: host or worker inside the server, or window for a method a connected Paneflow window answers when the server relays it through client.perform",
                 "type": "string"
               },
               "params": {
@@ -4613,7 +4613,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
-            "description": "The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for",
+            "description": "The client action to run: counters, scroll_replay, list_actions, surface_read or dispatch_action, each authorized as the method it stands for",
             "type": "string"
           },
           "args": true,
@@ -4902,7 +4902,7 @@
             "type": "string"
           },
           "grant": {
-            "description": "An opaque grant the window mints for the duration of a Lua shortcut",
+            "description": "Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does",
             "type": [
               "string",
               "null"
@@ -7586,20 +7586,21 @@
                 ]
               },
               "client_id": {
+                "description": "The client the run belongs to, so client.queue reaches its window. The server sets it to the id of the window connection that invokes the run; a caller may name only its own id, and another id is refused",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "grant": {
-                "description": "An opaque grant the window mints for a run it starts from a key or the palette; the run's writes to that window carry it in the request's grant field and pass the write gate. Never shown to Lua",
+                "description": "An opaque token the worker gives every run it starts; the calls the run makes carry it so the server authorizes them as the run's principal. A value sent with the request is replaced. Never shown to Lua",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "origin": {
-                "description": "What started the run: key, palette, cli, api, script, agent, timer or event; api by default",
+                "description": "What started the run: key, palette, cli, api, script, agent, timer or event; api by default. Informational: the run acts with the principal of the connection that invokes it, whatever the origin",
                 "type": [
                   "string",
                   "null"
@@ -9235,7 +9236,7 @@
             ]
           },
           "spawned_by": {
-            "description": "The session of the pane that asked the window for this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it",
+            "description": "The session of the pane that requested this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it",
             "type": [
               "string",
               "null"

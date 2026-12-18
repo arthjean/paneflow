@@ -285,10 +285,6 @@ pub(super) fn select(target: &str) -> Result<(), CliError> {
         .map_err(|_| CliError::runtime("server already selected"))
 }
 
-pub(super) fn selected_elsewhere() -> bool {
-    running_server().is_some_and(|server| !is_local(server))
-}
-
 fn connect(start: bool) -> Result<Server, CliError> {
     match std::env::var(paneflow_home::SERVER_ENV) {
         Ok(target) => resolve(&target, start, true),

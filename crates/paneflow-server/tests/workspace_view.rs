@@ -80,10 +80,15 @@ fn configured_home() -> tempfile::TempDir {
 }
 
 fn start_server(home: &Path) -> Server {
+    start_server_with(home, &[])
+}
+
+fn start_server_with(home: &Path, inherited: &[(&str, &str)]) -> Server {
     let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server")))
         .arg("--home")
         .arg(home)
         .arg("serve")
+        .envs(inherited.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1663,6 +1668,154 @@ fn builtin_key(workspace: u64, surface: u64, letter: &str) -> Value {
         "workspace_id":workspace,"surface_id":surface,
         "key":{"key":code,"mods":"","consumed_mods":"","text":letter,"unshifted_codepoint":0,"composing":false,"action":"press"}
     })
+}
+
+#[test]
+fn a_pane_the_server_starts_never_receives_the_retired_window_socket() {
+    let home = configured_home();
+    let retired = if cfg!(windows) {
+        r"\\.\pipe\paneflow-retired"
+    } else {
+        "/tmp/paneflow-retired.sock"
+    };
+    let server = start_server_with(home.path(), &[("PANEFLOW_SOCKET_PATH", retired)]);
+    let (link, _) = open_link(&server, "app");
+    let probe = if cfg!(windows) {
+        "if defined PANEFLOW_SOCKET_PATH (echo socket^=[set]) else (echo socket^=[unset]) & ping -n 120 127.0.0.1 >nul"
+    } else {
+        "if [ -n \"${PANEFLOW_SOCKET_PATH+x}\" ]; then echo socket=\"\"[set]; else echo socket=\"\"[unset]; fi; sleep 120"
+    };
+    let workspace = create_workspace(&link, "env", Some(probe.to_string()));
+    let session = bound_session(&link, workspace);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let frame = call(
+            &link,
+            "session.text",
+            json!({"session": session, "from": 0}),
+        );
+        let text = frame["text"].as_str().unwrap_or_default();
+        if text.contains("socket=[set]") || text.contains("socket=[unset]") {
+            assert!(text.contains("socket=[unset]"), "{text}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{frame}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    link.close();
+}
+
+#[test]
+fn a_lua_queue_reaches_the_client_that_ran_the_action_through_client_perform() {
+    let home = configured_home();
+    let source = r#"paneflow.action{ name = 'zoom_later', title = 'Zoom later', run = function()
+    assert(paneflow.client.queue('toggle_zoom'))
+end }
+paneflow.action{ name = 'zoom_unattended', title = 'Zoom unattended', run = function()
+    local queued, message = pcall(paneflow.client.queue, 'toggle_zoom')
+    return { queued = queued, message = tostring(message) }
+end }
+paneflow.bind('x','zoom_later')"#;
+    std::fs::write(home.path().join("init.lua"), source).unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (cli, _) = open_link(&server, "cli");
+    let workspace = create_workspace(&link, "queue", Some(format!("{} idle", fixture())));
+    let surface = first_surface(&view(&link, workspace));
+    let pressed = std::thread::spawn({
+        let link = link.clone();
+        move || link.call("client.key", builtin_key(workspace, surface, "x"), PATIENCE)
+    });
+    let perform = next_event(&events, |kind, _| kind == "client.perform");
+    assert_eq!(perform["action"], "dispatch_action", "{perform}");
+    assert_eq!(perform["args"], json!({"name": "toggle_zoom"}), "{perform}");
+    call(
+        &link,
+        "client.reply",
+        json!({"request_id": perform["request_id"], "result": {"dispatched": true, "name": "toggle_zoom"}}),
+    );
+    assert_eq!(
+        pressed.join().unwrap().expect("the key runs its action"),
+        json!({"handled": true})
+    );
+
+    let unattended = call(&cli, "action.invoke", json!({"name": "zoom_unattended"}));
+    assert_eq!(unattended["result"]["queued"], false, "{unattended}");
+    assert!(
+        unattended["result"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("no Paneflow window is attached")),
+        "{unattended}"
+    );
+    cli.close();
+    link.close();
+}
+
+#[test]
+fn a_run_dispatches_only_into_the_client_that_started_it() {
+    let home = configured_home();
+    let source = r#"paneflow.action{ name = 'zoom_later', title = 'Zoom later', run = function()
+    assert(paneflow.client.queue('toggle_zoom'))
+end }"#;
+    std::fs::write(home.path().join("init.lua"), source).unwrap();
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let (cli, _) = open_link(&server, "cli");
+    let (gone, _) = open_link(&server, "app");
+    let window = link.client_id();
+    let stale = gone.client_id();
+    gone.close();
+    let deadline = Instant::now() + PATIENCE;
+    while !call(&link, "config.status", json!({}))["loaded_at_ms"].is_u64() {
+        assert!(Instant::now() < deadline, "init.lua never loaded");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let palette = std::thread::spawn({
+        let link = link.clone();
+        let window = window.clone();
+        move || {
+            link.call(
+                "action.invoke",
+                json!({"name": "zoom_later", "ctx": {"origin": "palette", "client_id": window}}),
+                PATIENCE,
+            )
+        }
+    });
+    let perform = next_event(&events, |kind, _| kind == "client.perform");
+    assert_eq!(perform["action"], "dispatch_action", "{perform}");
+    call(
+        &link,
+        "client.reply",
+        json!({"request_id": perform["request_id"], "result": {"dispatched": true, "name": "toggle_zoom"}}),
+    );
+    palette
+        .join()
+        .unwrap()
+        .expect("a palette run reaches the window that started it");
+
+    for claimed in [&window, &stale] {
+        let forged = refusal(
+            &cli,
+            "action.invoke",
+            json!({"name": "zoom_later", "ctx": {"origin": "palette", "client_id": claimed}}),
+        );
+        assert_eq!(forged.code, "refused", "{claimed}: {forged}");
+        let pushed = refusal(
+            &cli,
+            "client.perform",
+            json!({"client_id": claimed, "action": "dispatch_action", "args": {"name": "toggle_zoom"}}),
+        );
+        assert_eq!(pushed.code, "refused", "{claimed}: {pushed}");
+    }
+    assert!(
+        quiet_for(&events, Duration::from_millis(500))
+            .iter()
+            .all(|(kind, _)| kind != "client.perform"),
+        "another client dispatched into the window"
+    );
+    cli.close();
+    link.close();
 }
 
 #[test]

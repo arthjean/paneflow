@@ -303,16 +303,27 @@ fn loaded(home: &Path) {
 }
 
 #[test]
-fn an_action_runs_as_the_window_from_a_key_and_as_its_pane_from_a_pane() {
+fn an_action_runs_as_the_window_from_its_link_and_as_its_pane_from_a_pane() {
     let instance = Instance::start(Some(SPAWNING_ACTION));
     loaded(instance.home.path());
+    let endpoint = paneflow_home::host_endpoint_path(instance.home.path());
     let from_key = worker_call(
-        &mut connect(instance.home.path(), "paneflow-window-config"),
+        &mut HostControl::window(&endpoint, "paneflow-window-config").expect("connects"),
         "action.invoke",
-        json!({"name": "spawn", "ctx": {"origin": "key", "client_id": "window"}}),
+        json!({"name": "spawn", "ctx": {"origin": "key"}}),
     )
     .unwrap();
     assert_eq!(from_key["result"]["opened"], true, "{from_key}");
+
+    for origin in ["key", "palette"] {
+        let claimed = worker_call(
+            &mut connect(instance.home.path(), "paneflow-window-config"),
+            "action.invoke",
+            json!({"name": "spawn", "ctx": {"origin": origin}}),
+        )
+        .unwrap();
+        assert_eq!(claimed["result"]["opened"], false, "{origin}: {claimed}");
+    }
 
     let lines = instance.run_in_pane("invoke:spawn");
     let from_pane = labelled(&lines, "invoke");

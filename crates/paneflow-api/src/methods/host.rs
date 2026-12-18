@@ -275,6 +275,7 @@ pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
     ("scroll_replay", "debug.scroll_replay"),
     ("list_actions", "client.list_actions"),
     ("surface_read", "surface.read"),
+    ("dispatch_action", "client.dispatch_action"),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -356,7 +357,7 @@ pub struct PerformParams {
     )]
     pub client_id: String,
     #[schemars(
-        description = "The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for"
+        description = "The client action to run: counters, scroll_replay, list_actions, surface_read or dispatch_action, each authorized as the method it stands for"
     )]
     pub action: String,
     pub args: Option<serde_json::Value>,
@@ -470,7 +471,7 @@ pub struct KeyResult {
 pub struct ClientActionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "An opaque grant the window mints for the duration of a Lua shortcut"
+        description = "Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does"
     )]
     pub grant: Option<String>,
     pub action: String,

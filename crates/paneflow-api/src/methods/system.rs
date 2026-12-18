@@ -154,7 +154,9 @@ pub struct ExampleDescription {
 pub struct MethodDescription {
     pub name: String,
     pub summary: String,
-    #[schemars(description = "The process that serves the method: window, worker or host")]
+    #[schemars(
+        description = "Where the method runs: host or worker inside the server, or window for a method a connected Paneflow window answers when the server relays it through client.perform"
+    )]
     pub owner: String,
     #[schemars(description = "The process that answers when the owner is not running")]
     pub fallback: Option<String>,
