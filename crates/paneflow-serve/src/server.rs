@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use crate::event_log::{Delivery, EventLog, Filter};
 use crate::layout_authority::ConnectionId;
 use crate::protocol::{
-    DEFAULT_ACTIVITY_LOG_LIMIT, ERR_BUSY, ERR_EVICTED, ERR_FRAME_TOO_LARGE, ERR_HANDSHAKE_REQUIRED,
-    ERR_INVALID_REQUEST, ERR_PARSE, MAX_CONTROL_FRAME_BYTES, METHOD_HOST_HELLO,
-    METHOD_WORKER_HELLO, WorkerIdentity, error_envelope, result_envelope,
+    DEFAULT_ACTIVITY_LOG_LIMIT, END_WORKER_STOPPING, ERR_BUSY, ERR_EVICTED, ERR_FRAME_TOO_LARGE,
+    ERR_HANDSHAKE_REQUIRED, ERR_INVALID_REQUEST, ERR_PARSE, MAX_CONTROL_FRAME_BYTES,
+    METHOD_HOST_HELLO, METHOD_WORKER_HELLO, WorkerIdentity, error_envelope, result_envelope,
 };
 use crate::registry::{RegistryBuilder, ServeError, Served, registry};
 use crate::state::WorkerState;
@@ -1201,7 +1201,7 @@ fn stream_follow(wire: &mut Wire, worker: &Worker, shutdown: &AtomicBool, id: &V
     loop {
         if shutdown.load(Ordering::Acquire) {
             worker.bus.unsubscribe(subscription.id);
-            let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
+            let _ = wire.write_json(&json!({"type": "end", "reason": END_WORKER_STOPPING}));
             return Flow::Close;
         }
         let until_keepalive = worker
@@ -1227,7 +1227,7 @@ fn stream_follow(wire: &mut Wire, worker: &Worker, shutdown: &AtomicBool, id: &V
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 worker.bus.unsubscribe(subscription.id);
                 let reason = if shutdown.load(Ordering::Acquire) {
-                    "the worker is stopping"
+                    END_WORKER_STOPPING
                 } else {
                     "the stream was dropped"
                 };
@@ -1302,7 +1302,7 @@ fn stream_events(
     let mut last_frame_at = Instant::now();
     loop {
         if shutdown.load(Ordering::Acquire) {
-            return finish(wire, "the worker is stopping");
+            return finish(wire, END_WORKER_STOPPING);
         }
         let until_keepalive = worker
             .follow_keepalive
@@ -1332,7 +1332,7 @@ fn stream_events(
             }
             Delivery::Closed => {
                 let reason = if shutdown.load(Ordering::Acquire) {
-                    "the worker is stopping"
+                    END_WORKER_STOPPING
                 } else {
                     "the stream was dropped"
                 };
@@ -1396,7 +1396,7 @@ fn stream_prompts(
     let mut last_frame_at = Instant::now();
     loop {
         if shutdown.load(Ordering::Acquire) {
-            let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
+            let _ = wire.write_json(&json!({"type": "end", "reason": END_WORKER_STOPPING}));
             return Flow::Close;
         }
         let until_keepalive = worker
@@ -1419,8 +1419,7 @@ fn stream_prompts(
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ =
-                    wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
+                let _ = wire.write_json(&json!({"type": "end", "reason": END_WORKER_STOPPING}));
                 return Flow::Close;
             }
         }
