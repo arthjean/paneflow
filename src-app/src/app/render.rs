@@ -191,6 +191,46 @@ impl PaneFlowApp {
         };
         cx.notify();
     }
+
+    fn menu_bar_actions(content: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        content
+            .on_action(cx.listener(Self::handle_new_workspace))
+            .on_action(cx.listener(Self::handle_close_workspace))
+            .on_action(cx.listener(Self::handle_next_workspace))
+            .on_action(cx.listener(|this: &mut Self, _: &Quit, _window, cx| {
+                this.request_quit(cx);
+            }))
+            .on_action(cx.listener(|this: &mut Self, _: &About, window, cx| {
+                this.open_about_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|_this: &mut Self, _: &Copy, _window, cx| {
+                cx.dispatch_action(&TerminalCopy);
+            }))
+            .on_action(cx.listener(|_this: &mut Self, _: &Paste, _window, cx| {
+                cx.dispatch_action(&TerminalPaste);
+            }))
+            .on_action(cx.listener(|_this: &mut Self, _: &SelectAll, _window, cx| {
+                cx.dispatch_action(&TerminalSelectAll);
+            }))
+            .on_action(
+                cx.listener(|this: &mut Self, _: &ShowSystemInfo, window, cx| {
+                    this.open_system_info_dialog(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this: &mut Self, _: &OpenHelp, _window, cx| {
+                this.open_documentation(cx);
+            }))
+            .on_action(
+                cx.listener(|this: &mut Self, _: &OpenSettings, window, cx| {
+                    this.open_settings_window(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut Self, _: &CheckForUpdates, _window, cx| {
+                    this.request_update_check(cx);
+                }),
+            )
+    }
 }
 
 impl Render for PaneFlowApp {
@@ -372,6 +412,8 @@ impl Render for PaneFlowApp {
 
         if let Some(page) = self.remote_hosts.render(window, cx) {
             self.sync_window_title(window, cx);
+            #[cfg(any(target_os = "macos", test))]
+            self.sync_native_menu(window, cx);
             let width = self.sidebar_width();
             self.title_bar.update(cx, |bar, _| {
                 bar.workspace_name = None;
@@ -412,6 +454,11 @@ impl Render for PaneFlowApp {
             if self.unsaved_dialog.is_some() {
                 content = content.child(self.render_unsaved_dialog(window, cx));
             }
+            let content = Self::menu_bar_actions(content, cx).capture_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, window, cx| {
+                    this.handle_client_shortcut(None, event, window, cx);
+                },
+            ));
             return crate::window_chrome::csd::client_side_window_shell(
                 content,
                 window,
@@ -429,6 +476,8 @@ impl Render for PaneFlowApp {
             sidebar.update(cx, |_, cx| cx.notify());
         }
         self.sync_window_title(window, cx);
+        #[cfg(any(target_os = "macos", test))]
+        self.sync_native_menu(window, cx);
         self.mark_viewed_records_seen(window.is_window_active(), cx);
         if std::mem::take(&mut self.pending_palette_focus) {
             if let Some(palette) = self.pane_palette.as_mut() {
@@ -675,7 +724,7 @@ impl Render for PaneFlowApp {
             tb.detached = true;
         });
 
-        let mut app_content = div()
+        let mut app_content = Self::menu_bar_actions(div(), cx)
             .font_family("Geist")
             .relative()
             .flex()
@@ -711,15 +760,12 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_focus_up))
             .on_action(cx.listener(Self::handle_focus_down))
             .on_action(cx.listener(Self::handle_jump_next_waiting))
-            .on_action(cx.listener(Self::handle_new_workspace))
-            .on_action(cx.listener(Self::handle_close_workspace))
             .on_action(cx.listener(Self::handle_copy_workspace_path))
             .on_action(cx.listener(Self::handle_reveal_workspace_in_file_manager))
             .on_action(cx.listener(Self::handle_open_workspace_in_zed))
             .on_action(cx.listener(Self::handle_open_workspace_in_cursor))
             .on_action(cx.listener(Self::handle_open_workspace_in_vscode))
             .on_action(cx.listener(Self::handle_open_workspace_in_webstorm))
-            .on_action(cx.listener(Self::handle_next_workspace))
             .on_action(cx.listener(|this: &mut Self, _: &NextSpace, window, cx| {
                 this.cycle_space(true, window, cx);
             }))
@@ -753,39 +799,6 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_ws7))
             .on_action(cx.listener(Self::handle_ws8))
             .on_action(cx.listener(Self::handle_ws9))
-            .on_action(cx.listener(|this: &mut Self, _: &Quit, _window, cx| {
-                this.request_quit(cx);
-            }))
-            .on_action(cx.listener(|this: &mut Self, _: &About, window, cx| {
-                this.open_about_dialog(window, cx);
-            }))
-            .on_action(cx.listener(|_this: &mut Self, _: &Copy, _window, cx| {
-                cx.dispatch_action(&TerminalCopy);
-            }))
-            .on_action(cx.listener(|_this: &mut Self, _: &Paste, _window, cx| {
-                cx.dispatch_action(&TerminalPaste);
-            }))
-            .on_action(cx.listener(|_this: &mut Self, _: &SelectAll, _window, cx| {
-                cx.dispatch_action(&TerminalSelectAll);
-            }))
-            .on_action(
-                cx.listener(|this: &mut Self, _: &ShowSystemInfo, window, cx| {
-                    this.open_system_info_dialog(window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this: &mut Self, _: &OpenHelp, _window, cx| {
-                this.open_documentation(cx);
-            }))
-            .on_action(
-                cx.listener(|this: &mut Self, _: &OpenSettings, window, cx| {
-                    this.open_settings_window(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this: &mut Self, _: &CheckForUpdates, _window, cx| {
-                    this.request_update_check(cx);
-                }),
-            )
             .on_action(cx.listener(Self::handle_start_self_update))
             .on_action(cx.listener(Self::handle_dismiss_update))
             .on_action(cx.listener(Self::handle_toggle_files_sidebar))

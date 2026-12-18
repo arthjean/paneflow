@@ -3,6 +3,7 @@ mod chord_query;
 mod defaults;
 mod display;
 mod registry;
+mod table;
 
 pub use apply::{
     host_os, keyboard_layout_changed, keystrokes_conflict, parse_keystroke, register_editing_keys,
@@ -12,6 +13,7 @@ pub use display::{
     ShortcutEntry, default_keys, effective_shortcuts, format_keystroke, is_bare_modifier,
 };
 pub use registry::ShortcutGroup;
+pub use table::{ShortcutTable, label_in};
 
 pub const APP_KEY_CONTEXT: &str = "Paneflow";
 

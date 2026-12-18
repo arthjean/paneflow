@@ -13,10 +13,22 @@ use paneflow_layout::{
 use super::{LayoutLink, LayoutSync, RemoteHosts};
 use crate::PaneFlowApp;
 use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER_FLOOR};
+use crate::keybindings::ShortcutTable;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::ui_primitives::AccessibleControlExt as _;
 
 const LOCAL_ONLY: &str = "Available for workspaces on this machine.";
+
+static NO_SHORTCUTS: ShortcutTable = ShortcutTable::EMPTY;
+
+const PAGE_ACTIONS: [&str; 3] = ["close_pane", "close_tab", "close_workspace"];
+
+pub(crate) struct ShortcutTarget {
+    pub(crate) link: paneflow_wire::link::Link,
+    pub(crate) workspace: u64,
+    pub(crate) surface: u64,
+    pub(crate) window: u64,
+}
 
 #[derive(Default)]
 pub(super) struct Page {
@@ -53,6 +65,10 @@ impl Page {
             "close_tab" => Some(Op::CloseTab {
                 tab: tab.id,
                 keep_sessions: true,
+            }),
+            "close_workspace" => Some(Op::CloseWorkspace {
+                workspace: ws.id,
+                focus: true,
             }),
             "toggle_files_sidebar"
             | "toggle_diff_dock"
@@ -96,6 +112,58 @@ pub(super) fn split(target: PaneId, direction: Direction) -> Op {
 impl RemoteHosts {
     pub(crate) fn active(&self) -> bool {
         self.current.is_some()
+    }
+
+    pub(crate) fn shortcuts(&self) -> Option<&ShortcutTable> {
+        let route = self.current.as_ref()?;
+        Some(
+            self.hosts
+                .iter()
+                .find(|item| item.host.id == route.id)
+                .map_or(&NO_SHORTCUTS, |item| &item.shortcuts),
+        )
+    }
+
+    pub(crate) fn shortcut_label(&self, action: &str) -> Option<&str> {
+        if !PAGE_ACTIONS.contains(&action) && !paneflow_serve::control_lane::runs_on_server(action)
+        {
+            return None;
+        }
+        self.shortcuts()?.label(action)
+    }
+
+    pub(crate) fn close_shown(&mut self) -> bool {
+        let Some(route) = self.current.clone() else {
+            return false;
+        };
+        route.apply(
+            self,
+            Op::CloseWorkspace {
+                workspace: WorkspaceId(route.workspace),
+                focus: true,
+            },
+        );
+        true
+    }
+
+    pub(crate) fn shortcut_target(&self, cx: &gpui::App) -> Option<ShortcutTarget> {
+        let route = self.current.as_ref()?;
+        let item = self
+            .hosts
+            .iter()
+            .find(|item| item.host.id == route.id && item.sync.phase == super::Phase::Live)?;
+        let page = &item.page;
+        if page.workspace.as_ref()?.1.id.0 != route.workspace {
+            return None;
+        }
+        let surface = page.focus?;
+        let (_, terminal) = page.terminals.get(&surface)?;
+        Some(ShortcutTarget {
+            link: item.sync.link.as_ref()?.control()?,
+            workspace: route.workspace,
+            surface: surface.0,
+            window: terminal.read(cx).client_action_target()?,
+        })
     }
 
     pub(crate) fn title(&self) -> Option<String> {

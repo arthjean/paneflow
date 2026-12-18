@@ -15,7 +15,7 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 6;
+pub(super) const PINS: usize = 7;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -635,4 +635,440 @@ fn pin_detached_terminal_search_routes_font_and_settings_shortcuts(cx: &mut Test
         Some(expected)
     );
     worker.stop();
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconnect(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let home = paneflow_home::paneflow_home().unwrap();
+    let path = paneflow_home::config_path_in(&home);
+    let original = std::fs::read(&path).ok();
+    let local = |shortcuts: Value| json!({"shortcuts": shortcuts}).to_string();
+    std::fs::write(&path, local(json!({"ctrl-alt-shift-l": "close_pane"}))).unwrap();
+    std::fs::write(paneflow_home::init_lua_path_in(&home), INIT_LUA).unwrap();
+    cx.update(crate::keybindings::register_editing_keys);
+    cx.update(crate::install_macos_menu_action_fallbacks);
+    let (app, cx) = mount(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    let label = |key: &str| crate::keybindings::format_keystroke(key);
+    let local_label = label("ctrl-alt-shift-l");
+    pump_until(&app, cx, "the local shortcuts", |app, _| {
+        app.lua_config_reachable() && app.shortcut_for_action("close_pane") == Some(&local_label)
+    });
+
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let config = |pane: &str, workspace: &str| {
+        json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "ipc": {"scripting": true, "orchestration": true},
+            "shortcuts": {(pane): "close_pane", (workspace): "close_workspace"}
+        })
+        .to_string()
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let names = ["East", "West"];
+    let keys = ["ctrl-alt-shift-e", "ctrl-alt-shift-w"];
+    let closers = ["ctrl-alt-shift-x", "ctrl-alt-shift-y"];
+    let servers = [0, 1].map(|i| {
+        std::fs::write(
+            paneflow_home::config_path_in(dirs[i].path()),
+            config(keys[i], closers[i]),
+        )
+        .unwrap();
+        crate::test_server::TestServer::start(dirs[i].path())
+    });
+    let remote = |i: usize, method: &str, params: Value| {
+        crate::test_server::call(&servers[i].endpoint, method, params, PATIENCE)
+    };
+    let mut workspace = [0u64; 2];
+    for (i, panes) in [(0, 4), (1, 2)] {
+        remote(
+            i,
+            "workspace.create",
+            json!({"name": names[i], "cwd": dirs[i].path()}),
+        );
+        workspace[i] = remote(i, "workspace.list", json!({}))["workspaces"][0]["workspace_id"]
+            .as_u64()
+            .unwrap();
+        for _ in 1..panes {
+            let view = remote(i, "workspace.view", json!({"workspace_id": workspace[i]}));
+            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0]["surface_id"];
+            remote(
+                i,
+                "surface.split",
+                json!({"surface_id": surface, "direction": "vertical"}),
+            );
+        }
+    }
+    let panes = |i: usize| {
+        remote(i, "workspace.view", json!({"workspace_id": workspace[i]}))["tabs"][0]["panes"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!([panes(0), panes(1)], [4, 2]);
+
+    let online = Arc::new(AtomicBool::new(true));
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let wake = app.app_wake.clone();
+            app.remote_hosts.connect_for_test(
+                vec![
+                    ("East", servers[0].endpoint.clone(), online.clone()),
+                    (
+                        "West",
+                        servers[1].endpoint.clone(),
+                        Arc::new(AtomicBool::new(true)),
+                    ),
+                ],
+                &wake,
+            );
+        })
+    });
+    let pump = |cx: &mut VisualTestContext,
+                what: &str,
+                done: &dyn Fn(&PaneFlowApp, &gpui::App) -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.process_lua_config_frames(cx);
+                    app.process_layout_client(cx);
+                })
+            });
+            cx.run_until_parked();
+            if cx.update(|_, cx| done(app.read(cx), cx)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} never happened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let live = |app: &PaneFlowApp, name: &str| {
+        app.remote_hosts.iter().any(|item| {
+            item.host.id == name
+                && item.action() == "Disconnect"
+                && !item.reconnecting()
+                && !item.rows().is_empty()
+        })
+    };
+    pump(cx, "both servers", &|app, _| {
+        live(app, "East") && live(app, "West")
+    });
+    let select = |cx: &mut VisualTestContext, i: usize| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.remote_hosts.select(names[i], workspace[i]);
+                cx.notify();
+            })
+        });
+        pump(cx, "the remote terminal focus", &|app, cx| {
+            app.remote_hosts.shortcut_target(cx).is_some()
+        });
+    };
+    let press = |cx: &mut VisualTestContext, keys: &[&str]| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.handle_focus_workspaces_sidebar(&crate::FocusWorkspacesSidebar, window, cx)
+            })
+        });
+        for key in keys {
+            cx.simulate_keystrokes(key);
+        }
+    };
+    let settle = |cx: &mut VisualTestContext, expected: [usize; 2]| {
+        pump(cx, "the pane counts", &|_, _| {
+            [panes(0), panes(1)] == expected
+        });
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            pump(cx, "a quiet moment", &|_, _| true);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!([panes(0), panes(1)], expected);
+        assert_eq!(
+            seen(&home)["calls"],
+            0,
+            "a local shortcut ran in a remote workspace"
+        );
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            app.read(cx)
+                .shortcut_for_action("close_pane")
+                .map(str::to_owned)
+        })
+    };
+    let menu = |cx: &mut VisualTestContext, title: &str| {
+        pump(cx, "a drawn frame", &|_, _| true);
+        cx.update(|_, cx| cx.get_menus())
+            .unwrap()
+            .into_iter()
+            .flat_map(|menu| menu.items)
+            .find_map(|item| match item {
+                gpui::OwnedMenuItem::Action { name, .. } if name.starts_with(title) => Some(name),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let item = |title: &str, key: Option<&str>| match key {
+        Some(key) => format!("{title}    {}", label(key)),
+        None => title.to_owned(),
+    };
+    let settings = menu(cx, "Settings");
+    assert_ne!(
+        settings, "Settings\u{2026}",
+        "the local menu shows its chords"
+    );
+
+    select(cx, 0);
+    assert_eq!(
+        shown(cx),
+        Some(label(keys[0])),
+        "East shows its own close_pane chord"
+    );
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(closers[0]))
+    );
+    assert_eq!(
+        menu(cx, "Settings"),
+        "Settings\u{2026}",
+        "a local-only menu item shows another server's chord"
+    );
+    assert!(
+        cx.update(|_, cx| app.read(cx).command_palette_exposed_options(cx))
+            .iter()
+            .all(|node| {
+                node.keyboard_shortcut().is_none_or(|shown| {
+                    ![local_label.clone(), label("ctrl-alt-shift-k")].contains(&shown.to_owned())
+                })
+            }),
+        "the palette lists a local chord in a remote workspace"
+    );
+    press(
+        cx,
+        &["ctrl-alt-shift-k", "ctrl-alt-shift-l", keys[1], keys[0]],
+    );
+    settle(cx, [3, 2]);
+
+    select(cx, 1);
+    assert_eq!(
+        shown(cx),
+        Some(label(keys[1])),
+        "West shows its own close_pane chord"
+    );
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(closers[1]))
+    );
+    press(cx, &["ctrl-alt-shift-k", keys[0], keys[1]]);
+    settle(cx, [3, 1]);
+
+    let local_closer = "ctrl-alt-shift-o";
+    std::fs::write(
+        &path,
+        local(json!({"ctrl-alt-shift-l": "close_pane", (local_closer): "close_workspace"})),
+    )
+    .unwrap();
+    let local_close = label(local_closer);
+    pump(cx, "the local reload", &|app, _| {
+        crate::keybindings::label_in(&app.effective_shortcuts, "close_workspace")
+            == Some(local_close.as_str())
+    });
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(closers[1])),
+        "a local reload replaced West's menu"
+    );
+
+    let reloaded = ["ctrl-alt-shift-j", "ctrl-alt-shift-z"];
+    std::fs::write(
+        paneflow_home::config_path_in(dirs[0].path()),
+        config(reloaded[0], reloaded[1]),
+    )
+    .unwrap();
+    let east_reloaded = label(reloaded[0]);
+    pump(cx, "East's table reloading in the background", &|app, _| {
+        app.remote_hosts.label_for_test("East", "close_pane") == Some(east_reloaded.clone())
+    });
+    assert_eq!(
+        shown(cx),
+        Some(label(keys[1])),
+        "East's reload leaked into West"
+    );
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(closers[1]))
+    );
+    select(cx, 0);
+    assert_eq!(shown(cx), Some(east_reloaded.clone()));
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(reloaded[1]))
+    );
+    press(cx, &[keys[0], reloaded[0]]);
+    settle(cx, [2, 1]);
+
+    online.store(false, Ordering::Release);
+    cx.update(|_, cx| app.read(cx).remote_hosts.drop_link_for_test("East"));
+    pump(cx, "East reconnecting", &|app, _| {
+        app.remote_hosts
+            .iter()
+            .any(|item| item.host.id == "East" && item.reconnecting())
+    });
+    assert_eq!(
+        shown(cx),
+        None,
+        "another server's chord shows during the outage"
+    );
+    assert_eq!(menu(cx, "Close Workspace"), "Close Workspace");
+    assert_eq!(menu(cx, "Settings"), "Settings\u{2026}");
+    press(
+        cx,
+        &["ctrl-alt-shift-k", "ctrl-alt-shift-l", keys[1], reloaded[0]],
+    );
+    settle(cx, [2, 1]);
+    online.store(true, Ordering::Release);
+    pump(cx, "East back", &|app, cx| {
+        live(app, "East") && app.remote_hosts.shortcut_target(cx).is_some()
+    });
+    assert_eq!(shown(cx), Some(east_reloaded), "the reconnected table");
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(reloaded[1]))
+    );
+    press(cx, &[keys[0], reloaded[0]]);
+    settle(cx, [1, 1]);
+
+    let locals = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            app.read(cx)
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = locals(cx);
+    let (terminal, detached) = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let pane = app.workspaces[0].collect_panes()[0].clone();
+            app.toggle_detached_pane(pane.clone(), window, cx);
+            let pane = pane.read(cx);
+            (
+                pane.active_terminal_opt().cloned().unwrap(),
+                pane.detached.unwrap().window,
+            )
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        detached
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                window.dispatch_action(Box::new(crate::ToggleSearch), cx)
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
+    for key in [local_closer, "secondary-="] {
+        let stroke = crate::keybindings::parse_keystroke(key).unwrap();
+        cx.update(|_, cx| {
+            detached
+                .update(cx, |_, window, cx| window.dispatch_keystroke(stroke, cx))
+                .unwrap()
+        });
+    }
+    pump(cx, "the detached window's later shortcut", &|_, cx| {
+        terminal.read(cx).terminal.font_size_override.is_some()
+    });
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        pump(cx, "a quiet moment", &|_, _| true);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        remote(0, "workspace.list", json!({}))["workspaces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "a local detached window closed East's workspace"
+    );
+    assert_eq!(
+        locals(cx),
+        before,
+        "a detached window closed a local workspace"
+    );
+    assert!(cx.update(|_, cx| app.read(cx).remote_hosts.active()));
+    cx.update(|window, _| window.activate_window());
+    select(cx, 0);
+    let close = cx
+        .update(|_, cx| cx.get_menus())
+        .unwrap()
+        .into_iter()
+        .flat_map(|menu| menu.items)
+        .find_map(|item| match item {
+            gpui::OwnedMenuItem::Action { name, action, .. }
+                if name.starts_with("Close Workspace") =>
+            {
+                Some(action)
+            }
+            _ => None,
+        })
+        .unwrap();
+    cx.update(|window, cx| window.dispatch_action(close, cx));
+    pump(cx, "East closing its workspace", &|app, _| {
+        !app.remote_hosts.active()
+    });
+    assert!(
+        remote(0, "workspace.list", json!({}))["workspaces"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the menu closed another workspace than East's"
+    );
+    assert_eq!(
+        locals(cx),
+        before,
+        "the menu closed a hidden local workspace"
+    );
+    assert_eq!(shown(cx), Some(local_label.clone()), "local again");
+    assert_eq!(
+        menu(cx, "Close Workspace"),
+        item("Close Workspace", Some(local_closer))
+    );
+    select(cx, 1);
+    press(cx, &[closers[1]]);
+    pump(cx, "West closing its workspace", &|app, _| {
+        !app.remote_hosts.active()
+    });
+    assert!(
+        remote(1, "workspace.list", json!({}))["workspaces"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "West's close_workspace chord left its workspace"
+    );
+    assert_eq!(locals(cx), before, "West's chord closed a local workspace");
+    for server in servers {
+        server.stop();
+    }
+    worker.stop();
+    let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(&home));
+    match original {
+        Some(bytes) => std::fs::write(path, bytes).unwrap(),
+        None => std::fs::remove_file(path).unwrap(),
+    }
 }

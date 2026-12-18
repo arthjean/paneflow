@@ -128,8 +128,10 @@ pub(crate) use app::constants::{
     CLOSED_SESSION_GRACE_MS, RESIZE_BORDER, SIDEBAR_WIDTH, TOAST_HOLD_MS,
 };
 pub(crate) use app::drag::{TabDrag, WorkspaceDrag, WorkspaceDragPreview};
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use app::macos_menu::install_macos_menu_action_fallbacks;
 #[cfg(target_os = "macos")]
-pub(crate) use app::macos_menu::{install_macos_menu_action_fallbacks, install_macos_menu_bar};
+pub(crate) use app::macos_menu::install_macos_menu_bar;
 pub(crate) use app::notifications::{Toast, ToastAction};
 pub(crate) use app::render::{PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA, SidebarWidthAnimation};
 pub(crate) use app::window::*;

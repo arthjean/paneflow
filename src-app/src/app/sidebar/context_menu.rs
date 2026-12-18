@@ -175,10 +175,11 @@ pub(crate) fn render_anchored_context_menu<A: Clone + 'static>(
 
 impl PaneFlowApp {
     pub(crate) fn shortcut_for_action(&self, action_name: &str) -> Option<&str> {
-        self.effective_shortcuts
-            .iter()
-            .find(|entry| entry.action_name == action_name && entry.key != "Unassigned")
-            .map(|entry| entry.key.as_str())
+        if self.remote_hosts.active() {
+            self.remote_hosts.shortcut_label(action_name)
+        } else {
+            crate::keybindings::label_in(&self.effective_shortcuts, action_name)
+        }
     }
 
     pub(super) fn open_sidebar_row_menu(

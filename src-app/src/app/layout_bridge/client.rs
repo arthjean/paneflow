@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use paneflow_api::methods::config::{ClientKeymap, KEYMAP_CHANGED};
 use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::workspace::{Bootstrap, WorkspaceList, WorkspaceRow, WorkspaceView};
 use paneflow_wire::link::{Link, LinkError};
@@ -31,6 +32,7 @@ pub(crate) enum Request {
     View { workspace: u64 },
     List,
     Hosts,
+    Keymap,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +52,10 @@ pub(crate) enum Incoming {
         action: String,
     },
     Connected(Box<Connected>),
+    Keymap {
+        generation: u64,
+        keymap: Option<ClientKeymap>,
+    },
     Disconnected,
     Resumed,
     Applied {
@@ -89,6 +95,7 @@ struct Shared {
     outbox: Mutex<Outbox>,
     ready: Condvar,
     relaying: AtomicBool,
+    generation: u64,
 }
 
 impl Shared {
@@ -110,6 +117,11 @@ impl Shared {
 
     fn closed(&self) -> bool {
         self.lock().closed
+    }
+
+    fn push(&self, request: Request) {
+        self.lock().queue.push_back(request);
+        self.ready.notify_all();
     }
 
     fn next(&self) -> Option<Option<Request>> {
@@ -170,6 +182,7 @@ impl LayoutLink {
 
     pub(crate) fn remote(
         connection: Arc<Mutex<()>>,
+        generation: u64,
         delay: Duration,
         wake: AppWake,
         connect: impl FnOnce(
@@ -179,7 +192,10 @@ impl LayoutLink {
         + 'static,
     ) -> Result<Self, String> {
         use paneflow_wire::link::{LinkEvent, LinkHello};
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            generation,
+            ..Shared::default()
+        });
         let (tx, incoming) = channel();
         let inbox = Inbox {
             tx,
@@ -198,6 +214,7 @@ impl LayoutLink {
                         return Err("Connection cancelled".into());
                     }
                     let events = inbox.clone();
+                    let keymaps = Arc::clone(&serving);
                     let hello = LinkHello::new(
                         crate::control_link::APP_KIND,
                         crate::terminal::host_link::CLIENT_NAME,
@@ -232,6 +249,9 @@ impl LayoutLink {
                                 });
                             }
                         }
+                        LinkEvent::Event { event_type, .. } if event_type == KEYMAP_CHANGED => {
+                            keymaps.push(Request::Keymap);
+                        }
                         LinkEvent::Disconnected => {
                             events.send(Incoming::Disconnected);
                         }
@@ -256,18 +276,15 @@ impl LayoutLink {
                     outbox.remote = Some(link.clone());
                 }
                 let id = link.client_id();
-                let ready = bootstrap(&link, None, &serving).and_then(|connected| {
-                    let table = call(&link, "client.keymap", json!({}))?;
-                    serde_json::from_value::<paneflow_api::methods::config::ClientKeymap>(table)
-                        .map_err(|error| {
-                            LinkError::of_response(&json!({"message": error.to_string()}))
-                        })?;
-                    Ok(connected)
-                });
+                let ready = bootstrap(&link, None, &serving)
+                    .and_then(|connected| Ok((connected, read_keymap(&link)?)));
                 match ready {
-                    Ok(connected) => {
+                    Ok((connected, keymap)) => {
                         serving.relaying.store(true, Ordering::Release);
-                        if inbox.send(Incoming::Connected(Box::new(connected)))
+                        if inbox.send(Incoming::Keymap {
+                            generation,
+                            keymap: Some(keymap),
+                        }) && inbox.send(Incoming::Connected(Box::new(connected)))
                             && drain(&serving, &link, &id, &inbox)
                         {
                             inbox.send(Incoming::Disconnected);
@@ -289,8 +306,7 @@ impl LayoutLink {
     }
 
     pub(crate) fn send(&self, request: Request) {
-        self.shared.lock().queue.push_back(request);
-        self.shared.ready.notify_all();
+        self.shared.push(request);
     }
 
     pub(crate) fn try_recv(&self) -> Option<Incoming> {
@@ -353,6 +369,11 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     }
     let rows = bootstrap.workspaces;
     Ok(Connected { rows, views })
+}
+
+fn read_keymap(link: &Link) -> Result<ClientKeymap, LinkError> {
+    serde_json::from_value(call(link, "client.keymap", json!({}))?)
+        .map_err(|error| LinkError::of_response(&json!({"message": error.to_string()})))
 }
 
 fn read_view(link: &Link, workspace: u64) -> Result<Option<WorkspaceView>, LinkError> {
@@ -470,6 +491,20 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                 Err(error) => {
                     log::warn!("paneflow: hosts.list failed: {error}");
                     continue;
+                }
+            },
+            Request::Keymap => match read_keymap(link) {
+                Ok(keymap) => Incoming::Keymap {
+                    generation: shared.generation,
+                    keymap: Some(keymap),
+                },
+                Err(error) if error.is_transport() => return true,
+                Err(error) => {
+                    log::warn!("paneflow: cannot read the server shortcuts: {error}");
+                    Incoming::Keymap {
+                        generation: shared.generation,
+                        keymap: None,
+                    }
                 }
             },
             Request::List => match call(link, "workspace.list", json!({})) {

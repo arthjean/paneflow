@@ -453,7 +453,7 @@ pub(crate) fn run() {
 
             #[cfg(target_os = "macos")]
             {
-                install_macos_menu_bar(None, cx);
+                install_macos_menu_bar(&[], cx);
                 install_macos_menu_action_fallbacks(cx);
             }
 

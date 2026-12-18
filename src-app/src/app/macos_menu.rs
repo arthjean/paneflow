@@ -1,7 +1,47 @@
-use gpui::Context;
+use gpui::{Context, Window};
 
-#[cfg(target_os = "macos")]
-pub(crate) fn install_macos_menu_bar(app: Option<&crate::PaneFlowApp>, cx: &mut gpui::App) {
+const MENU_SHORTCUTS: [&str; 9] = [
+    "check_for_updates",
+    "open_settings",
+    "quit",
+    "terminal_copy",
+    "terminal_paste",
+    "terminal_select_all",
+    "new_workspace",
+    "close_workspace",
+    "next_workspace",
+];
+
+#[derive(Default)]
+struct InstalledMenu(Vec<Option<String>>);
+
+impl gpui::Global for InstalledMenu {}
+
+impl crate::PaneFlowApp {
+    pub(crate) fn sync_native_menu(&self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let installed = cx.try_global::<InstalledMenu>().is_some_and(|menu| {
+            menu.0.len() == MENU_SHORTCUTS.len()
+                && MENU_SHORTCUTS
+                    .iter()
+                    .zip(&menu.0)
+                    .all(|(action, shown)| self.shortcut_for_action(action) == shown.as_deref())
+        });
+        if installed {
+            return;
+        }
+        let labels: Vec<Option<String>> = MENU_SHORTCUTS
+            .iter()
+            .map(|action| self.shortcut_for_action(action).map(str::to_owned))
+            .collect();
+        cx.set_global(InstalledMenu(labels.clone()));
+        cx.defer(move |cx| install_macos_menu_bar(&labels, cx));
+    }
+}
+
+pub(crate) fn install_macos_menu_bar(labels: &[Option<String>], cx: &mut gpui::App) {
     use gpui::{Menu, MenuItem, OsAction};
 
     use crate::{
@@ -9,11 +49,17 @@ pub(crate) fn install_macos_menu_bar(app: Option<&crate::PaneFlowApp>, cx: &mut 
         OpenSettings, Paste, Quit, SelectAll, ShowSystemInfo,
     };
 
-    let label =
-        |title: &str, action: &str| match app.and_then(|app| app.shortcut_for_action(action)) {
+    let label = |title: &str, action: &str| {
+        let key = MENU_SHORTCUTS
+            .iter()
+            .position(|name| *name == action)
+            .and_then(|index| labels.get(index))
+            .and_then(Option::as_deref);
+        match key {
             Some(key) => format!("{title}    {key}"),
             None => title.to_owned(),
-        };
+        }
+    };
     cx.set_menus(vec![
         Menu::new("PaneFlow").items(vec![
             MenuItem::action("About PaneFlow", About),
@@ -50,7 +96,6 @@ pub(crate) fn install_macos_menu_bar(app: Option<&crate::PaneFlowApp>, cx: &mut 
     ]);
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
     use crate::{
         About, CheckForUpdates, CloseWorkspace, Copy, NewWorkspace, NextWorkspace, OpenHelp,
@@ -64,13 +109,35 @@ pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
         })
     }
 
+    fn shown_workspace_window(cx: &gpui::App) -> Option<gpui::WindowHandle<PaneFlowApp>> {
+        workspace_target_window(cx.active_window(), cx.windows(), |window| {
+            window.downcast::<PaneFlowApp>()
+        })
+    }
+
     fn with_active_paneflow_window(
         cx: &mut gpui::App,
         f: impl FnOnce(&mut PaneFlowApp, &mut gpui::Window, &mut Context<PaneFlowApp>),
     ) {
-        let Some(window) = paneflow_menu_window(cx) else {
-            return;
-        };
+        if let Some(window) = paneflow_menu_window(cx) {
+            update_paneflow_window(window, cx, f);
+        }
+    }
+
+    fn with_shown_workspace_window(
+        cx: &mut gpui::App,
+        f: impl FnOnce(&mut PaneFlowApp, &mut gpui::Window, &mut Context<PaneFlowApp>),
+    ) {
+        if let Some(window) = shown_workspace_window(cx) {
+            update_paneflow_window(window, cx, f);
+        }
+    }
+
+    fn update_paneflow_window(
+        window: gpui::WindowHandle<PaneFlowApp>,
+        cx: &mut gpui::App,
+        f: impl FnOnce(&mut PaneFlowApp, &mut gpui::Window, &mut Context<PaneFlowApp>),
+    ) {
         if let Err(err) = window.update(cx, |app, window, cx| {
             window.activate_window();
             f(app, window, cx)
@@ -100,19 +167,17 @@ pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
     cx.on_action(|_: &SelectAll, cx| cx.dispatch_action(&TerminalSelectAll));
 
     cx.on_action(|_: &NewWorkspace, cx| {
-        with_active_paneflow_window(cx, |app, window, cx| {
+        with_shown_workspace_window(cx, |app, window, cx| {
             app.create_workspace_with_picker(window, cx);
         });
     });
     cx.on_action(|_: &CloseWorkspace, cx| {
-        with_active_paneflow_window(cx, |app, window, cx| {
-            if let Some(idx) = app.shown_workspace_idx() {
-                app.close_workspace_at(idx, window, cx);
-            }
+        with_shown_workspace_window(cx, |app, window, cx| {
+            app.close_shown_workspace(window, cx);
         });
     });
     cx.on_action(|_: &NextWorkspace, cx| {
-        with_active_paneflow_window(cx, |app, window, cx| {
+        with_shown_workspace_window(cx, |app, window, cx| {
             app.handle_next_workspace(&NextWorkspace, window, cx);
         });
     });
@@ -140,7 +205,6 @@ pub(crate) fn install_macos_menu_action_fallbacks(cx: &mut gpui::App) {
     });
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn menu_target_window<W, T>(
     active: Option<W>,
     windows: impl IntoIterator<Item = W>,
@@ -151,12 +215,49 @@ fn menu_target_window<W, T>(
         .or_else(|| windows.into_iter().find_map(downcast))
 }
 
+fn workspace_target_window<W, T>(
+    active: Option<W>,
+    windows: impl IntoIterator<Item = W>,
+    downcast: impl Fn(W) -> Option<T>,
+) -> Option<T> {
+    match active {
+        Some(window) => downcast(window),
+        None => windows.into_iter().find_map(downcast),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::menu_target_window;
+    use super::{menu_target_window, workspace_target_window};
 
     fn paneflow_only(window: u32) -> Option<u32> {
         window.is_multiple_of(2).then_some(window)
+    }
+
+    #[gpui::test]
+    fn every_menu_shortcut_labels_exactly_one_item(cx: &mut gpui::TestAppContext) {
+        let labels: Vec<_> = (0..super::MENU_SHORTCUTS.len())
+            .map(|index| Some(format!("K{index}")))
+            .collect();
+        cx.update(|cx| super::install_macos_menu_bar(&labels, cx));
+        let names: Vec<String> = cx
+            .update(|cx| cx.get_menus())
+            .unwrap()
+            .into_iter()
+            .flat_map(|menu| menu.items)
+            .filter_map(|item| match item {
+                gpui::OwnedMenuItem::Action { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        for (index, action) in super::MENU_SHORTCUTS.iter().enumerate() {
+            let suffix = format!("    K{index}");
+            assert_eq!(
+                names.iter().filter(|name| name.ends_with(&suffix)).count(),
+                1,
+                "{action}"
+            );
+        }
     }
 
     #[test]
@@ -175,5 +276,21 @@ mod tests {
         );
         assert_eq!(menu_target_window(Some(5), [1, 8], paneflow_only), Some(8));
         assert_eq!(menu_target_window(None, [1, 3], paneflow_only), None);
+    }
+
+    #[test]
+    fn workspace_actions_never_leave_another_active_window() {
+        assert_eq!(
+            workspace_target_window(Some(4), [2, 4, 6], paneflow_only),
+            Some(4)
+        );
+        assert_eq!(
+            workspace_target_window(Some(5), [2, 5], paneflow_only),
+            None
+        );
+        assert_eq!(
+            workspace_target_window(None, [1, 6, 8], paneflow_only),
+            Some(6)
+        );
     }
 }

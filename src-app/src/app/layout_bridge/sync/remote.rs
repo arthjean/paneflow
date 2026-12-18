@@ -7,6 +7,7 @@ use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase};
 use crate::app::wake::AppWake;
+use crate::keybindings::ShortcutTable;
 
 #[derive(Default)]
 pub(crate) struct RemoteHosts {
@@ -30,6 +31,8 @@ pub(crate) struct RemoteHost {
     sync: LayoutSync,
     page: view::Page,
     connection: Arc<Mutex<()>>,
+    generation: u64,
+    shortcuts: ShortcutTable,
     pub(crate) error: Option<String>,
 }
 
@@ -43,9 +46,15 @@ impl RemoteHost {
             return;
         };
         let host = self.host.clone();
-        match LayoutLink::remote(self.connection.clone(), self.delay, wake, move |open| {
-            dial(host, open)
-        }) {
+        self.generation += 1;
+        self.shortcuts = ShortcutTable::default();
+        match LayoutLink::remote(
+            self.connection.clone(),
+            self.generation,
+            self.delay,
+            wake,
+            move |open| dial(host, open),
+        ) {
             Ok(link) => self.sync.link = Some(link),
             Err(error) => {
                 self.reset();
@@ -72,6 +81,7 @@ impl RemoteHost {
         self.delay = Duration::ZERO;
         self.error = None;
         self.sync = LayoutSync::default();
+        self.shortcuts = ShortcutTable::default();
         self.page = Default::default();
     }
 
@@ -87,6 +97,7 @@ impl RemoteHost {
             views: std::mem::take(&mut self.sync.views),
             ..LayoutSync::default()
         };
+        self.shortcuts = ShortcutTable::default();
         self.error = None;
         self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
     }
@@ -105,6 +116,9 @@ impl RemoteHost {
                     .collect();
                 sync.absorb_list(connected.rows);
                 sync.list_wanted = true;
+            }
+            Incoming::Keymap { generation, keymap } if generation == self.generation => {
+                self.shortcuts = keymap.map(ShortcutTable::new).unwrap_or_default();
             }
             Incoming::RemoteError(error) => self.lost(error),
             Incoming::Disconnected => self.lost("Connection lost.".into()),
@@ -180,6 +194,8 @@ impl RemoteHosts {
                     sync: LayoutSync::default(),
                     page: Default::default(),
                     connection: Arc::default(),
+                    generation: 0,
+                    shortcuts: ShortcutTable::default(),
                     dial: None,
                     delay: Duration::ZERO,
                     error: None,
@@ -244,6 +260,57 @@ impl RemoteHosts {
             item.sync.converge();
         }
         changed
+    }
+}
+
+#[cfg(test)]
+impl RemoteHosts {
+    pub(crate) fn connect_for_test(
+        &mut self,
+        servers: Vec<(&str, std::path::PathBuf, Arc<std::sync::atomic::AtomicBool>)>,
+        wake: &AppWake,
+    ) {
+        self.replace(HostList {
+            hosts: servers
+                .iter()
+                .map(|(label, ..)| Host {
+                    id: (*label).into(),
+                    label: (*label).into(),
+                    endpoints: vec![format!("ssh://{label}")],
+                })
+                .collect(),
+            hash: String::new(),
+        });
+        for (label, endpoint, online) in servers {
+            self.toggle_with(label, wake.clone(), move |_, open| {
+                if online.load(std::sync::atomic::Ordering::Acquire) {
+                    open((&endpoint).into())
+                } else {
+                    Err("unavailable".into())
+                }
+            });
+        }
+    }
+
+    pub(crate) fn label_for_test(&self, id: &str, action: &str) -> Option<String> {
+        self.hosts
+            .iter()
+            .find(|item| item.host.id == id)?
+            .shortcuts
+            .label(action)
+            .map(str::to_owned)
+    }
+
+    pub(crate) fn drop_link_for_test(&self, id: &str) {
+        if let Some(link) = self
+            .hosts
+            .iter()
+            .find(|item| item.host.id == id)
+            .and_then(|item| item.sync.link.as_ref())
+            .and_then(LayoutLink::control)
+        {
+            link.drop_connection_for_test();
+        }
     }
 }
 
@@ -381,6 +448,29 @@ mod tests {
         offline.store(false, Ordering::Release);
         wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
         stale.join().unwrap();
+        let label = |hosts: &RemoteHosts| {
+            hosts.hosts[0]
+                .shortcuts
+                .label("close_pane")
+                .map(str::to_owned)
+        };
+        let current = label(&hosts);
+        assert!(current.is_some(), "the reconnected link supplies its table");
+        let generation = hosts.hosts[0].generation;
+        for keymap in [
+            Some(paneflow_api::methods::config::ClientKeymap::default()),
+            None,
+        ] {
+            hosts.hosts[0].receive(Incoming::Keymap {
+                generation: generation - 1,
+                keymap,
+            });
+            assert_eq!(
+                label(&hosts),
+                current,
+                "a reply of the dropped link replaced the table"
+            );
+        }
         assert_eq!(hosts.hosts[0].sync.views.len(), 2);
         assert!(hosts.hosts[0].rows().iter().any(|row| row.title == "Added"));
         old.apply(&mut hosts, split());

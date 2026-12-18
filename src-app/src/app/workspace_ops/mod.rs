@@ -489,6 +489,14 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_shown_workspace(window, cx);
+    }
+
+    pub(crate) fn close_shown_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_hosts.close_shown() {
+            cx.notify();
+            return;
+        }
         if let Some(idx) = self.shown_workspace_idx() {
             self.close_workspace_at(idx, window, cx);
         }
