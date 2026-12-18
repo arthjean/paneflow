@@ -10,7 +10,7 @@ $embedDir = Join-Path 'src-app/target/embed/bin' $Target
 $helperDir = Join-Path $releaseDir 'paneflow-helpers'
 $files = [System.Collections.Generic.List[string]]::new()
 $files.Add((Join-Path $releaseDir 'paneflow.exe'))
-$files.Add((Join-Path $releaseDir 'paneflow-host.exe'))
+$files.Add((Join-Path $releaseDir 'paneflow-server.exe'))
 foreach ($name in @('paneflow-shim.exe', 'paneflow-ai-hook.exe', 'paneflow-resume.exe')) {
     $files.Add((Join-Path $embedDir $name))
 }

@@ -35,10 +35,10 @@ fn the_detached_server_never_locks_the_controller_executable() {
     let built = Path::new(env!("CARGO_BIN_EXE_paneflow"));
     std::fs::copy(built, &controller).expect("controller copy");
     std::fs::copy(
-        built.with_file_name(paneflow_host::bootstrap::HOST_EXECUTABLE_FILE_NAME),
+        built.with_file_name(paneflow_host::bootstrap::SERVER_EXECUTABLE_FILE_NAME),
         scratch
             .path()
-            .join(paneflow_host::bootstrap::HOST_EXECUTABLE_FILE_NAME),
+            .join(paneflow_host::bootstrap::SERVER_EXECUTABLE_FILE_NAME),
     )
     .expect("the server is built beside the app");
 

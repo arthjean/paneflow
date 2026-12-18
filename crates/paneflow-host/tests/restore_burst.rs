@@ -14,7 +14,7 @@ const HISTORY_LINES: &str = "12000";
 const SLOW_SPAWN_MS: &str = "250";
 
 fn host_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 fn fixture_executable() -> PathBuf {

@@ -55,13 +55,13 @@ for pid in $(pgrep -u "$uid" -x paneflow || true); do
     *) desktops+=("$pid") ;;
   esac
 done
-read -r -a hosts <<<"$(pgrep -u "$uid" -x paneflow-host | tr '\n' ' ' || true)"
+read -r -a hosts <<<"$(pgrep -u "$uid" -x "paneflow-server|paneflow-host" | tr '\n' ' ' || true)"
 if [ "${#desktops[@]}" -ne 1 ]; then
   echo "expected exactly one running paneflow desktop, found ${#desktops[@]} (${desktops[*]:-none}): quit every other Paneflow instance and run this script from a terminal outside Paneflow" >&2
   exit 1
 fi
 if [ "${#hosts[@]}" -gt 1 ] || [ "${#workers[@]}" -gt 1 ]; then
-  echo "more than one paneflow-host (${hosts[*]}) or worker (${workers[*]}) is running: stop the other instances' hosts and workers first" >&2
+  echo "more than one Paneflow server (${hosts[*]}) or worker (${workers[*]}) is running: stop the other instances' hosts and workers first" >&2
   exit 1
 fi
 

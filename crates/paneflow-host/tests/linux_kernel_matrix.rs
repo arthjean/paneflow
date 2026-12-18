@@ -31,7 +31,7 @@ impl HostProcess {
         let home = tempfile::tempdir().unwrap();
         let endpoint = home.path().join("host.sock");
         let log = home.path().join("host.log");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
         command
             .arg("--home")
             .arg(home.path())

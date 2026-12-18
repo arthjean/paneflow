@@ -107,10 +107,10 @@ pub(crate) const HOOK_BINARY_NAME: &str = if cfg!(windows) {
     "paneflow-ai-hook"
 };
 
-const HOST_BINARY_NAME: &str = if cfg!(windows) {
-    "paneflow-host.exe"
+const SERVER_BINARY_NAMES: [&str; 2] = if cfg!(windows) {
+    ["paneflow-server.exe", "paneflow-host.exe"]
 } else {
-    "paneflow-host"
+    ["paneflow-server", "paneflow-host"]
 };
 
 pub(crate) fn is_helper_dir(dir: &Path) -> bool {
@@ -130,9 +130,11 @@ fn is_versioned_cache_dir(dir: &Path) -> bool {
 
 fn is_packaged_bin_dir(dir: &Path) -> bool {
     dir.file_name() == Some("bin".as_ref())
-        && dir
-            .parent()
-            .is_some_and(|parent| parent.join(HOST_BINARY_NAME).is_file())
+        && dir.parent().is_some_and(|parent| {
+            SERVER_BINARY_NAMES
+                .iter()
+                .any(|name| parent.join(name).is_file())
+        })
 }
 
 pub(crate) fn launched_as_another_shims_target(

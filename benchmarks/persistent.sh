@@ -52,7 +52,7 @@ if [ -n "$prebuilt" ]; then
   if [ -d "$prebuilt/PaneFlow.app/Contents/MacOS" ]; then
     bin_dir="$prebuilt/PaneFlow.app/Contents/MacOS"
   fi
-  export PANEFLOW_BENCH_HOST="$bin_dir/paneflow-host"
+  export PANEFLOW_BENCH_HOST="$bin_dir/paneflow-server"
   export PANEFLOW_BENCH_FIXTURE="$prebuilt/bin/paneflow-session-fixture"
   controller="$bin_dir/paneflow"
   harness="$prebuilt/bin/persistent_baseline"
@@ -118,7 +118,7 @@ if [ -z "$prebuilt" ]; then
     echo "the persistent_baseline harness was not built: $harness" >&2
     exit 2
   fi
-  export PANEFLOW_BENCH_HOST="$root/target/release/paneflow-host"
+  export PANEFLOW_BENCH_HOST="$root/target/release/paneflow-server"
   export PANEFLOW_BENCH_FIXTURE="$root/target/release/paneflow-session-fixture"
 fi
 if [ "$worker" = "true" ]; then

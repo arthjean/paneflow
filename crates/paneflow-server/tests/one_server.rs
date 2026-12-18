@@ -17,7 +17,7 @@ use serde_json::json;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 fn server_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 struct Server {
@@ -1427,7 +1427,7 @@ fn the_versioned_server_recognizes_the_next_window_of_its_installation() {
 
 fn package_copy(home: &Path, package: &Path) -> PathBuf {
     use paneflow_host::helpers::file_name;
-    let host = package.join(file_name("paneflow-host"));
+    let host = package.join(paneflow_host::bootstrap::SERVER_EXECUTABLE_FILE_NAME);
     std::fs::copy(server_executable(), &host).unwrap();
     let alias = paneflow_agent_config::RUNTIMES
         .iter()

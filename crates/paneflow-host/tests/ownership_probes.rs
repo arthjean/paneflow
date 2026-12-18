@@ -18,7 +18,7 @@ use portable_pty::{CommandBuilder, PtySize};
 use serde_json::json;
 
 fn host_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 fn fixture_executable() -> PathBuf {

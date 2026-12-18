@@ -13,13 +13,13 @@ const EXIT_OK: i32 = 0;
 const EXIT_RUNTIME: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_UNREACHABLE: i32 = 3;
-const CLIENT_NAME: &str = "paneflow-host-cli";
+const CLIENT_NAME: &str = "paneflow-server-cli";
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const HOST_MALLOC_ARENAS: i32 = 2;
 
 #[derive(Parser)]
 #[command(
-    name = "paneflow-host",
+    name = "paneflow-server",
     version,
     about = "The Paneflow server: owns terminal sessions, workspaces, layouts and agent state"
 )]
@@ -158,7 +158,7 @@ fn main() {
         .home
         .or_else(paneflow_home::paneflow_home)
         .unwrap_or_else(|| {
-            eprintln!("paneflow-host: no state home could be resolved; set PANEFLOW_HOME");
+            eprintln!("paneflow-server: no state home could be resolved; set PANEFLOW_HOME");
             std::process::exit(EXIT_USAGE);
         });
     let code = match cli.command {
@@ -213,11 +213,11 @@ fn serve(
     ) {
         Ok(host) => host,
         Err(HostError::OwnerBusy(message)) => {
-            eprintln!("paneflow-host: {}", server::busy_home(home, &message));
+            eprintln!("paneflow-server: {}", server::busy_home(home, &message));
             return EXIT_UNREACHABLE;
         }
         Err(error) => {
-            eprintln!("paneflow-host: cannot open {}: {error}", home.display());
+            eprintln!("paneflow-server: cannot open {}: {error}", home.display());
             return EXIT_RUNTIME;
         }
     };
@@ -227,14 +227,14 @@ fn serve(
         && let Err(error) =
             paneflow_host::end_with_owner(Arc::clone(&host), Arc::clone(&shutdown), owner)
     {
-        eprintln!("paneflow-host: cannot watch the owner process: {error}");
+        eprintln!("paneflow-server: cannot watch the owner process: {error}");
         host.retire();
         return EXIT_RUNTIME;
     }
     let worker = match server::open_worker(home, &host) {
         Ok(worker) => worker,
         Err(message) => {
-            eprintln!("paneflow-host: {message}");
+            eprintln!("paneflow-server: {message}");
             host.retire();
             return EXIT_UNREACHABLE;
         }
@@ -264,11 +264,11 @@ fn serve(
     host.retire();
     match served {
         Ok(()) => {
-            log::info!("paneflow-host: stopped serving {}", endpoint.display());
+            log::info!("paneflow-server: stopped serving {}", endpoint.display());
             EXIT_OK
         }
         Err(error) => {
-            eprintln!("paneflow-host: serve failed: {error}");
+            eprintln!("paneflow-server: serve failed: {error}");
             EXIT_RUNTIME
         }
     }
@@ -279,7 +279,7 @@ fn cap_malloc_arenas() {
     if std::env::var_os("MALLOC_ARENA_MAX").is_none()
         && unsafe { libc::mallopt(libc::M_ARENA_MAX, HOST_MALLOC_ARENAS) } != 1
     {
-        log::warn!("paneflow-host: the malloc arena count could not be capped");
+        log::warn!("paneflow-server: the malloc arena count could not be capped");
     }
 }
 
@@ -292,13 +292,13 @@ fn session(home: &Path, command: SessionCommand) -> i32 {
         Ok(client) => client,
         Err(HostClientError::Unreachable { endpoint, .. }) => {
             eprintln!(
-                "paneflow-host: no host is serving {} at {endpoint}; run `paneflow host start`",
+                "paneflow-server: no server is serving {} at {endpoint}; run `paneflow host start`",
                 home.display()
             );
             return EXIT_UNREACHABLE;
         }
         Err(error) => {
-            eprintln!("paneflow-host: {error}");
+            eprintln!("paneflow-server: {error}");
             return EXIT_RUNTIME;
         }
     };
@@ -371,7 +371,7 @@ fn session(home: &Path, command: SessionCommand) -> i32 {
             print_json(&value)
         }
         Err(error) => {
-            eprintln!("paneflow-host: {error}");
+            eprintln!("paneflow-server: {error}");
             EXIT_RUNTIME
         }
     }
@@ -461,7 +461,7 @@ fn print_json(value: &Value) -> i32 {
             EXIT_OK
         }
         Err(error) => {
-            eprintln!("paneflow-host: cannot render JSON: {error}");
+            eprintln!("paneflow-server: cannot render JSON: {error}");
             EXIT_RUNTIME
         }
     }

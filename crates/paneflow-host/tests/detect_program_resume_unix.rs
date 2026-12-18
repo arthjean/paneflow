@@ -14,7 +14,7 @@ use paneflow_program_resume::{Record, RecordId, RecordSource};
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 
 fn built(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .parent()
         .unwrap()
         .join(name);
@@ -90,7 +90,7 @@ impl Bench {
     }
 
     fn start_host(&mut self) {
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(self.home.path())
             .arg("serve")

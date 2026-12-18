@@ -55,7 +55,7 @@ fn trusting_rules(work: &Path) -> String {
 }
 
 fn built(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .parent()
         .unwrap()
         .join(name);
@@ -126,7 +126,7 @@ impl Bench {
     }
 
     fn start_host(&mut self) {
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(self.home.path())
             .arg("serve")
@@ -950,7 +950,7 @@ fn install_fake_fx(bench: &Bench) -> String {
 }
 
 fn inspect_with_the_cli(bench: &Bench, session: &SessionId) -> serde_json::Value {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .arg("--home")
         .arg(bench.home.path())
         .args(["session", "inspect", session.as_str()])

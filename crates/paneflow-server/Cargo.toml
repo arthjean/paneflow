@@ -4,12 +4,12 @@ version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
-description = "The Paneflow server: one process that owns terminal sessions, workspaces, layouts and agent state, shipped as paneflow-host"
+description = "The Paneflow server: one process that owns terminal sessions, workspaces, layouts and agent state, shipped as paneflow-server"
 publish = false
 autotests = false
 
 [[bin]]
-name = "paneflow-host"
+name = "paneflow-server"
 path = "src/main.rs"
 
 [[bin]]

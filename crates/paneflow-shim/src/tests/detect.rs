@@ -202,35 +202,31 @@ fn write_tool(dir: &std::path::Path, name: &str) -> PathBuf {
     path
 }
 
-fn helper_layouts(root: &std::path::Path) -> [PathBuf; 2] {
+fn helper_layouts(root: &std::path::Path) -> [PathBuf; 3] {
     let versioned = root.join("home").join("cache").join("bin").join("0.17.5");
     let packaged = root.join("app").join("bin");
-    for dir in [&versioned, &packaged] {
+    let legacy = root.join("legacy").join("bin");
+    for dir in [&versioned, &packaged, &legacy] {
         std::fs::create_dir_all(dir).unwrap();
         write_tool(dir, &candidate_names("claude")[0]);
         write_tool(dir, crate::detect::HOOK_BINARY_NAME);
     }
-    write_tool(
-        &root.join("app"),
-        if cfg!(windows) {
-            "paneflow-host.exe"
-        } else {
-            "paneflow-host"
-        },
-    );
-    [versioned, packaged]
+    let suffix = std::env::consts::EXE_SUFFIX;
+    write_tool(&root.join("app"), &format!("paneflow-server{suffix}"));
+    write_tool(&root.join("legacy"), &format!("paneflow-host{suffix}"));
+    [versioned, packaged, legacy]
 }
 
 #[test]
 fn find_real_binary_in_skips_every_paneflow_helper_dir() {
     let root = tempfile::TempDir::new().unwrap();
     let real = tempfile::TempDir::new().unwrap();
-    let [versioned, packaged] = helper_layouts(root.path());
+    let [versioned, packaged, legacy] = helper_layouts(root.path());
     let expected = write_tool(real.path(), &candidate_names("claude")[0]);
 
     let found = find_real_binary_in(
         "claude",
-        vec![versioned, packaged, real.path().to_path_buf()],
+        vec![versioned, packaged, legacy, real.path().to_path_buf()],
         None,
         None,
         &[],
@@ -242,9 +238,9 @@ fn find_real_binary_in_skips_every_paneflow_helper_dir() {
 #[test]
 fn find_real_binary_in_finds_nothing_when_only_helper_dirs_hold_the_tool() {
     let root = tempfile::TempDir::new().unwrap();
-    let [versioned, packaged] = helper_layouts(root.path());
+    let [versioned, packaged, legacy] = helper_layouts(root.path());
 
-    let found = find_real_binary_in("claude", vec![versioned, packaged], None, None, &[]);
+    let found = find_real_binary_in("claude", vec![versioned, packaged, legacy], None, None, &[]);
 
     assert_eq!(found, None);
 }

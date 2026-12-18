@@ -343,7 +343,7 @@ impl Fixture {
             paneflow_host::HostTimings::default(),
         )
         .unwrap();
-        host.use_sandbox_helper(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host")));
+        host.use_sandbox_helper(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server")));
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let outside = tempfile::Builder::new().prefix("pfo").tempdir().unwrap();
         std::fs::write(outside.path().join("readable"), b"x").unwrap();

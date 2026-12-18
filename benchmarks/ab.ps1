@@ -141,8 +141,13 @@ function Build-Side([string]$Side, [string]$Sha) {
     $bin = Join-Path $scratch "bin-$Side"
     $log = Join-Path $out "build-$Side.log"
     $hostPackage = "paneflow-host"
-    if (Test-Path -LiteralPath (Join-Path $worktree "crates/paneflow-server/Cargo.toml")) {
+    $hostBinary = "paneflow-host"
+    $serverManifest = Join-Path $worktree "crates/paneflow-server/Cargo.toml"
+    if (Test-Path -LiteralPath $serverManifest) {
         $hostPackage = "paneflow-server"
+        if (-not (Select-String -LiteralPath $serverManifest -Pattern '^name = "paneflow-host"$' -Quiet)) {
+            $hostBinary = "paneflow-server"
+        }
     }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Write-Host "== building $Side $($Sha.Substring(0, 12))"
@@ -165,7 +170,7 @@ function Build-Side([string]$Side, [string]$Sha) {
         Stop-Unavailable $Side "the terminal suite executable was not built" $log
     }
     Copy-Item -LiteralPath $terminal -Destination (Join-Path $bin "terminal-suite.exe")
-    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$abProfile/paneflow-host.exe") -Destination $bin
+    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$abProfile/$hostBinary.exe") -Destination (Join-Path $bin "paneflow-server.exe")
     if ($Side -eq "head") {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$abProfile/paneflow-session-fixture.exe") -Destination $bin
         $harness = Get-TestExecutable (Join-Path $bin "harness.jsonl") "persistent_baseline"
@@ -206,7 +211,7 @@ function Invoke-Slot([string]$Directory, [int]$Round, [int]$Slot, [string]$Side)
         -FilePath (Join-Path $headBin "harness.exe") `
         -Arguments @("ab::perf_ab_active_samples", "--ignored", "--exact", "--nocapture", "--test-threads=1") `
         -Environment @{
-            PANEFLOW_BENCH_HOST = (Join-Path $bin "paneflow-host.exe")
+            PANEFLOW_BENCH_HOST = (Join-Path $bin "paneflow-server.exe")
             PANEFLOW_BENCH_FIXTURE = (Join-Path $headBin "paneflow-session-fixture.exe")
             PANEFLOW_AB_SAMPLES_OUT = $samples
         }

@@ -6,7 +6,7 @@ usage() {
 usage: generate-crate-licenses.sh <target> <out-file> [--metadata <cargo-metadata.json>]
 
 Writes <out-file>, the license notice of every third-party Rust crate that the
-shipped binaries link for <target>: paneflow, paneflow-host, and the
+shipped binaries link for <target>: paneflow, paneflow-server, and the
 paneflow-shim, paneflow-ai-hook and paneflow-resume helpers that paneflow
 embeds. Normal
 dependencies only: build and dev dependencies are excluded, and so are the

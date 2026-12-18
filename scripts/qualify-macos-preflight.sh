@@ -42,7 +42,7 @@ record() {
 candidate="$package/candidate"
 app="$candidate/PaneFlow.app"
 desktop="$app/Contents/MacOS/paneflow"
-host="$app/Contents/MacOS/paneflow-host"
+host="$app/Contents/MacOS/paneflow-server"
 fixture="$candidate/bin/paneflow-session-fixture"
 
 sysctl hw.model machdep.cpu.brand_string hw.memsize hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu >"$evidence/hardware.txt" 2>&1
@@ -110,9 +110,9 @@ else
 fi
 record M09-signature info "${signature:-no signature}${authority:+, $authority}; $verified; Gatekeeper: $(tail -n 1 "$evidence/gatekeeper.txt"); distribution signing is not certified by this cell"
 
-others=$(pgrep -x paneflow; pgrep -x paneflow-host; pgrep -x paneflow-session-fixture)
+others=$(pgrep -x paneflow; pgrep -x paneflow-server; pgrep -x paneflow-host; pgrep -x paneflow-session-fixture)
 if [ -z "$others" ]; then
-  record M10-no-competing-paneflow pass "no paneflow, paneflow-host, or fixture process is running"
+  record M10-no-competing-paneflow pass "no paneflow, paneflow-server, paneflow-host, or fixture process is running"
 else
   record M10-no-competing-paneflow fail "processes already running: $(echo "$others" | tr '\n' ' ')"
 fi

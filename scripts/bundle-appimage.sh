@@ -79,7 +79,7 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
-HOST_BIN="${PANEFLOW_HOST_BIN:-$(dirname "$BIN")/paneflow-host}"
+HOST_BIN="${PANEFLOW_HOST_BIN:-$(dirname "$BIN")/paneflow-server}"
 if [ ! -x "$HOST_BIN" ]; then
     echo "error: host binary not found at $HOST_BIN (set PANEFLOW_HOST_BIN or run 'cargo build --release -p paneflow-server')" >&2
     exit 1
@@ -159,7 +159,7 @@ if [ -n "$HOST_PATCHELF" ]; then
         done
 
         "$HOST_PATCHELF" --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/paneflow" 2>/dev/null || true
-        "$HOST_PATCHELF" --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/paneflow-host" 2>/dev/null || true
+        "$HOST_PATCHELF" --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/paneflow-server" 2>/dev/null || true
     fi
 fi
 

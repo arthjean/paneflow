@@ -13,7 +13,7 @@ const LISTINGS_AFTER_THE_KILL: u64 = 2;
 const LISTINGS_HELD: u64 = 3;
 
 fn built(stem: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .parent()
         .unwrap()
         .join(format!("{stem}.exe"));
@@ -62,7 +62,7 @@ impl Bench {
         )
         .unwrap();
         let log = std::fs::File::create(root.path().join("host-test.log")).unwrap();
-        let host = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let host = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(&home)
             .arg("serve")

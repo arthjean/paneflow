@@ -262,7 +262,7 @@ mod tests {
         )
         .unwrap();
         let tools = tempfile::tempdir().unwrap();
-        let helper = tools.path().join("paneflow-host");
+        let helper = tools.path().join("paneflow-server");
         std::fs::write(
             &helper,
             "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",

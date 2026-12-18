@@ -189,13 +189,13 @@ smoke_arch() {
     exit 1
   fi
   assert_version "$paneflow_bin" paneflow
-  host_bin="$(dirname "$paneflow_bin")/paneflow-host"
+  host_bin="$(dirname "$paneflow_bin")/paneflow-server"
   if [ ! -x "$host_bin" ]; then
-    echo "::error::paneflow-host is missing next to $paneflow_bin; hosted terminal sessions cannot start"
+    echo "::error::paneflow-server is missing next to $paneflow_bin; hosted terminal sessions cannot start"
     ls -laR /opt/paneflow-smoke
     exit 1
   fi
-  assert_version "$host_bin" paneflow-host
+  assert_version "$host_bin" paneflow-server
 }
 
 case "$DISTRO" in

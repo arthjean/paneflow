@@ -57,7 +57,7 @@ fn packaged_or_built(variable: &str, built: &str) -> PathBuf {
 }
 
 fn host_executable() -> PathBuf {
-    packaged_or_built("PANEFLOW_BENCH_HOST", env!("CARGO_BIN_EXE_paneflow-host"))
+    packaged_or_built("PANEFLOW_BENCH_HOST", env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 fn fixture_executable() -> PathBuf {

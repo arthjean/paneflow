@@ -20,7 +20,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn stand_in_helper(dir: &Path) -> PathBuf {
-    let helper = dir.join("paneflow-host");
+    let helper = dir.join("paneflow-server");
     std::fs::write(
         &helper,
         "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",

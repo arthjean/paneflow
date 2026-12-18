@@ -95,9 +95,9 @@
                     <Component Id='binary1' Guid='*'>
                         <File
                             Id='exe1'
-                            Name='paneflow-host.exe'
+                            Name='paneflow-server.exe'
                             DiskId='1'
-                            Source='$(var.CargoTargetBinDir)\paneflow-host.exe'
+                            Source='$(var.CargoTargetBinDir)\paneflow-server.exe'
                             KeyPath='yes'/>
                     </Component>
 
