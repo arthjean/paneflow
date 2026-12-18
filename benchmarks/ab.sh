@@ -124,9 +124,12 @@ prepare() {
 build() {
   local side=$1
   local worktree="$scratch/$side" bin="$scratch/bin-$side" log="$out/build-$side.log"
-  local host_package=paneflow-host
+  local host_package=paneflow-host host_binary=paneflow-host
   if [ -f "$worktree/crates/paneflow-server/Cargo.toml" ]; then
     host_package=paneflow-server
+    if ! grep -qx 'name = "paneflow-host"' "$worktree/crates/paneflow-server/Cargo.toml"; then
+      host_binary=paneflow-server
+    fi
   fi
   mkdir -p "$bin"
   echo "== building $side $(git rev-parse --short=12 "$2") in the $ab_profile profile"
@@ -155,7 +158,7 @@ build() {
     unavailable "$side" "the terminal suite executable was not built" "$log"
   fi
   cp "$terminal" "$bin/terminal-suite"
-  cp "$CARGO_TARGET_DIR/$ab_profile/paneflow-host" "$bin/paneflow-host"
+  cp "$CARGO_TARGET_DIR/$ab_profile/$host_binary" "$bin/paneflow-server"
   if [ "$side" = head ]; then
     cp "$CARGO_TARGET_DIR/$ab_profile/paneflow-session-fixture" "$bin/paneflow-session-fixture"
     local harness
@@ -200,7 +203,7 @@ run_slot() {
   set +e
   (
     cd "$scratch/head/crates/paneflow-host"
-    PANEFLOW_BENCH_HOST="$bin/paneflow-host" \
+    PANEFLOW_BENCH_HOST="$bin/paneflow-server" \
       PANEFLOW_BENCH_FIXTURE="$scratch/bin-head/paneflow-session-fixture" \
       PANEFLOW_AB_SAMPLES_OUT="$dir/$tag-active.json" \
       "$scratch/bin-head/harness" ab::perf_ab_active_samples \

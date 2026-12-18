@@ -46,7 +46,7 @@ impl Drop for Server {
 }
 
 fn start_server(home: &Path) -> Server {
-    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host")))
+    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server")))
         .arg("--home")
         .arg(home)
         .arg("serve")

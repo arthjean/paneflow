@@ -54,6 +54,7 @@ jobs:
               - 'assets/paneflow.desktop'
               - 'crates/paneflow-ghostty-smoke/**'
               - 'crates/paneflow-libghostty-sys/**'
+              - 'crates/paneflow-server/Cargo.toml'
               - 'crates/paneflow-terminal-ghostty/**'
               - 'debian/changelog'
               - 'fuzz/**'
@@ -136,7 +137,7 @@ jobs:
       - name: Release candidate and package smoke binary
         run: |
           cargo build --release --locked \
-            -p paneflow-app -p paneflow-host \
+            -p paneflow-app -p paneflow-server \
             --target "${{ matrix.target }}"
           cargo build --release --locked \
             -p paneflow-ghostty-smoke \
@@ -400,6 +401,18 @@ jobs:
           esac
           "$binary" --version
           scripts/verify-libghostty-package.sh --binary "$binary" --notice "$notice"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          server="$(dirname "$binary")/paneflow-server"
+          reported="$("$server" --version)"
+          if [ "$reported" != "paneflow-server $version" ]; then
+            echo "::error::$server reports '$reported', expected 'paneflow-server $version'"
+            exit 1
+          fi
+          if [ -e "$(dirname "$binary")/paneflow-host" ]; then
+            echo "::error::the package still installs the retired paneflow-host executable"
+            exit 1
+          fi
+          test -f "$(dirname "$notice")/CRATE_LICENSES.md"
           smokes=("$PWD"/candidate/**/paneflow-ghostty-smoke)
           if (( ${#smokes[@]} != 1 )); then
             echo "expected one paneflow-ghostty-smoke, found ${#smokes[@]}" >&2

@@ -375,14 +375,15 @@ jobs:
           --target aarch64-apple-darwin -- -D warnings
 
       - name: cargo build --release (aarch64-apple-darwin)
-        run: cargo build --release -p paneflow-app -p paneflow-host --locked --target aarch64-apple-darwin
+        run: cargo build --release -p paneflow-app -p paneflow-server --locked --target aarch64-apple-darwin
 
-      - name: Verify Mach-O arm64 binary
+      - name: Verify Mach-O arm64 binaries
         run: |
-          BIN=target/aarch64-apple-darwin/release/paneflow
-          test -f "$BIN"
-          file "$BIN"
-          file "$BIN" | grep -q 'Mach-O 64-bit executable arm64'
+          for BIN in target/aarch64-apple-darwin/release/paneflow target/aarch64-apple-darwin/release/paneflow-server target/aarch64-apple-darwin/release/paneflow-session-fixture; do
+            test -f "$BIN"
+            file "$BIN"
+            file "$BIN" | grep -q 'Mach-O 64-bit executable arm64'
+          done
 
       - name: Dock tile plug-in loads and follows the app icon
         run: bash scripts/check-dock-tile-plugin.sh aarch64-apple-darwin
@@ -395,7 +396,7 @@ jobs:
           name: paneflow-aarch64-apple-darwin
           path: |
             target/aarch64-apple-darwin/release/paneflow
-            target/aarch64-apple-darwin/release/paneflow-host
+            target/aarch64-apple-darwin/release/paneflow-server
             target/aarch64-apple-darwin/release/paneflow-session-fixture
           if-no-files-found: error
           retention-days: 7
@@ -465,7 +466,7 @@ jobs:
           path: target/aarch64-apple-darwin/release/
 
       - name: Restore executable bit
-        run: chmod +x target/aarch64-apple-darwin/release/paneflow target/aarch64-apple-darwin/release/paneflow-host target/aarch64-apple-darwin/release/paneflow-session-fixture
+        run: chmod +x target/aarch64-apple-darwin/release/paneflow target/aarch64-apple-darwin/release/paneflow-server target/aarch64-apple-darwin/release/paneflow-session-fixture
 
       - name: Bundle .app
         run: |
@@ -487,7 +488,7 @@ jobs:
           printf '%s' '{"width":1200,"height":800}' > "$PANEFLOW_HOME/window-state.json"
           printf '%s' '7f03d6ba-1249-4a78-92dc-96f77e8d10a2' > "$PANEFLOW_HOME/telemetry_id"
           "$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow" host start
-          "$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow-host" --home "$PANEFLOW_HOME" session create \
+          "$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow-server" --home "$PANEFLOW_HOME" session create \
             --cwd "$GITHUB_WORKSPACE" --shell "$GITHUB_WORKSPACE/target/aarch64-apple-darwin/release/paneflow-session-fixture" -- idle > created-session.json
           python3 - <<'PY'
           import json, os
@@ -550,10 +551,30 @@ jobs:
       - name: Stop isolated persistent runtime
         if: always()
         run: |
-          if [ -n "${PANEFLOW_HOME:-}" ] && [ -x dist/PaneFlow.app/Contents/MacOS/paneflow ]; then
-            dist/PaneFlow.app/Contents/MacOS/paneflow serve stop || true
-            dist/PaneFlow.app/Contents/MacOS/paneflow host stop --force
+          set -euo pipefail
+          paneflow=dist/PaneFlow.app/Contents/MacOS/paneflow
+          if [ -z "${PANEFLOW_HOME:-}" ] || [ ! -d "$PANEFLOW_HOME" ] || [ ! -x "$paneflow" ]; then
+            exit 0
           fi
+          home_real="$(cd "$PANEFLOW_HOME" && pwd -P)"
+          owned_servers() {
+            { pgrep -f -- "$PANEFLOW_HOME/server/" || true; pgrep -f -- "$home_real/server/" || true; } | sort -u
+          }
+          owned="$(owned_servers)"
+          if [ -z "$owned" ]; then
+            echo "no server runs from $PANEFLOW_HOME/server"
+            exit 0
+          fi
+          if ! "$paneflow" server stop --yes; then
+            echo "::error::the isolated server (pid $(echo "$owned" | tr '\n' ' ')) did not stop"
+            exit 1
+          fi
+          for _ in $(seq 1 60); do
+            [ -z "$(owned_servers)" ] && exit 0
+            sleep 0.5
+          done
+          echo "::error::the isolated server is still running after server stop (pid $(owned_servers | tr '\n' ' '))"
+          exit 1
 
       - name: OCR sanity check (text rendered?)
         continue-on-error: true
@@ -643,6 +664,21 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
+      - name: Stage the installed helper directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $built = 'target/embed-build/x86_64-pc-windows-msvc/release-min'
+          $bin = New-Item -ItemType Directory -Force -Path 'target/x86_64-pc-windows-msvc/release/bin'
+          $helpers = @(Select-Xml -Path 'packaging/wix/main.wxs' -XPath "//w:Component[@Id='HelperBinaries']/w:File" -Namespace @{ w = 'http://schemas.microsoft.com/wix/2006/wi' })
+          if ($helpers.Count -eq 0) { throw 'packaging/wix/main.wxs lists no HelperBinaries file' }
+          foreach ($helper in $helpers) {
+            $name = $helper.Node.GetAttribute('Name')
+            $source = if ($name -in @('paneflow-ai-hook.exe', 'paneflow-resume.exe')) { $name } else { 'paneflow-shim.exe' }
+            Copy-Item -LiteralPath (Join-Path $built $source) -Destination (Join-Path $bin $name)
+          }
+          Write-Output "staged $($helpers.Count) helpers in $bin"
+
       - name: Upload x86_64 binary artifact
         id: binary
         if: success()
@@ -651,8 +687,9 @@ jobs:
           name: paneflow-x86_64-pc-windows-msvc
           path: |
             target/x86_64-pc-windows-msvc/release/paneflow.exe
-            target/x86_64-pc-windows-msvc/release/paneflow-host.exe
+            target/x86_64-pc-windows-msvc/release/paneflow-server.exe
             target/x86_64-pc-windows-msvc/release/paneflow-session-fixture.exe
+            target/x86_64-pc-windows-msvc/release/bin/
           if-no-files-found: error
           retention-days: 7
 
@@ -737,11 +774,11 @@ jobs:
           '{"width":1200,"height":800}' | Set-Content (Join-Path $home_dir 'window-state.json')
           '7f03d6ba-1249-4a78-92dc-96f77e8d10a2' | Set-Content (Join-Path $home_dir 'telemetry_id')
           $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow.exe').Path
-          $hostExe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow-host.exe').Path
+          $serverExe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow-server.exe').Path
           $fixtureExe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow-session-fixture.exe').Path
           & $exe host start
-          if ($LASTEXITCODE -ne 0) { throw 'The isolated host could not start' }
-          $created = & $hostExe --home $home_dir session create --cwd $cwd --shell $fixtureExe -- idle
+          if ($LASTEXITCODE -ne 0) { throw 'The isolated server could not start' }
+          $created = & $serverExe --home $home_dir session create --cwd $cwd --shell $fixtureExe -- idle
           if ($LASTEXITCODE -ne 0) { throw 'The owned fixture session could not start' }
           $created | Set-Content created-session.json
           $sessionId = ($created | ConvertFrom-Json).session
@@ -857,11 +894,26 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $exe = 'target/x86_64-pc-windows-msvc/release/paneflow.exe'
-          if ($env:PANEFLOW_HOME -and (Test-Path -LiteralPath $exe)) {
-            & $exe serve stop
-            & $exe host stop --force
-            if ($LASTEXITCODE -ne 0) { throw 'The isolated host could not stop' }
+          if (-not $env:PANEFLOW_HOME -or -not (Test-Path -LiteralPath $exe)) { exit 0 }
+          $serverRoot = (Join-Path $env:PANEFLOW_HOME 'server') + '\'
+          function Get-OwnedServer {
+            @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow-server.exe'" |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($serverRoot, [System.StringComparison]::OrdinalIgnoreCase) } |
+              ForEach-Object { $_.ProcessId })
+          }
+          $owned = Get-OwnedServer
+          if ($owned.Count -eq 0) {
+            Write-Output "no server runs from $serverRoot"
+            exit 0
+          }
+          & $exe server stop --yes
+          if ($LASTEXITCODE -ne 0) { throw "The isolated server (pid $($owned -join ', ')) did not stop" }
+          $deadline = (Get-Date).AddSeconds(30)
+          while (($left = Get-OwnedServer).Count -ne 0) {
+            if ((Get-Date) -ge $deadline) { throw "The isolated server is still running after server stop (pid $($left -join ', '))" }
+            Start-Sleep -Milliseconds 500
           }
 
       - name: Upload visual smoke artifacts

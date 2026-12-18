@@ -144,7 +144,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   echo "sandbox-matrix: building the sandbox tests in $BUILD_IMAGE" >&2
   build
 fi
-HOST_BINARY="$CACHE/target/debug/paneflow-host"
+HOST_BINARY="$CACHE/target/debug/paneflow-server"
 FIXTURE_BINARY="$CACHE/target/debug/paneflow-session-fixture"
 test_binary() {
   find "$CACHE/target/debug/deps" -maxdepth 1 -type f -name "$1-*" -perm -u+x -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-
@@ -288,7 +288,7 @@ EOF
     sleep 5
   done
   local deps="$GUEST_ROOT/target/debug/deps" name
-  scp -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-host"
+  scp -q "${SSH_OPTS[@]}" -P "$PORT" "$HOST_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-server"
   scp -q "${SSH_OPTS[@]}" -P "$PORT" "$FIXTURE_BINARY" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/target/debug/paneflow-session-fixture"
   for name in "${TESTS[@]}"; do
     scp -q "${SSH_OPTS[@]}" -P "$PORT" "${TEST_BINARIES[$name]}" "$GUEST_USER@127.0.0.1:$deps/$name"

@@ -66,7 +66,7 @@ struct Harness {
 
 fn harness() -> Harness {
     let home = tempfile::tempdir().expect("a home");
-    let child = Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .arg("--home")
         .arg(home.path())
         .arg("serve")

@@ -11,7 +11,13 @@ use crate::client::{HostClient, HostClientError};
 use crate::endpoint::host_endpoint_path;
 use crate::protocol::{ClientHello, HostIdentity};
 
-pub const HOST_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
+pub const SERVER_EXECUTABLE_STEM: &str = "paneflow-server";
+pub const SERVER_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
+    "paneflow-server.exe"
+} else {
+    "paneflow-server"
+};
+pub const LEGACY_HOST_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
     "paneflow-host.exe"
 } else {
     "paneflow-host"
@@ -337,7 +343,7 @@ pub enum BootstrapError {
     Lock(io::Error),
     #[error("the controller executable {0} has no parent directory")]
     NoControllerDirectory(PathBuf),
-    #[error("no host executable at {0}; build it with `cargo build -p paneflow-server`")]
+    #[error("no server executable at {0}; build it with `cargo build -p paneflow-server`")]
     HostExecutableMissing(PathBuf),
     #[error(
         "the current Job Object denies breakaway, so a detached host cannot be started from this process ({0})"
@@ -380,11 +386,11 @@ pub struct HostAdoption {
     pub executable: Option<String>,
 }
 
-pub fn resolve_host_executable(controller_exe: &Path) -> Result<PathBuf, BootstrapError> {
+pub fn resolve_server_executable(controller_exe: &Path) -> Result<PathBuf, BootstrapError> {
     let dir = controller_exe
         .parent()
         .ok_or_else(|| BootstrapError::NoControllerDirectory(controller_exe.to_path_buf()))?;
-    let candidate = dir.join(HOST_EXECUTABLE_FILE_NAME);
+    let candidate = dir.join(SERVER_EXECUTABLE_FILE_NAME);
     if candidate.is_file() {
         Ok(candidate)
     } else {
@@ -427,7 +433,7 @@ pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String
 }
 
 pub fn preflight_replacement(controller: &Path, home: &Path) -> Result<PathBuf, String> {
-    let executable = resolve_host_executable(controller).map_err(|error| error.to_string())?;
+    let executable = resolve_server_executable(controller).map_err(|error| error.to_string())?;
     let helpers = crate::helpers::resolve_hook_dir(Some(&executable), home)
         .map_err(|error| error.to_string())?;
     for path in [
@@ -487,7 +493,7 @@ pub fn ensure_host_running_for(
     lifetime: HostLifetime,
 ) -> Result<HostAdoption, BootstrapError> {
     ensure_host_with(home, client_name, lifetime, || {
-        resolve_host_executable(controller_exe)
+        resolve_server_executable(controller_exe)
     })
 }
 
@@ -1317,7 +1323,7 @@ mod tests {
         let session = &created.manifest.session;
         let identity = created.manifest.process;
         let controller = package.path().join(crate::helpers::file_name("paneflow"));
-        let replacement = package.path().join(HOST_EXECUTABLE_FILE_NAME);
+        let replacement = package.path().join(SERVER_EXECUTABLE_FILE_NAME);
         let helper = package
             .path()
             .join(crate::helpers::file_name(crate::helpers::AI_HOOK_STEM));
@@ -1370,17 +1376,24 @@ mod tests {
     }
 
     #[test]
-    fn the_host_executable_is_resolved_beside_the_controller_and_never_elsewhere() {
+    fn the_server_executable_is_resolved_beside_the_controller_and_never_elsewhere() {
         let dir = tempfile::tempdir().unwrap();
         let controller = dir.path().join("paneflow");
         std::fs::write(&controller, b"").unwrap();
+        let expected = dir
+            .path()
+            .join(format!("paneflow-server{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(
+            SERVER_EXECUTABLE_FILE_NAME,
+            crate::helpers::file_name(SERVER_EXECUTABLE_STEM)
+        );
+        std::fs::write(dir.path().join(LEGACY_HOST_EXECUTABLE_FILE_NAME), b"").unwrap();
         assert!(matches!(
-            resolve_host_executable(&controller),
-            Err(BootstrapError::HostExecutableMissing(path)) if path == dir.path().join(HOST_EXECUTABLE_FILE_NAME)
+            resolve_server_executable(&controller),
+            Err(BootstrapError::HostExecutableMissing(path)) if path == expected
         ));
-        let host = dir.path().join(HOST_EXECUTABLE_FILE_NAME);
-        std::fs::write(&host, b"").unwrap();
-        assert_eq!(resolve_host_executable(&controller).unwrap(), host);
+        std::fs::write(&expected, b"").unwrap();
+        assert_eq!(resolve_server_executable(&controller).unwrap(), expected);
     }
 
     #[test]

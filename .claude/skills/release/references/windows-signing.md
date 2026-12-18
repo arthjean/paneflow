@@ -5,7 +5,7 @@ PaneFlow Windows release pipeline, which signs with Azure Artifact Signing
 (formerly Trusted Signing). The Windows leg (`release-windows.yml`, called by
 `release.yml`) reads the six `AZURE_*` secrets of the `release` environment.
 With them, it signs the embedded helpers, `paneflow.exe`, and
-`paneflow-host.exe` before WiX packages them, then signs the final `.msi`
+`paneflow-server.exe` before WiX packages them, then signs the final `.msi`
 produced by `cargo wix`. When a secret is missing, the leg still builds the
 app but skips MSI packaging, signing, and staging. A tag-push release then
 fails at `Verify release artifacts staged`, so the whole release stops; only
@@ -27,7 +27,7 @@ The Windows leg signs five artifacts, in this order:
    Smart App Control evaluates the helper that runs from the terminal `PATH`,
    and the outer `paneflow.exe` signature does not cover helper bytes after
    extraction.
-2. `target/x86_64-pc-windows-msvc/release/paneflow.exe` and `paneflow-host.exe`
+2. `target/x86_64-pc-windows-msvc/release/paneflow.exe` and `paneflow-server.exe`
    (`Sign Windows executable`, through `scripts/sign-windows-executables.ps1`),
    after the release build and before WiX packaging. They are installed to
    `%ProgramFiles%\PaneFlow\`, and Smart App Control evaluates them directly.
@@ -66,7 +66,7 @@ verify /pa /v` at the workflow level, greps for the AC-6 sentinel
 `"Successfully verified"`, and fails if absent - making verification
 unambiguously visible in the run log. `Verify Windows Authenticode
 signatures` (`scripts/verify-windows-authenticode.ps1`) then checks
-`paneflow.exe`, `paneflow-host.exe`, both helpers, every packaged helper
+`paneflow.exe`, `paneflow-server.exe`, both helpers, every packaged helper
 copy, and the MSI.
 
 ## 2. Why a script and not the official action
@@ -234,7 +234,7 @@ Sign in build order, because each step embeds the files signed before it:
    embeds them.
 2. Build the app, then sign
    `target/x86_64-pc-windows-msvc/release/paneflow.exe` and
-   `target/x86_64-pc-windows-msvc/release/paneflow-host.exe`.
+   `target/x86_64-pc-windows-msvc/release/paneflow-server.exe`.
 3. Package with `cargo wix`, then sign `target/wix/paneflow-X.Y.Z-x86_64.msi`.
 
 Each file is one call:
@@ -279,7 +279,7 @@ Operator check after installing the MSI:
 
 ```powershell
 Get-AuthenticodeSignature 'C:\Program Files\PaneFlow\paneflow.exe',
-    'C:\Program Files\PaneFlow\paneflow-host.exe',
+    'C:\Program Files\PaneFlow\paneflow-server.exe',
     'C:\Program Files\PaneFlow\bin\claude.exe',
     'C:\Program Files\PaneFlow\bin\paneflow-ai-hook.exe' |
     Format-List Status,StatusMessage,SignerCertificate

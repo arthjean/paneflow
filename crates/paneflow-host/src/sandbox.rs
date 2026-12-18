@@ -9,8 +9,6 @@ mod windows;
 
 pub const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
 
-pub const HOST_EXECUTABLE_STEM: &str = "paneflow-host";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxPlan {
     pub home: PathBuf,
@@ -137,23 +135,23 @@ pub const fn platform_mechanism() -> &'static str {
 
 pub fn host_executable() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
-        .map_err(|error| format!("cannot locate the paneflow-host executable: {error}"))?;
+        .map_err(|error| format!("cannot locate the paneflow-server executable: {error}"))?;
     if current
         .file_stem()
-        .is_some_and(|stem| stem == HOST_EXECUTABLE_STEM)
+        .is_some_and(|stem| stem == crate::bootstrap::SERVER_EXECUTABLE_STEM)
     {
         return Ok(current);
     }
-    let name = format!("{HOST_EXECUTABLE_STEM}{}", std::env::consts::EXE_SUFFIX);
+    let name = crate::bootstrap::SERVER_EXECUTABLE_FILE_NAME;
     let sibling = current
         .ancestors()
         .skip(1)
         .take(2)
-        .map(|dir| dir.join(&name))
+        .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file());
     sibling.ok_or_else(|| {
         format!(
-            "the sandbox helper is the paneflow-host executable, and none sits beside {}",
+            "the sandbox helper is the paneflow-server executable, and none sits beside {}",
             current.display()
         )
     })
@@ -183,7 +181,7 @@ pub fn exec_main(args: Vec<std::ffi::OsString>) -> i32 {
     let parsed = match ExecArgs::parse(args) {
         Ok(parsed) => parsed,
         Err(message) => {
-            eprintln!("paneflow-host {SANDBOX_EXEC_SUBCOMMAND}: {message}");
+            eprintln!("paneflow-server {SANDBOX_EXEC_SUBCOMMAND}: {message}");
             return 2;
         }
     };
@@ -198,7 +196,7 @@ pub fn exec_main(args: Vec<std::ffi::OsString>) -> i32 {
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = parsed;
-        eprintln!("paneflow-host {SANDBOX_EXEC_SUBCOMMAND}: not used on this platform");
+        eprintln!("paneflow-server {SANDBOX_EXEC_SUBCOMMAND}: not used on this platform");
         2
     }
 }

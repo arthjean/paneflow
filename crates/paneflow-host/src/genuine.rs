@@ -89,7 +89,7 @@ fn verified_controller(server: &Path, parent: &Path) -> Option<PathBuf> {
     if parent.file_name()? != WINDOW_EXECUTABLE_FILE_NAME {
         return None;
     }
-    let packaged = parent.with_file_name(crate::bootstrap::HOST_EXECUTABLE_FILE_NAME);
+    let packaged = parent.with_file_name(crate::bootstrap::SERVER_EXECUTABLE_FILE_NAME);
     let metadata = packaged.symlink_metadata().ok()?;
     if !metadata.is_file() || !same_contents(server, &packaged, metadata.len()).ok()? {
         return None;
@@ -308,7 +308,7 @@ mod tests {
         let parent = write(dir.path(), WINDOW_EXECUTABLE_FILE_NAME, b"controller");
         let other = write(dir.path(), "other", b"unrelated");
         assert!(verified_controller(&server, &parent).is_none());
-        let host = crate::bootstrap::HOST_EXECUTABLE_FILE_NAME;
+        let host = crate::bootstrap::SERVER_EXECUTABLE_FILE_NAME;
         write(dir.path(), host, b"edited");
         assert!(verified_controller(&server, &parent).is_none());
         write(dir.path(), host, b"server");

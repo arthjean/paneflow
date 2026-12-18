@@ -17,4 +17,14 @@ cargo wix `
   --install-version $version `
   --include packaging/wix/main.wxs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$installer = New-Object -ComObject WindowsInstaller.Installer
+foreach ($msi in Get-ChildItem -LiteralPath target/wix -Filter '*.msi' -File) {
+    $database = $installer.OpenDatabase($msi.FullName, 1)
+    foreach ($query in @('DROP TABLE `ListBox`', 'DELETE FROM `_Validation` WHERE `Table` = ''ListBox''')) {
+        $view = $database.OpenView($query)
+        $view.Execute()
+        $view.Close()
+    }
+    $database.Commit()
+}
 Get-ChildItem -LiteralPath target/wix

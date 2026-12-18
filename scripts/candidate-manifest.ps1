@@ -45,7 +45,7 @@ function Add-Artifact {
 }
 
 Add-Artifact "desktop" "$binDir/paneflow$exe" $true
-Add-Artifact "host" "$binDir/paneflow-host$exe" $true
+Add-Artifact "host" "$binDir/paneflow-server$exe" $true
 Add-Artifact "fixture" "$binDir/paneflow-session-fixture$exe" $false
 foreach ($helper in @("paneflow-shim", "paneflow-ai-hook", "paneflow-resume")) {
     Add-Artifact "helper.$helper" "$helperDir/$helper$exe" $true

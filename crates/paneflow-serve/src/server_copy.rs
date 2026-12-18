@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use paneflow_host::bootstrap::HOST_EXECUTABLE_FILE_NAME;
+use paneflow_host::bootstrap::{LEGACY_HOST_EXECUTABLE_FILE_NAME, SERVER_EXECUTABLE_FILE_NAME};
 use paneflow_host::helpers::{AI_HOOK_STEM, file_name};
 use sha2::{Digest, Sha256};
 
@@ -90,7 +90,7 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     let sources = [
         (
             executable.to_path_buf(),
-            PathBuf::from(HOST_EXECUTABLE_FILE_NAME),
+            PathBuf::from(SERVER_EXECUTABLE_FILE_NAME),
         ),
         (
             helpers.join(file_name(AI_HOOK_STEM)),
@@ -170,7 +170,7 @@ pub fn publish(home: &Path, executable: &Path, helpers: &Path) -> Result<PathBuf
     if !lock.symlink_metadata().map_err(at(&lock))?.is_file() {
         return Err(format!("invalid server lock at {}", lock.display()));
     }
-    Ok(target.join(HOST_EXECUTABLE_FILE_NAME))
+    Ok(target.join(SERVER_EXECUTABLE_FILE_NAME))
 }
 
 pub(crate) fn running_build_id(home: &Path) -> Option<String> {
@@ -184,7 +184,7 @@ pub(crate) fn running_build_id(home: &Path) -> Option<String> {
         return None;
     }
     let copy =
-        paneflow_home::server_build_dir_in(home, VERSION, id).join(HOST_EXECUTABLE_FILE_NAME);
+        paneflow_home::server_build_dir_in(home, VERSION, id).join(SERVER_EXECUTABLE_FILE_NAME);
     (copy.canonicalize().ok()? == exe).then(|| id.to_owned())
 }
 
@@ -218,7 +218,12 @@ fn prune_inactive(home: &Path, active: &Path) {
             || hash.len() != 64
             || !hash.bytes().all(|c| c.is_ascii_hexdigit())
             || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-            || !entry.path().join(HOST_EXECUTABLE_FILE_NAME).is_file()
+            || ![
+                SERVER_EXECUTABLE_FILE_NAME,
+                LEGACY_HOST_EXECUTABLE_FILE_NAME,
+            ]
+            .iter()
+            .any(|name| entry.path().join(name).is_file())
         {
             continue;
         }
@@ -255,7 +260,7 @@ mod tests {
     }
 
     fn package(root: &Path) -> PathBuf {
-        let host = root.join(HOST_EXECUTABLE_FILE_NAME);
+        let host = root.join(SERVER_EXECUTABLE_FILE_NAME);
         executable(&host, false);
         executable(&root.join(file_name(AI_HOOK_STEM)), false);
         executable(&root.join(file_name("paneflow-resume")), false);
@@ -315,6 +320,37 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_runs_paneflow_server_and_retires_inactive_copies_of_either_name() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = package(root);
+        let current = publish(root, &host, root).unwrap();
+        assert_eq!(
+            current.file_name().unwrap(),
+            format!("paneflow-server{}", std::env::consts::EXE_SUFFIX).as_str()
+        );
+        let retired = |id: char, name: &str| {
+            let dir = paneflow_home::server_build_dir_in(root, "0.1.0", &id.to_string().repeat(64));
+            fs::create_dir(&dir).unwrap();
+            executable(&dir.join(name), false);
+            fs::write(dir.join(LEASE), b"").unwrap();
+            dir
+        };
+        let legacy = retired('1', LEGACY_HOST_EXECUTABLE_FILE_NAME);
+        let previous = retired('2', SERVER_EXECUTABLE_FILE_NAME);
+        let running = retired('3', LEGACY_HOST_EXECUTABLE_FILE_NAME);
+        let foreign = retired('4', "other");
+        let lease = fs::File::open(running.join(LEASE)).unwrap();
+        lease.lock_shared().unwrap();
+        prune_inactive(root, &current.parent().unwrap().canonicalize().unwrap());
+        assert!(!legacy.exists());
+        assert!(!previous.exists());
+        assert!(running.join(LEGACY_HOST_EXECUTABLE_FILE_NAME).is_file());
+        assert!(foreign.exists());
+        assert!(current.is_file());
+    }
+
+    #[test]
     fn failed_publication_names_the_path_and_starts_nothing() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -341,6 +377,6 @@ mod tests {
         fs::write(&host, b"not a signed binary").unwrap();
         let error = publish(root, &host, root).unwrap_err();
         assert!(error.contains("invalid signature"));
-        assert!(error.contains(HOST_EXECUTABLE_FILE_NAME));
+        assert!(error.contains(SERVER_EXECUTABLE_FILE_NAME));
     }
 }

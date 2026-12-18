@@ -2,7 +2,7 @@
 set -uo pipefail
 
 if [ $# -ne 5 ]; then
-  echo "usage: $0 <paneflow-host> <paneflow-session-fixture> <memory|cpu> <out dir> <label>" >&2
+  echo "usage: $0 <paneflow-server> <paneflow-session-fixture> <memory|cpu> <out dir> <label>" >&2
   exit 2
 fi
 host_bin="$1"

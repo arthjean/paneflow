@@ -20,7 +20,7 @@ the files described here.
 ```
 dist/PaneFlow.app/Contents/
   MacOS/paneflow
-  MacOS/paneflow-host
+  MacOS/paneflow-server
   PlugIns/PaneflowDockTile.docktileplugin
   Info.plist
   Resources/PaneFlow.icns
@@ -39,7 +39,7 @@ dist/PaneFlow.app/Contents/
    tile plug-in is the only one today. Every `.framework`, every `.xpc`,
    and every file with the user-execute bit (other than a `.dylib`) is then
    signed with the hardened runtime and `--entitlements`. That covers
-   `paneflow` and `paneflow-host`: files are picked by their execute bit,
+   `paneflow` and `paneflow-server`: files are picked by their execute bit,
    not by their Mach-O type.
 2. **Top-level sign** - the `.app` bundle itself, with `--entitlements`
    bound and the hardened runtime enabled.

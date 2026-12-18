@@ -336,7 +336,7 @@ if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
     $PackageRoot = (Resolve-Path -LiteralPath $PackageRoot).Path
     $RequiredPackageFiles = @(
         "paneflow.exe",
-        "paneflow-host.exe",
+        "paneflow-server.exe",
         "LICENSE.txt",
         "THIRD_PARTY_NOTICES.md",
         "CRATE_LICENSES.md",

@@ -68,6 +68,22 @@ if ((Get-MajorUpgradeVersion $candidateVersion) -le (Get-MajorUpgradeVersion $ba
 }
 Write-Host "Upgrading $baselineVersion to $candidateVersion (UpgradeCode $upgradeCode)"
 
+$candidateDatabase = $installer.OpenDatabase($candidate.FullName, 0)
+$listBoxView = $candidateDatabase.OpenView("SELECT Name FROM _Tables WHERE Name = 'ListBox'")
+[void] $listBoxView.Execute()
+$listBoxTable = $listBoxView.Fetch()
+[void] $listBoxView.Close()
+[void] [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($listBoxView)
+[void] [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($candidateDatabase)
+if ($null -ne $listBoxTable) {
+    throw "Candidate MSI keeps a ListBox table, so InstallValidate would show the FilesInUse dialog"
+}
+
+$fakeAgents = Join-Path $SmokeDir 'agents'
+New-Item -ItemType Directory -Force -Path $fakeAgents | Out-Null
+Set-Content -LiteralPath (Join-Path $fakeAgents 'codex.cmd') -Value '@ping -n 100000 127.0.0.1 >nul' -Encoding ascii
+$env:PATH = "$fakeAgents;$env:PATH"
+
 function Show-LogTail {
     param([Parameter(Mandatory = $true)][string] $Path)
 
@@ -109,13 +125,13 @@ function Invoke-SmokeProcess {
 $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
 $installDir = Join-Path $env:ProgramFiles 'PaneFlow'
 $installedExe = Join-Path $installDir 'paneflow.exe'
-$installedHost = Join-Path $installDir 'paneflow-host.exe'
+$installedLegacyHost = Join-Path $installDir 'paneflow-host.exe'
+$installedServer = Join-Path $installDir 'paneflow-server.exe'
+$installedShim = Join-Path $installDir 'bin\codex.exe'
+$retiredRoot = Join-Path $installDir 'retired'
 $filesInUseMarkers = @(
     'Note: 1: 1611',
-    '`Error` = 1603',
-    '`Error` = 1607',
     '`Error` = 1610',
-    'is being held in use',
     'held files in use',
     'ReplacedInUseFiles'
 )
@@ -163,15 +179,47 @@ function Invoke-LiveHostUpgrade {
     Assert-InstalledVersion -Expected $baselineVersion -Label "$Name install of $baselineVersion"
 
     Invoke-SmokeProcess -FilePath $installedExe -Arguments @('host', 'start') -Label "$Name host start" -TimeoutSeconds 60
-    $liveHosts = @(Get-Process -Name 'paneflow-host' -ErrorAction SilentlyContinue |
-        Where-Object Path -eq $installedHost)
-    if ($liveHosts.Count -eq 0) {
-        throw "$Name host start left no process running $installedHost"
+    $legacy = Test-Path -LiteralPath $installedLegacyHost -PathType Leaf
+    if ($legacy) {
+        $sessionCli = $installedLegacyHost
+        $liveServers = @(Get-Process -Name 'paneflow-host' -ErrorAction SilentlyContinue |
+            Where-Object Path -eq $installedLegacyHost)
+        $retiredImages = @($installedLegacyHost, $installedShim)
+    } else {
+        $sessionCli = $installedServer
+        $status = & $installedExe server status | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $status.pid) {
+            throw "$Name server status names no running server"
+        }
+        $liveServers = @(Get-Process -Id $status.pid -ErrorAction SilentlyContinue)
+        $retiredImages = @($installedShim)
     }
-    foreach ($liveHost in $liveHosts) {
-        $null = $liveHost.Handle
+    if ($liveServers.Count -eq 0) {
+        throw "$Name host start left no server running"
     }
-    Write-Host "$Name live host pid $($liveHosts.Id -join ', ') runs $installedHost"
+    foreach ($liveServer in $liveServers) {
+        $null = $liveServer.Handle
+    }
+    $serverImages = @($liveServers | ForEach-Object { $_.Path })
+    $packaged = @($serverImages | Where-Object { $_.StartsWith("$installDir\", [System.StringComparison]::OrdinalIgnoreCase) })
+    if (-not $legacy -and $packaged.Count -ne 0) {
+        throw "$Name server runs from the install folder ($($packaged -join ', ')) instead of its versioned copy"
+    }
+    Write-Host "$Name live server pid $($liveServers.Id -join ', ') runs $($serverImages -join ', ')"
+    Invoke-SmokeProcess -FilePath $sessionCli -Arguments @('session', 'create', '--title', 'shim', '--shell', $installedShim) -Label "$Name shim session" -TimeoutSeconds 60
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 250
+        $liveShims = @(Get-Process -Name 'codex' -ErrorAction SilentlyContinue | Where-Object Path -eq $installedShim)
+    } while ($liveShims.Count -eq 0 -and (Get-Date) -lt $deadline)
+    if ($liveShims.Count -eq 0) {
+        throw "$Name shim session left no process running $installedShim"
+    }
+    foreach ($liveShim in $liveShims) {
+        $null = $liveShim.Handle
+    }
+    $liveImages = @($liveServers) + @($liveShims)
+    Write-Host "$Name live shim pid $($liveShims.Id -join ', ') runs $installedShim"
 
     $upgradeLog = Join-Path $SmokeDir "$Name-upgrade.log"
     Invoke-Msiexec `
@@ -184,15 +232,62 @@ function Invoke-LiveHostUpgrade {
         throw "$Name upgrade log reports files in use"
     }
     Assert-InstalledVersion -Expected $candidateVersion -Label "$Name upgrade to $candidateVersion"
-    $survivors = @($liveHosts | Where-Object { -not $_.HasExited })
-    if ($survivors.Count -ne 0) {
-        throw "$Name upgrade left the old host image running as pid $($survivors.Id -join ', ')"
+    $stopped = @($liveImages | Where-Object { $_.HasExited })
+    if ($stopped.Count -ne 0) {
+        throw "$Name upgrade stopped pid $($stopped.Id -join ', ')"
     }
+    $reported = @(Select-String -LiteralPath $upgradeLog -Pattern 'The file (.+) is being held in use' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } |
+        Sort-Object -Unique)
+    foreach ($file in $reported) {
+        $relative = $file.Substring($installDir.Length + 1)
+        $moved = @(Get-ChildItem -LiteralPath $retiredRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $relative) -PathType Leaf })
+        if ($moved.Count -ne 1) {
+            throw "$Name upgrade replaced the file in use $file instead of moving it under $retiredRoot"
+        }
+        Write-Host "$Name upgrade moved the file in use $file under $($moved[0].FullName)"
+    }
+    if ($reported -notcontains $installedShim) {
+        throw "$Name upgrade log does not report the running $installedShim, so the files-in-use path went untested"
+    }
+    foreach ($image in $retiredImages) {
+        $relative = $image.Substring($installDir.Length + 1)
+        $retired = @(Get-ChildItem -LiteralPath $retiredRoot -Recurse -File -Filter (Split-Path -Leaf $image) -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.EndsWith("\$relative", [System.StringComparison]::OrdinalIgnoreCase) })
+        if ($retired.Count -ne 1) {
+            throw "$Name upgrade did not move the running $image under $retiredRoot"
+        }
+    }
+    if (Test-Path -LiteralPath $installedLegacyHost) {
+        throw "$Name upgrade left $installedLegacyHost in the install folder"
+    }
+    if (-not (Test-Path -LiteralPath $installedServer -PathType Leaf)) {
+        throw "$Name upgrade did not install $installedServer"
+    }
+    if (-not $legacy) {
+        foreach ($image in $serverImages) {
+            if (-not (Test-Path -LiteralPath $image -PathType Leaf)) {
+                throw "$Name upgrade removed the versioned server copy $image"
+            }
+        }
+    }
+    Write-Host "$Name pid $($liveImages.Id -join ', ') kept running through the upgrade"
+    if ($legacy) {
+        $liveImages | Stop-Process -Force
+    } else {
+        Invoke-SmokeProcess -FilePath $installedExe -Arguments @('server', 'stop', '--yes') -Label "$Name server stop" -TimeoutSeconds 60
+    }
+    $liveImages | Wait-Process -Timeout 30
 
     Invoke-Msiexec `
         -Arguments @('/x', $candidate.FullName, '/qn', '/norestart') `
         -Log (Join-Path $SmokeDir "$Name-uninstall.log") `
         -Label "$Name uninstall of $candidateVersion"
+    if (Test-Path -LiteralPath $installDir) {
+        Get-ChildItem -LiteralPath $installDir -Recurse -Force | ForEach-Object { Write-Host $_.FullName }
+        throw "$Name uninstall left $installDir behind"
+    }
 }
 
 Invoke-LiveHostUpgrade -Name 'relay-args' -Properties @('MSIRESTARTMANAGERCONTROL=Disable')

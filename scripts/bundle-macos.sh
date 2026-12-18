@@ -61,7 +61,7 @@ if [ -z "$TARGET_DIR" ]; then
 fi
 
 BIN="$TARGET_DIR/paneflow"
-HOST_BIN="$TARGET_DIR/paneflow-host"
+HOST_BIN="$TARGET_DIR/paneflow-server"
 INFO_PLIST_SRC="$REPO_ROOT/assets/Info.plist"
 ICNS_SRC="$REPO_ROOT/assets/PaneFlow.icns"
 
@@ -87,7 +87,7 @@ rm -rf "$APP"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 install -m 0755 "$BIN" "$MACOS_DIR/paneflow"
-install -m 0755 "$HOST_BIN" "$MACOS_DIR/paneflow-host"
+install -m 0755 "$HOST_BIN" "$MACOS_DIR/paneflow-server"
 install -m 0644 "$ICNS_SRC" "$RESOURCES_DIR/PaneFlow.icns"
 install -m 0644 "$REPO_ROOT/LICENSE" "$RESOURCES_DIR/LICENSE"
 install -m 0644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/APP_THIRD_PARTY_NOTICES.md"

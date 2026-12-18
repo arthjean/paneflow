@@ -191,7 +191,7 @@ fn stop(home: &Path, force: bool) -> Result<i32, CliError> {
                 ));
             }
             lines.push(
-                "stop each session with `paneflow-host session stop <id>` first, or rerun with `--force` to end them all"
+                "stop each session with `paneflow-server session stop <id>` first, or rerun with `--force` to end them all"
                     .to_string(),
             );
             return Err(CliError::runtime(lines.join("\n")));

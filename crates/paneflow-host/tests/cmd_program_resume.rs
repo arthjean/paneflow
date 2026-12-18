@@ -44,7 +44,7 @@ fn trusting_rules(work: &Path) -> String {
 }
 
 fn built(stem: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .parent()
         .unwrap()
         .join(format!("{stem}.exe"));
@@ -132,7 +132,7 @@ impl Bench {
             .append(true)
             .open(self.host_log_path())
             .unwrap();
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(&self.home)
             .arg("serve")
@@ -431,7 +431,7 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
     let saved_a = std::fs::read(&path_a).unwrap();
     let saved_b = std::fs::read(&path_b).unwrap();
     paneflow_host::cold_text::write(&bench.home, &first, "prior output").unwrap();
-    let mut restore = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+    let mut restore = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
     restore
         .arg("--home")
         .arg(&bench.home)

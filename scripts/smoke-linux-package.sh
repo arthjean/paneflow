@@ -43,6 +43,57 @@ assert_version() {
   echo "$actual"
 }
 
+assert_payload() {
+  local label="$1" listing="$2" path
+  shift 2
+  for path in "$@"; do
+    if ! grep -Fxq "$path" <<< "$listing"; then
+      echo "::error::$label does not install $path"
+      exit 1
+    fi
+  done
+  if grep -Eq '/paneflow-host$' <<< "$listing"; then
+    echo "::error::$label still installs the retired paneflow-host executable"
+    exit 1
+  fi
+}
+
+assert_deb_payload() {
+  local deb="$1"
+  assert_payload "$(basename "$deb")" "$(dpkg-deb -c "$deb" | sed -E 's#^.* \./#/#')" \
+    /usr/bin/paneflow /usr/bin/paneflow-server \
+    /usr/share/doc/paneflow/copyright \
+    /usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md \
+    /usr/share/doc/paneflow/CRATE_LICENSES.md
+}
+
+assert_rpm_payload() {
+  local rpm="$1"
+  assert_payload "$(basename "$rpm")" "$(rpm -qlp "$rpm")" \
+    /usr/bin/paneflow /usr/bin/paneflow-server \
+    /usr/share/doc/paneflow/LICENSE \
+    /usr/share/doc/paneflow/THIRD_PARTY_NOTICES.md \
+    /usr/share/doc/paneflow/CRATE_LICENSES.md
+}
+
+assert_server_installed() {
+  assert_version paneflow-server paneflow-server
+  if [ -e /usr/bin/paneflow-host ]; then
+    echo "::error::the package left the retired /usr/bin/paneflow-host installed"
+    exit 1
+  fi
+}
+
+assert_removed() {
+  local path
+  for path in /usr/bin/paneflow /usr/bin/paneflow-server "$@"; do
+    if [ -e "$path" ]; then
+      echo "::error::removing the package left $path behind"
+      exit 1
+    fi
+  done
+}
+
 three_attempts() {
   local label="$1" attempt
   shift
@@ -87,12 +138,20 @@ smoke_ubuntu() {
   stage "Assert paneflow starts on the glibc floor and reports the released version"
   assert_version paneflow paneflow
 
+  stage "Assert the package ships paneflow-server and the license files"
+  assert_deb_payload "$deb"
+  assert_server_installed
+
   stage "Idempotency - pre-existing paneflow.list is not overwritten"
   custom='deb [trusted=yes] https://mirror.example.com/paneflow stable main'
   echo "$custom" > /etc/apt/sources.list.d/paneflow.list
   "${RETRY[@]}" apt-get install --reinstall -y --no-install-recommends "$deb"
   grep -Fxq "$custom" /etc/apt/sources.list.d/paneflow.list \
     || { echo "::error::postinst overwrote a pre-existing paneflow.list"; exit 1; }
+
+  stage "Purge paneflow.deb (exercises postrm)"
+  apt-get purge -y paneflow
+  assert_removed /etc/apt/sources.list.d/paneflow.list /usr/share/keyrings/paneflow-archive.asc
 }
 
 smoke_debian() {
@@ -108,8 +167,16 @@ smoke_debian() {
   stage "Assert paneflow --version matches the released tag"
   assert_version paneflow paneflow
 
+  stage "Assert the package ships paneflow-server and the license files"
+  assert_deb_payload "$deb"
+  assert_server_installed
+
   stage "Assert postinst wrote paneflow.list (Debian path)"
   test -f /etc/apt/sources.list.d/paneflow.list
+
+  stage "Purge paneflow.deb (exercises postrm on Debian 12)"
+  apt-get purge -y paneflow
+  assert_removed /etc/apt/sources.list.d/paneflow.list /usr/share/keyrings/paneflow-archive.asc
 }
 
 smoke_fedora() {
@@ -117,6 +184,10 @@ smoke_fedora() {
   stage "Install paneflow.rpm (exercises %post scriptlet)"
   rpm="$(single_asset 'paneflow-*.rpm')"
   "${RETRY[@]}" dnf install -y --allowerasing "$rpm"
+
+  stage "Assert the package ships paneflow-server and the license files"
+  assert_rpm_payload "$rpm"
+  assert_server_installed
 
   stage "Assert %post wrote /etc/yum.repos.d/paneflow.repo"
   test -f /etc/yum.repos.d/paneflow.repo
@@ -140,6 +211,10 @@ CUSTOMEOF
   "${RETRY[@]}" dnf reinstall -y --allowerasing "$rpm"
   grep -Fq 'PaneFlow (custom mirror)' /etc/yum.repos.d/paneflow.repo \
     || { echo "::error::%post overwrote a pre-existing paneflow.repo"; exit 1; }
+
+  stage "Remove paneflow.rpm (exercises %preun)"
+  dnf remove -y paneflow
+  assert_removed /etc/yum.repos.d/paneflow.repo
 }
 
 smoke_opensuse() {
@@ -166,9 +241,17 @@ smoke_opensuse() {
   stage "Assert paneflow --version matches the released tag"
   assert_version paneflow paneflow
 
+  stage "Assert the package ships paneflow-server and the license files"
+  assert_rpm_payload "$rpm"
+  assert_server_installed
+
   stage "Assert %post wrote paneflow.repo"
   test -f /etc/zypp/repos.d/paneflow.repo
   grep -Fq '[paneflow]' /etc/zypp/repos.d/paneflow.repo
+
+  stage "Remove paneflow.rpm (exercises %preun on openSUSE)"
+  zypper --non-interactive --disable-repositories remove paneflow
+  assert_removed /etc/zypp/repos.d/paneflow.repo
 }
 
 smoke_arch() {
@@ -189,13 +272,13 @@ smoke_arch() {
     exit 1
   fi
   assert_version "$paneflow_bin" paneflow
-  host_bin="$(dirname "$paneflow_bin")/paneflow-host"
+  host_bin="$(dirname "$paneflow_bin")/paneflow-server"
   if [ ! -x "$host_bin" ]; then
-    echo "::error::paneflow-host is missing next to $paneflow_bin; hosted terminal sessions cannot start"
+    echo "::error::paneflow-server is missing next to $paneflow_bin; hosted terminal sessions cannot start"
     ls -laR /opt/paneflow-smoke
     exit 1
   fi
-  assert_version "$host_bin" paneflow-host
+  assert_version "$host_bin" paneflow-server
 }
 
 case "$DISTRO" in

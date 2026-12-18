@@ -154,7 +154,7 @@ run_step verifier bash -c 'cd crates/paneflow-host && "$1" gates:: gate_runs:: a
 run_step gates env \
   PANEFLOW_PERF_GATES_DIR="$out" \
   PANEFLOW_BENCH_OUT="$out/perf-gates.json" \
-  PANEFLOW_BENCH_HOST="$bin_dir/paneflow-host" \
+  PANEFLOW_BENCH_HOST="$bin_dir/paneflow-server" \
   PANEFLOW_BENCH_FIXTURE="$bin_dir/paneflow-session-fixture" \
   PANEFLOW_BENCH_CONTROLLER="$bin_dir/paneflow" \
   bash -c 'cd crates/paneflow-host && "$1" perf_gates --ignored --exact --nocapture --test-threads=1' _ "$harness"

@@ -124,7 +124,10 @@ mod tests {
     #[test]
     fn the_packaged_directory_next_to_the_host_wins_over_the_state_home() {
         let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("app").join(file_name("paneflow-host"));
+        let exe = root
+            .path()
+            .join("app")
+            .join(file_name(crate::bootstrap::SERVER_EXECUTABLE_STEM));
         touch(&exe);
         let packaged = root.path().join("app").join("bin");
         touch(&packaged.join(file_name(AI_HOOK_STEM)));
@@ -137,7 +140,10 @@ mod tests {
     #[test]
     fn the_state_home_answers_when_nothing_ships_beside_the_host() {
         let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("app").join(file_name("paneflow-host"));
+        let exe = root
+            .path()
+            .join("app")
+            .join(file_name(crate::bootstrap::SERVER_EXECUTABLE_STEM));
         touch(&exe);
         let home = root.path().join("home");
         let cached = home.join("cache").join("bin").join(HELPER_VERSION);
@@ -159,7 +165,10 @@ mod tests {
     #[test]
     fn the_versioned_shim_directory_wins_over_the_hook_only_state_directory() {
         let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("usr").join(file_name("paneflow-host"));
+        let exe = root
+            .path()
+            .join("usr")
+            .join(file_name(crate::bootstrap::SERVER_EXECUTABLE_STEM));
         touch(&exe);
         let home = root.path().join("home");
         touch(&home.join("bin").join(file_name(AI_HOOK_STEM)));

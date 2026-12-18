@@ -24,7 +24,7 @@ impl Drop for HostGuard {
 }
 
 fn host_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 fn claude_settings_path() -> PathBuf {

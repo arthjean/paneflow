@@ -534,7 +534,7 @@ impl ServedHost {
     fn spawn() -> Self {
         let home = tempfile::tempdir().unwrap();
         let log = home.path().join("host.log");
-        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(home.path())
             .arg("serve")
@@ -565,7 +565,7 @@ impl ServedHost {
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(self.home.path())
             .args(args)

@@ -48,13 +48,13 @@ fi
 
 uid=$(id -u)
 read -r -a desktops <<<"$(pgrep -u "$uid" -x paneflow | tr '\n' ' ' || true)"
-read -r -a hosts <<<"$(pgrep -u "$uid" -x paneflow-host | tr '\n' ' ' || true)"
+read -r -a hosts <<<"$(pgrep -u "$uid" -x paneflow-server | tr '\n' ' ' || true)"
 if [ "${#desktops[@]}" -ne 1 ]; then
   echo "expected exactly one running paneflow desktop, found ${#desktops[@]} (${desktops[*]:-none}): quit every other Paneflow instance and run this script from a terminal outside Paneflow" >&2
   exit 1
 fi
 if [ "${#hosts[@]}" -ne 1 ]; then
-  echo "expected exactly one running paneflow-host, found ${#hosts[@]} (${hosts[*]:-none})" >&2
+  echo "expected exactly one running paneflow-server, found ${#hosts[@]} (${hosts[*]:-none})" >&2
   exit 1
 fi
 

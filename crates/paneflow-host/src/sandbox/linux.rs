@@ -439,7 +439,7 @@ mod tests {
         std::fs::create_dir_all(runtime.join("work")).unwrap();
         std::fs::create_dir_all(runtime.join("paneflow-dev")).unwrap();
         SandboxPlan {
-            helper: Ok(PathBuf::from("/opt/paneflow-host")),
+            helper: Ok(PathBuf::from("/opt/paneflow-server")),
             ssh_agent: None,
             ..SandboxPlan::new(
                 &home,
@@ -504,7 +504,7 @@ mod tests {
         let plan = plan(root.path());
         let args = bwrap_args(
             &plan,
-            Path::new("/opt/paneflow-host"),
+            Path::new("/opt/paneflow-server"),
             "/bin/sh",
             &["-l".into()],
         );
@@ -518,7 +518,7 @@ mod tests {
             format!("--bind {0} {0}", plan.session_data_dir.display()),
             format!("--bind {0} {0}", plan.cwd.display()),
             format!(
-                "-- /opt/paneflow-host sandbox-exec --unix-allow {}",
+                "-- /opt/paneflow-server sandbox-exec --unix-allow {}",
                 plan.pane_dir.display()
             ),
             "--session s-1 -- /bin/sh -l".to_string(),

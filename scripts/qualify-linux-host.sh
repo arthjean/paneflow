@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ ! -x "$app/bin/paneflow-host" ] || [ ! -x "$fixture" ] || [ -z "$out" ]; then
+if [ ! -x "$app/bin/paneflow-server" ] || [ ! -x "$fixture" ] || [ -z "$out" ]; then
   echo "usage: $0 --app <extracted paneflow.app> --fixture <paneflow-session-fixture> --out <ledger.tsv> [--route <install route>]" >&2
   exit 2
 fi
@@ -25,7 +25,7 @@ mkdir -p "$work/bin" "$work/home" "$work/run"
 chmod 700 "$work/run"
 cp -R "$app" "$work/app"
 cp "$fixture" "$work/bin/paneflow-session-fixture"
-host_bin="$work/app/bin/paneflow-host"
+host_bin="$work/app/bin/paneflow-server"
 desktop_bin="$work/app/bin/paneflow"
 fixture_bin="$work/bin/paneflow-session-fixture"
 host_real=$(readlink -f "$host_bin")

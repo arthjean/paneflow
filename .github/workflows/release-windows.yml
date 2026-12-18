@@ -138,7 +138,7 @@ jobs:
           if ($env:WINDOWS_HELPERS_PREPARED -eq 'true') {
               $env:PANEFLOW_SKIP_EMBED_BUILD = '1'
           }
-          cargo build --release -p paneflow-app -p paneflow-host --locked --target $env:TARGET
+          cargo build --release -p paneflow-app -p paneflow-server --locked --target $env:TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preflight WiX v3 toolchain

@@ -14,13 +14,13 @@ $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
 $desktops = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow.exe'")
-$hosts = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow-host.exe'")
+$hosts = @(Get-CimInstance Win32_Process -Filter "Name = 'paneflow-server.exe'")
 if ($desktops.Count -ne 1) {
     Write-Error "expected exactly one running paneflow desktop, found $($desktops.Count): quit every other Paneflow instance and run this script from a terminal outside Paneflow"
     exit 1
 }
 if ($hosts.Count -ne 1) {
-    Write-Error "expected exactly one running paneflow-host, found $($hosts.Count)"
+    Write-Error "expected exactly one running paneflow-server, found $($hosts.Count)"
     exit 1
 }
 

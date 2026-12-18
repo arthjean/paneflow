@@ -18,7 +18,7 @@ const EXIT_GRACE_ENV: &str = "PANEFLOW_TEST_RESUME_EXIT_GRACE_MS";
 const SHORT_EXIT_GRACE: Duration = Duration::from_millis(200);
 
 fn built(stem: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-host"))
+    let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
         .parent()
         .unwrap()
         .join(format!("{stem}.exe"));
@@ -106,7 +106,7 @@ impl Bench {
             .append(true)
             .open(self.home.join("host-test.log"))
             .unwrap();
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-host"));
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
         command
             .arg("--home")
             .arg(&self.home)

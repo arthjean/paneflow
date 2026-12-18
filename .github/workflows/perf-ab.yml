@@ -7,6 +7,7 @@ on:
       - "src-app/src/app/**"
       - "crates/paneflow-host/**"
       - "crates/paneflow-serve/**"
+      - "crates/paneflow-server/**"
       - "crates/paneflow-terminal-ghostty/**"
       - "native/libghostty/**"
       - "Cargo.lock"

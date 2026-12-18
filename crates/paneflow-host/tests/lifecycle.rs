@@ -16,7 +16,7 @@ use paneflow_ipc_client::IpcTransport;
 use paneflow_ipc_client::host_control::{HostControl, HostTransport};
 
 fn host_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
 }
 
 #[cfg(windows)]

@@ -1,7 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_host::bootstrap::{LEGACY_HOST_EXECUTABLE_FILE_NAME, SERVER_EXECUTABLE_FILE_NAME};
+use serde_json::Value;
 
 #[path = "support/server.rs"]
 mod support;
@@ -23,7 +27,11 @@ fn isolated_home() -> tempfile::TempDir {
 }
 
 fn paneflow(home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_paneflow"))
+    paneflow_at(Path::new(env!("CARGO_BIN_EXE_paneflow")), home, args)
+}
+
+fn paneflow_at(controller: &Path, home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(controller)
         .args(args)
         .env(paneflow_home::HOME_ENV, home)
         .env_remove(paneflow_home::SERVER_ENV)
@@ -190,4 +198,119 @@ fn serve_run_refuses_to_start_a_worker_beside_a_server_and_names_its_pid() {
         stderr.contains(&format!("pid {}", adoption.identity.pid)),
         "the refusal names the server: {stderr}"
     );
+}
+
+fn answer(output: &std::process::Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("the CLI answers JSON")
+}
+
+#[test]
+fn the_cli_and_the_app_join_one_paneflow_server_run_from_the_versioned_copy() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
+    let _stops = StopsTheServer(home);
+
+    let started = answer(&paneflow(home, &["host", "start"]));
+    assert_eq!(started["started"], true, "{started}");
+    let pid = started["identity"]["pid"].as_u64().unwrap();
+    let status = answer(&paneflow(home, &["server", "status"]));
+    assert_eq!(status["pid"], pid);
+    let executable = PathBuf::from(started["executable"].as_str().unwrap());
+    assert_eq!(
+        executable.file_name().unwrap(),
+        format!("paneflow-server{}", std::env::consts::EXE_SUFFIX).as_str()
+    );
+    assert_eq!(
+        executable.parent().unwrap().canonicalize().unwrap(),
+        paneflow_home::server_build_dir_in(
+            home,
+            env!("CARGO_PKG_VERSION"),
+            status["build_id"].as_str().unwrap()
+        )
+        .canonicalize()
+        .unwrap()
+    );
+
+    let app = paneflow_serve::ensure_worker_running(home, controller)
+        .expect("the app adopts the server the CLI started");
+    assert!(!app.started);
+    assert_eq!(u64::from(app.identity.pid), pid);
+    let again = answer(&paneflow(home, &["host", "start"]));
+    assert_eq!(again["started"], false);
+    assert_eq!(again["identity"]["pid"], pid);
+}
+
+#[test]
+fn a_compatible_server_running_under_the_old_executable_name_is_joined_and_never_migrated() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let built = Path::new(env!("CARGO_BIN_EXE_paneflow"));
+    let _stops = StopsTheServer(home);
+    let package = tempfile::tempdir().unwrap();
+    let controller = package.path().join(built.file_name().unwrap());
+    std::fs::copy(built, &controller).expect("the updated app");
+    let old_name = package.path().join(LEGACY_HOST_EXECUTABLE_FILE_NAME);
+    std::fs::copy(built.with_file_name(SERVER_EXECUTABLE_FILE_NAME), &old_name)
+        .expect("the server is built beside the app");
+    let cli = |args: &[&str]| paneflow_at(&controller, home, args);
+    let mut server = Command::new(&old_name)
+        .arg("--home")
+        .arg(home)
+        .arg("serve")
+        .env_remove(paneflow_home::SERVER_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the old-name server starts");
+    let pid = server.id();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let hello = paneflow_host::ClientHello::local("old-name-test");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !matches!(
+        paneflow_host::probe(home, &endpoint, &hello),
+        paneflow_host::Probe::Running(identity) if identity.pid == pid
+    ) {
+        assert!(
+            Instant::now() < deadline && server.try_wait().unwrap().is_none(),
+            "the old-name server never answered on {}",
+            endpoint.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert!(!package.path().join(SERVER_EXECUTABLE_FILE_NAME).exists());
+    let joined = answer(&cli(&["host", "start"]));
+    assert_eq!(joined["started"], false, "{joined}");
+    assert_eq!(joined["identity"]["pid"], pid);
+    assert_eq!(answer(&cli(&["server", "status"]))["pid"], pid);
+    let app = paneflow_serve::ensure_worker_running(home, &controller)
+        .expect("the app adopts the old-name server");
+    assert!(!app.started);
+    assert_eq!(app.identity.pid, pid);
+    assert!(
+        paneflow_host::bootstrap::legacy_host(home).is_none(),
+        "a compatible server is never offered the legacy migration"
+    );
+
+    let stopped = cli(&["server", "stop", "--yes"]);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while server.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "server stop left the old-name server running"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

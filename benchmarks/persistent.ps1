@@ -65,7 +65,7 @@ if (-not $harness -or -not (Test-Path $harness)) {
     Write-Error "the persistent_baseline harness was not built: $harness"
     exit 2
 }
-$env:PANEFLOW_BENCH_HOST = Join-Path $root "target/release/paneflow-host.exe"
+$env:PANEFLOW_BENCH_HOST = Join-Path $root "target/release/paneflow-server.exe"
 $env:PANEFLOW_BENCH_FIXTURE = Join-Path $root "target/release/paneflow-session-fixture.exe"
 if ($WithWorker -or $WithDesktop -or $WorkerReplacement) {
     $env:PANEFLOW_BENCH_CONTROLLER = Join-Path $root "target/release/paneflow.exe"

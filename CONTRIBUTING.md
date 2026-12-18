@@ -43,20 +43,19 @@ Without them the build fails. On Windows, run `scripts/fetch-libghostty.ps1`
 and `scripts/dev.ps1` in PowerShell 7; `dev.ps1` also fetches the pinned
 ConPTY runtime.
 
-`scripts/dev.sh` builds the app and its session host and runs the window. A
-debug build keeps its state in `~/.paneflow-dev`, apart from the installed
-app's `~/.paneflow`, so your live sessions stay untouched even when you
-develop from inside a Paneflow pane. To run a second instance with its own
+`scripts/dev.sh` builds the app and its server, `paneflow-server`, and runs the
+window. A debug build keeps its state in `~/.paneflow-dev`, apart from the
+installed app's `~/.paneflow`, so your live sessions stay untouched even when
+you develop from inside a Paneflow pane. To run a second instance with its own
 state, pass a tag:
 
 ```bash
 scripts/dev.sh --tag review
-PANEFLOW_HOME=~/.paneflow-dev-review target/debug/paneflow serve stop
-PANEFLOW_HOME=~/.paneflow-dev-review target/debug/paneflow host stop
+PANEFLOW_HOME=~/.paneflow-dev-review target/debug/paneflow server stop --yes
 ```
 
-Stop a dev instance through its home's `stop` commands or by the PID you
-started. **Never stop Paneflow processes by name** (`pkill paneflow-host`,
+Stop a dev instance through its home's `server stop` or by the PID you
+started. **Never stop Paneflow processes by name** (`pkill paneflow-server`,
 `killall paneflow`): the installed app's processes carry the same names, and
 killing them ends every live pane on your machine.
 
