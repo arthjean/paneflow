@@ -177,20 +177,6 @@ impl HostClient {
         Self::greet_control(Transport::Direct(control), hello, handshake_deadline)
     }
 
-    pub fn connect_legacy_line(
-        endpoint: &Path,
-        hello: &ClientHello,
-    ) -> Result<Self, HostClientError> {
-        let handshake_deadline = REQUEST_DEADLINE;
-        let wire =
-            Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, handshake_deadline)
-                .map_err(|source| HostClientError::Unreachable {
-                    endpoint: endpoint.display().to_string(),
-                    source,
-                })?;
-        Self::greet(Transport::Wire(wire), hello, handshake_deadline)
-    }
-
     pub fn over_control(
         link: paneflow_wire::link::Link,
         hello: &ClientHello,

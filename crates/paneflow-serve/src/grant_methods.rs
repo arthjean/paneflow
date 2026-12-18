@@ -28,8 +28,6 @@ use crate::registry::ServeError;
 use crate::server::Worker;
 use crate::state::{GrantHolderFacts, now_ms};
 
-pub const METHOD_HOST_GRANTS_SET: &str = "host.grants.set";
-
 const ALLOW: &str = "allow";
 const DENY: &str = "deny";
 
@@ -234,21 +232,7 @@ impl Worker {
         )
     }
 
-    pub fn push_grants_to_host(&self, set: &GrantSet) {
-        if matches!(self.core, crate::core::Core::InServer(_)) {
-            return;
-        }
-        let params = serde_json::to_value(set).unwrap_or_else(|_| json!({}));
-        if let Err(error) = self.core.call(METHOD_HOST_GRANTS_SET, params) {
-            log::debug!(
-                "paneflow-serve: cannot send grant revision {} to the host: {error}",
-                set.revision
-            );
-        }
-    }
-
     pub fn publish_grant_change(&self, change: Change) {
-        self.push_grants_to_host(&change.set);
         let mut data = Map::new();
         data.insert("revision".into(), json!(change.revision));
         data.insert("revoked".into(), json!(change.revoked));

@@ -2397,15 +2397,8 @@ mod tests {
             },
         )
         .unwrap();
-        let worker = paneflow_serve::open_with(
-            home.path(),
-            paneflow_serve::Launching {
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let worker =
+            paneflow_serve::open_with(&host, paneflow_serve::Launching::default()).unwrap();
         host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         let server =

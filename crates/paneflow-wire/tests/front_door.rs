@@ -92,6 +92,31 @@ fn a_path_without_a_handler_answers_404_with_a_not_found_error() {
 }
 
 #[test]
+fn a_line_delimited_json_rpc_client_gets_400_naming_the_http_protocol_and_reaches_no_handler() {
+    let endpoint = serve(FrontDoorLimits::default());
+    for request in [
+        &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"host.hello\",\"params\":{}}\n"[..],
+        b"\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"/api/echo\"}\n",
+    ] {
+        let response = exchange(&endpoint.path, request, TIMEOUT)
+            .unwrap()
+            .expect("the line client is answered");
+        assert_eq!(response.status, 400);
+        let body = response.json().unwrap();
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        for named in [
+            "line-delimited JSON-RPC",
+            paneflow_wire::CONTROL_PATH,
+            paneflow_wire::CONTROL_SUBPROTOCOL,
+            paneflow_wire::CALL_PATH,
+        ] {
+            assert!(message.contains(named), "{named} missing from {message}");
+        }
+    }
+}
+
+#[test]
 fn a_request_head_over_eight_kib_answers_431() {
     let endpoint = serve(FrontDoorLimits::default());
     let filler = "a".repeat(9 * 1024);

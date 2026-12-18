@@ -328,10 +328,12 @@ fn a_launch_env_request_sandboxes_the_pane_across_a_restart_and_an_unknown_one_i
             .contains_key(paneflow_config::schema::SANDBOX_REQUEST_ENV)
     );
     let session = summary.manifest.session.clone();
-    let mut lister =
-        paneflow_ipc_client::host_control::HostControl::connect(&fixture.endpoint, "sandbox-ls")
-            .unwrap();
-    let listed = lister.request("surface.list", json!({})).unwrap();
+    let mut lister = paneflow_host::HostClient::connect(
+        &fixture.endpoint,
+        &paneflow_host::protocol::ClientHello::control("sandbox-ls"),
+    )
+    .unwrap();
+    let listed = lister.call("surface.list", json!({})).unwrap();
     let row = listed["surfaces"]
         .as_array()
         .unwrap()

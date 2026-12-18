@@ -273,7 +273,6 @@ fn a_pane_leader_that_outlives_a_killed_host_is_classified_from_its_manifest() {
     let classifier = PeerClassifier::new(
         Some(host.endpoint.clone()),
         Some(host.home.path().to_path_buf()),
-        "kernel-matrix-worker",
     );
     let (membership, by) = classifier.membership(&read);
     println!(

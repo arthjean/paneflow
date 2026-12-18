@@ -72,8 +72,6 @@ use crate::limits::MAX_REQUEST_LEN;
 
 const MAX_REQUEST_CONNECTIONS: usize = 16;
 
-const WINDOW_CLASSIFY_CLIENT: &str = "paneflow-window-classify";
-
 const MAX_SUBSCRIPTION_CONNECTIONS: usize = 16;
 
 const MAX_CONCURRENT_CONNECTIONS: usize = MAX_REQUEST_CONNECTIONS + MAX_SUBSCRIPTION_CONNECTIONS;
@@ -864,7 +862,6 @@ fn window_classifier() -> paneflow_host::peer::PeerClassifier {
     paneflow_host::peer::PeerClassifier::new(
         paneflow_host::endpoint::host_endpoint_path_for_current_home(),
         paneflow_home::paneflow_home(),
-        WINDOW_CLASSIFY_CLIENT,
     )
 }
 
@@ -2399,7 +2396,6 @@ mod counters_tests {
         let classifier = paneflow_host::peer::PeerClassifier::new(
             Some(host_endpoint),
             Some(dir.path().to_path_buf()),
-            WINDOW_CLASSIFY_CLIENT,
         );
         let (request_tx, _never_drained) = smol::channel::bounded(1);
         let server = std::thread::spawn(move || {
@@ -2476,7 +2472,6 @@ mod counters_tests {
         let classifier = paneflow_host::peer::PeerClassifier::new(
             Some(host_endpoint),
             Some(dir.path().to_path_buf()),
-            WINDOW_CLASSIFY_CLIENT,
         );
         let (request_tx, _never_drained) = smol::channel::bounded(1);
         let server = std::thread::spawn(move || {
@@ -2686,7 +2681,6 @@ mod caller_identity_tests {
         let classifier = Arc::new(paneflow_host::peer::PeerClassifier::new(
             Some(host_endpoint.clone()),
             Some(home.path().to_path_buf()),
-            WINDOW_CLASSIFY_CLIENT,
         ));
         let policy = Arc::new(paneflow_host::policy::PolicySource::new(
             config_path,
@@ -2816,7 +2810,6 @@ mod caller_identity_tests {
         let classifier = Arc::new(paneflow_host::peer::PeerClassifier::new(
             Some(host_endpoint.clone()),
             Some(home.path().to_path_buf()),
-            WINDOW_CLASSIFY_CLIENT,
         ));
         std::thread::spawn(move || {
             for _ in 0..2 {

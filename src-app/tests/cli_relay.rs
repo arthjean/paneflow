@@ -50,15 +50,8 @@ impl Instance {
         )
         .unwrap();
         let worker = with_worker.then(|| {
-            let worker = paneflow_serve::open_with(
-                home.path(),
-                paneflow_serve::Launching {
-                    in_server: true,
-                    core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&core))),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            let worker =
+                paneflow_serve::open_with(&core, paneflow_serve::Launching::default()).unwrap();
             core.share_grants(worker.grant_source());
             core.serve_worker_lane(worker.control_lane());
             worker

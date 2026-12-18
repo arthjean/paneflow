@@ -1,9 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use serde_json::{json, Value};
-
-use crate::host_control::{HostControl, REQUEST_DEADLINE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutSurface {
@@ -108,14 +105,6 @@ fn array(value: &Value) -> &[Value] {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
-}
-
-pub fn worker_layout(endpoint: &Path, client: &str) -> Option<WorkerLayout> {
-    let mut control = HostControl::open(endpoint, client, REQUEST_DEADLINE).ok()?;
-    let view = control.request("layout.view", json!({})).ok()?;
-    view.get("view")
-        .filter(|view| view.get("state").is_some())
-        .map(worker_layout_of)
 }
 
 pub fn requested_layout_surface(params: &Value, layout: &WorkerLayout) -> Option<u64> {

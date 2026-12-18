@@ -1,16 +1,13 @@
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use clap::Subcommand;
-use paneflow_host::protocol::{ClientHello, ERR_SESSION_LIVE};
-use paneflow_host::{HostClient, HostClientError, Probe};
+use paneflow_host::protocol::ClientHello;
+use paneflow_host::{HostClient, Probe};
 use serde_json::{Value, json};
 
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 
 const CLIENT_NAME: &str = "paneflow-cli";
-const STOP_WAIT: Duration = Duration::from_secs(5);
-const STOP_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Subcommand, Debug)]
 pub enum HostCommand {
@@ -20,24 +17,29 @@ pub enum HostCommand {
     Start,
     #[command(about = "Report the host serving this PANEFLOW_HOME and every session it knows")]
     Status,
-    #[command(about = "Stop the local host; refused while live sessions remain (they are listed)")]
+    #[command(
+        hide = true,
+        about = "Retired: `paneflow server stop` stops the server"
+    )]
     Stop {
-        #[arg(
-            long,
-            help = "End every live session first instead of refusing; their processes are terminated"
-        )]
-        force: bool,
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        _retired: Vec<String>,
     },
 }
 
+const RETIRED_STOP: &str = "`paneflow host stop` is retired and stopped nothing: the host runs inside the Paneflow server; run `paneflow server stop` to stop the server and the programs it runs";
+
 pub fn run(command: HostCommand) -> Result<i32, CliError> {
+    if let HostCommand::Stop { .. } = command {
+        return Err(CliError::runtime(RETIRED_STOP));
+    }
     let home = paneflow_home::paneflow_home().ok_or_else(|| {
         CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
     })?;
     match command {
         HostCommand::Start => start(&home),
         HostCommand::Status => status(&home),
-        HostCommand::Stop { force } => stop(&home, force),
+        HostCommand::Stop { .. } => Err(CliError::runtime(RETIRED_STOP)),
     }
 }
 
@@ -149,85 +151,10 @@ fn session_line(row: Value) -> Value {
     })
 }
 
-fn stop(home: &Path, force: bool) -> Result<i32, CliError> {
-    let endpoint: PathBuf = paneflow_host::endpoint::host_endpoint_path(home);
-    let hello = ClientHello::local(CLIENT_NAME);
-    let mut client = match HostClient::connect(&endpoint, &hello) {
-        Ok(client) => client,
-        Err(HostClientError::Unreachable { .. }) => {
-            return Err(CliError::target(format!(
-                "no host is serving {} at {}",
-                home.display(),
-                endpoint.display()
-            )));
-        }
-        Err(error) => return Err(CliError::runtime(error.to_string())),
-    };
-    let instance = client.identity().host_instance.clone();
-    match client.call("host.shutdown", json!({"force": force})) {
-        Ok(_) => {}
-        Err(HostClientError::Rpc {
-            code,
-            message,
-            data,
-        }) if code == ERR_SESSION_LIVE => {
-            let mut lines = vec![message];
-            for summary in data
-                .as_ref()
-                .and_then(|d| d["live_sessions"].as_array())
-                .into_iter()
-                .flatten()
-            {
-                lines.push(format!(
-                    "  {} generation {} pid {} {} ({})",
-                    summary["session"].as_str().unwrap_or("?"),
-                    summary["generation"],
-                    summary["process"]["pid"],
-                    summary["launch"]["shell"].as_str().unwrap_or("?"),
-                    summary["current_cwd"]
-                        .as_str()
-                        .or(summary["cwd"].as_str())
-                        .unwrap_or("?")
-                ));
-            }
-            lines.push(
-                "stop each session with `paneflow-server session stop <id>` first, or rerun with `--force` to end them all"
-                    .to_string(),
-            );
-            return Err(CliError::runtime(lines.join("\n")));
-        }
-        Err(error) => return Err(CliError::runtime(error.to_string())),
-    }
-    drop(client);
-    let deadline = Instant::now() + STOP_WAIT;
-    let stopped = loop {
-        if matches!(
-            paneflow_host::probe(home, &endpoint, &hello),
-            Probe::Unreachable(_)
-        ) {
-            break true;
-        }
-        if Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(STOP_POLL);
-    };
-    super::print_json(&json!({
-        "home": home.display().to_string(),
-        "host_instance": instance,
-        "stopped": stopped,
-        "endpoint": endpoint.display().to_string(),
-    }))?;
-    Ok(if stopped {
-        EXIT_OK
-    } else {
-        super::EXIT_TIMEOUT
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn status_reports_a_host_with_every_connection_slot_taken_as_busy() {

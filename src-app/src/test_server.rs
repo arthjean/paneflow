@@ -32,15 +32,8 @@ impl TestServer {
                 }
             }
         };
-        let worker = paneflow_serve::open_with(
-            home,
-            paneflow_serve::Launching {
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
-                ..Default::default()
-            },
-        )
-        .expect("the worker part opens");
+        let worker = paneflow_serve::open_with(&host, paneflow_serve::Launching::default())
+            .expect("the worker part opens");
         host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         let handle = loop {

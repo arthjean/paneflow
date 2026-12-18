@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use crate::event_log::{Delivery, Filter, Subscription};
 use crate::server::Worker;
 
-const CLIENT_NAME: &str = "paneflow-serve-lua";
-
 pub struct WorkerBackend {
     worker: Weak<Worker>,
     home: PathBuf,
@@ -81,11 +79,9 @@ impl WorkerBackend {
         let worker = self.worker.upgrade().ok_or_else(|| {
             CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
         })?;
-        let transport = worker
+        worker
             .core
-            .transport(CLIENT_NAME)
-            .map_err(|reason| Self::unreachable(method, "the local Paneflow host", reason))?;
-        transport
+            .transport()
             .call(method, params)
             .map_err(|message| wire_error(&message))
     }

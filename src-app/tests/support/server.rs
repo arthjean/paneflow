@@ -31,11 +31,9 @@ impl InProcessServer {
             }
         };
         let worker = paneflow_serve::open_with(
-            home,
+            &host,
             Launching {
                 support: LaunchSupport::default(),
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
                 ..Default::default()
             },
         )

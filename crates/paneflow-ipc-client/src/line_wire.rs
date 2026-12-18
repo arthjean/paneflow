@@ -332,15 +332,6 @@ mod tests {
         };
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(2));
-        let control = crate::host_control::HostControl::open(
-            &endpoint,
-            "bounded-control",
-            Duration::from_millis(100),
-        );
-        assert!(
-            matches!(control, Err(crate::host_control::ControlConnectError::Transport(error)) if error.kind() == io::ErrorKind::TimedOut)
-        );
-        assert!(started.elapsed() < Duration::from_secs(2));
         drop(accepted);
         drop(held);
     }

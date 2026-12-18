@@ -1,14 +1,12 @@
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use paneflow_api::{Descriptor, Method, Owner, Reply};
-use paneflow_ipc_client::line_wire::Wire;
 use serde_json::{Value, json};
 
 use crate::authority::{Authority, authorize_call};
 use crate::layout_authority::ConnectionId;
 use crate::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
-use crate::server::{Flow, Worker};
+use crate::server::Worker;
 use paneflow_api::Principal;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,15 +49,6 @@ pub(crate) struct Call<'a, P> {
     pub(crate) authority: &'a Authority,
 }
 
-pub(crate) struct Stream<'a, P> {
-    pub(crate) wire: &'a mut Wire,
-    pub(crate) worker: &'a Arc<Worker>,
-    pub(crate) shutdown: &'a AtomicBool,
-    pub(crate) id: &'a Value,
-    pub(crate) params: P,
-    pub(crate) principal: &'a Principal,
-}
-
 type Handler<P> = fn(&Arc<Worker>, Call<'_, P>) -> Result<Value, ServeError>;
 
 type ReadyHandler = Box<
@@ -68,26 +57,16 @@ type ReadyHandler = Box<
         + Sync,
 >;
 
-type StreamHandler = Box<
-    dyn Fn(&mut Wire, &Arc<Worker>, &AtomicBool, &Value, &Value, &Principal) -> Flow + Send + Sync,
->;
-
 enum Serve {
     Ready(ReadyHandler),
     Closing(ReadyHandler, fn(&Worker)),
-    Stream(StreamHandler),
+    Stream,
 }
 
 pub(crate) struct Entry {
     descriptor: Descriptor,
     schema: OnceLock<Value>,
     serve: Serve,
-}
-
-pub(crate) enum Served {
-    Reply(Result<Value, ServeError>),
-    ReplyThenClose(Result<Value, ServeError>, fn(&Worker)),
-    Streamed(Flow),
 }
 
 impl Entry {
@@ -190,23 +169,8 @@ impl RegistryBuilder {
         )
     }
 
-    pub(crate) fn stream<M: Method>(self, handler: fn(Stream<'_, M::Params>) -> Flow) -> Self {
-        self.push::<M>(
-            Reply::Stream,
-            Serve::Stream(Box::new(
-                move |wire, worker, shutdown, id, raw, principal| match decode::<M::Params>(raw) {
-                    Ok(params) => handler(Stream {
-                        wire,
-                        worker,
-                        shutdown,
-                        id,
-                        params,
-                        principal,
-                    }),
-                    Err(error) => crate::server::write_error(wire, id, &error),
-                },
-            )),
-        )
+    pub(crate) fn stream<M: Method>(self) -> Self {
+        self.push::<M>(Reply::Stream, Serve::Stream)
     }
 
     pub(crate) fn build(self) -> Result<Registry, RegistryError> {
@@ -302,7 +266,7 @@ impl Registry {
                 after(worker);
                 answer
             }
-            Serve::Stream(_) => Err(ServeError::invalid_params(format!(
+            Serve::Stream => Err(ServeError::invalid_params(format!(
                 "{method} is a stream and answers no single call"
             ))),
         }
@@ -331,7 +295,7 @@ impl Registry {
                 after(worker);
                 answer
             }
-            Serve::Stream(_) => Err(ServeError {
+            Serve::Stream => Err(ServeError {
                 code: paneflow_host::worker_lane::ERR_STREAM_ON_CONTROL,
                 message: format!(
                     "{method} is a stream; follow the workspace with {}",
@@ -352,7 +316,7 @@ impl Registry {
         let entry = self
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
-        if !matches!(entry.serve, Serve::Stream(_)) {
+        if !matches!(entry.serve, Serve::Stream) {
             return Err(ServeError::invalid_params(format!(
                 "{method} is not a stream; call it instead of following it"
             )));
@@ -361,50 +325,6 @@ impl Registry {
         let authority = authorize_call(worker, acting, &entry.descriptor, &mut authorized)?;
         entry.validate(params)?;
         Ok((authorized, authority))
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a served request carries its wire, worker, shutdown flag, id, method, params and connection"
-    )]
-    pub(crate) fn serve(
-        &self,
-        wire: &mut Wire,
-        worker: &Arc<Worker>,
-        shutdown: &AtomicBool,
-        id: &Value,
-        method: &str,
-        params: &Value,
-        connection: ConnectionId,
-    ) -> Served {
-        let Some(entry) = self.get(method) else {
-            return Served::Reply(Err(ServeError::method_not_found(method)));
-        };
-        let principal = worker.principal_of(connection);
-        let sent = params;
-        let mut params = params.clone();
-        let authority = match authorize_call(worker, &principal, &entry.descriptor, &mut params) {
-            Ok(authority) => authority,
-            Err(error) => return Served::Reply(Err(error)),
-        };
-        if let Err(error) = entry.validate(sent) {
-            return Served::Reply(Err(error));
-        }
-        let params = &params;
-        match &entry.serve {
-            Serve::Ready(handler) => Served::Reply(handler(worker, params, connection, &authority)),
-            Serve::Closing(handler, after) => {
-                Served::ReplyThenClose(handler(worker, params, connection, &authority), *after)
-            }
-            Serve::Stream(handler) => Served::Streamed(handler(
-                wire,
-                worker,
-                shutdown,
-                id,
-                params,
-                &authority.principal,
-            )),
-        }
     }
 }
 
@@ -453,7 +373,7 @@ mod tests {
     #[test]
     fn a_handler_registered_with_another_reply_kind_is_refused() {
         let error = Registry::builder()
-            .stream::<paneflow_api::methods::worker::Status>(|_| Flow::Close)
+            .stream::<paneflow_api::methods::worker::Status>()
             .build()
             .err()
             .expect("worker.status is declared ready");

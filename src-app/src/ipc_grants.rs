@@ -305,7 +305,7 @@ mod tests {
      {
         let home = tempfile::tempdir().unwrap();
         let running = crate::test_server::TestServer::start(home.path());
-        let windows: Vec<Arc<WindowGrants>> = (0..paneflow_serve::server::MAX_CONNECTIONS + 32)
+        let windows: Vec<Arc<WindowGrants>> = (0..paneflow_host::server::MAX_CONNECTIONS + 32)
             .map(|_| WindowGrants::start(Some(home.path().to_path_buf())))
             .collect();
         let deadline = Instant::now() + Duration::from_secs(60);

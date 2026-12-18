@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paneflow_host::{ServerHandle, SessionHost};
-use paneflow_serve::{Launching, WorkerError, core::Core, worker::RunningWorker};
+use paneflow_serve::{Launching, WorkerError, worker::RunningWorker};
 use paneflow_wire::client::{Control, Opened};
 use serde_json::{Value, json};
 
@@ -61,22 +61,15 @@ pub fn open_with(home: &Path, launching: Launching) -> Result<Server, WorkerErro
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     let mut server = install(&host, launching)?;
     server.listener = Some(
-        ServerHandle::spawn(host, endpoint.clone())
-            .map_err(|source| WorkerError::Endpoint { endpoint, source })?,
+        ServerHandle::spawn(host, endpoint.clone()).map_err(|source| {
+            WorkerError::Storage(format!("cannot serve {}: {source}", endpoint.display()))
+        })?,
     );
     Ok(server)
 }
 
 pub fn install(host: &Arc<SessionHost>, launching: Launching) -> Result<Server, WorkerError> {
-    let worker = paneflow_serve::open_with(
-        host.home(),
-        Launching {
-            listen: false,
-            in_server: true,
-            core: Some(Core::InServer(Arc::clone(host))),
-            ..launching
-        },
-    )?;
+    let worker = paneflow_serve::open_with(host, launching)?;
     assert!(host.share_grants(worker.grant_source()));
     assert!(host.serve_worker_lane(worker.control_lane()));
     Ok(Server::running(worker))

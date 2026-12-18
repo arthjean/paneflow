@@ -321,9 +321,13 @@ mod tests {
     }
 
     #[test]
-    fn a_full_chunk_fits_inside_one_control_frame() {
+    fn a_full_input_chunk_fits_inside_one_control_frame() {
         let chunk = vec![0xffu8; DATA_CHUNK_RAW_BYTES];
-        let line = json!({"type": "chunk", "index": 1_000_000u64, "data": encode_data(&chunk)});
+        let line = request(
+            u64::MAX,
+            "session.input",
+            json!({"session": "s-".repeat(64), "generation": u64::MAX, "data": encode_data(&chunk)}),
+        );
         assert!(serde_json::to_vec(&line).unwrap().len() < MAX_CONTROL_FRAME_BYTES);
     }
 

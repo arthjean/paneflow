@@ -415,15 +415,7 @@ mod tests {
         .unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
         let host = SessionHost::open(home.path(), &endpoint, Default::default()).unwrap();
-        let running = crate::open_with(
-            home.path(),
-            crate::Launching {
-                in_server: true,
-                core: Some(crate::core::Core::InServer(Arc::clone(&host))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let running = crate::open_with(&host, crate::Launching::default()).unwrap();
         let lane = running.control_lane();
         assert!(host.serve_worker_lane(Arc::clone(&lane)));
         let server = ServerHandle::spawn(host, endpoint.clone()).unwrap();
@@ -482,7 +474,7 @@ mod tests {
             r#"{"shortcuts":{"x":"split_horizontally","y":"open_settings"}}"#,
         )
         .unwrap();
-        let running = crate::open(home.path()).unwrap();
+        let running = crate::test_host::open_worker(home.path(), Default::default());
         let worker = running.worker();
         let lane = ControlLane::new(worker);
         let before = worker.layout.revision();
@@ -531,7 +523,7 @@ mod tests {
         }
         let home = tempfile::tempdir().expect("a temporary home");
         let config = home.path().join("paneflow.json");
-        let running = crate::open(home.path()).expect("a worker takes the home");
+        let running = crate::test_host::open_worker(home.path(), Default::default());
         let lane = ControlLane::new(running.worker());
         let mut rows: Vec<Vec<&str>> = DECISION_TABLE
             .lines()

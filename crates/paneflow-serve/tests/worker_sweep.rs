@@ -266,25 +266,6 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
             .unwrap(),
     )
     .unwrap();
-    let worker = support::Server::running(
-        paneflow_serve::open_with(
-            home.path(),
-            paneflow_serve::Launching {
-                listen: false,
-                ..Default::default()
-            },
-        )
-        .unwrap(),
-    );
-    let window = support::LaneClient::window(&worker);
-    window
-        .request("layout.attach", json!({"client": "window"}))
-        .unwrap();
-    let unlisted = window
-        .request("layout.sweep", json!({"live": true}))
-        .expect_err("no host lists the sessions");
-    assert!(unlisted.contains("terminal host"), "{unlisted}");
-
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
     let core = paneflow_host::SessionHost::open(
         home.path(),
@@ -294,6 +275,13 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
     .expect("a host");
     let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
         .expect("the host serves its endpoint");
+    let worker = support::Server::running(
+        paneflow_serve::open_with(&core, paneflow_serve::Launching::default()).unwrap(),
+    );
+    let window = support::LaneClient::window(&worker);
+    window
+        .request("layout.attach", json!({"client": "window"}))
+        .unwrap();
     let mut host = HostClient::connect(&core_endpoint, &ClientHello::local("sweep-test")).unwrap();
 
     let first = create(&mut host);
@@ -303,7 +291,7 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
     assert_eq!(
         strings(&after_load["stopped"]),
         vec![first.to_string()],
-        "the mark set at load survived the sweep that could not list"
+        "the first sweep after the load stops what the layout does not show"
     );
 
     let second = create(&mut host);

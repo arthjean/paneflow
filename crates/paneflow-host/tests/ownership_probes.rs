@@ -13,7 +13,7 @@ use paneflow_host::{
     CreateSession, HostClient, HostLifetime, ProcessIdentity, SessionLifecycle,
     SessionReconnection, SessionSummary, bootstrap,
 };
-use paneflow_ipc_client::host_control::HostControl;
+use paneflow_wire::client::{Control, Opened};
 use portable_pty::{CommandBuilder, PtySize};
 use serde_json::json;
 
@@ -526,13 +526,20 @@ fn h02_a_requester_that_disconnects_mid_create_leaves_the_host_owning_the_child(
     let mut client = host.client();
     let requested = Instant::now();
     {
-        let mut control = HostControl::connect(&host.endpoint, "ownership-probe").unwrap();
+        let mut hello = paneflow_wire::client::hello(1, 1, None);
+        hello["client"]["name"] = serde_json::json!("ownership-probe");
+        let Opened::Welcome(mut control) =
+            Control::open(&host.endpoint, &hello, Duration::from_secs(10)).unwrap()
+        else {
+            panic!("the host refused the requester");
+        };
         let mut request = fixture_request(&["idle"]);
         request.session = Some(session.clone());
         request.env.insert(SPAWN_DELAY_ENV.into(), slow_spawn_ms());
         control
-            .write_request("session.create", serde_json::to_value(&request).unwrap())
+            .send_request("session.create", serde_json::to_value(&request).unwrap())
             .unwrap();
+        control.into_socket().drop_without_close();
     }
     assert!(wait_until(Duration::from_secs(5), || client
         .inspect(&session)

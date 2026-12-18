@@ -223,7 +223,7 @@ process groups, L04 owner lock, L05 occupied endpoint, L06 a descendant that
 holds the PTY after its root exits, L07 SIGSTOP/SIGCONT during output, L08
 missing runtime libraries, L09 a read-only sessions directory, L10 host
 SIGKILL then restart (lost state, no launch), L11 a corrupt manifest, L12 an
-explicit restart, L13 detached `paneflow host start` and `host stop`, L14 no
+explicit restart, L13 detached `paneflow host start` and `server stop`, L14 no
 surviving fixture. It exits nonzero when a check fails. L09 needs a non-root
 user.
 

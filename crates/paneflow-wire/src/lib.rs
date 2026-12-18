@@ -17,7 +17,7 @@ pub use control::{
 pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};
 pub use http::{FrontDoor, FrontDoorLimits};
-pub use transport::{Duplex, Opening, Peer, Sniffed, sniff};
+pub use transport::{Duplex, Peer};
 
 #[cfg(test)]
 extern crate self as paneflow_wire;

@@ -172,12 +172,10 @@ pub fn open_worker(home: &Path, host: &Arc<SessionHost>) -> Result<RunningWorker
             .map_err(|missing| missing.to_string()),
     };
     let worker = paneflow_serve::open_with(
-        home,
+        host,
         Launching {
             support,
-            in_server: true,
-            core: Some(paneflow_serve::core::Core::InServer(Arc::clone(host))),
-            ..Default::default()
+                        ..Default::default()
         },
     )
     .map_err(|error| match error {

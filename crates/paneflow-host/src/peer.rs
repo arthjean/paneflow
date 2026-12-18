@@ -265,68 +265,38 @@ impl ClassifiedBy {
 #[derive(Clone)]
 pub struct PeerClassifier {
     host_endpoint: Option<PathBuf>,
-    host: Option<std::sync::Arc<crate::host::SessionHost>>,
     home: Option<PathBuf>,
-    client: String,
 }
 
 impl std::fmt::Debug for PeerClassifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PeerClassifier")
             .field("host_endpoint", &self.host_endpoint)
-            .field("in_process", &self.host.is_some())
             .field("home", &self.home)
-            .field("client", &self.client)
             .finish()
     }
 }
 
 impl PeerClassifier {
-    pub fn new(
-        host_endpoint: Option<PathBuf>,
-        home: Option<PathBuf>,
-        client: impl Into<String>,
-    ) -> Self {
+    pub fn new(host_endpoint: Option<PathBuf>, home: Option<PathBuf>) -> Self {
         Self {
             host_endpoint,
-            host: None,
             home,
-            client: client.into(),
-        }
-    }
-
-    pub fn in_process(
-        host: std::sync::Arc<crate::host::SessionHost>,
-        home: Option<PathBuf>,
-        client: impl Into<String>,
-    ) -> Self {
-        Self {
-            host_endpoint: None,
-            host: Some(host),
-            home,
-            client: client.into(),
         }
     }
 
     fn ask_host(&self, pid: u32, started_at: u64) -> Result<Membership, String> {
-        if let Some(host) = &self.host {
-            return Ok(host.classify_peer(pid, started_at));
-        }
         let endpoint = self
             .host_endpoint
             .as_deref()
             .ok_or_else(|| "no host endpoint resolves".to_string())?;
-        let mut control = paneflow_ipc_client::host_control::HostControl::open(
+        let reply = paneflow_ipc_client::call_lane::call_once(
             endpoint,
-            &self.client,
+            METHOD_PEER_CLASSIFY,
+            &json!({"pid": pid, "started_at": started_at}),
             CLASSIFY_DEADLINE,
         )
-        .map_err(|error| format!("{error:?}"))?;
-        let reply = control.request_with_deadline(
-            METHOD_PEER_CLASSIFY,
-            json!({"pid": pid, "started_at": started_at}),
-            CLASSIFY_DEADLINE,
-        )?;
+        .map_err(|failure| failure.to_string())?;
         let class: PeerClass = serde_json::from_value(reply)
             .map_err(|error| format!("the host's peer.classify reply is malformed: {error}"))?;
         Ok(membership_of(&class))
@@ -361,7 +331,6 @@ impl PeerClassifier {
             }
         };
         match self.ask_host(identity.pid(), identity.started_at()) {
-            Ok(membership) if self.host.is_some() => (membership, ClassifiedBy::Local),
             Ok(membership) => (membership, ClassifiedBy::Host),
             Err(error) => {
                 log::debug!(
@@ -428,16 +397,6 @@ fn classification_line(
     }
 }
 
-#[cfg(unix)]
-pub fn read_wire_peer(wire: &paneflow_ipc_client::line_wire::Wire) -> PeerRead {
-    paneflow_peer::read_unix_peer(wire.socket_fd())
-}
-
-#[cfg(windows)]
-pub fn read_wire_peer(wire: &paneflow_ipc_client::line_wire::Wire) -> PeerRead {
-    paneflow_peer::read_pipe_peer(wire.pipe_handle())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,7 +437,7 @@ mod tests {
 
     #[test]
     fn an_unidentified_peer_is_unverified_whatever_the_host_says() {
-        let classifier = PeerClassifier::new(None, None, "paneflow-test");
+        let classifier = PeerClassifier::new(None, None);
         let read = PeerRead::Unverified {
             reason: "the peer exited".into(),
         };
@@ -495,11 +454,7 @@ mod tests {
     fn with_the_host_unreachable_the_session_manifests_decide_membership() {
         let home = tempfile::tempdir().unwrap();
         let unreachable = Some(home.path().join("no-host.sock"));
-        let classifier = PeerClassifier::new(
-            unreachable,
-            Some(home.path().to_path_buf()),
-            "paneflow-test",
-        );
+        let classifier = PeerClassifier::new(unreachable, Some(home.path().to_path_buf()));
         let read = identified_self();
         assert_eq!(classifier.principal(&read, "test"), Principal::External);
         let manifest = manifest_naming_this_process(home.path());
@@ -531,7 +486,6 @@ mod tests {
             let classifier = PeerClassifier::new(
                 Some(home.path().join("no-host.sock")),
                 Some(home.path().to_path_buf()),
-                "paneflow-test",
             );
             let mut manifest = manifest_naming_this_process(home.path());
             break_manifest(home.path(), &mut manifest);
@@ -550,7 +504,6 @@ mod tests {
         let classifier = PeerClassifier::new(
             Some(home.path().join("no-host.sock")),
             Some(home.path().to_path_buf()),
-            "paneflow-test",
         );
         let mut manifest = manifest_naming_this_process(home.path());
         manifest.process = None;
@@ -572,7 +525,6 @@ mod tests {
                 r"\\.\pipe\paneflow-no-host-for-this-test",
             )),
             Some(home.path().to_path_buf()),
-            "paneflow-test",
         );
         manifest_naming_this_process(home.path());
         let me = std::process::id();
@@ -588,7 +540,6 @@ mod tests {
         PeerClassifier::new(
             Some(home.join("no-host-answers-here")),
             Some(home.to_path_buf()),
-            "paneflow-test",
         )
     }
 

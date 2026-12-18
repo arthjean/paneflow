@@ -84,12 +84,10 @@ impl Running {
         let starter = RecordingStarter::default();
         let created = starter.0.clone();
         let worker = paneflow_serve::open_with(
-            home,
+            &host,
             paneflow_serve::Launching {
                 support: paneflow_serve::launcher::LaunchSupport::default(),
                 starter: Some(Arc::new(starter)),
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&host))),
                 ..Default::default()
             },
         )

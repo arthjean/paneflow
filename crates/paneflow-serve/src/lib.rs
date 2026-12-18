@@ -40,6 +40,8 @@ pub mod server_copy;
 pub mod state;
 pub mod structural;
 pub mod sweep;
+#[cfg(test)]
+mod test_host;
 pub mod typing;
 pub mod usage;
 pub mod worker;
@@ -50,4 +52,4 @@ pub use bootstrap::{DRAIN_WAIT, ensure_worker_running};
 pub use controller::Bootstrap;
 pub use protocol::{RESTART_RECOMMENDED, WORKER_PROTOCOL_VERSION, advertised_capabilities};
 pub use state::ActivitySource;
-pub use worker::{Launching, WorkerError, open, open_with, run, run_with};
+pub use worker::{Launching, WorkerError, open_with};

@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use paneflow_host::SessionHost;
 use paneflow_host::bootstrap::{OwnerLock, OwnerLockError};
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ use crate::protocol::{
     METHOD_AGENT_SNAPSHOT, REQUIRED_CORE_PROTOCOL, WORKER_PROTOCOL_VERSION, WorkerIdentity,
     advertised_capabilities,
 };
-use crate::server::{ServerHandle, Worker};
+use crate::server::Worker;
 use crate::state::{WorkerState, now_ms};
 
 const HEALTH_REFRESH: Duration = Duration::from_secs(30);
@@ -27,16 +28,10 @@ pub enum WorkerError {
     AlreadyRunning(String),
     #[error("cannot prepare the worker directory: {0}")]
     Storage(String),
-    #[error("cannot serve {endpoint}: {source}")]
-    Endpoint {
-        endpoint: PathBuf,
-        source: std::io::Error,
-    },
 }
 
 pub struct RunningWorker {
     worker: Arc<Worker>,
-    server: Option<ServerHandle>,
     pump: Option<std::thread::JoinHandle<()>>,
     pump_waker: Option<CoreWaker>,
     _owner: OwnerLock,
@@ -84,6 +79,11 @@ impl RunningWorker {
         self.worker.wait_for_shutdown();
     }
 
+    pub(crate) fn watch_config(&self) {
+        let config = Arc::clone(&self.worker.config);
+        config.start_watching(&self.worker);
+    }
+
     pub fn start_maintenance(&self) {
         let home = self.worker.home.clone();
         let accounts =
@@ -99,7 +99,6 @@ impl RunningWorker {
 
     pub fn stop(mut self) {
         self.worker.request_shutdown();
-        self.worker.pane_endpoints.close_all();
         self.worker.layout.close();
         self.worker.config.stop(crate::bootstrap::DRAIN_WAIT);
         if let Some(waker) = self.pump_waker.take() {
@@ -112,9 +111,6 @@ impl RunningWorker {
         self.worker
             .lock_usage()
             .flush(std::time::Instant::now(), true);
-        if let Some(server) = self.server.take() {
-            let _ = server.stop();
-        }
         let _ = std::fs::remove_file(paneflow_home::serve_instance_record_path_in(
             &self.worker.home,
         ));
@@ -122,12 +118,12 @@ impl RunningWorker {
 }
 
 pub(crate) fn open_with_build_id(
-    home: &Path,
+    host: &Arc<SessionHost>,
     build_id: String,
     launching: Launching,
 ) -> Result<RunningWorker, WorkerError> {
     open_with_owner_wait(
-        home,
+        host,
         build_id,
         launching,
         paneflow_host::HostTimings::DEFAULT.owner_lock_wait,
@@ -135,11 +131,24 @@ pub(crate) fn open_with_build_id(
 }
 
 fn open_with_owner_wait(
-    home: &Path,
+    host: &Arc<SessionHost>,
     build_id: String,
     launching: Launching,
     owner_lock_wait: Duration,
 ) -> Result<RunningWorker, WorkerError> {
+    let mut running = assemble(host, build_id, launching, owner_lock_wait)?;
+    running.spawn_core_pump();
+    running.watch_config();
+    Ok(running)
+}
+
+pub(crate) fn assemble(
+    host: &Arc<SessionHost>,
+    build_id: String,
+    launching: Launching,
+    owner_lock_wait: Duration,
+) -> Result<RunningWorker, WorkerError> {
+    let home = host.home();
     std::fs::create_dir_all(paneflow_home::serve_dir_in(home))
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
     let owner = OwnerLock::acquire_at(
@@ -150,7 +159,6 @@ fn open_with_owner_wait(
         OwnerLockError::Held(path) => WorkerError::AlreadyRunning(path.display().to_string()),
         OwnerLockError::Io(io) => WorkerError::Storage(io.to_string()),
     })?;
-    let endpoint = paneflow_home::serve_endpoint_path(home);
     let identity = WorkerIdentity {
         name: "paneflow-serve".to_string(),
         version: crate::protocol::LOCAL_BUILD_VERSION.to_string(),
@@ -159,24 +167,18 @@ fn open_with_owner_wait(
         required_core_protocol: REQUIRED_CORE_PROTOCOL,
         pid: std::process::id(),
         home: home.display().to_string(),
-        endpoint: if launching.in_server {
-            paneflow_home::host_endpoint_path(home)
-                .display()
-                .to_string()
-        } else {
-            endpoint.display().to_string()
-        },
+        endpoint: paneflow_home::host_endpoint_path(home)
+            .display()
+            .to_string(),
         started_at_ms: now_ms(),
         capabilities: advertised_capabilities(),
-        in_server: launching.in_server,
+        in_server: true,
     };
     let mut state = WorkerState::new(home);
     let rebuilt = state.rebuild_from_home(home);
     log::info!("paneflow-serve: rebuilt {rebuilt} sessions from manifests and seeds");
     let epoch = crate::event_log::fresh_epoch(identity.pid, identity.started_at_ms);
-    let core = launching
-        .core
-        .unwrap_or_else(|| crate::core::Core::of_home(home));
+    let core = crate::core::Core::new(Arc::clone(host));
     let starter = launching
         .starter
         .unwrap_or_else(|| crate::launcher::HostStarter::shared(core.clone()));
@@ -191,7 +193,6 @@ fn open_with_owner_wait(
     let worker = Arc::new(Worker {
         identity,
         home: home.to_path_buf(),
-        classifier: core.classifier(home, "paneflow-serve-classify"),
         core,
         state: Mutex::new(state),
         bus: Default::default(),
@@ -217,56 +218,29 @@ fn open_with_owner_wait(
         integration_refreshes: Default::default(),
         layout,
         principals: Mutex::new(Default::default()),
-        outside_callers: Mutex::new(Default::default()),
-        genuine_callers: paneflow_host::genuine::GenuineCallers::for_home(home),
         agent_callers: Mutex::new(Default::default()),
         policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
-        pane_grants: if launching.in_server {
-            crate::pane_grants::PaneGrantStore::in_memory(home, now_ms())
-        } else {
-            crate::pane_grants::PaneGrantStore::open(home, now_ms())
-        },
+        pane_grants: crate::pane_grants::PaneGrantStore::in_memory(home, now_ms()),
         grant_profiles: crate::grant_methods::ProfileSource::new(paneflow_home::config_path_in(
             home,
         )),
-        pane_endpoints: Default::default(),
         follow_keepalive: crate::server::follow_keepalive(launching.follow_keepalive),
         usage_import: launching.usage_import,
         core_retry: launching.core_retry,
     });
-    let server = if launching.listen {
-        Some(
-            ServerHandle::spawn(Arc::clone(&worker), endpoint.clone()).map_err(|source| {
-                WorkerError::Endpoint {
-                    endpoint: endpoint.clone(),
-                    source,
-                }
-            })?,
-        )
-    } else {
-        None
-    };
     write_instance_record(&worker);
-    let mut running = RunningWorker {
+    Ok(RunningWorker {
         worker,
-        server,
         pump: None,
         pump_waker: None,
         _owner: owner,
-    };
-    running.spawn_core_pump();
-    let config = Arc::clone(&running.worker.config);
-    config.start_watching(&running.worker);
-    Ok(running)
+    })
 }
 
 pub struct Launching {
-    pub listen: bool,
     pub support: crate::launcher::LaunchSupport,
     pub starter: Option<Arc<dyn crate::launcher::SessionStarter>>,
-    pub in_server: bool,
-    pub core: Option<crate::core::Core>,
     pub follow_keepalive: Duration,
     pub reload_settle: Duration,
     pub lua_memory_limit: usize,
@@ -279,9 +253,6 @@ impl Default for Launching {
         Self {
             support: crate::launcher::LaunchSupport::default(),
             starter: None,
-            listen: true,
-            in_server: false,
-            core: None,
             follow_keepalive: Duration::from_secs(2),
             reload_settle: Duration::from_millis(300),
             lua_memory_limit: crate::config_runtime::MEMORY_LIMIT,
@@ -291,19 +262,18 @@ impl Default for Launching {
     }
 }
 
-pub fn open(home: &Path) -> Result<RunningWorker, WorkerError> {
-    open_with(home, Launching::default())
-}
-
-pub fn open_with(home: &Path, launching: Launching) -> Result<RunningWorker, WorkerError> {
+pub fn open_with(
+    host: &Arc<SessionHost>,
+    launching: Launching,
+) -> Result<RunningWorker, WorkerError> {
     static BUILD_ID: OnceLock<String> = OnceLock::new();
     if let Some(build_id) = BUILD_ID.get() {
-        return open_with_build_id(home, build_id.clone(), launching);
+        return open_with_build_id(host, build_id.clone(), launching);
     }
     let build_id = std::env::current_exe()
         .and_then(|executable| crate::protocol::executable_build_id(&executable))
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
-    open_with_build_id(home, BUILD_ID.get_or_init(|| build_id).clone(), launching)
+    open_with_build_id(host, BUILD_ID.get_or_init(|| build_id).clone(), launching)
 }
 
 fn write_instance_record(worker: &Worker) {
@@ -477,24 +447,6 @@ fn remove_legacy_project_hooks(home: &Path) -> Vec<(log::Level, String)> {
         .collect()
 }
 
-pub fn run(home: &Path) -> Result<(), WorkerError> {
-    run_with(home, crate::launcher::LaunchSupport::default())
-}
-
-pub fn run_with(home: &Path, support: crate::launcher::LaunchSupport) -> Result<(), WorkerError> {
-    let running = open_with(
-        home,
-        Launching {
-            support,
-            ..Launching::default()
-        },
-    )?;
-    running.start_maintenance();
-    running.wait_for_shutdown();
-    running.stop();
-    Ok(())
-}
-
 fn pump(worker: &Arc<Worker>, link: &CoreLink) {
     let mut last_health = std::time::Instant::now();
     let mut last_sweep = std::time::Instant::now();
@@ -536,7 +488,6 @@ fn sweep(worker: &Arc<Worker>) {
     worker.absorb_turn_signals();
     worker.sweep_usage();
     worker.reconcile_pane_grants();
-    worker.reconcile_pane_endpoints();
 }
 
 fn core_poll_interval(following: bool) -> Duration {
@@ -567,15 +518,10 @@ fn refresh_core_snapshot(worker: &Arc<Worker>) {
 }
 
 pub(crate) fn apply(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool {
-    let connected = matches!(frame, CoreFrame::Snapshot(_));
     let following = apply_frame(worker, frame, following);
     worker.absorb_state_events();
     worker.absorb_turn_signals();
     worker.reconcile_pane_grants();
-    worker.reconcile_pane_endpoints();
-    if connected {
-        worker.push_grants_to_host(&worker.pane_grants.set());
-    }
     following
 }
 
@@ -634,14 +580,6 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
         CoreFrame::Disconnected(reason) => {
             worker.core_connected.store(false, Ordering::Release);
             log::warn!("paneflow-serve: the core link dropped: {reason}");
-            return false;
-        }
-        CoreFrame::Refused(reason) => {
-            log::warn!(
-                "paneflow-serve: the core refused the agent subscription ({reason}); polling its snapshot every {}s until the next attempt in {}s",
-                POLL_FALLBACK.as_secs(),
-                worker.core_retry.refused.as_secs()
-            );
             return false;
         }
         CoreFrame::Wake => {}
@@ -706,6 +644,20 @@ mod tests {
             worker.lock_usage().ledger().book().open_turns(),
             1,
             "a sweep before the first core snapshot cannot tell a live session from a gone one"
+        );
+        apply(worker, CoreFrame::Snapshot(Vec::new()), false);
+        assert!(worker.core_connected.load(Ordering::Acquire));
+        apply(
+            worker,
+            CoreFrame::Disconnected("the core link dropped".into()),
+            true,
+        );
+        assert!(!worker.core_connected.load(Ordering::Acquire));
+        worker.sweep_usage();
+        assert_eq!(
+            worker.lock_usage().ledger().book().open_turns(),
+            1,
+            "a sweep after the core link dropped cannot tell a live session from a gone one"
         );
         running.stop();
     }
@@ -809,34 +761,13 @@ mod tests {
         restarted.stop();
     }
 
-    #[test]
-    fn a_refused_subscription_falls_back_to_the_two_second_snapshot_poll() {
-        let home = tempfile::tempdir().expect("a temporary home");
-        let running = open_with_config(home.path(), "{}");
-        let worker = running.worker();
-        assert!(!apply(
-            worker,
-            CoreFrame::Refused("refused".to_string()),
-            true
-        ));
-        assert_eq!(core_poll_interval(false), Duration::from_secs(2));
-        assert!(apply(worker, CoreFrame::Snapshot(Vec::new()), false));
-        assert_eq!(core_poll_interval(true), Duration::from_secs(30));
-        assert!(!apply(
-            worker,
-            CoreFrame::Disconnected("gone".to_string()),
-            true
-        ));
-        running.stop();
-    }
-
     fn open_with_config(home: &Path, body: &str) -> RunningWorker {
         open_with_config_and(home, body, Launching::default())
     }
 
     fn open_with_config_and(home: &Path, body: &str, launching: Launching) -> RunningWorker {
         std::fs::write(home.join("paneflow.json"), body).expect("the config is written");
-        open_with_build_id(home, "test-build".to_string(), launching).expect("the worker opens")
+        crate::test_host::open_quiet_worker(home, launching)
     }
 
     #[test]
@@ -857,7 +788,6 @@ mod tests {
             shipped.core_retry,
             crate::core_link::CoreRetry {
                 reconnect: Duration::from_millis(250),
-                refused: Duration::from_secs(30),
             }
         );
     }
@@ -972,7 +902,7 @@ mod tests {
         assert!(expected.ends_with("owner.lock"));
         assert!(matches!(
             open_with_owner_wait(
-                home.path(),
+                first.worker().core.host(),
                 "test-build".to_string(),
                 Launching::default(),
                 Duration::ZERO,

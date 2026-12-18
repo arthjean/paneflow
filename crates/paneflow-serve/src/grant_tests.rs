@@ -16,7 +16,7 @@ const CLOSED: &str = r#"{"ipc": {"scripting": false, "orchestration": false}}"#;
 
 fn open(home: &Path, config: &str) -> crate::worker::RunningWorker {
     std::fs::write(home.join("paneflow.json"), config).unwrap();
-    crate::worker::open_with_build_id(home, "test-build".to_string(), Default::default()).unwrap()
+    crate::test_host::open_quiet_worker(home, Default::default())
 }
 
 struct Accepting;
@@ -44,7 +44,7 @@ impl crate::launcher::SessionLink for Accepting {
 
 fn open_accepting(home: &Path, config: &str) -> crate::worker::RunningWorker {
     std::fs::write(home.join("paneflow.json"), config).unwrap();
-    crate::open_with(
+    crate::test_host::open_quiet_worker(
         home,
         crate::Launching {
             support: crate::launcher::LaunchSupport::default(),
@@ -52,7 +52,6 @@ fn open_accepting(home: &Path, config: &str) -> crate::worker::RunningWorker {
             ..Default::default()
         },
     )
-    .unwrap()
 }
 
 fn row(session: &SessionId, generation: u64, workspace: &WorkspaceId) -> Value {
@@ -65,49 +64,6 @@ fn row(session: &SessionId, generation: u64, workspace: &WorkspaceId) -> Value {
         "host_protocol_version": paneflow_host::HOST_PROTOCOL_VERSION,
         "host_build_id": "test-build",
     })
-}
-
-fn still_running(home: &Path, session: &SessionId, workspace: &WorkspaceId) {
-    use paneflow_config::schema::{HostInstanceToken, SessionGeneration};
-    use paneflow_host::manifest::{MANIFEST_SCHEMA_VERSION, SessionLaunch, SessionManifest};
-    let manifest = SessionManifest {
-        schema: MANIFEST_SCHEMA_VERSION,
-        session: session.clone(),
-        workspace: Some(workspace.clone()),
-        generation: SessionGeneration::FIRST,
-        host_instance: HostInstanceToken::new(),
-        cwd: "/work".to_string(),
-        launch: SessionLaunch {
-            shell: "/bin/sh".to_string(),
-            args: Vec::new(),
-            env: Default::default(),
-            cols: 80,
-            rows: 24,
-            sandbox: false,
-            sandbox_unix_scope: false,
-        },
-        lifecycle: SessionLifecycle::Running,
-        process: None,
-        process_session: None,
-        name: None,
-        title: None,
-        current_cwd: None,
-        last_hook: None,
-        hook_revision: 0,
-        generation_started_at_ms: Some(1),
-        declared_status: None,
-        program_status_capable: false,
-        program_status_reported: false,
-        facts: Default::default(),
-        runtime: None,
-        final_output: None,
-        program_resume: Default::default(),
-        host_protocol_version: paneflow_host::HOST_PROTOCOL_VERSION,
-        host_build_id: "test-build".to_string(),
-        created_at_ms: 1,
-        updated_at_ms: 2,
-    };
-    paneflow_host::manifest::write_manifest(home, &manifest).unwrap();
 }
 
 fn snapshot(worker: &Arc<Worker>, rows: Vec<Value>) {
@@ -212,41 +168,6 @@ fn a_live_grant_opens_the_spawn_gate_of_a_layout_op_and_a_restarted_holder_loses
             .unwrap()
             .may_spawn()
     );
-    running.stop();
-}
-
-#[test]
-fn grants_of_live_sessions_survive_a_worker_restart() {
-    let home = tempfile::tempdir().unwrap();
-    let (session, workspace) = (SessionId::new(), WorkspaceId::new());
-    let id = {
-        let running = open(home.path(), CLOSED);
-        let worker = running.worker();
-        snapshot(worker, vec![row(&session, 1, &workspace)]);
-        let (created, change) = worker.pane_grants.create(
-            grant_for(&session, &workspace, &[Right::Write], None),
-            crate::state::now_ms(),
-        );
-        worker.publish_grant_change(change);
-        worker.pane_grants.create(
-            grant_for(&session, &workspace, &[Right::Write], Some(1)),
-            crate::state::now_ms(),
-        );
-        running.stop();
-        created.id
-    };
-    still_running(home.path(), &session, &workspace);
-    let running = open(home.path(), CLOSED);
-    let worker = running.worker();
-    worker.reconcile_pane_grants();
-    let ids: Vec<String> = worker
-        .pane_grants
-        .set()
-        .grants
-        .into_iter()
-        .map(|grant| grant.id)
-        .collect();
-    assert_eq!(ids, vec![id]);
     running.stop();
 }
 

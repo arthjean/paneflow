@@ -1,4 +1,3 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_host::protocol::ClientHello;
@@ -9,30 +8,25 @@ use serde_json::Value;
 const CLIENT_NAME: &str = "paneflow-serve";
 
 #[derive(Clone)]
-pub enum Core {
-    InServer(Arc<SessionHost>),
-    Endpoint(PathBuf),
-}
+pub struct Core(Arc<SessionHost>);
 
 impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InServer(_) => f.write_str("Core::InServer"),
-            Self::Endpoint(endpoint) => f.debug_tuple("Core::Endpoint").field(endpoint).finish(),
-        }
+        f.write_str("Core")
     }
 }
 
 impl Core {
-    pub fn of_home(home: &Path) -> Self {
-        Self::Endpoint(paneflow_home::host_endpoint_path(home))
+    pub fn new(host: Arc<SessionHost>) -> Self {
+        Self(host)
+    }
+
+    pub fn host(&self) -> &Arc<SessionHost> {
+        &self.0
     }
 
     pub fn connect(&self, hello: &ClientHello) -> Result<HostClient, HostClientError> {
-        match self {
-            Self::InServer(host) => HostClient::in_process(Arc::clone(host), hello),
-            Self::Endpoint(endpoint) => HostClient::connect_legacy_line(endpoint, hello),
-        }
+        HostClient::in_process(Arc::clone(&self.0), hello)
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value, HostClientError> {
@@ -40,31 +34,11 @@ impl Core {
             .call(method, params)
     }
 
-    pub fn transport(&self, client: &str) -> Result<HostTransport, String> {
-        match self {
-            Self::InServer(host) => {
-                let core = Self::InServer(Arc::clone(host));
-                Ok(HostTransport::through(move |method, params| {
-                    core.call(method, params).map_err(|error| wire_text(&error))
-                }))
-            }
-            Self::Endpoint(endpoint) => HostTransport::connect(endpoint, client),
-        }
-    }
-
-    pub fn classifier(&self, home: &Path, client: &str) -> paneflow_host::peer::PeerClassifier {
-        match self {
-            Self::InServer(host) => paneflow_host::peer::PeerClassifier::in_process(
-                Arc::clone(host),
-                Some(home.to_path_buf()),
-                client,
-            ),
-            Self::Endpoint(endpoint) => paneflow_host::peer::PeerClassifier::new(
-                Some(endpoint.clone()),
-                Some(home.to_path_buf()),
-                client,
-            ),
-        }
+    pub fn transport(&self) -> HostTransport {
+        let core = self.clone();
+        HostTransport::through(move |method, params| {
+            core.call(method, params).map_err(|error| wire_text(&error))
+        })
     }
 }
 
@@ -87,5 +61,52 @@ fn wire_text(error: &HostClientError) -> String {
     match error {
         HostClientError::Rpc { code, message, .. } => format!("paneflow error {code}: {message}"),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paneflow_ipc_client::IpcTransport;
+    use serde_json::json;
+
+    #[test]
+    fn a_lua_host_call_on_a_pane_that_left_names_the_surface_and_its_session() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let core = Core::new(crate::test_host::host(home.path()));
+        let shell = if cfg!(windows) {
+            json!({"shell": "cmd.exe", "args": ["/Q", "/D"]})
+        } else {
+            json!({"shell": "/bin/sh", "args": []})
+        };
+        let session = core
+            .host()
+            .create(serde_json::from_value(shell).expect("a create request"))
+            .expect("a session starts")
+            .manifest
+            .session;
+        let transport = core.transport();
+        let listed = transport
+            .call("surface.list", json!({}))
+            .expect("the core lists its panes");
+        let alias = listed["surfaces"]
+            .as_array()
+            .expect("surfaces")
+            .iter()
+            .find(|surface| surface["session"] == json!(session))
+            .and_then(|surface| surface["surface_id"].as_u64())
+            .expect("the session is listed");
+
+        core.host().stop(&session, None).expect("the session stops");
+        core.host()
+            .remove(&session)
+            .expect("the session is removed");
+        let left = transport
+            .call("surface.read", json!({"surface_id": alias}))
+            .expect_err("a pane that left is not read");
+        assert_eq!(
+            left,
+            format!("Surface not found: pane {alias} (session {session}) has left this host")
+        );
     }
 }

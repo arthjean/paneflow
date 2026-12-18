@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
 use crate::error::{ApiError, ErrorCode};
 use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
 use crate::ws::{FrameReader, FrameWriter, MessageReader, MessageWriter};
@@ -77,7 +78,24 @@ pub enum HeadRead {
     Head(Head),
     TooLarge,
     Malformed(String),
+    NotHttp,
     Closed,
+}
+
+fn opens_a_request_line(buffer: &[u8]) -> Option<bool> {
+    buffer
+        .iter()
+        .find(|byte| !matches!(byte, b'\r' | b'\n'))
+        .map(u8::is_ascii_uppercase)
+}
+
+pub fn not_http_refusal() -> ApiError {
+    ApiError::new(
+        ErrorCode::BadRequest,
+        format!(
+            "this Paneflow server no longer serves line-delimited JSON-RPC and ran nothing: speak HTTP, upgrading GET {CONTROL_PATH} to the WebSocket subprotocol {CONTROL_SUBPROTOCOL}, or POST {CALL_PATH}"
+        ),
+    )
 }
 
 fn parse_head(buffer: &[u8]) -> Result<Option<(Head, usize)>, String> {
@@ -119,6 +137,9 @@ pub fn read_head(recv: &mut RecvHalf, limit: usize, deadline: Instant) -> io::Re
     let mut buffer = Vec::new();
     let mut scratch = vec![0u8; limit.saturating_add(1).min(16 * 1024)];
     loop {
+        if opens_a_request_line(&buffer) == Some(false) {
+            return Ok(HeadRead::NotHttp);
+        }
         match parse_head(&buffer) {
             Ok(Some((head, length))) => {
                 if length > limit {
@@ -379,6 +400,16 @@ impl FrontDoor {
                     format!("malformed request head: {reason}"),
                 );
                 let _ = write_json(&mut send, 400, &error_body(&error), write_deadline);
+                self.linger(&mut recv);
+                return;
+            }
+            Ok(HeadRead::NotHttp) => {
+                let _ = write_json(
+                    &mut send,
+                    400,
+                    &error_body(&not_http_refusal()),
+                    write_deadline,
+                );
                 self.linger(&mut recv);
                 return;
             }

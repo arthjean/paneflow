@@ -127,15 +127,8 @@ fn wait_for_output(
 }
 
 fn reopen(core: &Arc<paneflow_host::SessionHost>) -> support::Server {
-    let worker = paneflow_serve::open_with(
-        core.home(),
-        paneflow_serve::Launching {
-            listen: false,
-            core: Some(paneflow_serve::core::Core::InServer(Arc::clone(core))),
-            ..Default::default()
-        },
-    )
-    .expect("the replacement takes the home");
+    let worker = paneflow_serve::open_with(core, paneflow_serve::Launching::default())
+        .expect("the replacement takes the home");
     support::Server::running(worker)
 }
 
@@ -200,13 +193,7 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
 
     assert!(
         matches!(
-            paneflow_serve::open_with(
-                home.path(),
-                paneflow_serve::Launching {
-                    listen: false,
-                    ..Default::default()
-                }
-            ),
+            paneflow_serve::open_with(&core, paneflow_serve::Launching::default()),
             Err(paneflow_serve::WorkerError::AlreadyRunning(_))
         ),
         "a second worker on the same home is refused by the owner lock"
@@ -502,7 +489,16 @@ fn the_worker_owns_the_home_reduces_for_controllers_and_rebuilds_after_a_restart
     let weak = Arc::downgrade(worker.worker());
     let (done, stopped) = std::sync::mpsc::channel();
     let drain = std::thread::spawn(move || {
-        assert_eq!(control.ok("worker.shutdown", json!({}))["stopping"], true);
+        let refused = control
+            .call("worker.shutdown", json!({}))
+            .expect_err("a caller never stops the worker inside the server");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("`paneflow server stop`")),
+            "{refused}"
+        );
+        worker.worker().request_shutdown();
         worker.worker().wait_for_shutdown();
         worker.stop();
         assert!(control.call("worker.status", json!({})).is_err());

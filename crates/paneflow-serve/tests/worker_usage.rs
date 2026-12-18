@@ -451,16 +451,7 @@ fn the_worker_stores_publishes_and_reloads_plan_limits_and_counts_turns() {
     drop(follower);
     drop(control);
     worker.stop();
-    let restarted = paneflow_serve::open_with(
-        home.path(),
-        paneflow_serve::Launching {
-            listen: false,
-            in_server: true,
-            core: Some(paneflow_serve::core::Core::InServer(Arc::clone(&core))),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let restarted = paneflow_serve::open_with(&core, paneflow_serve::Launching::default()).unwrap();
     let usage = restarted.worker().snapshot_frame()["usage"].clone();
     assert_eq!(
         plan(&usage, "claude-code", &claude_dir).unwrap()["state"],

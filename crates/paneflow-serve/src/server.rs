@@ -1,35 +1,22 @@
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::{GenericFilePath, Listener, Stream, prelude::*};
 use paneflow_host::agent::AgentBus;
-use paneflow_host::server::{ConnectionGuard, bind_owner_only, retire_listener};
 use paneflow_host::work_counters::{Counter, counters_value};
-use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use serde_json::{Value, json};
 
-use crate::event_log::{Delivery, EventLog, Filter};
+use crate::event_log::EventLog;
 use crate::layout_authority::ConnectionId;
-use crate::protocol::{
-    DEFAULT_ACTIVITY_LOG_LIMIT, ERR_BUSY, ERR_EVICTED, ERR_FRAME_TOO_LARGE, ERR_HANDSHAKE_REQUIRED,
-    ERR_INVALID_REQUEST, ERR_PARSE, MAX_CONTROL_FRAME_BYTES, METHOD_HOST_HELLO,
-    METHOD_WORKER_HELLO, WorkerIdentity, error_envelope, result_envelope,
-};
-use crate::registry::{RegistryBuilder, ServeError, Served, registry};
+use crate::protocol::{DEFAULT_ACTIVITY_LOG_LIMIT, WorkerIdentity};
+use crate::registry::{RegistryBuilder, ServeError, registry};
 use crate::state::WorkerState;
 use crate::usage::Usage;
 use crate::usage::probe::{self, ProbeSlots};
 use paneflow_agent_config::usage::accounts::UsageAgent;
 use paneflow_api::Principal;
-use paneflow_peer::{PeerIdentity, PeerRead};
 
-pub const MAX_CONNECTIONS: usize = 128;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const ACCEPT_WAKE_RETRY: Duration = Duration::from_millis(10);
 pub const MIN_FOLLOW_KEEPALIVE: Duration = Duration::from_millis(10);
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -56,17 +43,13 @@ pub struct Worker {
     pub action_runs: crate::action_runs::ActionRuns,
     pub integration_refreshes: std::sync::atomic::AtomicU64,
     pub layout: Arc<crate::layout_authority::LayoutAuthority>,
-    pub classifier: paneflow_host::peer::PeerClassifier,
     pub principals: Mutex<std::collections::HashMap<ConnectionId, Principal>>,
-    pub outside_callers: Mutex<std::collections::HashMap<ConnectionId, PeerIdentity>>,
-    pub genuine_callers: paneflow_host::genuine::GenuineCallers,
     pub agent_callers:
         Mutex<std::collections::HashMap<ConnectionId, crate::agent_caller::CallerVerdict>>,
     pub policy: paneflow_host::policy::PolicySource,
     pub(crate) acting: crate::authority::ActingRuns,
     pub pane_grants: crate::pane_grants::PaneGrantStore,
     pub grant_profiles: crate::grant_methods::ProfileSource,
-    pub pane_endpoints: paneflow_host::pane_endpoint::PaneEndpoints,
     pub follow_keepalive: Duration,
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
@@ -75,8 +58,6 @@ pub struct Worker {
 pub fn follow_keepalive(configured: Duration) -> Duration {
     configured.max(MIN_FOLLOW_KEEPALIVE)
 }
-
-pub const WINDOW_LAYOUT_CLIENT: &str = "window";
 
 impl Worker {
     fn lock_principals(
@@ -110,19 +91,6 @@ impl Worker {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn classify_connection(&self, connection: ConnectionId, wire: &Wire, fixed: Option<Principal>) {
-        let read = paneflow_host::peer::read_wire_peer(wire);
-        let principal = match fixed {
-            Some(pane) => pane,
-            None => self.classifier.principal(&read, "worker"),
-        };
-        let outside = principal == Principal::External;
-        self.admit_connection(connection, principal, read.identity());
-        if outside && let PeerRead::Identified(identity) = read {
-            self.lock_outside_callers().insert(connection, identity);
-        }
-    }
-
     pub(crate) fn admit_connection(
         &self,
         connection: ConnectionId,
@@ -145,14 +113,6 @@ impl Worker {
         self.lock_principals().insert(connection, principal);
     }
 
-    fn lock_outside_callers(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<ConnectionId, PeerIdentity>> {
-        self.outside_callers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn agent_caller(
         &self,
         connection: ConnectionId,
@@ -171,71 +131,8 @@ impl Worker {
         }
     }
 
-    fn attached_as(&self, connection: ConnectionId, client: Option<&str>) {
-        if client != Some(WINDOW_LAYOUT_CLIENT) {
-            return;
-        }
-        if self.principal_of(connection) != Principal::External {
-            return;
-        }
-        let genuine = {
-            let callers = self.lock_outside_callers();
-            self.genuine_callers.vouches_for(
-                "worker",
-                Principal::Window.kind(),
-                callers.get(&connection),
-            )
-        };
-        if !genuine {
-            return;
-        }
-        let mut principals = self.lock_principals();
-        if let Some(principal) = principals.get_mut(&connection)
-            && *principal == Principal::External
-        {
-            *principal = Principal::Window;
-        }
-    }
-
-    pub fn reconcile_pane_endpoints(self: &Arc<Self>) {
-        let wanted = self.lock_state().sandboxed_panes();
-        let ended = self
-            .pane_endpoints
-            .retain(|session| wanted.iter().any(|pane| pane.session == session));
-        for session in ended {
-            log::debug!("paneflow-serve: closed the endpoint of ended sandboxed pane {session}");
-        }
-        let weak = Arc::downgrade(self);
-        let serve: paneflow_host::pane_endpoint::ServeStream =
-            Arc::new(move |stream, principal| {
-                if let Some(worker) = weak.upgrade() {
-                    serve_pane_stream(worker, stream, principal);
-                }
-            });
-        for pane in wanted {
-            if self.pane_endpoints.is_open(&pane.session) {
-                continue;
-            }
-            if let Err(error) = self.pane_endpoints.ensure(
-                &self.home,
-                paneflow_home::PaneServer::Worker,
-                paneflow_host::pane_endpoint::PaneIdentity {
-                    session: pane.session.clone(),
-                    workspace: pane.workspace.clone(),
-                },
-                &serve,
-            ) {
-                log::debug!(
-                    "paneflow-serve: cannot open the endpoint of sandboxed pane {}: {error}",
-                    pane.session
-                );
-            }
-        }
-    }
-
     pub(crate) fn forget_connection(&self, connection: ConnectionId) {
         self.lock_principals().remove(&connection);
-        self.lock_outside_callers().remove(&connection);
         self.lock_agent_callers().remove(&connection);
     }
 
@@ -670,65 +567,6 @@ impl Worker {
     }
 }
 
-pub struct ServerHandle {
-    endpoint: PathBuf,
-    worker: Arc<Worker>,
-    thread: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl ServerHandle {
-    pub fn spawn(worker: Arc<Worker>, endpoint: PathBuf) -> io::Result<Self> {
-        let listener = bind_owner_only(&endpoint, "paneflow-serve")?;
-        let flag = Arc::clone(&worker.shutdown);
-        let accepting = Arc::clone(&worker);
-        let retired = endpoint.clone();
-        let thread = std::thread::Builder::new()
-            .name("paneflow-serve-accept".into())
-            .spawn(move || {
-                serve_connections(&listener, accepting, flag);
-                retire_listener(listener, &retired);
-                Ok(())
-            })?;
-        Ok(Self {
-            endpoint,
-            worker,
-            thread: Some(thread),
-        })
-    }
-
-    pub fn stop(mut self) -> io::Result<()> {
-        self.worker.request_shutdown();
-        match self.thread.take() {
-            Some(thread) => {
-                wake_until_finished(&self.endpoint, &thread);
-                thread
-                    .join()
-                    .map_err(|_| io::Error::other("the worker accept thread panicked"))?
-            }
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for ServerHandle {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            self.worker.request_shutdown();
-            wake_until_finished(&self.endpoint, &thread);
-            let _ = thread.join();
-        }
-    }
-}
-
-fn wake_until_finished(endpoint: &Path, thread: &JoinHandle<io::Result<()>>) {
-    while !thread.is_finished() {
-        if let Ok(name) = endpoint.to_fs_name::<GenericFilePath>() {
-            let _ = Stream::connect(name);
-        }
-        std::thread::sleep(ACCEPT_WAKE_RETRY);
-    }
-}
-
 pub fn in_server_refusal(pid: u32) -> String {
     format!(
         "the worker runs inside the Paneflow server (pid {pid}); `paneflow server stop` stops the server"
@@ -748,222 +586,9 @@ pub fn snapshot_fingerprint(sessions: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn serve_connections(listener: &Listener, worker: Arc<Worker>, shutdown: Arc<AtomicBool>) {
-    let active = Arc::new(AtomicUsize::new(0));
-    for connection in listener.incoming() {
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        let stream = match connection {
-            Ok(stream) => stream,
-            Err(error) => {
-                log::warn!("paneflow-serve: accept failed: {error}");
-                continue;
-            }
-        };
-        let Some(guard) = ConnectionGuard::try_acquire(Arc::clone(&active), MAX_CONNECTIONS) else {
-            if let Ok(mut wire) = Wire::new(stream, MAX_CONTROL_FRAME_BYTES) {
-                let _ = wire.write_json(&error_envelope(
-                    &Value::Null,
-                    ERR_BUSY,
-                    "worker busy: too many concurrent connections",
-                    None,
-                ));
-            }
-            continue;
-        };
-        let worker = Arc::clone(&worker);
-        let shutdown = Arc::clone(&shutdown);
-        let spawned = std::thread::Builder::new()
-            .name("paneflow-serve-conn".into())
-            .spawn(move || {
-                let _guard = guard;
-                match Wire::new(stream, MAX_CONTROL_FRAME_BYTES) {
-                    Ok(mut wire) => {
-                        wire.set_max_write(
-                            paneflow_ipc_client::host_control::MAX_REPLY_FRAME_BYTES,
-                        );
-                        handle_connection(wire, worker, shutdown, None);
-                    }
-                    Err(error) => log::debug!("paneflow-serve: connection setup failed: {error}"),
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("paneflow-serve: cannot start a connection thread: {error}");
-        }
-    }
-}
-
-pub(crate) enum Flow {
-    Continue,
-    Close,
-}
-
-pub(crate) fn write_error(wire: &mut Wire, id: &Value, error: &ServeError) -> Flow {
-    match wire.write_json(&error_envelope(
-        id,
-        error.code,
-        error.message.clone(),
-        error.data.clone(),
-    )) {
-        Ok(()) => Flow::Continue,
-        Err(_) => Flow::Close,
-    }
-}
-
-struct Attachment<'a> {
-    worker: &'a Worker,
-    connection: crate::layout_authority::ConnectionId,
-}
-
-impl Drop for Attachment<'_> {
-    fn drop(&mut self) {
-        self.worker.layout.disconnect(self.connection);
-        self.worker.forget_connection(self.connection);
-    }
-}
-
 pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     crate::layout_authority::ConnectionId(NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-fn serve_pane_stream(worker: Arc<Worker>, stream: Stream, principal: Principal) {
-    match Wire::new(stream, MAX_CONTROL_FRAME_BYTES) {
-        Ok(mut wire) => {
-            wire.set_max_write(paneflow_ipc_client::host_control::MAX_REPLY_FRAME_BYTES);
-            let shutdown = Arc::clone(&worker.shutdown);
-            handle_connection(wire, worker, shutdown, Some(principal));
-        }
-        Err(error) => log::debug!("paneflow-serve: pane connection setup failed: {error}"),
-    }
-}
-
-fn handle_connection(
-    mut wire: Wire,
-    worker: Arc<Worker>,
-    shutdown: Arc<AtomicBool>,
-    fixed: Option<Principal>,
-) {
-    let mut fixed = fixed;
-    let mut greeted = false;
-    let attachment = Attachment {
-        worker: &worker,
-        connection: next_connection(),
-    };
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        let line = match wire.read_line(IDLE_TIMEOUT) {
-            Ok(LineRead::Line(line)) => line,
-            Ok(LineRead::Eof) | Ok(LineRead::Idle) => return,
-            Ok(LineRead::TooLong) => {
-                let _ = wire.write_json(&error_envelope(
-                    &Value::Null,
-                    ERR_FRAME_TOO_LARGE,
-                    "request exceeds the 64 KiB control frame limit",
-                    None,
-                ));
-                return;
-            }
-            Err(_) => return,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let request: Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(error) => {
-                if wire
-                    .write_json(&error_envelope(
-                        &Value::Null,
-                        ERR_PARSE,
-                        format!("parse error: {error}"),
-                        None,
-                    ))
-                    .is_err()
-                {
-                    return;
-                }
-                continue;
-            }
-        };
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let Some(method) = request.get("method").and_then(Value::as_str) else {
-            let _ = wire.write_json(&error_envelope(
-                &id,
-                ERR_INVALID_REQUEST,
-                "missing method",
-                None,
-            ));
-            return;
-        };
-        let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-        if !greeted {
-            if method != METHOD_WORKER_HELLO && method != METHOD_HOST_HELLO {
-                let _ = wire.write_json(&error_envelope(
-                    &id,
-                    ERR_HANDSHAKE_REQUIRED,
-                    "worker.hello must be the first request on a connection",
-                    None,
-                ));
-                return;
-            }
-            greeted = true;
-            worker.classify_connection(attachment.connection, &wire, fixed.take());
-            if wire
-                .write_json(&result_envelope(&id, worker.identity_value()))
-                .is_err()
-            {
-                return;
-            }
-            continue;
-        }
-        let method = if method == METHOD_HOST_HELLO {
-            METHOD_WORKER_HELLO
-        } else {
-            method
-        };
-        if method.starts_with("layout.") {
-            wire.set_max_frame(crate::layout_authority::MAX_LAYOUT_FRAME_BYTES);
-        }
-        let served = match registry() {
-            Ok(registry) => registry.serve(
-                &mut wire,
-                &worker,
-                &shutdown,
-                &id,
-                method,
-                &params,
-                attachment.connection,
-            ),
-            Err(error) => Served::Reply(Err(error)),
-        };
-        let flow = match served {
-            Served::Reply(answer) => reply(&mut wire, &id, answer),
-            Served::ReplyThenClose(answer, after) => {
-                let _ = reply(&mut wire, &id, answer);
-                after(&worker);
-                Flow::Close
-            }
-            Served::Streamed(flow) => flow,
-        };
-        if matches!(flow, Flow::Close) {
-            return;
-        }
-    }
-}
-
-fn reply(wire: &mut Wire, id: &Value, answer: Result<Value, ServeError>) -> Flow {
-    match answer {
-        Ok(result) => match wire.write_json(&result_envelope(id, result)) {
-            Ok(()) => Flow::Continue,
-            Err(_) => Flow::Close,
-        },
-        Err(error) => write_error(wire, id, &error),
-    }
 }
 
 pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
@@ -988,9 +613,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             Worker::shutdown_unless_in_server,
         )
         .ready::<worker::Snapshot>(|worker, _| Ok(worker.snapshot_frame()))
-        .stream::<worker::Follow>(|stream| {
-            stream_follow(stream.wire, stream.worker, stream.shutdown, stream.id)
-        })
+        .stream::<worker::Follow>()
         .ready::<worker::ActivityLogMethod>(|worker, call| {
             let limit = call
                 .params
@@ -1002,7 +625,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<worker::UsageSnapshotMethod>(|worker, _| Ok(worker.lock_usage().snapshot()))
         .ready::<worker::UsageRefresh>(|worker, call| Ok(worker.refresh_usage(call.raw)))
         .ready::<worker::UsageImport>(|worker, call| Ok(worker.import_usage(call.raw)))
-        .stream::<events::Follow>(stream_events)
+        .stream::<events::Follow>()
         .ready::<config::Status>(|worker, _| to_value(worker.config.status()))
         .ready::<config::Reload>(|worker, _| to_value(worker.config.reload(worker)))
         .ready::<config::ListActions>(|worker, _| to_value(worker.config.actions()))
@@ -1063,12 +686,11 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 .reply(call.params, &call.authority.principal)
                 .and_then(to_value)
         })
-        .stream::<prompt::Follow>(stream_prompts)
+        .stream::<prompt::Follow>()
         .ready::<layout::ViewMethod>(|worker, call| {
             to_value(worker.layout.view(call.params.unless_revision))
         })
         .ready::<layout::Attach>(|worker, call| {
-            worker.attached_as(call.connection, call.params.client.as_deref());
             to_value(worker.layout.attach(call.connection, call.params.client))
         })
         .ready::<layout::LeaseIds>(|worker, call| {
@@ -1185,251 +807,4 @@ fn to_value(value: impl serde::Serialize) -> Result<Value, ServeError> {
         message: format!("the reply cannot be encoded: {error}"),
         data: None,
     })
-}
-
-fn stream_follow(wire: &mut Wire, worker: &Worker, shutdown: &AtomicBool, id: &Value) -> Flow {
-    let subscription = worker.bus.subscribe();
-    let mut header = worker.snapshot_frame();
-    if let Some(map) = header.as_object_mut() {
-        map.insert("following".to_string(), Value::Bool(true));
-    }
-    if wire.write_json(&result_envelope(id, header)).is_err() {
-        worker.bus.unsubscribe(subscription.id);
-        return Flow::Close;
-    }
-    let mut last_frame_at = Instant::now();
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            worker.bus.unsubscribe(subscription.id);
-            let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
-            return Flow::Close;
-        }
-        let until_keepalive = worker
-            .follow_keepalive
-            .saturating_sub(last_frame_at.elapsed());
-        match subscription.frames.recv_timeout(until_keepalive) {
-            Ok(frame) => {
-                if wire.write_json(&frame).is_err() {
-                    worker.bus.unsubscribe(subscription.id);
-                    return Flow::Close;
-                }
-                last_frame_at = Instant::now();
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if last_frame_at.elapsed() >= worker.follow_keepalive {
-                    if wire.write_json(&json!({"type": "keepalive"})).is_err() {
-                        worker.bus.unsubscribe(subscription.id);
-                        return Flow::Close;
-                    }
-                    last_frame_at = Instant::now();
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                worker.bus.unsubscribe(subscription.id);
-                let reason = if shutdown.load(Ordering::Acquire) {
-                    "the worker is stopping"
-                } else {
-                    "the stream was dropped"
-                };
-                let _ = wire.write_json(&json!({"type": "end", "reason": reason}));
-                return Flow::Close;
-            }
-        }
-    }
-}
-
-fn stream_events(
-    stream: crate::registry::Stream<'_, paneflow_api::methods::events::FollowParams>,
-) -> Flow {
-    let crate::registry::Stream {
-        wire,
-        worker,
-        shutdown,
-        id,
-        params,
-        ..
-    } = stream;
-    let filter = match Filter::new(params.types.as_deref(), params.workspace_id) {
-        Ok(filter) => filter,
-        Err(message) => return write_error(wire, id, &ServeError::invalid_params(message)),
-    };
-    let subscription = match worker
-        .events
-        .follow(params.since, params.epoch.as_deref(), filter)
-    {
-        Ok(subscription) => subscription,
-        Err(evicted) => {
-            return write_error(
-                wire,
-                id,
-                &ServeError {
-                    code: ERR_EVICTED,
-                    message: format!(
-                        "evicted: the events after seq {} are no longer in the log; resume from seq {} of epoch {}",
-                        params.since.unwrap_or_default(),
-                        evicted.seq,
-                        evicted.epoch
-                    ),
-                    data: Some(json!({
-                        "reason": "evicted",
-                        "seq": evicted.seq,
-                        "epoch": evicted.epoch,
-                    })),
-                },
-            );
-        }
-    };
-    let finish = |wire: &mut Wire, reason: &str| {
-        worker.events.unfollow(subscription.id);
-        let _ = wire.write_json(&json!({"type": "end", "reason": reason}));
-        Flow::Close
-    };
-    let header = json!({
-        "type": "following",
-        "seq": subscription.seq,
-        "epoch": subscription.epoch,
-    });
-    if wire.write_json(&result_envelope(id, header)).is_err() {
-        worker.events.unfollow(subscription.id);
-        return Flow::Close;
-    }
-    for logged in &subscription.replay {
-        if write_event(wire, &logged.line).is_err() {
-            worker.events.unfollow(subscription.id);
-            return Flow::Close;
-        }
-    }
-    let mut last_frame_at = Instant::now();
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            return finish(wire, "the worker is stopping");
-        }
-        let until_keepalive = worker
-            .follow_keepalive
-            .saturating_sub(last_frame_at.elapsed());
-        match subscription.next(until_keepalive) {
-            Delivery::Event(logged) => {
-                if write_event(wire, &logged.line).is_err() {
-                    worker.events.unfollow(subscription.id);
-                    return Flow::Close;
-                }
-                last_frame_at = Instant::now();
-            }
-            Delivery::Quiet => {
-                if last_frame_at.elapsed() >= worker.follow_keepalive {
-                    if wire.write_json(&json!({"type": "keepalive"})).is_err() {
-                        worker.events.unfollow(subscription.id);
-                        return Flow::Close;
-                    }
-                    last_frame_at = Instant::now();
-                }
-            }
-            Delivery::Overflowed => {
-                return finish(
-                    wire,
-                    "the follower fell more than 8 MiB behind the event log; follow again with since",
-                );
-            }
-            Delivery::Closed => {
-                let reason = if shutdown.load(Ordering::Acquire) {
-                    "the worker is stopping"
-                } else {
-                    "the stream was dropped"
-                };
-                return finish(wire, reason);
-            }
-        }
-    }
-}
-
-struct Following<'a> {
-    worker: &'a Worker,
-    id: u64,
-}
-
-impl Drop for Following<'_> {
-    fn drop(&mut self) {
-        self.worker.prompts.unfollow(self.id);
-    }
-}
-
-fn stream_prompts(
-    stream: crate::registry::Stream<'_, paneflow_api::methods::prompt::FollowParams>,
-) -> Flow {
-    use paneflow_api::methods::prompt::{FollowHeader, FollowingKind};
-    let crate::registry::Stream {
-        wire,
-        worker,
-        shutdown,
-        id,
-        params,
-        principal,
-    } = stream;
-    if params.kinds.is_empty() {
-        return write_error(
-            wire,
-            id,
-            &ServeError::invalid_params("'kinds' must name at least one of input and pick"),
-        );
-    }
-    let feed = worker
-        .prompts
-        .follow(params.kinds.clone(), principal.clone());
-    let _following = Following {
-        worker,
-        id: feed.id,
-    };
-    let header = FollowHeader {
-        kind: FollowingKind::Following,
-        kinds: params.kinds,
-        pending: feed.pending.len(),
-    };
-    let header = serde_json::to_value(header).unwrap_or(Value::Null);
-    if wire.write_json(&result_envelope(id, header)).is_err() {
-        return Flow::Close;
-    }
-    for frame in &feed.pending {
-        if wire.write_json(frame).is_err() {
-            return Flow::Close;
-        }
-    }
-    let mut last_frame_at = Instant::now();
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            let _ = wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
-            return Flow::Close;
-        }
-        let until_keepalive = worker
-            .follow_keepalive
-            .saturating_sub(last_frame_at.elapsed());
-        match feed.frames.recv_timeout(until_keepalive) {
-            Ok(frame) => {
-                if wire.write_json(&frame).is_err() {
-                    return Flow::Close;
-                }
-                last_frame_at = Instant::now();
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                worker.prompts.sweep();
-                if last_frame_at.elapsed() >= worker.follow_keepalive {
-                    if wire.write_json(&json!({"type": "keepalive"})).is_err() {
-                        return Flow::Close;
-                    }
-                    last_frame_at = Instant::now();
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ =
-                    wire.write_json(&json!({"type": "end", "reason": "the worker is stopping"}));
-                return Flow::Close;
-            }
-        }
-    }
-}
-
-fn write_event(wire: &mut Wire, line: &str) -> io::Result<()> {
-    wire.write_line_with_timeout(
-        line.as_bytes(),
-        paneflow_ipc_client::line_wire::WRITE_DEADLINE,
-    )
 }

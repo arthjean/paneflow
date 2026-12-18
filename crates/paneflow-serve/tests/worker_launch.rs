@@ -51,6 +51,16 @@ impl FakeStarter {
 
 struct FakeLink(Arc<Mutex<Recorded>>);
 
+struct Unreachable;
+
+impl SessionStarter for Unreachable {
+    fn connect(&self) -> Result<Box<dyn SessionLink>, LaunchError> {
+        Err(LaunchError::Unreachable(
+            "the host endpoint does not answer".to_string(),
+        ))
+    }
+}
+
 impl SessionStarter for FakeStarter {
     fn connect(&self) -> Result<Box<dyn SessionLink>, LaunchError> {
         Ok(Box::new(FakeLink(Arc::clone(&self.0))))
@@ -303,9 +313,7 @@ fn a_creating_op_with_the_host_unreachable_is_refused_and_leaves_the_model_uncha
     let worker = support::open_with(
         home.path(),
         paneflow_serve::Launching {
-            starter: Some(paneflow_serve::launcher::HostStarter::shared(
-                paneflow_serve::core::Core::Endpoint(home.path().join("unreachable")),
-            )),
+            starter: Some(Arc::new(Unreachable)),
             ..Default::default()
         },
     )
@@ -463,7 +471,14 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
     let sightings = Arc::new(Mutex::new(Vec::new()));
     let authority = Arc::new(LayoutAuthority::open_with(
         home.path(),
-        paneflow_serve::core::Core::of_home(home.path()),
+        paneflow_serve::core::Core::new(
+            paneflow_host::SessionHost::open(
+                home.path(),
+                &paneflow_home::host_endpoint_path(home.path()),
+                paneflow_host::HostTimings::default(),
+            )
+            .unwrap(),
+        ),
         "epoch".to_string(),
         paneflow_serve::launcher::LaunchSupport::default(),
         Arc::new(Observing {

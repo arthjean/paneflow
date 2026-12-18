@@ -229,14 +229,13 @@ mod tests {
     #[test]
     fn an_agent_follow_stopping_during_delivery_ends_before_the_next_keepalive() {
         let home = tempfile::tempdir().unwrap();
-        let running = crate::open_with(
+        let running = crate::test_host::open_worker(
             home.path(),
             crate::Launching {
                 follow_keepalive: Duration::ZERO,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        );
         let (send, frames) = std::sync::mpsc::channel();
         let worker = Arc::clone(running.worker());
         follow(

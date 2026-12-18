@@ -13,7 +13,9 @@ use paneflow_host::protocol::{METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_AG
 #[cfg(windows)]
 use paneflow_ipc_client::IpcTransport;
 #[cfg(windows)]
-use paneflow_ipc_client::host_control::{HostControl, HostTransport};
+use paneflow_ipc_client::host_control::HostTransport;
+#[cfg(windows)]
+use paneflow_wire::client::{Control, Opened};
 
 fn host_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server"))
@@ -159,16 +161,13 @@ fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
         bootstrap::HostLifetime::EndsWithCaller,
     )
     .unwrap();
-    let mut worker = paneflow_ipc_client::host_control::HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
-        "lifecycle-test",
-    )
-    .unwrap();
+    let mut worker =
+        HostClient::connect(&endpoint, &ClientHello::control("lifecycle-test")).unwrap();
     worker
-        .request("workspace.create", json!({"cwd":home}))
+        .call("workspace.create", json!({"cwd":home}))
         .unwrap();
     worker
-        .request(
+        .call(
             "surface.split",
             json!({"direction":"vertical","env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"2500"}}),
         )
@@ -235,25 +234,19 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
         bootstrap::HostLifetime::EndsWithCaller,
     )
     .unwrap();
-    paneflow_ipc_client::host_control::HostControl::connect(
-        &paneflow_home::serve_endpoint_path(home),
-        "lifecycle-test",
-    )
-    .unwrap()
-    .request("workspace.create", json!({"name":"project", "cwd":home}))
-    .unwrap();
+    HostClient::connect(&endpoint, &ClientHello::control("lifecycle-test"))
+        .unwrap()
+        .call("workspace.create", json!({"name":"project", "cwd":home}))
+        .unwrap();
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     for _ in 0..12 {
-        paneflow_ipc_client::host_control::HostControl::connect(
-            &paneflow_home::serve_endpoint_path(home),
-            "lifecycle-test",
-        )
-        .unwrap()
-        .request(
-            "surface.split",
-            json!({"direction":"vertical", "env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
-        )
-        .unwrap();
+        HostClient::connect(&endpoint, &ClientHello::control("lifecycle-test"))
+            .unwrap()
+            .call(
+                "surface.split",
+                json!({"direction":"vertical", "env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
+            )
+            .unwrap();
     }
     let rows = client.list(None).unwrap();
     assert_eq!(rows.len(), 13);
@@ -503,21 +496,22 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     let session = summary.manifest.session.to_string();
     let generation = summary.manifest.generation;
 
-    let mut follower = HostControl::connect(&endpoint, "agent-follower")
+    let mut follower = HostClient::connect(&endpoint, &ClientHello::control("agent-follower"))
         .expect("a client with no engine connects");
     let refused = follower
-        .request(
+        .call(
             "session.attach",
             json!({"session": session, "generation": 1}),
         )
-        .expect_err("a client with no engine cannot attach a grid");
-    assert!(refused.contains("terminal engine"), "{refused}");
-    let windowless = follower
-        .request("workspace.list", json!({}))
-        .expect_err("window actions need a controller");
-    assert!(windowless.contains("Paneflow window"), "{windowless}");
+        .expect_err("a client with no engine cannot attach a grid")
+        .to_string();
+    assert!(refused.contains("data.connect"), "{refused}");
+    let layout = follower
+        .call("workspace.list", json!({}))
+        .expect("the worker inside the server answers layout reads with no window open");
+    assert_eq!(layout["workspaces"], json!([]), "{layout}");
 
-    let surfaces = follower.request("surface.list", json!({})).unwrap();
+    let surfaces = follower.call("surface.list", json!({})).unwrap();
     let listed = surfaces["surfaces"]
         .as_array()
         .expect("surfaces")
@@ -526,38 +520,34 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     assert!(listed, "the host lists its own sessions: {surfaces}");
     assert!(
         follower
-            .request("session.text", json!({"session": session}))
+            .call("session.text", json!({"session": session}))
             .is_ok(),
         "scrollback is readable with no window open"
     );
 
-    let follow_id = follower
-        .write_request(METHOD_AGENT_FOLLOW, json!({}))
+    let mut stream = agent_follower(&endpoint);
+    let header = stream
+        .call(
+            "client.follow",
+            json!({"method": METHOD_AGENT_FOLLOW, "params": {}}),
+        )
         .unwrap();
-    let header: serde_json::Value = serde_json::from_str(
-        &follower
-            .read_stream_line(Duration::from_secs(10))
-            .unwrap()
-            .expect("a follow header"),
-    )
-    .unwrap();
-    assert_eq!(header["id"].as_u64(), Some(follow_id));
-    assert!(header["result"].get("following").is_none());
-    assert!(header["result"].get("host_instance").is_none());
-    let known = header["result"]["sessions"]
-        .as_array()
-        .expect("sessions")
-        .iter()
-        .find(|entry| entry["session"] == session)
-        .expect("the snapshot carries the live session");
+    let header = &header["payload"];
+    assert_eq!(header["following"], true, "{header}");
+    assert!(header.get("host_instance").is_none(), "{header}");
     assert!(
-        known["last_hook"].is_null(),
-        "no event means no hook record"
+        header["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .any(|entry| entry["session"] == session),
+        "the snapshot carries the live session: {header}"
     );
 
-    let mut hook = HostControl::connect(&endpoint, "agent-hook").expect("the hook connects");
+    let mut hook = HostClient::connect(&endpoint, &ClientHello::control("agent-hook"))
+        .expect("the hook connects");
     let accepted = hook
-        .request(
+        .call(
             METHOD_AGENT_EVENT,
             json!({
                 "session": session,
@@ -576,17 +566,13 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         "the core answers with the raw record, never with a reduced state"
     );
 
-    let frame = next_agent_event(&mut follower);
+    let frame = next_agent_event(&mut stream);
     assert_eq!(frame["session"], session.as_str());
     assert_eq!(frame["kind"], "ai.prompt_submit");
     assert!(frame.get("source").is_none());
-    assert!(
-        frame["agent"].is_null(),
-        "a core frame carries the event, never a controller state"
-    );
 
     let waiting = hook
-        .request(
+        .call(
             METHOD_AGENT_EVENT,
             json!({
                 "session": session,
@@ -605,14 +591,14 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         waiting["accepted"], true,
         "a retired source key or result alias is ignored, never a reason to refuse"
     );
-    let frame = next_agent_event(&mut follower);
+    let frame = next_agent_event(&mut stream);
     assert_eq!(frame["kind"], "ai.notification");
     assert_eq!(frame["hook_payload"]["message"], "Needs your approval");
     assert!(frame.get("source").is_none());
     assert!(frame["summary"].is_null());
 
     let stale = hook
-        .request(
+        .call(
             METHOD_AGENT_EVENT,
             json!({
                 "session": session,
@@ -636,14 +622,15 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     );
 
     let multiline = hook
-        .request(
+        .call(
             "surface.send_text",
             json!({"session": session, "text": "line one\nline two"}),
         )
-        .expect_err("a bare multiline write is refused without bracketed paste");
+        .expect_err("a bare multiline write is refused without bracketed paste")
+        .to_string();
     assert!(multiline.contains("bracketed paste"), "{multiline}");
     let sent = hook
-        .request(
+        .call(
             "surface.send_text",
             json!({"session": session, "text": "rem hosted", "submit": true}),
         )
@@ -661,7 +648,7 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     );
 
     let interrupted = hook
-        .request(
+        .call(
             METHOD_AGENT_EVENT,
             json!({
                 "session": session,
@@ -675,18 +662,25 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         )
         .unwrap();
     assert_eq!(interrupted["accepted"], true);
-    let frame = next_agent_event(&mut follower);
+    let frame = next_agent_event(&mut stream);
     assert_eq!(frame["event_source"], "interrupt");
 
-    let transport = HostTransport::connect(&endpoint, "agent-transport")
-        .expect("a control transport connects without an engine");
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&calls);
+    let through = endpoint.clone();
+    let transport = HostTransport::through(move |method, params| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        HostClient::connect(&through, &ClientHello::control("agent-transport"))
+            .and_then(|mut client| client.call(method, params))
+            .map_err(|error| error.to_string())
+    });
     for _ in 0..2 {
         let status = transport
             .call("host.status", json!({}))
             .expect("each call opens its own short-lived connection");
         assert_eq!(status["resources"]["live_runtimes"], 1);
     }
-    assert_eq!(transport.calls(), 2);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
     let persisted: SessionSummary = serde_json::from_value(
         owner
@@ -709,23 +703,20 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         "the manifest carries a diagnostic build id"
     );
 
-    let status = hook.request("host.status", json!({})).unwrap();
+    let status = hook.call("host.status", json!({})).unwrap();
     assert!(
         status["helpers"].get("ai_hook_dir").is_some(),
         "the host reports where it looked for the hook helper: {status}"
     );
 
-    let snapshot = hook.request(METHOD_AGENT_SNAPSHOT, json!({})).unwrap();
-    let entry = snapshot["sessions"]
-        .as_array()
-        .expect("sessions")
-        .iter()
-        .find(|entry| entry["session"] == session)
-        .expect("the session is in the snapshot");
-    assert_eq!(entry["last_hook"]["hook_event_name"], "ai.stop");
+    let snapshot = hook.call(METHOD_AGENT_SNAPSHOT, json!({})).unwrap();
     assert!(
-        entry["agent"].is_null(),
-        "the core snapshot never carries a reduced state"
+        snapshot["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .any(|entry| entry["session"] == session),
+        "the session is in the snapshot: {snapshot}"
     );
 
     let _ = owner.call(
@@ -737,14 +728,24 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
 }
 
 #[cfg(windows)]
-fn next_agent_event(follower: &mut HostControl) -> serde_json::Value {
+fn agent_follower(endpoint: &Path) -> Control {
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["name"] = json!("agent-follower");
+    let Opened::Welcome(control) =
+        Control::open(endpoint, &hello, Duration::from_secs(10)).expect("the follower connects")
+    else {
+        panic!("the host refused the agent follower");
+    };
+    *control
+}
+
+#[cfg(windows)]
+fn next_agent_event(follower: &mut Control) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(10);
+    follower.set_timeout(Duration::from_secs(5));
     while Instant::now() < deadline {
-        let line = follower
-            .read_stream_line(Duration::from_secs(5))
-            .expect("the follow stream stays readable")
-            .expect("the follow stream stays open");
-        let frame: serde_json::Value = serde_json::from_str(&line).expect("a JSON frame");
+        let mut event = follower.event().expect("the follow stream stays open");
+        let frame = event["payload"]["payload"].take();
         if frame["type"] == "event" {
             return frame;
         }

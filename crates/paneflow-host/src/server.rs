@@ -21,21 +21,18 @@ use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
 use crate::peer::{ClassifiedBy, METHOD_PEER_CLASSIFY};
 use crate::protocol::{
-    self, ClientHello, DATA_CHUNK_RAW_BYTES, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE,
-    ERR_ENGINE_REQUIRED, ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_HANDSHAKE_REQUIRED,
-    ERR_INCOMPATIBLE, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING,
-    ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER, ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED,
-    ERR_PARSE, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND,
-    ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SPAWN_FAILED, HOST_PROTOCOL_VERSION,
-    METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, encode_data, error_envelope,
-    result_envelope,
+    self, ClientHello, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE, ERR_ENGINE_REQUIRED,
+    ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INCOMPATIBLE, ERR_INTERNAL,
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND,
+    ERR_NO_CONTROLLER, ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED,
+    ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN,
+    ERR_SPAWN_FAILED, HOST_PROTOCOL_VERSION, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW,
+    METHOD_AGENT_SNAPSHOT, error_envelope, result_envelope,
 };
 use crate::runtime::RuntimeError;
 use paneflow_api::methods::host::PeerClassifyParams;
 use paneflow_api::{Decision, Principal, Refusal, Scope, ScopeRule};
-use paneflow_ipc_client::line_wire::{LineRead, Wire};
 use paneflow_peer::{Membership, PeerRead};
-use paneflow_wire::Opening;
 
 pub(crate) mod api_lane;
 pub use api_lane::{RemoteAccess, remote_front_door};
@@ -61,7 +58,8 @@ const _: () = assert!(
         >= PANES_A_HEAVY_WORKSPACE_ATTACHES * CONTROL_CONNECTIONS_PER_PANE
             + CONTROL_CALLS_IN_FLIGHT
 );
-const HANDSHAKE_DEADLINE: Duration = protocol::REQUEST_DEADLINE;
+#[cfg(unix)]
+const ENDPOINT_PROBE_DEADLINE: Duration = protocol::REQUEST_DEADLINE;
 #[cfg(unix)]
 const RETIREMENT_QUIET_WINDOW: Duration = Duration::from_millis(5);
 #[cfg(unix)]
@@ -294,7 +292,7 @@ fn ensure_unserved(endpoint: &Path) -> io::Result<()> {
         .spawn(move || {
             let _ = sender.send(std::os::unix::net::UnixStream::connect(target).map(drop));
         })?;
-    match receiver.recv_timeout(HANDSHAKE_DEADLINE) {
+    match receiver.recv_timeout(ENDPOINT_PROBE_DEADLINE) {
         Err(_) | Ok(Ok(())) => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             format!(
@@ -400,40 +398,16 @@ fn serve_connections(
             reject_busy(stream);
             continue;
         };
-        let host = Arc::clone(&host);
-        let shutdown = Arc::clone(&shutdown);
         let front_door = front_door.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-host-conn".into())
             .spawn(move || {
                 let _guard = guard;
-                let sniffed = match paneflow_wire::sniff(&stream, HANDSHAKE_DEADLINE) {
-                    Ok(sniffed) => sniffed,
+                match paneflow_wire::Duplex::accepted(stream, Vec::new()) {
+                    Ok(duplex) => front_door.serve(duplex),
                     Err(error) => {
-                        log::debug!("paneflow-host: connection setup failed: {error}");
-                        return;
+                        log::debug!("paneflow-host: API connection setup failed: {error}")
                     }
-                };
-                match sniffed.opening {
-                    Opening::Closed => {}
-                    Opening::Http => {
-                        match paneflow_wire::Duplex::accepted(stream, sniffed.consumed) {
-                            Ok(duplex) => front_door.serve(duplex),
-                            Err(error) => {
-                                log::debug!("paneflow-host: API connection setup failed: {error}");
-                            }
-                        }
-                    }
-                    Opening::Line => match Wire::with_pending(
-                        stream,
-                        protocol::MAX_CONTROL_FRAME_BYTES,
-                        sniffed.consumed,
-                    ) {
-                        Ok(wire) => handle_connection(wire, host, shutdown, None),
-                        Err(error) => {
-                            log::debug!("paneflow-host: connection setup failed: {error}");
-                        }
-                    },
                 }
             });
         if let Err(error) = spawned {
@@ -474,21 +448,6 @@ fn streaming_slot(host: &SessionHost) -> Option<ConnectionGuard> {
     )
 }
 
-fn refuse_streaming(wire: &mut Wire, id: &Value) -> Flow {
-    let envelope = error_envelope(
-        id,
-        ERR_BUSY,
-        format!(
-            "host busy: {MAX_STREAMING_CONNECTIONS} streaming connections are active; {RESERVED_CONTROL_CONNECTIONS} slots stay reserved for control"
-        ),
-        None,
-    );
-    match wire.write_json(&envelope) {
-        Ok(()) => Flow::Continue,
-        Err(_) => Flow::Close,
-    }
-}
-
 fn reject_busy(stream: Stream) {
     if let Ok(duplex) = paneflow_wire::Duplex::accepted(stream, Vec::new()) {
         let (mut recv, mut send) = duplex.split();
@@ -504,286 +463,10 @@ fn reject_busy(stream: Stream) {
     }
 }
 
-enum Flow {
-    Continue,
-    Close,
-}
-
 pub fn serve_pane_stream(host: Arc<SessionHost>, stream: Stream, principal: Principal) {
-    let sniffed = match paneflow_wire::sniff(&stream, HANDSHAKE_DEADLINE) {
-        Ok(sniffed) => sniffed,
-        Err(error) => {
-            log::debug!("paneflow-host: pane connection setup failed: {error}");
-            return;
-        }
-    };
-    match sniffed.opening {
-        Opening::Closed => {}
-        Opening::Http => match paneflow_wire::Duplex::accepted(stream, sniffed.consumed) {
-            Ok(duplex) => api_lane::pane_front_door(host, principal).serve(duplex),
-            Err(error) => log::debug!("paneflow-host: pane API connection setup failed: {error}"),
-        },
-        Opening::Line => {
-            match Wire::with_pending(stream, protocol::MAX_CONTROL_FRAME_BYTES, sniffed.consumed) {
-                Ok(wire) => handle_connection(
-                    wire,
-                    host,
-                    Arc::new(AtomicBool::new(false)),
-                    Some(principal),
-                ),
-                Err(error) => log::debug!("paneflow-host: pane connection setup failed: {error}"),
-            }
-        }
-    }
-}
-
-fn handle_connection(
-    mut wire: Wire,
-    host: Arc<SessionHost>,
-    shutdown: Arc<AtomicBool>,
-    fixed: Option<Principal>,
-) {
-    let mut greeted = false;
-    let mut attaches = false;
-    let mut client = String::new();
-    let mut principal = Principal::Unverified {
-        reason: "no request has been read yet".into(),
-    };
-    let aliases = std::sync::Mutex::new(ConnectionAliases::default());
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        let slice = if greeted {
-            host.timings().control_idle_period()
-        } else {
-            HANDSHAKE_DEADLINE
-        };
-        let line = match wire.read_line(slice) {
-            Ok(LineRead::Line(line)) => line,
-            Ok(LineRead::Eof) => return,
-            Ok(LineRead::Idle) => {
-                if greeted {
-                    continue;
-                }
-                return;
-            }
-            Ok(LineRead::TooLong) => {
-                let _ = wire.write_json(&error_envelope(
-                    &Value::Null,
-                    ERR_FRAME_TOO_LARGE,
-                    "request exceeds the 64 KiB control frame limit",
-                    None,
-                ));
-                return;
-            }
-            Err(_) => return,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let request: Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(error) => {
-                if wire
-                    .write_json(&error_envelope(
-                        &Value::Null,
-                        ERR_PARSE,
-                        format!("parse error: {error}"),
-                        None,
-                    ))
-                    .is_err()
-                {
-                    return;
-                }
-                continue;
-            }
-        };
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let Some(method) = request.get("method").and_then(Value::as_str) else {
-            if wire
-                .write_json(&error_envelope(
-                    &id,
-                    ERR_INVALID_REQUEST,
-                    "missing method",
-                    None,
-                ))
-                .is_err()
-            {
-                return;
-            }
-            continue;
-        };
-        let mut params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-        if !greeted {
-            if method != "host.hello" {
-                let _ = wire.write_json(&error_envelope(
-                    &id,
-                    ERR_HANDSHAKE_REQUIRED,
-                    "host.hello must be the first request on a connection",
-                    None,
-                ));
-                return;
-            }
-            match handshake(&host, &params) {
-                Ok((identity, hello)) => {
-                    greeted = true;
-                    attaches = hello.attaches();
-                    principal = match &fixed {
-                        Some(pane) => pane.clone(),
-                        None => classify_connection(&host, &wire, &hello),
-                    };
-                    client = hello.client;
-                    if wire.write_json(&result_envelope(&id, identity)).is_err() {
-                        return;
-                    }
-                }
-                Err(message) => {
-                    let _ = wire.write_json(&error_envelope(&id, ERR_INCOMPATIBLE, message, None));
-                    return;
-                }
-            }
-            continue;
-        }
-        let permissions = match authorize_request(&host, &principal, &id, method, &mut params) {
-            Ok(permissions) => permissions,
-            Err(envelope) => {
-                if wire.write_json(&envelope).is_err() {
-                    return;
-                }
-                continue;
-            }
-        };
-        if let Some(envelope) = refuse_resume_from_outside(&id, method, &principal, &params) {
-            if wire.write_json(&envelope).is_err() {
-                return;
-            }
-            continue;
-        }
-        if method == "session.create" {
-            host.confine_spawn(&principal, &mut params);
-        }
-        let typed_input = attaches && matches!(principal, Principal::Window | Principal::Worker);
-        let flow = match method {
-            METHOD_WHOAMI => match wire.write_json(&result_envelope(&id, principal.whoami_value()))
-            {
-                Ok(()) => Flow::Continue,
-                Err(_) => Flow::Close,
-            },
-            METHOD_PEER_CLASSIFY => {
-                let envelope = classify_for(&host, &principal, &id, &params);
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            "session.attach" | "session.output" if !attaches => {
-                let written = wire.write_json(&error_envelope(
-                    &id,
-                    ERR_ENGINE_REQUIRED,
-                    format!(
-                        "{method} needs a client that declared a compatible terminal engine in host.hello"
-                    ),
-                    None,
-                ));
-                match written {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            METHOD_APPROVAL_FOLLOW | METHOD_APPROVAL_DECIDE if !attaches => {
-                let written = wire.write_json(&error_envelope(
-                    &id,
-                    ERR_ENGINE_REQUIRED,
-                    format!(
-                        "{method} belongs to the Paneflow window: only a client that attaches a terminal engine sees or decides write approvals"
-                    ),
-                    None,
-                ));
-                match written {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            "session.attach" => {
-                host.count_attach_request();
-                stream_attach(&mut wire, &host, &id, &params)
-            }
-            "session.output" => {
-                host.count_output_request();
-                stream_output(&mut wire, &host, &shutdown, &id, &params)
-            }
-            METHOD_APPROVAL_FOLLOW => stream_approvals(&mut wire, &host, &shutdown, &id),
-            METHOD_APPROVAL_DECIDE => {
-                let envelope = match decide_approval(&host, &client, &params) {
-                    Ok(result) => result_envelope(&id, result),
-                    Err(message) => error_envelope(&id, ERR_INVALID_PARAMS, message, None),
-                };
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            METHOD_AGENT_FOLLOW => stream_agent_follow(&mut wire, &host, &shutdown, &id),
-            METHOD_RESUME_ATTEMPT => {
-                let envelope = match resume_attempt(&host, &principal, &params) {
-                    Ok(result) => result_envelope(&id, result),
-                    Err(error) => error_to_envelope(&id, error),
-                };
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            METHOD_HOST_GRANTS_SET => {
-                let envelope = grants_set_envelope(&host, &id, &params);
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            "host.shutdown" => {
-                let envelope = shutdown_envelope(&host, &id, &params);
-                let stopping = envelope.get("result").is_some();
-                let written = wire.write_json(&envelope);
-                if stopping {
-                    stop_serving(&host, &shutdown);
-                    return;
-                }
-                match written {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            METHOD_AGENT_EVENT => {
-                let envelope = agent_event_envelope(&host, &id, &params);
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-            _ => {
-                let envelope = match answer_request(
-                    &host,
-                    &aliases,
-                    permissions,
-                    (&id, method, &params),
-                    typed_input,
-                    &client,
-                ) {
-                    Ok(result) => fit_control_frame(&id, result_envelope(&id, result)),
-                    Err(envelope) => envelope,
-                };
-                match wire.write_json(&envelope) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                }
-            }
-        };
-        if matches!(flow, Flow::Close) {
-            return;
-        }
+    match paneflow_wire::Duplex::accepted(stream, Vec::new()) {
+        Ok(duplex) => api_lane::pane_front_door(host, principal).serve(duplex),
+        Err(error) => log::debug!("paneflow-host: pane API connection setup failed: {error}"),
     }
 }
 
@@ -1170,11 +853,6 @@ pub(crate) fn authorize_request(
     }
 }
 
-fn classify_connection(host: &SessionHost, wire: &Wire, hello: &ClientHello) -> Principal {
-    let started = std::time::Instant::now();
-    classify_read(host, &crate::peer::read_wire_peer(wire), hello, started)
-}
-
 fn classify_read(
     host: &SessionHost,
     read: &PeerRead,
@@ -1416,19 +1094,6 @@ fn text_frame(text: &str, from: u64) -> (&str, Option<u64>) {
     }
 }
 
-fn fit_control_frame(id: &Value, envelope: Value) -> Value {
-    let encoded = serde_json::to_vec(&envelope).map_or(usize::MAX, |bytes| bytes.len());
-    if encoded <= protocol::MAX_CONTROL_FRAME_BYTES {
-        return envelope;
-    }
-    error_envelope(
-        id,
-        ERR_FRAME_TOO_LARGE,
-        "reply exceeds the 64 KiB control frame limit",
-        None,
-    )
-}
-
 fn dispatch(
     host: &SessionHost,
     method: &str,
@@ -1628,112 +1293,6 @@ fn dispatch(
     }
 }
 
-fn stream_agent_follow(
-    wire: &mut Wire,
-    host: &SessionHost,
-    shutdown: &AtomicBool,
-    id: &Value,
-) -> Flow {
-    let subscription = host.follow_agents();
-    let header = result_envelope(id, json!({"sessions": host.agent_snapshot()}));
-    if wire.write_json(&header).is_err() {
-        host.unsubscribe_agents(subscription.id);
-        return Flow::Close;
-    }
-    let keepalive = host.timings().keepalive_period();
-    let mut last_frame_at = std::time::Instant::now();
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            host.unsubscribe_agents(subscription.id);
-            let end = json!({"type": "end", "reason": "the local host is stopping"});
-            return match wire.write_json(&end) {
-                Ok(()) => Flow::Close,
-                Err(_) => Flow::Close,
-            };
-        }
-        match subscription.frames.recv_timeout(keepalive) {
-            Ok(frame) => {
-                if wire.write_json(&frame).is_err() {
-                    host.unsubscribe_agents(subscription.id);
-                    return Flow::Close;
-                }
-                last_frame_at = std::time::Instant::now();
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if last_frame_at.elapsed() >= keepalive {
-                    if wire.write_json(&json!({"type": "keepalive"})).is_err() {
-                        host.unsubscribe_agents(subscription.id);
-                        return Flow::Close;
-                    }
-                    last_frame_at = std::time::Instant::now();
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                host.unsubscribe_agents(subscription.id);
-                let end = json!({"type": "end", "reason": "the agent stream was dropped"});
-                let _ = wire.write_json(&end);
-                return Flow::Close;
-            }
-        }
-    }
-}
-
-fn stream_approvals(
-    wire: &mut Wire,
-    host: &SessionHost,
-    shutdown: &AtomicBool,
-    id: &Value,
-) -> Flow {
-    let approvals = host.write_approvals();
-    let watch = approvals.watch();
-    let header = result_envelope(id, approvals.snapshot(std::time::Instant::now()));
-    if wire.write_json(&header).is_err() {
-        approvals.unwatch(watch.id);
-        return Flow::Close;
-    }
-    let keepalive = host.timings().keepalive_period();
-    let mut last_frame_at = std::time::Instant::now();
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            approvals.unwatch(watch.id);
-            let _ =
-                wire.write_json(&json!({"type": "end", "reason": "the local host is stopping"}));
-            return Flow::Close;
-        }
-        let now = std::time::Instant::now();
-        let wait = approvals
-            .next_expiry(now)
-            .map_or(keepalive, |due| due.min(keepalive))
-            .max(Duration::from_millis(10));
-        match watch.frames.recv_timeout(wait) {
-            Ok(frame) => {
-                if wire.write_json(&frame).is_err() {
-                    approvals.unwatch(watch.id);
-                    return Flow::Close;
-                }
-                last_frame_at = std::time::Instant::now();
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                approvals.expire(std::time::Instant::now());
-                if last_frame_at.elapsed() >= keepalive {
-                    if wire.write_json(&json!({"type": "keepalive"})).is_err() {
-                        approvals.unwatch(watch.id);
-                        return Flow::Close;
-                    }
-                    last_frame_at = std::time::Instant::now();
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                approvals.unwatch(watch.id);
-                let _ = wire.write_json(
-                    &json!({"type": "end", "reason": "the approval stream was dropped"}),
-                );
-                return Flow::Close;
-            }
-        }
-    }
-}
-
 fn decide_approval(host: &SessionHost, client: &str, params: &Value) -> Result<Value, String> {
     let request = params
         .get("id")
@@ -1750,210 +1309,6 @@ fn decide_approval(host: &SessionHost, client: &str, params: &Value) -> Result<V
     Ok(json!({"decided": true, "id": request}))
 }
 
-fn stream_attach(wire: &mut Wire, host: &SessionHost, id: &Value, params: &Value) -> Flow {
-    let Some(_streaming) = streaming_slot(host) else {
-        return refuse_streaming(wire, id);
-    };
-    let checkpoint = match param_session(params)
-        .and_then(|session| Ok((session, param_generation(params)?)))
-        .and_then(|(session, generation)| {
-            host.checkpoint(&session, generation)
-                .map(|checkpoint| (session, checkpoint))
-                .map_err(DispatchError::from)
-        }) {
-        Ok(checkpoint) => checkpoint,
-        Err(error) => {
-            return match wire.write_json(&error_to_envelope(id, error)) {
-                Ok(()) => Flow::Continue,
-                Err(_) => Flow::Close,
-            };
-        }
-    };
-    let (session, checkpoint) = checkpoint;
-    let chunks = checkpoint.snapshot.len().div_ceil(DATA_CHUNK_RAW_BYTES);
-    let header = result_envelope(
-        id,
-        json!({
-            "session": session,
-            "generation": checkpoint.generation,
-            "host_instance": host.instance(),
-            "offset": checkpoint.offset,
-            "cols": checkpoint.cols,
-            "rows": checkpoint.rows,
-            "bytes": checkpoint.snapshot.len(),
-            "chunks": chunks,
-        }),
-    );
-    if wire.write_json(&header).is_err() {
-        return Flow::Close;
-    }
-    for (index, chunk) in checkpoint.snapshot.chunks(DATA_CHUNK_RAW_BYTES).enumerate() {
-        let line = json!({
-            "type": "chunk",
-            "session": session,
-            "generation": checkpoint.generation,
-            "index": index,
-            "data": encode_data(chunk),
-        });
-        if wire.write_json(&line).is_err() {
-            return Flow::Close;
-        }
-    }
-    let end = json!({
-        "type": "end",
-        "session": session,
-        "generation": checkpoint.generation,
-        "offset": checkpoint.offset,
-    });
-    match wire.write_json(&end) {
-        Ok(()) => Flow::Continue,
-        Err(_) => Flow::Close,
-    }
-}
-
-fn stream_output(
-    wire: &mut Wire,
-    host: &SessionHost,
-    shutdown: &AtomicBool,
-    id: &Value,
-    params: &Value,
-) -> Flow {
-    let parsed = param_session(params).and_then(|session| {
-        Ok((
-            session,
-            param_generation(params)?,
-            param_u64(params, "from")?.unwrap_or(0),
-            params
-                .get("follow")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        ))
-    });
-    let (session, generation, mut offset, follow) = match parsed {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return match wire.write_json(&error_to_envelope(id, error)) {
-                Ok(()) => Flow::Continue,
-                Err(_) => Flow::Close,
-            };
-        }
-    };
-    let Some(_streaming) = streaming_slot(host) else {
-        return refuse_streaming(wire, id);
-    };
-    let generation = match generation {
-        Some(generation) => generation,
-        None => match host.inspect(&session) {
-            Ok(summary) => summary.manifest.generation,
-            Err(error) => {
-                return match wire.write_json(&error_to_envelope(id, error.into())) {
-                    Ok(()) => Flow::Continue,
-                    Err(_) => Flow::Close,
-                };
-            }
-        },
-    };
-    let header = result_envelope(
-        id,
-        json!({
-            "session": session,
-            "generation": generation,
-            "host_instance": host.instance(),
-            "from": offset,
-            "follow": follow,
-        }),
-    );
-    if wire.write_json(&header).is_err() {
-        return Flow::Close;
-    }
-    let stream = match host.output_stream(&session, Some(generation)) {
-        Ok(stream) => stream,
-        Err(error) => {
-            let _ = wire.write_json(&error_to_envelope(&Value::Null, error.into()));
-            return Flow::Close;
-        }
-    };
-    let mut last_frame_at = std::time::Instant::now();
-    loop {
-        let read = match &stream {
-            Ok(stream) => stream
-                .read(offset, DATA_CHUNK_RAW_BYTES)
-                .map_err(|evicted| RuntimeError::OutputEvicted {
-                    requested: evicted.requested,
-                    tail_start: evicted.tail_start,
-                    tail_end: evicted.tail_end,
-                })
-                .map_err(HostError::from),
-            Err(end) if offset == end.end_offset => Ok(end.clone()),
-            Err(end) => Err(HostError::Runtime(RuntimeError::OutputEvicted {
-                requested: offset,
-                tail_start: end.end_offset,
-                tail_end: end.end_offset,
-            })),
-        };
-        let slice = match read {
-            Ok(slice) => slice,
-            Err(error) => {
-                let _ = wire.write_json(&error_to_envelope(&Value::Null, error.into()));
-                return Flow::Close;
-            }
-        };
-        if !slice.data.is_empty() {
-            let line = json!({
-                "type": "output",
-                "session": session,
-                "generation": generation,
-                "offset": slice.offset,
-                "data": encode_data(&slice.data),
-            });
-            if wire.write_json(&line).is_err() {
-                return Flow::Close;
-            }
-            last_frame_at = std::time::Instant::now();
-            offset = slice.offset + slice.data.len() as u64;
-            if slice.end_offset > offset {
-                continue;
-            }
-        }
-        let finished = !follow || !slice.live || shutdown.load(Ordering::Acquire);
-        if finished && slice.end_offset <= offset {
-            let end = json!({
-                "type": "end",
-                "session": session,
-                "generation": generation,
-                "next_offset": offset,
-                "live": slice.live,
-            });
-            return match wire.write_json(&end) {
-                Ok(()) => Flow::Continue,
-                Err(_) => Flow::Close,
-            };
-        }
-        let Ok(stream) = &stream else {
-            continue;
-        };
-        let keepalive_at = last_frame_at + host.timings().keepalive_period();
-        match stream.wait_past(offset, keepalive_at) {
-            crate::stream::StreamWait::Published | crate::stream::StreamWait::Ended => {}
-            crate::stream::StreamWait::Deadline => {
-                if shutdown.load(Ordering::Acquire) {
-                    continue;
-                }
-                let line = json!({
-                    "type": "keepalive",
-                    "session": session,
-                    "generation": generation,
-                    "offset": offset,
-                });
-                if wire.write_json(&line).is_err() {
-                    return Flow::Close;
-                }
-                last_frame_at = std::time::Instant::now();
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1963,7 +1318,7 @@ mod tests {
         CLOSE_STREAM_ENDED, Reject, StreamOpenError, TerminalOutput, resume_terminal,
     };
     use crate::host::SessionSummary;
-    use crate::protocol::{ERR_HANDSHAKE_REQUIRED, ERR_SESSION_LIVE, MAX_CONTROL_FRAME_BYTES};
+    use crate::protocol::{ERR_SESSION_LIVE, MAX_CONTROL_FRAME_BYTES};
     use paneflow_ipc_client::line_wire::WRITE_DEADLINE;
 
     use std::sync::atomic::AtomicU64;
@@ -2137,17 +1492,6 @@ mod tests {
         assert!(!chunk.is_empty());
         let (past_end, none) = text_frame("abc", 10);
         assert_eq!((past_end, none), ("", None));
-    }
-
-    #[test]
-    fn an_oversized_reply_is_refused_as_a_frame_error_instead_of_closing_the_connection() {
-        let id = json!(7);
-        let oversized = result_envelope(&id, json!({"text": "x".repeat(MAX_CONTROL_FRAME_BYTES)}));
-        let fitted = fit_control_frame(&id, oversized);
-        assert_eq!(fitted["error"]["code"], ERR_FRAME_TOO_LARGE);
-        assert_eq!(fitted["id"], id);
-        let small = result_envelope(&id, json!({"text": "ok"}));
-        assert_eq!(fit_control_frame(&id, small.clone()), small);
     }
 
     #[test]
@@ -2498,6 +1842,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_client_racing_the_listener_retirement_reads_an_end_of_stream_instead_of_hanging() {
+        use paneflow_ipc_client::line_wire::{LineRead, Wire};
         const RACES: u32 = 1000;
         const ALIGNMENTS: u32 = 50;
         const SPINS_PER_STEP: u32 = 20;
@@ -2651,7 +1996,7 @@ mod tests {
                 json!({
                     "session": session,
                     "generation": generation,
-                    "data": encode_data(b"echo HOST_WIRE_MARKER\r\n"),
+                    "data": protocol::encode_data(b"echo HOST_WIRE_MARKER\r\n"),
                 }),
             )
             .unwrap();
@@ -2681,7 +2026,7 @@ mod tests {
 
         let stale = client.call(
             "session.input",
-            json!({"session": session, "generation": 2, "data": encode_data(b"x")}),
+            json!({"session": session, "generation": 2, "data": protocol::encode_data(b"x")}),
         );
         assert_eq!(
             stale.err().and_then(|e| e.code()),
@@ -3017,49 +2362,70 @@ mod tests {
         };
         assert!(matches!(error, HostClientError::Incompatible(_)));
 
-        let mut wire = Wire::connect(server.endpoint(), protocol::MAX_CONTROL_FRAME_BYTES).unwrap();
-        wire.write_json(&protocol::request(
+        let mut frame = serde_json::to_vec(&protocol::request(
             1,
             "session.create",
             shell_create_params(),
         ))
         .unwrap();
-        let LineRead::Line(line) = wire.read_line(Duration::from_secs(5)).unwrap() else {
-            panic!("expected a refusal line");
-        };
-        let refusal: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(refusal["error"]["code"], ERR_HANDSHAKE_REQUIRED);
+        frame.push(b'\n');
+        refuses_a_line_client(&line_client_answer(server.endpoint(), &frame));
         assert!(host.list(None).is_empty(), "no session was created");
         server.stop().unwrap();
     }
 
     #[test]
-    fn an_oversized_control_frame_is_rejected_without_buffering_it() {
+    fn an_oversized_line_frame_is_refused_from_its_first_bytes_without_buffering_it() {
         let (_home, host, server) = start();
         let huge = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"host.hello\",\"params\":{{\"pad\":\"{}\"}}}}",
             "x".repeat(MAX_CONTROL_FRAME_BYTES + 1)
         );
-        let mut wire = Wire::connect(server.endpoint(), protocol::MAX_CONTROL_FRAME_BYTES).unwrap();
-        assert!(
-            wire.write_line_with_timeout(huge.as_bytes(), WRITE_DEADLINE)
-                .is_err(),
-            "the client side refuses to emit a frame above the limit"
-        );
-        drop(wire);
-
-        let mut raw = Wire::connect(server.endpoint(), protocol::MAX_CONTROL_FRAME_BYTES).unwrap();
-        let mut payload = huge.into_bytes();
-        payload.push(b'\n');
-        raw.write_raw_with_timeout(&payload, WRITE_DEADLINE)
-            .unwrap();
-        let LineRead::Line(line) = raw.read_line(Duration::from_secs(5)).unwrap() else {
-            panic!("expected a refusal line");
-        };
-        let refusal: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(refusal["error"]["code"], ERR_FRAME_TOO_LARGE);
+        refuses_a_line_client(&line_client_answer(
+            server.endpoint(),
+            &huge.as_bytes()[..4096],
+        ));
         assert!(host.list(None).is_empty());
         server.stop().unwrap();
+    }
+
+    fn host_transport(
+        endpoint: &Path,
+        client: &str,
+    ) -> paneflow_ipc_client::host_control::HostTransport {
+        let endpoint = endpoint.to_path_buf();
+        let client = client.to_owned();
+        paneflow_ipc_client::host_control::HostTransport::through(move |method, params| {
+            HostClient::connect(&endpoint, &ClientHello::control(&client))
+                .and_then(|mut host| host.call(method, params))
+                .map_err(|error| match error {
+                    HostClientError::Rpc { code, message, .. } => {
+                        format!("paneflow error {code}: {message}")
+                    }
+                    other => other.to_string(),
+                })
+        })
+    }
+
+    fn line_client_answer(endpoint: &Path, frame: &[u8]) -> paneflow_wire::client::HttpResponse {
+        paneflow_wire::client::exchange(endpoint, frame, Duration::from_secs(10))
+            .expect("the old client is answered")
+            .expect("the old client receives an HTTP answer")
+    }
+
+    fn refuses_a_line_client(answer: &paneflow_wire::client::HttpResponse) {
+        assert_eq!(answer.status, 400);
+        let body = answer.json().unwrap();
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        for named in [
+            "line-delimited JSON-RPC",
+            paneflow_wire::CONTROL_PATH,
+            paneflow_wire::CONTROL_SUBPROTOCOL,
+            paneflow_wire::CALL_PATH,
+        ] {
+            assert!(message.contains(named), "{message}");
+        }
     }
 
     fn shell_line(windows: &str, unix: &str) -> Vec<u8> {
@@ -3898,7 +3264,6 @@ mod tests {
     #[test]
     fn a_headless_transport_reads_the_listed_surface_across_its_per_call_connections() {
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         let mut sessions = Vec::new();
@@ -3921,7 +3286,7 @@ mod tests {
             );
         }
 
-        let transport = HostTransport::connect(server.endpoint(), "headless-test").unwrap();
+        let transport = host_transport(server.endpoint(), "headless-test");
         let listed = transport.call("surface.list", json!({})).unwrap();
         let (second, second_generation, _) = &sessions[1];
         let alias = listed["surfaces"]
@@ -3948,7 +3313,10 @@ mod tests {
         let vanished = transport
             .call("surface.read", json!({"surface_id": alias}))
             .expect_err("a session gone since surface.list is not read");
-        assert!(vanished.contains("Surface not found"), "{vanished}");
+        assert!(
+            vanished.contains(&format!("session {second} is not known to this host")),
+            "{vanished}"
+        );
 
         host.stop(&sessions[0].0, None).unwrap();
         server.stop().unwrap();
@@ -3958,7 +3326,6 @@ mod tests {
     fn a_session_scope_lists_reads_and_searches_only_its_own_workspace() {
         use paneflow_config::schema::WorkspaceId;
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         let (mine, theirs) = (WorkspaceId::new(), WorkspaceId::new());
@@ -3971,7 +3338,7 @@ mod tests {
                 .unwrap();
             sessions.push(created.manifest.session);
         }
-        let transport = HostTransport::connect(server.endpoint(), "scope-test").unwrap();
+        let transport = host_transport(server.endpoint(), "scope-test");
         let scope = json!(sessions[0]);
 
         let listed = transport
@@ -4021,7 +3388,6 @@ mod tests {
     #[test]
     fn a_host_search_is_fenced_with_its_session_unless_the_call_or_the_setting_says_otherwise() {
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         let created = host
@@ -4036,7 +3402,7 @@ mod tests {
             .is_ok_and(
                 |text| visible_text(&text.text).contains("FENCE_NEEDLE")
             )));
-        let transport = HostTransport::connect(server.endpoint(), "search-fence-test").unwrap();
+        let transport = host_transport(server.endpoint(), "search-fence-test");
         let target = json!({"session": session, "pattern": "FENCE_NEEDLE"});
 
         let fenced = transport.call("surface.search", target.clone()).unwrap();
@@ -4075,7 +3441,6 @@ mod tests {
     #[test]
     fn a_scope_session_without_a_workspace_reaches_only_itself() {
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         let mut sessions = Vec::new();
@@ -4086,7 +3451,7 @@ mod tests {
             assert!(created.manifest.workspace.is_none());
             sessions.push(created.manifest.session);
         }
-        let transport = HostTransport::connect(server.endpoint(), "scope-test").unwrap();
+        let transport = host_transport(server.endpoint(), "scope-test");
         let scope = json!(sessions[0]);
 
         let listed = transport
@@ -4131,7 +3496,6 @@ mod tests {
     fn a_session_moved_to_another_workspace_is_scoped_to_its_new_workspace() {
         use paneflow_config::schema::WorkspaceId;
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         let (source, dest) = (WorkspaceId::new(), WorkspaceId::new());
@@ -4155,7 +3519,7 @@ mod tests {
         let missing = client.set_workspace(&SessionId::new(), &dest);
         assert!(missing.is_err(), "{missing:?}");
 
-        let transport = HostTransport::connect(server.endpoint(), "scope-test").unwrap();
+        let transport = host_transport(server.endpoint(), "scope-test");
         let scope = json!(sessions[0]);
         let listed = transport
             .call("surface.list", json!({"scope_session": scope}))
@@ -4747,7 +4111,6 @@ mod tests {
     #[test]
     fn a_pane_writes_only_inside_its_workspace_unless_scope_all_is_granted() {
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         host.override_permissions(granted(true, false));
@@ -4761,7 +4124,7 @@ mod tests {
             sessions.push((created.manifest.session, created.manifest.generation));
         }
         let (caller, neighbor, foreign) = (&sessions[0].0, &sessions[1].0, &sessions[2]);
-        let transport = HostTransport::connect(server.endpoint(), "scope-write-test").unwrap();
+        let transport = host_transport(server.endpoint(), "scope-write-test");
         let send = |target: &SessionId, text: &str, extra: Value| {
             let mut params =
                 json!({"session": target, "text": text, "submit": true, "scope_session": caller});
@@ -4796,7 +4159,7 @@ mod tests {
                 json!({
                     "session": foreign.0,
                     "generation": foreign.1,
-                    "data": encode_data(b"echo pf-cross-input"),
+                    "data": protocol::encode_data(b"echo pf-cross-input"),
                     "scope_session": caller,
                 }),
             )
@@ -4843,7 +4206,6 @@ mod tests {
     #[test]
     fn a_host_deferred_submit_waits_for_the_paste_echo_within_the_desktop_budget() {
         use paneflow_ipc_client::IpcTransport;
-        use paneflow_ipc_client::host_control::HostTransport;
 
         let (_home, host, server) = start();
         host.override_permissions(granted(true, true));
@@ -4852,7 +4214,7 @@ mod tests {
             .unwrap()
             .manifest
             .session;
-        let transport = HostTransport::connect(server.endpoint(), "submit-test").unwrap();
+        let transport = host_transport(server.endpoint(), "submit-test");
         let started = Instant::now();
         let reply = transport
             .call(
@@ -4989,8 +4351,6 @@ mod tests {
 
     #[test]
     fn a_blocked_target_receives_nothing_and_the_error_names_the_human_decision() {
-        use paneflow_ipc_client::host_control::HostTransport;
-
         let (_home, host, server) = start();
         let workspace = WorkspaceId::new();
         let source = host
@@ -5011,7 +4371,7 @@ mod tests {
                 "activity": {"state": "waiting_for_input", "message": "Allow Bash?"}
             })])
             .unwrap();
-        let agent = HostTransport::connect(server.endpoint(), "paneflow-write-test").unwrap();
+        let agent = host_transport(server.endpoint(), "paneflow-write-test");
 
         let refused = pane_write(&agent, &source, &target, "echo pf-should-not-land")
             .expect_err("a blocked target is refused");
@@ -5042,8 +4402,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_writes_into_another_pane_only_once_the_window_allows_the_pair() {
-        use paneflow_ipc_client::host_control::HostTransport;
-
         let (_home, host, server) = start();
         host.override_permissions(granted(false, false));
         let workspace = WorkspaceId::new();
@@ -5067,7 +4425,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        let agent = HostTransport::connect(server.endpoint(), "paneflow-write-test").unwrap();
+        let agent = host_transport(server.endpoint(), "paneflow-write-test");
 
         let own = pane_write(&agent, &source, &source, "hi").expect_err("no self write");
         assert!(own.contains("its own pane"), "{own}");
@@ -5242,19 +4600,19 @@ mod tests {
     }
 
     #[test]
-    fn the_host_endpoint_serves_the_line_protocol_and_both_api_lanes_side_by_side() {
-        let (_home, _host, server) = start();
-        let mut line = HostClient::connect_legacy_line(
-            server.endpoint(),
-            &ClientHello::control("paneflow-host-test"),
-        )
-        .unwrap();
-        let on_line = line.call(METHOD_WHOAMI, json!({})).unwrap();
+    fn the_host_endpoint_refuses_a_line_client_and_serves_both_api_lanes() {
+        let (_home, host, server) = start();
+        let hello = br#"{"jsonrpc":"2.0","id":1,"method":"host.hello","params":{"client":"paneflow-host-test","protocol":1}}
+{"jsonrpc":"2.0","id":2,"method":"session.create","params":{}}
+"#;
+        refuses_a_line_client(&line_client_answer(server.endpoint(), hello));
+        assert!(host.list(None).is_empty(), "the old client ran nothing");
 
         let mut control = open_control(server.endpoint());
         assert_eq!(control.welcome["protocol"], "paneflow.control.v1");
         let on_control = control.call(METHOD_WHOAMI, json!({})).unwrap();
-        assert_eq!(on_control["payload"], on_line);
+        let on_whoami = on_control["payload"].clone();
+        assert_eq!(on_whoami["principal"], "external", "{on_control}");
         let status = control.call("host.status", json!({})).unwrap();
         assert!(
             status["payload"]["resources"].is_object(),
@@ -5268,31 +4626,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(on_call.status, 200);
-        assert_eq!(on_call.json().unwrap()["payload"], on_line);
-
-        let after = line.call(METHOD_WHOAMI, json!({})).unwrap();
-        assert_eq!(after, on_line, "the line client still works beside the API");
+        assert_eq!(on_call.json().unwrap()["payload"], on_whoami);
         server.stop().unwrap();
     }
 
     #[test]
-    fn a_call_the_line_protocol_refuses_is_refused_the_same_way_on_both_api_lanes() {
-        let (_home, _host, server) = start();
+    fn an_outside_resume_is_refused_the_same_way_on_both_api_lanes() {
+        let (_home, host, server) = start();
         let mut params = shell_create_params();
         params["resume"] = json!({"program": "claude", "args": []});
-        let mut line = HostClient::connect_legacy_line(
-            server.endpoint(),
-            &ClientHello::control("paneflow-host-test"),
-        )
-        .unwrap();
-        let Err(HostClientError::Rpc { message, .. }) = line.call("session.create", params.clone())
-        else {
-            panic!("an outside caller created a session with resume on the line protocol");
-        };
 
         let mut control = open_control(server.endpoint());
         let on_control = control.call("session.create", params.clone()).unwrap();
-        assert_eq!(on_control["error"]["message"], message.as_str());
+        assert_eq!(
+            on_control["error"]["message"],
+            "session.create with resume belongs to the Paneflow window; this caller is identified as external",
+            "{on_control}"
+        );
+        assert_eq!(on_control["error"]["code"], "refused", "{on_control}");
+        assert_eq!(
+            on_control["error"]["data"]["reason"], "principal_refused",
+            "{on_control}"
+        );
+        assert!(host.list(None).is_empty());
         let on_call = paneflow_wire::client::call_once(
             server.endpoint(),
             &json!({"api_revision": 1, "method": "session.create", "payload": params}),
@@ -5481,6 +4837,49 @@ mod tests {
             paneflow_wire::client::Opened::Welcome(control) => *control,
             _ => panic!("the pane endpoint did not welcome a control client"),
         }
+    }
+
+    #[test]
+    fn a_pane_endpoint_refuses_a_line_client_with_400_and_runs_nothing() {
+        let (home, host, server) = start();
+        let workspace = WorkspaceId::new();
+        let caller = host
+            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
+            .unwrap()
+            .manifest
+            .session;
+        let served = Arc::clone(&host);
+        let serve: crate::pane_endpoint::ServeStream = Arc::new(move |stream, principal| {
+            serve_pane_stream(Arc::clone(&served), stream, principal);
+        });
+        let listener = crate::pane_endpoint::PaneListener::open(
+            home.path(),
+            paneflow_home::PaneServer::Host,
+            crate::pane_endpoint::PaneIdentity {
+                session: caller.to_string(),
+                workspace: Some(workspace.to_string()),
+            },
+            serve,
+        )
+        .unwrap();
+        let mut frame = serde_json::to_vec(&protocol::request(
+            1,
+            "session.create",
+            shell_in(&workspace),
+        ))
+        .unwrap();
+        frame.push(b'\n');
+
+        refuses_a_line_client(&line_client_answer(listener.endpoint(), &frame));
+        assert_eq!(
+            host.list(None).len(),
+            1,
+            "the old client created no session"
+        );
+
+        drop(listener);
+        host.stop(&caller, None).unwrap();
+        server.stop().unwrap();
     }
 
     #[test]

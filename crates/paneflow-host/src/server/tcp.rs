@@ -503,6 +503,7 @@ mod tests {
         config["server"]["allow_anonymous"] = json!(true);
         std::fs::write(&path, config.to_string()).unwrap();
         let (addr, handle) = start(&host, &shutdown).pop().unwrap();
+        let served = Arc::clone(&host);
         let host = format!("Host: {addr}\r\n");
         for headers in [
             String::new(),
@@ -528,6 +529,23 @@ mod tests {
         refuses_pairing(&mut client);
         let who = client.call(METHOD_WHOAMI, json!({})).unwrap();
         assert_eq!(who["payload"]["principal"], "external");
+        let line_client = paneflow_wire::client::exchange(
+            Endpoint::websocket(&addr.to_string(), addr).unwrap(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{}}\n",
+            WAIT,
+        )
+        .unwrap()
+        .expect("the old client receives an HTTP answer");
+        assert_eq!(line_client.status, 400);
+        let refusal = line_client.json().unwrap();
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("line-delimited JSON-RPC")
+                    && message.contains(CONTROL_SUBPROTOCOL)),
+            "{refusal}"
+        );
+        assert!(served.list(None).is_empty(), "the old client ran nothing");
         shutdown.store(true, Ordering::Release);
         handle.join().unwrap();
         assert!(TcpStream::connect_timeout(&addr, WAIT).is_err());

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use paneflow_host::bootstrap::Probe;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_FOLLOW};
 use paneflow_host::{CreateSession, HostClient, SessionGeneration, SessionId};
-use paneflow_ipc_client::host_control::HostControl;
+use paneflow_wire::client::{Control, Opened};
 use serde_json::{Value, json};
 
 struct HostGuard {
@@ -47,32 +47,37 @@ fn wait_for_host(home: &Path, endpoint: &Path, hello: &ClientHello) {
     panic!("the real-hook host did not start at {}", endpoint.display());
 }
 
-fn start_follow(endpoint: &Path) -> HostControl {
-    let mut follower = HostControl::connect(endpoint, "real-claude-hook-follower")
-        .expect("the agent follower connects");
-    let id = follower
-        .write_request(METHOD_AGENT_FOLLOW, json!({}))
-        .expect("agent follow starts");
+fn start_follow(endpoint: &Path) -> Control {
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["name"] = json!("real-claude-hook-follower");
+    let Opened::Welcome(follower) =
+        Control::open(endpoint, &hello, Duration::from_secs(10)).expect("the follower connects")
+    else {
+        panic!("the host refused the agent follower");
+    };
+    let mut follower = *follower;
     let header = follower
-        .read_stream_line(Duration::from_secs(10))
-        .expect("the follow header is readable")
-        .expect("the follow stream stays open");
-    let header: Value = serde_json::from_str(&header).expect("valid follow header");
-    assert_eq!(header["id"].as_u64(), Some(id));
+        .call(
+            "client.follow",
+            json!({"method": METHOD_AGENT_FOLLOW, "params": {}}),
+        )
+        .expect("agent follow starts");
+    assert!(header.get("payload").is_some(), "{header}");
     follower
 }
 
 fn wait_for_event(
-    follower: &mut HostControl,
+    follower: &mut Control,
     timeout: Duration,
     seen: &mut Vec<Value>,
     predicate: impl Fn(&Value) -> bool,
 ) -> Value {
     let deadline = Instant::now() + timeout;
+    follower.set_timeout(Duration::from_secs(2));
     while Instant::now() < deadline {
-        match follower.read_stream_line(Duration::from_secs(2)) {
-            Ok(Some(line)) => {
-                let frame: Value = serde_json::from_str(&line).expect("valid agent frame");
+        match follower.event() {
+            Ok(mut event) => {
+                let frame = event["payload"]["payload"].take();
                 if frame["type"] == "event" {
                     eprintln!("real Claude hook frame: {frame}");
                     seen.push(frame.clone());
@@ -81,12 +86,7 @@ fn wait_for_event(
                     }
                 }
             }
-            Ok(None) => panic!("the agent follow stream closed"),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
             Err(error) => panic!("the agent follow stream failed: {error}"),
         }
     }
@@ -107,12 +107,12 @@ fn create_shell(client: &mut HostClient, cwd: &Path) -> (SessionId, SessionGener
     (summary.manifest.session, summary.manifest.generation)
 }
 
-fn wait_for_claude_prompt(control: &mut HostControl, session: &SessionId) {
+fn wait_for_claude_prompt(control: &mut HostClient, session: &SessionId) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut last_text = String::new();
     while Instant::now() < deadline {
         let response = control
-            .request("session.text", json!({"session": session}))
+            .call("session.text", json!({"session": session}))
             .expect("Claude terminal text is readable");
         last_text = response["text"].as_str().unwrap_or_default().to_string();
         if last_text.contains("Claude Code") && (last_text.contains('❯') || last_text.contains('>'))
@@ -198,10 +198,11 @@ fn real_claude_hooks_report_a_hand_typed_prompt_and_survive_controller_loss() {
 
     let prompt = "Use the AskUserQuestion tool now. Ask exactly: Which option should I choose? Provide exactly two options named Alpha and Beta. Do not do anything else.";
     let mut sender =
-        HostControl::connect(&endpoint, "real-claude-hook-sender").expect("the sender connects");
+        HostClient::connect(&endpoint, &ClientHello::control("real-claude-hook-sender"))
+            .expect("the sender connects");
     wait_for_claude_prompt(&mut sender, &sessions[0].0);
     let sent = sender
-        .request(
+        .call(
             "surface.send_text",
             json!({"session": sessions[0].0, "text": prompt, "submit": true}),
         )

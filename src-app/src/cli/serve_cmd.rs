@@ -14,77 +14,37 @@ pub enum ServeCommand {
         about = "Print the worker pid, protocol version, home, session count and advertised capabilities"
     )]
     Status,
-    #[command(about = "Check whether the worker can stop separately from the server")]
+    #[command(
+        hide = true,
+        about = "Retired: `paneflow server stop` stops the server"
+    )]
     Stop {
-        #[arg(
-            long,
-            default_value_t = 5_000,
-            help = "Milliseconds to wait for the server to answer"
-        )]
-        drain_ms: u64,
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        _retired: Vec<String>,
     },
-    #[command(hide = true, about = "Run a standalone worker in this process")]
+    #[command(hide = true, about = "Retired: the worker runs only inside the server")]
     Run {
-        #[arg(long, help = "State home this worker serves")]
-        home: Option<PathBuf>,
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        _retired: Vec<String>,
     },
 }
 
+const RETIRED_STOP: &str = "`paneflow serve stop` is retired and stopped nothing: the worker runs inside the Paneflow server and stops with it; run `paneflow server stop` to stop the server";
+
+const RETIRED_RUN: &str = "`paneflow serve run` is retired and started nothing: the worker runs only inside the Paneflow server; manage it with `paneflow server`";
+
 pub fn run(command: ServeCommand) -> Result<i32, CliError> {
     match command {
-        ServeCommand::Run { home } => run_worker(home),
+        ServeCommand::Run { .. } => Err(CliError::runtime(RETIRED_RUN)),
         ServeCommand::Start => start(&resolve_home()?),
         ServeCommand::Status => status(&resolve_home()?),
-        ServeCommand::Stop { drain_ms } => {
-            stop(&resolve_home()?, std::time::Duration::from_millis(drain_ms))
-        }
+        ServeCommand::Stop { .. } => Err(CliError::runtime(RETIRED_STOP)),
     }
 }
 
 fn resolve_home() -> Result<PathBuf, CliError> {
     paneflow_home::paneflow_home().ok_or_else(|| {
         CliError::runtime("cannot resolve the Paneflow state home; set PANEFLOW_HOME")
-    })
-}
-
-fn run_worker(home: Option<PathBuf>) -> Result<i32, CliError> {
-    let home = match home {
-        Some(home) => home,
-        None => resolve_home()?,
-    };
-    let support = paneflow_serve::launcher::LaunchSupport {
-        helper_bin_dir: crate::ai_hooks::extract::ensure_binaries_extracted()
-            .map_err(|error| format!("{error:#}")),
-    };
-    if let Some(server) = serving_server(&home) {
-        return Err(CliError::runtime(server));
-    }
-    match paneflow_serve::run_with(&home, support) {
-        Ok(()) => Ok(EXIT_OK),
-        Err(paneflow_serve::WorkerError::AlreadyRunning(lock)) => match serving_server(&home) {
-            Some(server) => Err(CliError::runtime(server)),
-            None => {
-                eprintln!("paneflow serve: already running (owner lock {lock})");
-                Ok(EXIT_OK)
-            }
-        },
-        Err(error) => Err(CliError::runtime(error.to_string())),
-    }
-}
-
-fn serving_server(home: &Path) -> Option<String> {
-    let identity = match bootstrap::probe(home, &paneflow_home::host_endpoint_path(home)) {
-        Probe::Running(identity) => *identity,
-        Probe::Unreachable(_) | Probe::Busy(_) | Probe::Faulted(_) => {
-            bootstrap::read_instance_record(home)?
-        }
-    };
-    identity.in_server.then(|| {
-        format!(
-            "the Paneflow server (pid {}) already serves {}; no separate worker runs",
-            identity.pid,
-            home.display()
-        )
     })
 }
 
@@ -182,40 +142,6 @@ fn worker_status(endpoint: &Path) -> Option<Value> {
         .ok()
 }
 
-fn stop(home: &Path, drain: std::time::Duration) -> Result<i32, CliError> {
-    let endpoint = paneflow_home::host_endpoint_path(home);
-    match bootstrap::probe_within(
-        home,
-        &endpoint,
-        std::time::Instant::now() + drain.min(bootstrap::PROBE_PATIENCE),
-    ) {
-        Probe::Unreachable(_) => {
-            let held =
-                paneflow_serve::layout_authority::owner_lock_held(home).map_err(|error| {
-                    CliError::runtime(format!("cannot check the worker lock: {error}"))
-                })?;
-            super::print_json(&json!({
-                "home": home.display().to_string(),
-                "stopped": !held,
-                "state": if held { "worker lock held" } else { "not running" },
-            }))?;
-            Ok(if held { super::EXIT_RUNTIME } else { EXIT_OK })
-        }
-        Probe::Running(identity) => {
-            super::print_json(&json!({
-                "home": home.display().to_string(),
-                "endpoint": endpoint.display().to_string(),
-                "stopped": false,
-                "state": "in server",
-                "pid": identity.pid,
-                "message": paneflow_serve::server::in_server_refusal(identity.pid),
-            }))?;
-            Ok(super::EXIT_RUNTIME)
-        }
-        Probe::Busy(reason) | Probe::Faulted(reason) => Err(CliError::runtime(reason)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,15 +154,8 @@ mod tests {
     ) {
         let endpoint = paneflow_home::host_endpoint_path(home);
         let host = paneflow_host::SessionHost::open(home, &endpoint, Default::default()).unwrap();
-        let worker = paneflow_serve::open_with(
-            home,
-            paneflow_serve::Launching {
-                in_server: true,
-                core: Some(paneflow_serve::core::Core::InServer(host.clone())),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let worker =
+            paneflow_serve::open_with(&host, paneflow_serve::Launching::default()).unwrap();
         host.serve_worker_lane(worker.control_lane());
         (
             paneflow_host::ServerHandle::spawn(host, endpoint).unwrap(),
@@ -304,18 +223,7 @@ mod tests {
             Some(paneflow_serve::advertised_capabilities().len())
         );
         assert_eq!(status(home.path()).expect("status answers"), EXIT_OK);
-
-        assert_eq!(
-            stop(home.path(), paneflow_serve::DRAIN_WAIT).expect("stop answers"),
-            super::super::EXIT_RUNTIME
-        );
-        assert_eq!(status_report(home.path()).0["state"], "running");
         server.stop().unwrap();
         worker.stop();
-        assert_eq!(
-            stop(home.path(), std::time::Duration::from_millis(100)).expect("stop answers"),
-            EXIT_OK,
-            "stopping a worker that is not running is not an error"
-        );
     }
 }

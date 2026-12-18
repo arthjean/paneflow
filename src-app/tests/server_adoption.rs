@@ -41,48 +41,79 @@ fn paneflow_at(controller: &Path, home: &Path, args: &[&str]) -> std::process::O
         .expect("the paneflow CLI runs")
 }
 
-#[test]
-fn serve_stop_fails_if_it_cannot_check_the_worker_lock() {
-    let home = isolated_home();
-    #[cfg(unix)]
-    std::fs::write(paneflow_home::serve_dir_in(home.path()), b"not a directory").unwrap();
-    #[cfg(windows)]
-    std::fs::create_dir_all(paneflow_home::serve_owner_lock_path_in(home.path())).unwrap();
-    let output = paneflow(home.path(), &["serve", "stop"]);
-    assert!(!output.status.success(), "{output:?}");
+fn server_pid(home: &Path) -> u64 {
+    let status = paneflow(home, &["server", "status"]);
+    assert!(status.status.success(), "{status:?}");
+    let status: Value = serde_json::from_slice(&status.stdout).expect("server status is JSON");
+    status["pid"]
+        .as_u64()
+        .expect("a running server names its pid")
+}
+
+fn refused_with(output: &std::process::Output, names: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr.contains("is retired"), "{stderr}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("cannot check the worker lock"),
-        "{output:?}"
+        stderr.contains(names),
+        "the refusal names `{names}`: {stderr}"
     );
+    assert!(output.stdout.is_empty(), "{output:?}");
 }
 
 #[test]
-fn serve_stop_reports_absence_only_when_the_worker_lock_is_free() {
+fn retired_stop_verbs_fail_point_to_server_stop_and_leave_the_server_running() {
     let temp = isolated_home();
     let home = temp.path();
-    let stop = |expected: bool, state: &str| {
-        let output = paneflow(home, &["serve", "stop"]);
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("unexpected serve stop output: {output:?}"));
-        assert_eq!(report["stopped"], expected, "{report}");
-        assert_eq!(output.status.success(), expected, "{output:?}");
-        assert_eq!(report["state"], state, "{report}");
-    };
-
-    let owner = paneflow_host::bootstrap::OwnerLock::acquire_at(
-        &paneflow_home::serve_owner_lock_path_in(home),
-        std::time::Duration::ZERO,
-    )
-    .expect("the worker lock is free");
-    stop(false, "worker lock held");
-    assert!(paneflow_serve::layout_authority::owner_lock_held(home).unwrap());
-    drop(owner);
-    stop(true, "not running");
-
     let _stops = ServerProcess::adopt(home);
     assert!(paneflow(home, &["ls"]).status.success());
-    stop(false, "in server");
-    assert!(paneflow(home, &["server", "status"]).status.success());
+    let pid = server_pid(home);
+    let instance = paneflow_host::bootstrap::read_instance_record(home)
+        .unwrap()
+        .host_instance;
+
+    for args in [
+        &["serve", "stop"][..],
+        &["serve", "stop", "--drain-ms", "5"],
+        &["host", "stop"],
+        &["host", "stop", "--force"],
+    ] {
+        refused_with(&paneflow(home, args), "`paneflow server stop`");
+        assert_eq!(server_pid(home), pid, "{args:?} stopped nothing");
+        assert_eq!(
+            paneflow_host::bootstrap::read_instance_record(home)
+                .unwrap()
+                .host_instance,
+            instance,
+            "{args:?} replaced nothing"
+        );
+        assert!(paneflow(home, &["ls"]).status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn serve_run_is_retired_points_to_paneflow_server_and_starts_nothing() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = ServerProcess::adopt(home);
+    let home_arg = home.to_str().unwrap();
+
+    refused_with(
+        &paneflow(home, &["serve", "run", "--home", home_arg]),
+        "`paneflow server`",
+    );
+    assert!(
+        paneflow_host::bootstrap::read_instance_record(home).is_none(),
+        "serve run started no server"
+    );
+
+    assert!(paneflow(home, &["ls"]).status.success());
+    let pid = server_pid(home);
+    refused_with(
+        &paneflow(home, &["serve", "run", "--home", home_arg]),
+        "`paneflow server`",
+    );
+    assert_eq!(server_pid(home), pid, "serve run left the server alone");
 }
 
 #[test]
@@ -179,25 +210,12 @@ fn the_app_starts_one_server_then_adopts_its_public_endpoint_without_starting_a_
     assert_eq!(second.replaced, None);
 }
 
-#[test]
-fn serve_run_refuses_to_start_a_worker_beside_a_server_and_names_its_pid() {
-    let home = isolated_home();
-    let controller = Path::new(env!("CARGO_BIN_EXE_paneflow"));
-    let _stops = ServerProcess::adopt(home.path());
-    let adoption = paneflow_serve::ensure_worker_running(home.path(), controller)
-        .expect("the app starts the server");
+struct StopsTheServer<'a>(&'a Path);
 
-    let run = paneflow(
-        home.path(),
-        &["serve", "run", "--home", home.path().to_str().unwrap()],
-    );
-
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(!run.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(&format!("pid {}", adoption.identity.pid)),
-        "the refusal names the server: {stderr}"
-    );
+impl Drop for StopsTheServer<'_> {
+    fn drop(&mut self) {
+        let _ = paneflow(self.0, &["server", "stop", "--yes"]);
+    }
 }
 
 fn answer(output: &std::process::Output) -> Value {

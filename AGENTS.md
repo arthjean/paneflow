@@ -268,8 +268,8 @@ an isolated home owns its IPC endpoint (`paneflow-ipc-<fingerprint>`), host
 and worker, and ignores a `PANEFLOW_SOCKET_PATH` it does not own unless
 `PANEFLOW_ALLOW_SOCKET_OVERRIDE=1`, which a harness that pins both needs. A
 tag's host and worker outlive the window: stop them with
-`PANEFLOW_HOME=~/.paneflow-dev-<name> target/debug/paneflow serve stop` and
-`... host stop` before trashing the home.
+`PANEFLOW_HOME=~/.paneflow-dev-<name> target/debug/paneflow server stop --yes`
+before trashing the home.
 Never stop a Paneflow process by name (`pkill paneflow-host`, `pkill -f
 "paneflow-host serve"`, `killall paneflow`): the installed app's host and
 worker carry the same names, and killing them ends every live pane of the

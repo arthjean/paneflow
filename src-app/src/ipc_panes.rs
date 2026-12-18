@@ -194,7 +194,6 @@ mod tests {
             Arc::new(paneflow_host::peer::PeerClassifier::new(
                 None,
                 Some(home.to_path_buf()),
-                "window-panes-test",
             )),
             (
                 Arc::new(paneflow_host::policy::PolicySource::new(

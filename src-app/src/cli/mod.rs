@@ -1338,9 +1338,14 @@ mod tests {
     #[test]
     fn host_verbs_parse_and_route_before_the_gui_socket() {
         assert!(is_cli_verb(Some("host")));
-        for verb in ["start", "status", "stop"] {
-            let cli = Cli::try_parse_from(["paneflow", "host", verb]).expect("parse");
-            assert!(matches!(cli.command, Some(Commands::Host(_))), "{verb}");
+        for args in [
+            &["paneflow", "host", "start"][..],
+            &["paneflow", "host", "status"],
+            &["paneflow", "host", "stop"],
+            &["paneflow", "host", "stop", "--force"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Host(_))), "{args:?}");
         }
         let err = Cli::try_parse_from(["paneflow", "host"]).expect_err("usage");
         assert_eq!(err.exit_code(), 2);
@@ -1362,12 +1367,17 @@ mod tests {
     #[test]
     fn serve_verbs_parse_and_route_before_the_gui_socket() {
         assert!(is_cli_verb(Some("serve")));
-        for verb in ["start", "status", "stop"] {
-            let cli = Cli::try_parse_from(["paneflow", "serve", verb]).expect("parse");
-            assert!(matches!(cli.command, Some(Commands::Serve(_))), "{verb}");
+        for args in [
+            &["paneflow", "serve", "start"][..],
+            &["paneflow", "serve", "status"],
+            &["paneflow", "serve", "stop"],
+            &["paneflow", "serve", "stop", "--drain-ms", "5"],
+            &["paneflow", "serve", "run"],
+            &["paneflow", "serve", "run", "--home", "elsewhere"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Serve(_))), "{args:?}");
         }
-        let cli = Cli::try_parse_from(["paneflow", "serve", "run"]).expect("parse run");
-        assert!(matches!(cli.command, Some(Commands::Serve(_))));
         let err = Cli::try_parse_from(["paneflow", "serve"]).expect_err("usage");
         assert_eq!(err.exit_code(), 2);
     }

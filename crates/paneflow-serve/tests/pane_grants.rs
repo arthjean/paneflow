@@ -83,7 +83,7 @@ fn host_endpoint(home: &Path) -> PathBuf {
 }
 
 impl Instance {
-    fn start(mirror_grants: bool) -> Self {
+    fn closed() -> Self {
         let config = json!({"shell_integration": false, "ipc": {"scripting": false, "orchestration": false}});
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -99,30 +99,13 @@ impl Instance {
         )
         .unwrap();
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
-        let worker = if mirror_grants {
-            let worker = paneflow_serve::open_with(
-                home.path(),
-                paneflow_serve::Launching {
-                    listen: false,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert!(host.serve_worker_lane(worker.control_lane()));
-            support::Server::running(worker)
-        } else {
-            support::install(&host, Default::default()).unwrap()
-        };
+        let worker = support::install(&host, Default::default()).unwrap();
         Self {
             home,
             host,
             server: Some(server),
             worker: Some(worker),
         }
-    }
-
-    fn closed() -> Self {
-        Self::start(false)
     }
 
     fn client(&self) -> HostClient {
@@ -429,65 +412,6 @@ fn in_the_server_a_revoked_grant_binds_the_next_call_and_no_grant_file_is_writte
         instance.host.pane_grants().held_revision(),
         0,
         "no grant set was pushed to a host mirror"
-    );
-}
-
-#[test]
-fn the_host_applies_the_set_the_worker_pushes_and_refuses_while_it_lags() {
-    let instance = Instance::start(true);
-    let workspace = WorkspaceId::new();
-    let target = instance.idle(&workspace);
-    let mirrored_marker = instance.home.path().join("mirrored-marker");
-    let marker = instance.home.path().join("lagging-marker");
-    let human = Human::answering(instance.home.path(), vec!["allow"]);
-    let session = instance.create(
-        &workspace,
-        vec![
-            (
-                STEPS_ENV,
-                json!([
-                    {"label": "request", "method": "grant.request",
-                     "params": {"rights": ["write"], "duration_secs": 600}},
-                    {"wait_file": mirrored_marker.display().to_string()},
-                    input("synced", &target),
-                    {"wait_file": marker.display().to_string()},
-                    input("lagging", &target)
-                ])
-                .to_string(),
-            ),
-            (HOME_ENV, instance.home.path().display().to_string()),
-        ],
-    );
-    human.shown();
-    let grants_file = paneflow_home::serve_grants_path_in(instance.home.path());
-    let deadline = Instant::now() + PATIENCE;
-    while instance.host.pane_grants().snapshot().grants.is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the host never received the grant"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mirrored = instance.host.pane_grants().snapshot();
-    assert!(mirrored.synced);
-    let published = paneflow_host::pane_grants::published_revision(&grants_file);
-    assert_eq!(instance.host.pane_grants().held_revision(), published);
-    std::fs::write(&mirrored_marker, "go").unwrap();
-    instance.wait_reported(&session, "synced");
-    let mut file: Value = serde_json::from_slice(&std::fs::read(&grants_file).unwrap()).unwrap();
-    file["revision"] = json!(published + 1);
-    std::fs::write(&grants_file, serde_json::to_vec(&file).unwrap()).unwrap();
-    assert!(!instance.host.pane_grants().snapshot().synced);
-    std::fs::write(&marker, "go").unwrap();
-    let lines = instance.wait_done(&session);
-    assert_eq!(labelled(&lines, "request")["ok"]["granted"], true);
-    assert!(labelled(&lines, "synced")["ok"].is_object(), "{lines:?}");
-    let lagging = labelled(&lines, "lagging");
-    assert_eq!(lagging["error"]["code"], "method_not_found", "{lagging}");
-    assert_eq!(refused_reason(lagging), "grants_unsynced", "{lagging}");
-    assert_eq!(
-        lagging["error"]["message"],
-        "Grants are being synchronized; retry the call"
     );
 }
 

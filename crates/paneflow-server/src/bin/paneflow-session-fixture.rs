@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|worker|window> <endpoint> [engine|desktop|control|worker]|call <host|worker|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|window> <endpoint> [engine|desktop|control|worker]|call <host|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -649,13 +649,6 @@ fn whoami(args: &[String]) -> Result<(), u8> {
                 Err(error) => Err(error.to_string()),
             }
         }
-        "worker" => paneflow_ipc_client::host_control::HostControl::open(
-            &endpoint,
-            "fixture-whoami",
-            Duration::from_secs(10),
-        )
-        .map_err(|error| format!("{error:?}"))
-        .and_then(|mut control| control.request("system.whoami", json!({}))),
         "window" => paneflow_ipc_client::IpcClient::new(endpoint).call("system.whoami", json!({})),
         _ => return Err(2),
     };
@@ -720,13 +713,6 @@ fn call(args: &[String]) -> Result<(), u8> {
                 Err(error) => Err(error.to_string()),
             }
         }
-        "worker" => paneflow_ipc_client::host_control::HostControl::open(
-            &endpoint,
-            "fixture-call",
-            Duration::from_secs(10),
-        )
-        .map_err(|error| format!("{error:?}"))
-        .and_then(|mut control| control.request(method, params)),
         "window" => paneflow_ipc_client::IpcClient::new(endpoint).call(method, params),
         _ => return Err(2),
     };

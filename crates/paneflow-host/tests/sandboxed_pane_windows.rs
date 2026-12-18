@@ -252,11 +252,12 @@ fn probe_inside_the_windows_sandbox() {
         })
         .collect();
     let pane_host = std::env::var("PANEFLOW_PANE_HOST_ENDPOINT").unwrap();
-    let whoami = paneflow_ipc_client::host_control::HostControl::connect(
+    let whoami = paneflow_host::HostClient::connect(
         Path::new(&pane_host),
-        "sandbox-probe",
+        &paneflow_host::protocol::ClientHello::control("sandbox-probe"),
     )
-    .and_then(|mut control| control.request("system.whoami", json!({})));
+    .and_then(|mut control| control.call("system.whoami", json!({})))
+    .map_err(|error| error.to_string());
     let temp = std::env::temp_dir().join(format!("pf-sandbox-{}", std::process::id()));
     let child = Command::new("cmd.exe")
         .args(["/d", "/c", "echo child-ran"])
