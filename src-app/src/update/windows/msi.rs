@@ -71,52 +71,6 @@ impl StagedMsiUpdate {
     }
 }
 
-#[cfg(target_os = "windows")]
-const HOST_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[cfg(target_os = "windows")]
-const RELAY_EXIT_HOST_STILL_SERVING: i32 = 3;
-
-#[cfg(target_os = "windows")]
-fn host_still_serving(relay_log_path: &Path) -> Option<String> {
-    let home = paneflow_home::paneflow_home()?;
-    let endpoint = paneflow_host::endpoint::host_endpoint_path(&home);
-    let hello = paneflow_host::ClientHello::control("paneflow-msi-relay");
-    let started = std::time::Instant::now();
-    loop {
-        match paneflow_host::probe(&home, &endpoint, &hello) {
-            paneflow_host::Probe::Unreachable(_) => return None,
-            paneflow_host::Probe::Running(identity) => {
-                if started.elapsed() >= HOST_RELEASE_TIMEOUT {
-                    return Some(format!(
-                        "the session host pid={} still serves {}",
-                        identity.pid,
-                        endpoint.display()
-                    ));
-                }
-            }
-            paneflow_host::Probe::Incompatible(message)
-            | paneflow_host::Probe::Busy(message)
-            | paneflow_host::Probe::Faulted(message) => {
-                if started.elapsed() >= HOST_RELEASE_TIMEOUT {
-                    return Some(format!(
-                        "something still answers on {}: {message}",
-                        endpoint.display()
-                    ));
-                }
-            }
-        }
-        append_relay_log(
-            relay_log_path,
-            &format!(
-                "waiting for the session host to release {}",
-                endpoint.display()
-            ),
-        );
-        std::thread::sleep(Duration::from_millis(u64::from(WINDOWS_WAIT_SLICE_MS)));
-    }
-}
-
 pub fn stage(asset_url: &str, install_path: &Path) -> Result<StagedMsiUpdate> {
     stage_with_restart_path(asset_url, binary_path_in_install_dir(install_path))
 }
@@ -147,6 +101,11 @@ fn stage_with_restart_path(asset_url: &str, restart_path: PathBuf) -> Result<Sta
 }
 
 pub fn spawn_relay(staged: StagedMsiUpdate) -> Result<()> {
+    if !staged.is_staged() {
+        bail!(
+            "The replacement is not staged on disk. Download the update again before restarting."
+        );
+    }
     #[cfg(target_os = "windows")]
     {
         use std::ffi::OsString;
@@ -317,6 +276,15 @@ fn relay_log_path_from_args(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn run_native_relay(invocation: RelayInvocation) -> Result<i32> {
+    run_relay_with(invocation, run_msiexec_for_relay, relaunch_paneflow)
+}
+
+#[cfg(target_os = "windows")]
+fn run_relay_with(
+    invocation: RelayInvocation,
+    install: impl FnOnce(&Path, &Path, &Path, bool) -> RelayInstallResult,
+    relaunch: impl FnOnce(&Path, &Path) -> Result<()>,
+) -> Result<i32> {
     append_relay_log(
         &invocation.relay_log_path,
         &format!(
@@ -331,19 +299,7 @@ fn run_native_relay(invocation: RelayInvocation) -> Result<i32> {
     wait_for_parent_exit(invocation.parent_pid, &invocation.relay_log_path);
     std::thread::sleep(Duration::from_millis(350));
 
-    if let Some(reason) = host_still_serving(&invocation.relay_log_path) {
-        append_relay_log(
-            &invocation.relay_log_path,
-            &format!(
-                "update deferred: {reason}; msiexec is not run because the host binary is in use; relaunching the current version"
-            ),
-        );
-        relaunch_paneflow(&invocation.restart_path, &invocation.relay_log_path)
-            .context("relaunch after deferring the update")?;
-        return Ok(RELAY_EXIT_HOST_STILL_SERVING);
-    }
-
-    let result = run_msiexec_for_relay(
+    let result = install(
         &invocation.msi_path,
         &invocation.msi_log_path,
         &invocation.relay_log_path,
@@ -356,7 +312,7 @@ fn run_native_relay(invocation: RelayInvocation) -> Result<i32> {
         &format!("msiexec exited with {}", result.exit_code),
     );
 
-    relaunch_paneflow(&invocation.restart_path, &invocation.relay_log_path)
+    relaunch(&invocation.restart_path, &invocation.relay_log_path)
         .with_context(|| format!("relaunch after msiexec exit {}", result.exit_code))?;
 
     Ok(result.exit_code)
@@ -969,6 +925,43 @@ fn msiexec_exe() -> Option<PathBuf> {
     }
 
     which::which("msiexec").ok()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) fn exercise_relay(home: &Path, on_relaunch: impl Fn()) {
+    for code in [0, MSIEXEC_EXIT_USER_CANCEL, 1603] {
+        let staged = StagedMsiUpdate {
+            msi_path: home.join("update.msi"),
+            log_path: home.join("install.log"),
+            restart_path: home.join("paneflow.exe"),
+        };
+        std::fs::write(&staged.msi_path, b"fixture").unwrap();
+        assert!(staged.is_staged());
+        let mut relaunched = false;
+        let result = run_relay_with(
+            RelayInvocation {
+                parent_pid: 0,
+                msi_path: staged.msi_path.clone(),
+                msi_log_path: staged.log_path.clone(),
+                restart_path: staged.restart_path.clone(),
+                relay_log_path: home.join("relay.log"),
+            },
+            |path, _, _, _| {
+                assert_eq!(path, staged.msi_path);
+                RelayInstallResult { exit_code: code }
+            },
+            |path, _| {
+                assert_eq!(path, staged.restart_path);
+                on_relaunch();
+                relaunched = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, code);
+        assert!(relaunched);
+        assert!(!staged.is_staged());
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]

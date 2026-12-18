@@ -32,12 +32,6 @@ pub(crate) enum QuitPlan {
     Ask,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExitKind {
-    Quit,
-    UpdateRestart,
-}
-
 pub(crate) fn quit_plan(policy: OnQuit, live_sessions: usize) -> QuitPlan {
     if live_sessions == 0 {
         return QuitPlan::StopEverything;
@@ -46,42 +40,6 @@ pub(crate) fn quit_plan(policy: OnQuit, live_sessions: usize) -> QuitPlan {
         OnQuit::Ask => QuitPlan::Ask,
         OnQuit::Keep => QuitPlan::QuitNow,
         OnQuit::Stop => QuitPlan::StopEverything,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UpdatePreflight {
-    pub(crate) replacement_ready: bool,
-    pub(crate) host_serving: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UpdateRestartPlan {
-    Proceed(QuitPlan),
-    Deferred(String),
-}
-
-pub(crate) fn update_restart_plan(
-    policy: OnQuit,
-    live_sessions: usize,
-    preflight: UpdatePreflight,
-) -> UpdateRestartPlan {
-    if !preflight.replacement_ready {
-        return UpdateRestartPlan::Deferred(
-            "The replacement is not staged on disk; download the update again before restarting."
-                .to_string(),
-        );
-    }
-    let Some(serving) = preflight.host_serving else {
-        return UpdateRestartPlan::Deferred(
-            "The running session host could not be checked; retry before replacing it.".into(),
-        );
-    };
-    let serving = serving.max(live_sessions);
-    if serving == 0 || policy == OnQuit::Stop {
-        UpdateRestartPlan::Proceed(QuitPlan::StopEverything)
-    } else {
-        UpdateRestartPlan::Proceed(QuitPlan::Ask)
     }
 }
 
@@ -133,7 +91,6 @@ pub(crate) fn quit_summary(sessions: usize, working: usize, waiting: usize) -> S
 }
 
 pub(crate) struct QuitDialog {
-    kind: ExitKind,
     sessions: usize,
     working: usize,
     waiting: usize,
@@ -172,28 +129,18 @@ struct QuitFooter {
 }
 
 impl QuitFooter {
-    fn for_exit(kind: ExitKind, failure: QuitFailure) -> Self {
+    fn for_exit(failure: QuitFailure) -> Self {
         use QuitAction::*;
-        match (kind, failure) {
-            (_, QuitFailure::DurabilityOnly) => Self {
+        match failure {
+            QuitFailure::DurabilityOnly => Self {
                 leading: Some(QuitUnsaved),
                 trailing: [Cancel, RetrySave],
                 default: RetrySave,
             },
-            (ExitKind::Quit, _) => Self {
+            _ => Self {
                 leading: Some(StopEverything),
                 trailing: [Cancel, KeepSessions],
                 default: KeepSessions,
-            },
-            (ExitKind::UpdateRestart, QuitFailure::None) => Self {
-                leading: None,
-                trailing: [Cancel, StopEverything],
-                default: Cancel,
-            },
-            (ExitKind::UpdateRestart, QuitFailure::Unresolved) => Self {
-                leading: Some(StopEverything),
-                trailing: [Cancel, KeepSessions],
-                default: Cancel,
             },
         }
     }
@@ -207,24 +154,17 @@ impl QuitFooter {
     }
 }
 
-fn quit_action_label(action: QuitAction, kind: ExitKind, failure: QuitFailure) -> &'static str {
-    match (action, kind, failure) {
-        (QuitAction::ToggleRemember, _, _) => "Remember my choice",
-        (QuitAction::ToggleDetails, _, _) => "Show details",
-        (QuitAction::Cancel, _, _) => "Cancel",
-        (QuitAction::KeepSessions, _, QuitFailure::None) => "Keep sessions running",
-        (QuitAction::KeepSessions, _, _) => "Keep running and quit",
-        (QuitAction::StopEverything, ExitKind::Quit, QuitFailure::None) => {
-            "Stop everything and quit"
-        }
-        (QuitAction::StopEverything, ExitKind::UpdateRestart, QuitFailure::None) => {
-            "Stop everything and restart"
-        }
-        (QuitAction::StopEverything, ExitKind::Quit, _) => "Retry stopping",
-        (QuitAction::StopEverything, ExitKind::UpdateRestart, _) => "Retry update",
-        (QuitAction::RetrySave, _, _) => "Retry save",
-        (QuitAction::QuitUnsaved, ExitKind::Quit, _) => "Quit anyway",
-        (QuitAction::QuitUnsaved, ExitKind::UpdateRestart, _) => "Quit without updating",
+fn quit_action_label(action: QuitAction, failure: QuitFailure) -> &'static str {
+    match (action, failure) {
+        (QuitAction::ToggleRemember, _) => "Remember my choice",
+        (QuitAction::ToggleDetails, _) => "Show details",
+        (QuitAction::Cancel, _) => "Cancel",
+        (QuitAction::KeepSessions, QuitFailure::None) => "Keep sessions running",
+        (QuitAction::KeepSessions, _) => "Keep running and quit",
+        (QuitAction::StopEverything, QuitFailure::None) => "Stop everything and quit",
+        (QuitAction::StopEverything, _) => "Retry stopping",
+        (QuitAction::RetrySave, _) => "Retry save",
+        (QuitAction::QuitUnsaved, _) => "Quit anyway",
     }
 }
 
@@ -247,8 +187,8 @@ impl PaneFlowApp {
         let sessions = self.live_session_targets(cx).len();
         match quit_plan(self.cached_config.resolved_on_quit(), sessions) {
             QuitPlan::QuitNow => self.quit_keeping_sessions(cx),
-            QuitPlan::StopEverything => self.exit_stopping_everything(ExitKind::Quit, cx),
-            QuitPlan::Ask => self.open_exit_dialog(ExitKind::Quit, sessions, cx),
+            QuitPlan::StopEverything => self.exit_stopping_everything(cx),
+            QuitPlan::Ask => self.open_exit_dialog(sessions, cx),
         }
     }
 
@@ -267,52 +207,15 @@ impl PaneFlowApp {
         if self.quit_dialog.is_some() || self.session_exit_pending {
             return;
         }
-        let staged = self.self_update.staged_msi.clone();
-        self.session_exit_pending = true;
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let preflight = executor
-                .spawn(async move {
-                    let artifacts_ready = std::env::current_exe()
-                        .ok()
-                        .zip(paneflow_home::paneflow_home())
-                        .is_some_and(|(controller, home)| {
-                            crate::host_bootstrap::prepare(&controller, &home).is_ok()
-                        });
-                    UpdatePreflight {
-                        replacement_ready: artifacts_ready
-                            && staged
-                                .as_ref()
-                                .is_none_or(update::windows::msi::StagedMsiUpdate::is_staged),
-                        host_serving: host_link::host_is_serving(),
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                app.session_exit_pending = false;
-                let sessions = app.live_session_targets(cx).len();
-                match update_restart_plan(app.cached_config.resolved_on_quit(), sessions, preflight)
-                {
-                    UpdateRestartPlan::Deferred(reason) => {
-                        log::warn!("self-update: restart deferred: {reason}");
-                        app.show_toast(format!("Update deferred: {reason}"), cx);
-                    }
-                    UpdateRestartPlan::Proceed(QuitPlan::StopEverything | QuitPlan::QuitNow) => {
-                        app.exit_stopping_everything(ExitKind::UpdateRestart, cx);
-                    }
-                    UpdateRestartPlan::Proceed(QuitPlan::Ask) => {
-                        app.open_exit_dialog(ExitKind::UpdateRestart, sessions, cx);
-                    }
-                }
-            });
-        })
-        .detach();
+        self.save_session_before_exit(cx, |app, cx| {
+            app.session_exit_pending = true;
+            app.finish_update_restart(cx);
+        });
     }
 
-    fn open_exit_dialog(&mut self, kind: ExitKind, sessions: usize, cx: &mut Context<Self>) {
+    fn open_exit_dialog(&mut self, sessions: usize, cx: &mut Context<Self>) {
         let (working, waiting) = self.busy_agent_counts();
         self.quit_dialog = Some(QuitDialog {
-            kind,
             sessions,
             working,
             waiting,
@@ -327,12 +230,7 @@ impl PaneFlowApp {
         cx.notify();
     }
 
-    fn report_stop_failure(
-        &mut self,
-        kind: ExitKind,
-        outcome: StopAllOutcome,
-        cx: &mut Context<Self>,
-    ) {
+    fn report_stop_failure(&mut self, outcome: StopAllOutcome, cx: &mut Context<Self>) {
         log::warn!(
             "paneflow: the stop-everything exit could not be confirmed: {}",
             outcome.detail()
@@ -351,7 +249,6 @@ impl PaneFlowApp {
             },
         );
         self.quit_dialog = Some(QuitDialog {
-            kind,
             sessions,
             working,
             waiting,
@@ -392,7 +289,7 @@ impl PaneFlowApp {
                         Ok(()) => {
                             app.self_update.staged_msi = None;
                             log::info!(
-                                "self-update/msi: sessions stopped and host shut down - relay spawned, quitting so msiexec can replace the binaries"
+                                "self-update/msi: relay spawned, quitting the app for installation"
                             );
                             app.self_update.self_update_status =
                                 update::SelfUpdateStatus::Installing;
@@ -408,7 +305,7 @@ impl PaneFlowApp {
                 .detach();
             }
             None => {
-                log::info!("self-update: sessions stopped - invoking cx.restart()");
+                log::info!("self-update: restarting the app");
                 cx.restart();
             }
         }
@@ -512,10 +409,8 @@ impl PaneFlowApp {
         .detach();
     }
 
-    fn exit_stopping_everything(&mut self, kind: ExitKind, cx: &mut Context<Self>) {
-        if kind == ExitKind::Quit {
-            self.remember_quit_choice(OnQuit::Stop, cx);
-        }
+    fn exit_stopping_everything(&mut self, cx: &mut Context<Self>) {
+        self.remember_quit_choice(OnQuit::Stop, cx);
         self.save_session_before_exit(cx, move |app, cx| {
             let mut targets = app.live_session_targets(cx);
             let endpoint = host_link::host_endpoint().map(|target| target.endpoint);
@@ -533,16 +428,13 @@ impl PaneFlowApp {
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if !outcome.confirmed() {
-                        app.report_stop_failure(kind, outcome, cx);
+                        app.report_stop_failure(outcome, cx);
                         return;
                     }
                     app.session_exit_pending = false;
                     app.save_stopped_session_before_exit(cx, move |app, cx| {
                         app.session_exit_pending = true;
-                        match kind {
-                            ExitKind::Quit => app.finish_quit(cx),
-                            ExitKind::UpdateRestart => app.finish_update_restart(cx),
-                        }
+                        app.finish_quit(cx);
                     });
                 });
             })
@@ -571,7 +463,7 @@ impl PaneFlowApp {
 
     fn quit_dialog_footer_state(&self) -> Option<(QuitFooter, Vec<QuitAction>, QuitAction)> {
         let dialog = self.quit_dialog.as_ref()?;
-        let footer = QuitFooter::for_exit(dialog.kind, quit_failure(dialog.failure.as_ref()));
+        let footer = QuitFooter::for_exit(quit_failure(dialog.failure.as_ref()));
         let order = footer.focus_order(quit_body_toggle(dialog));
         let selected = dialog
             .selected
@@ -629,7 +521,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(kind) = self.quit_dialog.as_ref().map(|dialog| dialog.kind) else {
+        if self.quit_dialog.is_none() {
             return;
         };
         match action {
@@ -649,9 +541,7 @@ impl PaneFlowApp {
             }
             QuitAction::Cancel => self.close_quit_dialog(window, cx),
             QuitAction::KeepSessions => self.quit_keeping_sessions(cx),
-            QuitAction::StopEverything | QuitAction::RetrySave => {
-                self.exit_stopping_everything(kind, cx)
-            }
+            QuitAction::StopEverything | QuitAction::RetrySave => self.exit_stopping_everything(cx),
             QuitAction::QuitUnsaved => self.quit_with_unsaved_final_state(cx),
         }
     }
@@ -674,44 +564,25 @@ impl PaneFlowApp {
         };
         let ui = crate::theme::active_palette();
         let stopping = dialog.stopping;
-        let kind = dialog.kind;
         let failure = dialog.failure.clone();
         let durability_only = failure
             .as_ref()
             .is_some_and(StopAllOutcome::durability_only);
-        let (question, explanation_text): (&str, String) = match (kind, &failure) {
-            (ExitKind::Quit, None) => (
+        let (question, explanation_text): (&str, String) = match &failure {
+            None => (
                 "Quit Paneflow?",
                 "Kept sessions come back the next time Paneflow opens. \
                  Stopping ends them and every process they started."
                     .to_string(),
             ),
-            (ExitKind::UpdateRestart, None) => (
-                "Restart to update?",
-                "Updating ends every session and every process they started.".to_string(),
-            ),
-            (ExitKind::Quit, Some(outcome)) if durability_only => (
+            Some(outcome) if durability_only => (
                 "Unable to save session state",
                 format!("{} Retry, or quit anyway.", outcome.summary()),
             ),
-            (ExitKind::UpdateRestart, Some(outcome)) if durability_only => (
-                "Unable to save session state",
-                format!(
-                    "{} Nothing was replaced. Retry, or quit without updating.",
-                    outcome.summary()
-                ),
-            ),
-            (ExitKind::Quit, Some(outcome)) => (
+            Some(outcome) => (
                 "Some sessions may still be running",
                 format!(
                     "{} Retry, or quit and leave them running.",
-                    outcome.summary()
-                ),
-            ),
-            (ExitKind::UpdateRestart, Some(outcome)) => (
-                "Unable to update yet",
-                format!(
-                    "{} Nothing was replaced. Retry, or update later.",
                     outcome.summary()
                 ),
             ),
@@ -762,12 +633,12 @@ impl PaneFlowApp {
             }))
             .child(setting_text(
                 ui,
-                quit_action_label(QuitAction::ToggleRemember, kind, failure_state),
+                quit_action_label(QuitAction::ToggleRemember, failure_state),
                 "Change it in Settings > General.",
             ))
             .child(toggle_switch(
                 "quit-dialog-remember-switch",
-                quit_action_label(QuitAction::ToggleRemember, kind, failure_state),
+                quit_action_label(QuitAction::ToggleRemember, failure_state),
                 remember,
                 ui,
             ))
@@ -808,7 +679,7 @@ impl PaneFlowApp {
                     .child(if details_open {
                         "Hide details"
                     } else {
-                        quit_action_label(QuitAction::ToggleDetails, kind, failure_state)
+                        quit_action_label(QuitAction::ToggleDetails, failure_state)
                     })
                     .when(selected == QuitAction::ToggleDetails, |row| {
                         row.child(quit_focus_ring(px(QUIT_DETAILS_TRIGGER_RADIUS), ui))
@@ -843,7 +714,7 @@ impl PaneFlowApp {
             });
 
         let mut button = |action: QuitAction| {
-            let label = quit_action_label(action, kind, failure_state);
+            let label = quit_action_label(action, failure_state);
             let id = quit_action_id(action);
             let on_click = cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.activate_quit_action(action, window, cx);
@@ -919,7 +790,7 @@ fn quit_failure(failure: Option<&StopAllOutcome>) -> QuitFailure {
 }
 
 fn quit_remember_shown(dialog: &QuitDialog) -> bool {
-    !dialog.stopping && dialog.kind == ExitKind::Quit && dialog.failure.is_none()
+    !dialog.stopping && dialog.failure.is_none()
 }
 
 fn quit_details_shown(dialog: &QuitDialog) -> bool {
@@ -1000,53 +871,6 @@ mod tests {
     }
 
     #[test]
-    fn an_update_restart_never_pretends_sessions_can_be_kept() {
-        let ready = UpdatePreflight {
-            replacement_ready: true,
-            host_serving: Some(0),
-        };
-        for policy in [OnQuit::Ask, OnQuit::Keep, OnQuit::Stop] {
-            assert_eq!(
-                update_restart_plan(policy, 0, ready),
-                UpdateRestartPlan::Proceed(QuitPlan::StopEverything)
-            );
-        }
-        assert_eq!(
-            update_restart_plan(OnQuit::Ask, 2, ready),
-            UpdateRestartPlan::Proceed(QuitPlan::Ask)
-        );
-        assert_eq!(
-            update_restart_plan(OnQuit::Keep, 2, ready),
-            UpdateRestartPlan::Proceed(QuitPlan::Ask)
-        );
-        assert_eq!(
-            update_restart_plan(OnQuit::Stop, 2, ready),
-            UpdateRestartPlan::Proceed(QuitPlan::StopEverything)
-        );
-    }
-
-    #[test]
-    fn an_update_preflight_defers_a_missing_replacement_and_counts_the_host_sessions() {
-        let missing = UpdatePreflight {
-            replacement_ready: false,
-            host_serving: Some(0),
-        };
-        assert!(matches!(
-            update_restart_plan(OnQuit::Stop, 0, missing),
-            UpdateRestartPlan::Deferred(reason) if reason.contains("not staged")
-        ));
-        let host_busy = UpdatePreflight {
-            replacement_ready: true,
-            host_serving: Some(3),
-        };
-        assert_eq!(
-            update_restart_plan(OnQuit::Keep, 0, host_busy),
-            UpdateRestartPlan::Proceed(QuitPlan::Ask),
-            "sessions the desktop does not show still hold the host binary in use"
-        );
-    }
-
-    #[test]
     fn summary_counts_sessions_and_agents_in_plain_words() {
         assert_eq!(quit_summary(1, 0, 0), "1 session is running.");
         assert_eq!(
@@ -1066,7 +890,7 @@ mod tests {
     #[test]
     fn the_enter_default_is_the_emphasized_action_and_the_destructive_one_stands_apart() {
         use QuitAction::*;
-        let quit = QuitFooter::for_exit(ExitKind::Quit, QuitFailure::None);
+        let quit = QuitFooter::for_exit(QuitFailure::None);
         assert_eq!(quit.leading, Some(StopEverything));
         assert_eq!(quit.trailing, [Cancel, KeepSessions]);
         assert_eq!(quit.default, KeepSessions);
@@ -1075,28 +899,21 @@ mod tests {
             vec![ToggleRemember, StopEverything, Cancel, KeepSessions]
         );
 
-        let restart = QuitFooter::for_exit(ExitKind::UpdateRestart, QuitFailure::None);
-        assert_eq!(restart.trailing, [Cancel, StopEverything]);
-        assert_eq!(restart.default, Cancel);
-
-        for kind in [ExitKind::Quit, ExitKind::UpdateRestart] {
-            let unsaved = QuitFooter::for_exit(kind, QuitFailure::DurabilityOnly);
-            assert_eq!(unsaved.default, RetrySave);
-            assert_eq!(
-                unsaved.focus_order(Some(ToggleDetails)),
-                vec![ToggleDetails, QuitUnsaved, Cancel, RetrySave]
-            );
-        }
+        let unsaved = QuitFooter::for_exit(QuitFailure::DurabilityOnly);
+        assert_eq!(unsaved.default, RetrySave);
         assert_eq!(
-            QuitFooter::for_exit(ExitKind::UpdateRestart, QuitFailure::Unresolved).default,
-            Cancel
+            unsaved.focus_order(Some(ToggleDetails)),
+            vec![ToggleDetails, QuitUnsaved, Cancel, RetrySave]
+        );
+        assert_eq!(
+            QuitFooter::for_exit(QuitFailure::Unresolved).default,
+            KeepSessions
         );
     }
 
     #[test]
     fn a_failure_offers_collapsed_details_while_the_first_question_offers_remember() {
-        let dialog = |kind, stopping, failure: Option<StopAllOutcome>| QuitDialog {
-            kind,
+        let dialog = |stopping, failure: Option<StopAllOutcome>| QuitDialog {
             sessions: 1,
             working: 0,
             waiting: 0,
@@ -1116,20 +933,15 @@ mod tests {
             ..StopAllOutcome::default()
         };
         assert_eq!(
-            quit_body_toggle(&dialog(ExitKind::Quit, false, None)),
+            quit_body_toggle(&dialog(false, None)),
             Some(QuitAction::ToggleRemember)
         );
+
+        let failed = dialog(false, Some(unsaved.clone()));
+        assert_eq!(quit_body_toggle(&failed), Some(QuitAction::ToggleDetails));
+        assert!(!failed.details_open, "details start collapsed");
         assert_eq!(
-            quit_body_toggle(&dialog(ExitKind::UpdateRestart, false, None)),
-            None
-        );
-        for kind in [ExitKind::Quit, ExitKind::UpdateRestart] {
-            let failed = dialog(kind, false, Some(unsaved.clone()));
-            assert_eq!(quit_body_toggle(&failed), Some(QuitAction::ToggleDetails));
-            assert!(!failed.details_open, "details start collapsed");
-        }
-        assert_eq!(
-            quit_body_toggle(&dialog(ExitKind::Quit, true, Some(unsaved))),
+            quit_body_toggle(&dialog(true, Some(unsaved))),
             None,
             "nothing to toggle while the stop runs"
         );
