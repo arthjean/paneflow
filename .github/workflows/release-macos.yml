@@ -80,7 +80,7 @@ jobs:
           PANEFLOW_MINISIGN_PUBKEY: ${{ vars.PANEFLOW_MINISIGN_PUBKEY }}
           PANEFLOW_MINISIGN_PUBKEY_NEXT: ${{ vars.PANEFLOW_MINISIGN_PUBKEY_NEXT }}
           TARGET: aarch64-apple-darwin
-        run: cargo build --release -p paneflow-app -p paneflow-host --locked --target "$TARGET"
+        run: cargo build --release -p paneflow-app -p paneflow-server --locked --target "$TARGET"
 
       - name: Verify packaged libghostty identity and static linkage (macOS)
         env:

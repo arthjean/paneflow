@@ -175,6 +175,34 @@ function Assert-NoMsiResidue {
     }
 }
 
+function Assert-InstalledServer {
+    param([Parameter(Mandatory = $true)][string] $Label)
+
+    $server = Join-Path $installDir 'paneflow-server.exe'
+    if (-not (Test-Path -LiteralPath $server -PathType Leaf)) {
+        throw "$Label did not install $server"
+    }
+    $reported = (& $server --version).Trim()
+    if ($LASTEXITCODE -ne 0 -or $reported -ne "paneflow-server $version") {
+        throw "$Label paneflow-server.exe returned '$reported', expected 'paneflow-server $version'"
+    }
+    $legacy = Join-Path $installDir 'paneflow-host.exe'
+    if (Test-Path -LiteralPath $legacy) {
+        throw "$Label left the retired $legacy installed"
+    }
+    $publisherPattern = "(?:^|,\s*)O=$([regex]::Escape($expectedPublisher))(?:,|$)"
+    $images = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -Filter '*.exe')
+    foreach ($image in $images) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $image.FullName
+        if ($signature.Status -ne 'Valid' -or
+            $null -eq $signature.SignerCertificate -or
+            $signature.SignerCertificate.Subject -notmatch $publisherPattern) {
+            throw "$Label installed $($image.FullName) with Authenticode status $($signature.Status), signer '$($signature.SignerCertificate.Subject)'"
+        }
+    }
+    Write-Host "$Label installed $reported and $($images.Count) signed executables"
+}
+
 function Invoke-GhosttyLaunchSmoke {
     param([Parameter(Mandatory = $true)][string] $Exe)
 
@@ -284,6 +312,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $freshVersion -ne "paneflow $version") {
         throw "Fresh candidate returned '$freshVersion', expected 'paneflow $version'"
     }
+    Assert-InstalledServer -Label 'Candidate fresh install'
 
     $freshGhosttyEvidence = Invoke-GhosttyLaunchSmoke -Exe $freshExe
 
@@ -374,6 +403,7 @@ try {
     if ($actualVersion -ne $expectedVersion) {
         throw "paneflow --version returned '$actualVersion', expected '$expectedVersion'"
     }
+    Assert-InstalledServer -Label 'Candidate MSI upgrade'
 
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
         throw 'MSI upgrade removed the existing PaneFlow configuration'

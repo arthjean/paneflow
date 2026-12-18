@@ -56,7 +56,7 @@ file inside and a `.sha256` for the archive itself:
 | `candidate/bin/paneflow-session-fixture` | the deterministic fixture every workload drives |
 | `candidate/bin/persistent_baseline` | the prebuilt harness; `benchmarks/persistent.sh --prebuilt` runs it without Cargo |
 | `candidate/bin/paneflow-worker-replacement` | a second copy of the candidate desktop at another path, for the W04 and D-03 build replacement |
-| `profiling/candidate/paneflow-host`, `profiling/baseline/paneflow-host` | hosts at the candidate and at the pre-refactor baseline `f881c8bc`, with line tables and a packed dSYM for `sample` symbolication |
+| `profiling/candidate/paneflow-server`, `profiling/baseline/paneflow-host` | the server at the candidate and the host at the pre-refactor baseline `f881c8bc`, each under the name its build ships, with line tables and a packed dSYM for `sample` symbolication |
 | `scripts/` | `qualify-macos-preflight.sh`, `profile-host-macos.sh` |
 | `benchmarks/` | `persistent.sh` |
 | `PACKAGE.txt` | candidate and baseline SHAs, the workflow run, toolchain, runner, signing state |
@@ -193,7 +193,7 @@ private home. Interactive cells use a dedicated home under
 | W08 endurance rehearsal (required) | `PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 12 --idle-minutes 4` |
 | W08 8-hour run (optional) | `benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 480 --idle-minutes 30` |
 | Rerun after a failure | add `--prior benchmarks/results/<failed result>.json` |
-| Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/paneflow-host candidate/bin/paneflow-session-fixture memory ~/paneflow-qualification/evidence/profiles/memory <side>` for `baseline` and `candidate`; the export below archives only `paneflow-qualification/evidence`, so a profile written elsewhere is lost at teardown |
+| Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/<server> candidate/bin/paneflow-session-fixture memory ~/paneflow-qualification/evidence/profiles/memory <side>` for `baseline` (`paneflow-host`) and `candidate` (`paneflow-server`); the export below archives only `paneflow-qualification/evidence`, so a profile written elsewhere is lost at teardown |
 | Host profiles, CPU | the same with `cpu` and `~/paneflow-qualification/evidence/profiles/cpu`; `sample` writes `sample-idle-<side>.txt` and `sample-output-<side>.txt` |
 | Interactive D-cells and W07 | `PANEFLOW_HOME=~/paneflow-qualification/homes/d-cells candidate/PaneFlow.app/Contents/MacOS/paneflow` from the VNC Terminal, then the D-01 to D-11 table of the runbook |
 | Upgrade from the last release | install the latest published release DMG in a dedicated home, keep fixtures running, then start the candidate against that home |

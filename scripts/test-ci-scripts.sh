@@ -479,6 +479,8 @@ EOF
   expect "HS062 the A/B workflow holds its contract" 0 "the perf gates and A/B workflow contracts hold \(1 workflow file" "$check" "$file"
   file="$(sed '/crates\/paneflow-serve\/\*\*/d' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-paths/perf-ab.yml)"
   expect "HS062 a hot path dropped from the A/B triggers is named by file and line" 1 "perf-ab\.yml:1: the A/B workflow must run on pull requests that touch \"crates/paneflow-serve/\*\*\"" "$check" "$file"
+  file="$(sed '/crates\/paneflow-server\/\*\*/d' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-server-path/perf-ab.yml)"
+  expect "HS062 the server package dropped from the A/B triggers is named by file and line" 1 "perf-ab\.yml:1: the A/B workflow must run on pull requests that touch \"crates/paneflow-server/\*\*\"" "$check" "$file"
   file="$(sed 's/PERF_AB_BLOCKING: "false"/PERF_AB_BLOCKING: "true"/' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-blocking/perf-ab.yml)"
   expect "HS062 a blocking real-time verdict is named by file and line" 1 "perf-ab\.yml:[0-9]+: the real-time verdict stays in shadow" "$check" "$file"
 

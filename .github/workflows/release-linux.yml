@@ -125,7 +125,7 @@ jobs:
           PANEFLOW_MINISIGN_PUBKEY: ${{ vars.PANEFLOW_MINISIGN_PUBKEY }}
           PANEFLOW_MINISIGN_PUBKEY_NEXT: ${{ vars.PANEFLOW_MINISIGN_PUBKEY_NEXT }}
           TARGET: ${{ matrix.target }}
-        run: cargo build --release -p paneflow-app -p paneflow-host --locked --target "$TARGET"
+        run: cargo build --release -p paneflow-app -p paneflow-server --locked --target "$TARGET"
 
       - name: Verify packaged libghostty identity and static linkage
         env:
@@ -141,7 +141,7 @@ jobs:
         run: |
           scripts/check-glibc-floor.sh 2.35 \
             "target/$TARGET/release/paneflow" \
-            "target/$TARGET/release/paneflow-host" \
+            "target/$TARGET/release/paneflow-server" \
             "target/embed-build/$TARGET/release-min/paneflow-shim" \
             "target/embed-build/$TARGET/release-min/paneflow-ai-hook" \
             "target/embed-build/$TARGET/release-min/paneflow-resume"

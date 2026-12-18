@@ -97,7 +97,7 @@ jobs:
           scripts/generate-crate-licenses.sh "$TARGET" target/licenses/CRATE_LICENSES.md
           bash scripts/bundle-macos.sh --version "$VERSION" --arch aarch64
           release="target/$TARGET/release"
-          for binary in paneflow paneflow-host; do
+          for binary in paneflow paneflow-server; do
             cmp "$release/$binary" "dist/PaneFlow.app/Contents/MacOS/$binary"
           done
           mkdir -p "$PACKAGE/candidate/bin"
@@ -123,17 +123,25 @@ jobs:
           fi
           git worktree add --detach "$RUNNER_TEMP/baseline-src" "$BASELINE"
           (cd "$RUNNER_TEMP/baseline-src" && bash scripts/fetch-libghostty.sh --target "$TARGET")
-          baseline_host_package=paneflow-host
+          baseline_server_package=paneflow-host
+          baseline_server_binary=paneflow-host
           if [ -f "$RUNNER_TEMP/baseline-src/crates/paneflow-server/Cargo.toml" ]; then
-            baseline_host_package=paneflow-server
+            baseline_server_package=paneflow-server
+            if ! grep -qx 'name = "paneflow-host"' "$RUNNER_TEMP/baseline-src/crates/paneflow-server/Cargo.toml"; then
+              baseline_server_binary=paneflow-server
+            fi
           fi
-          (cd "$RUNNER_TEMP/baseline-src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-baseline" cargo build --release --locked --target "$TARGET" -p "$baseline_host_package")
+          (cd "$RUNNER_TEMP/baseline-src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-baseline" cargo build --release --locked --target "$TARGET" -p "$baseline_server_package")
           for side in candidate baseline; do
+            binary=paneflow-server
+            if [ "$side" = baseline ]; then
+              binary=$baseline_server_binary
+            fi
             out="$RUNNER_TEMP/target-profiling-$side/$TARGET/release"
             mkdir -p "$PACKAGE/profiling/$side"
-            install -m 0755 "$out/paneflow-host" "$PACKAGE/profiling/$side/paneflow-host"
-            if [ -d "$out/paneflow-host.dSYM" ]; then
-              cp -R "$out/paneflow-host.dSYM" "$PACKAGE/profiling/$side/"
+            install -m 0755 "$out/$binary" "$PACKAGE/profiling/$side/$binary"
+            if [ -d "$out/$binary.dSYM" ]; then
+              cp -R "$out/$binary.dSYM" "$PACKAGE/profiling/$side/"
             fi
           done
           if [ "$PROFILE_RESTORE" = "true" ]; then
@@ -209,8 +217,12 @@ jobs:
             endurance=$?
             profiles=0
             for side in candidate baseline; do
+              server="$pkg/profiling/$side/paneflow-server"
+              if [ ! -x "$server" ]; then
+                server="$pkg/profiling/$side/paneflow-host"
+              fi
               for mode in memory cpu; do
-                "$pkg/scripts/profile-host-macos.sh" "$pkg/profiling/$side/paneflow-host" "$pkg/candidate/bin/paneflow-session-fixture" "$mode" "$evidence/profiles/$mode" "$side" || profiles=1
+                "$pkg/scripts/profile-host-macos.sh" "$server" "$pkg/candidate/bin/paneflow-session-fixture" "$mode" "$evidence/profiles/$mode" "$side" || profiles=1
               done
             done
             set -e
@@ -264,8 +276,8 @@ jobs:
           cp -R "$pkg/candidate" "$diag/candidate"
           macos="$diag/candidate/PaneFlow.app/Contents/MacOS"
           install -m 0755 "$pkg/profiling/candidate/paneflow" "$macos/paneflow"
-          install -m 0755 "$pkg/profiling/candidate/paneflow-host" "$macos/paneflow-host"
-          for dsym in paneflow.dSYM paneflow-host.dSYM; do
+          install -m 0755 "$pkg/profiling/candidate/paneflow-server" "$macos/paneflow-server"
+          for dsym in paneflow.dSYM paneflow-server.dSYM; do
             if [ -d "$pkg/profiling/candidate/$dsym" ]; then
               cp -R "$pkg/profiling/candidate/$dsym" "$macos/"
             fi
@@ -279,7 +291,7 @@ jobs:
                 launch=$((launch + 1))
                 ps -axo pid=,ppid=,command= >"$out/ps-launch$launch.txt"
                 sample "$pid" 25 -file "$out/sample-desktop-launch$launch.txt" >/dev/null 2>&1 &
-                for host in $(pgrep -f "$macos/paneflow-host serve"); do
+                for host in $(pgrep -f "/paneflow-server serve"); do
                   sample "$host" 25 -file "$out/sample-host-launch$launch-$host.txt" >/dev/null 2>&1 &
                 done
               done

@@ -32,7 +32,7 @@ SHA-256 and size of each artifact:
 | Key | Artifact | Location |
 |---|---|---|
 | `desktop` | `paneflow` | `target/release/` (or `target/<target>/release/`) |
-| `host` | `paneflow-host` | same directory as the desktop |
+| `host` | `paneflow-server` | same directory as the desktop |
 | `fixture` | `paneflow-session-fixture` (optional: a missing fixture does not fail `preflight`) | same directory as the desktop |
 | `helper.paneflow-shim`, `helper.paneflow-ai-hook` | embedded helpers | `target/embed-build/<target>/release-min/` |
 | `engine.manifest`, `engine.<archive>` | libghostty pin and the prebuilt archives | `native/libghostty/manifest.toml`, `native/libghostty/prebuilt/<target>/lib/` |
@@ -43,7 +43,7 @@ binary is not executable, and the script exits nonzero. Qualification never
 starts on a `fail` manifest or on a `dirty: true` manifest. Package
 preparation enforces the same placement rules on the existing routes of
 `.github/workflows/release.yml` and the per-platform workflows it calls: the
-Linux package smokes require an executable `paneflow-host` next to the
+Linux package smokes require an executable `paneflow-server` next to the
 installed desktop with a matching `--version`, the
 `Validate Windows helper packaging set` step of
 `.github/workflows/release-windows.yml` requires every embedded helper to
@@ -103,10 +103,10 @@ required cell is a release blocker (NFR-14).
 ## Environment requirements
 
 - The tracked toolchain from `rust-toolchain.toml`; a release build of
-  `paneflow-app` and `paneflow-host` (`cargo build --release --locked`).
+  `paneflow-app` and `paneflow-server` (`cargo build --release --locked`).
 - `CARGO_TARGET_DIR` unset, so Cargo builds into `target/` under the
   repository root. `benchmarks/persistent.sh` and `.ps1` point the harness
-  at `target/release/paneflow-host`, `target/release/paneflow-session-fixture`,
+  at `target/release/paneflow-server`, `target/release/paneflow-session-fixture`,
   and `target/release/paneflow`, and `scripts/candidate-manifest.sh` and `.ps1`
   read `target/release/` and `target/embed-build/`, whatever target directory
   Cargo used. With the variable set, Cargo writes the binaries elsewhere: the
@@ -184,7 +184,7 @@ Without `--prebuilt`, both scripts build the harness first and then
 `cargo build --release --locked -p paneflow-app -p paneflow-server`, the
 command `release.yml` ships from, and point the harness at that host and
 fixture through `PANEFLOW_BENCH_HOST` and `PANEFLOW_BENCH_FIXTURE`. The order
-matters: `cargo test -p paneflow-server` rebuilds `target/release/paneflow-host`
+matters: `cargo test -p paneflow-server` rebuilds `target/release/paneflow-server`
 with the host's own features, and without the `paneflow-app` unification
 (`serde_json` `preserve_order` and `raw_value`, `tracing` `log`, among others)
 that host is not the shipped binary. With `CARGO_TARGET_DIR` unset, the last
@@ -215,7 +215,7 @@ sample on disk.
 
 ### Linux host lifecycle checks
 
-`scripts/qualify-linux-host.sh` drives the packaged `paneflow-host` (and the
+`scripts/qualify-linux-host.sh` drives the packaged `paneflow-server` (and the
 desktop's `paneflow host` verbs when the desktop loads) through the Unix
 ownership cases on any distribution, in a private home and socket directory,
 and writes one tab-separated ledger row per check: L02 socket mode, L03
@@ -384,11 +384,11 @@ and the Desktop lifecycle and recovery actions.
 | D-01 | Close the desktop with Keep sessions running, kill the host process, reopen the saved layout | Every pane shows the lost state with Restart; no shell launched; fixture PIDs unchanged or provably absent |
 | D-02 | Kill the worker while 10 fixtures run, let it restart, then type in a focused pane | Child identities and generations unchanged; the next input echoes once |
 | D-03 | Replace the worker binary with the candidate build while sessions run | Same as D-02 through the build-replacement route |
-| D-04 | Quit with Keep sessions running, create one more session with `paneflow-host session create`, reopen Paneflow | The restored panes reattach; the extra session, which no view holds, is stopped and `paneflow-host session list` no longer shows it |
-| D-05 | Close a pane restored onto a lost record (the D-01 state) | The pane closes at once without a "may still be running" toast; `paneflow-host session list` no longer shows the record |
+| D-04 | Quit with Keep sessions running, create one more session with `paneflow-server session create`, reopen Paneflow | The restored panes reattach; the extra session, which no view holds, is stopped and `paneflow-server session list` no longer shows it |
+| D-05 | Close a pane restored onto a lost record (the D-01 state) | The pane closes at once without a "may still be running" toast; `paneflow-server session list` no longer shows the record |
 | D-06 | Let a fixture exit with code 0 and with code 3, with and without prior input, in a pane, a detached window, and the diff dock | Passive final view on every surface; no auto-close; explicit close removes it |
 | D-07 | Reopen a saved layout whose session ended while Paneflow was closed | Bounded final text opens read-only in the pane; evicted text is reported as unavailable |
-| D-08 | Close a pane whose agent is working by shortcut, then a tab, then a workspace | Each closes at once without a dialog; `Cmd/Ctrl+Shift+T` within 5 s reattaches the pane or tab with its agent still running; afterwards `paneflow-host session list` shows none of the closed sessions |
+| D-08 | Close a pane whose agent is working by shortcut, then a tab, then a workspace | Each closes at once without a dialog; `Cmd/Ctrl+Shift+T` within 5 s reattaches the pane or tab with its agent still running; afterwards `paneflow-server session list` shows none of the closed sessions |
 | D-09 | Stop everything and quit while one fixture ignores termination (`blocked-stdin` plus a held descendant) | Desktop stays open with the unresolved identity, Retry stopping, Keep running and quit, Cancel |
 | D-10 | Stop everything and quit with the host data directory made read-only | Confirmed exits and unconfirmed durability are reported separately; Quit anyway exits only the desktop |
 | D-11 | Force-terminate the desktop process while 10 fixtures run, then reopen the saved layout | Fixture PIDs and generations unchanged; every pane reattaches without a create or restart RPC |

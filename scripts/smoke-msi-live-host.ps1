@@ -125,12 +125,12 @@ function Invoke-SmokeProcess {
 $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
 $installDir = Join-Path $env:ProgramFiles 'PaneFlow'
 $installedExe = Join-Path $installDir 'paneflow.exe'
-$installedHost = Join-Path $installDir 'paneflow-host.exe'
+$installedLegacyHost = Join-Path $installDir 'paneflow-host.exe'
+$installedServer = Join-Path $installDir 'paneflow-server.exe'
 $installedShim = Join-Path $installDir 'bin\codex.exe'
 $retiredRoot = Join-Path $installDir 'retired'
 $filesInUseMarkers = @(
     'Note: 1: 1611',
-    '`Error` = 1607',
     '`Error` = 1610',
     'held files in use',
     'ReplacedInUseFiles'
@@ -179,16 +179,34 @@ function Invoke-LiveHostUpgrade {
     Assert-InstalledVersion -Expected $baselineVersion -Label "$Name install of $baselineVersion"
 
     Invoke-SmokeProcess -FilePath $installedExe -Arguments @('host', 'start') -Label "$Name host start" -TimeoutSeconds 60
-    $liveHosts = @(Get-Process -Name 'paneflow-host' -ErrorAction SilentlyContinue |
-        Where-Object Path -eq $installedHost)
-    if ($liveHosts.Count -eq 0) {
-        throw "$Name host start left no process running $installedHost"
+    $legacy = Test-Path -LiteralPath $installedLegacyHost -PathType Leaf
+    if ($legacy) {
+        $sessionCli = $installedLegacyHost
+        $liveServers = @(Get-Process -Name 'paneflow-host' -ErrorAction SilentlyContinue |
+            Where-Object Path -eq $installedLegacyHost)
+        $retiredImages = @($installedLegacyHost, $installedShim)
+    } else {
+        $sessionCli = $installedServer
+        $status = & $installedExe server status | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $status.pid) {
+            throw "$Name server status names no running server"
+        }
+        $liveServers = @(Get-Process -Id $status.pid -ErrorAction SilentlyContinue)
+        $retiredImages = @($installedShim)
     }
-    foreach ($liveHost in $liveHosts) {
-        $null = $liveHost.Handle
+    if ($liveServers.Count -eq 0) {
+        throw "$Name host start left no server running"
     }
-    Write-Host "$Name live host pid $($liveHosts.Id -join ', ') runs $installedHost"
-    Invoke-SmokeProcess -FilePath $installedHost -Arguments @('session', 'create', '--title', 'shim', '--shell', $installedShim) -Label "$Name shim session" -TimeoutSeconds 60
+    foreach ($liveServer in $liveServers) {
+        $null = $liveServer.Handle
+    }
+    $serverImages = @($liveServers | ForEach-Object { $_.Path })
+    $packaged = @($serverImages | Where-Object { $_.StartsWith("$installDir\", [System.StringComparison]::OrdinalIgnoreCase) })
+    if (-not $legacy -and $packaged.Count -ne 0) {
+        throw "$Name server runs from the install folder ($($packaged -join ', ')) instead of its versioned copy"
+    }
+    Write-Host "$Name live server pid $($liveServers.Id -join ', ') runs $($serverImages -join ', ')"
+    Invoke-SmokeProcess -FilePath $sessionCli -Arguments @('session', 'create', '--title', 'shim', '--shell', $installedShim) -Label "$Name shim session" -TimeoutSeconds 60
     $deadline = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 250
@@ -200,7 +218,7 @@ function Invoke-LiveHostUpgrade {
     foreach ($liveShim in $liveShims) {
         $null = $liveShim.Handle
     }
-    $liveImages = @($liveHosts) + @($liveShims)
+    $liveImages = @($liveServers) + @($liveShims)
     Write-Host "$Name live shim pid $($liveShims.Id -join ', ') runs $installedShim"
 
     $upgradeLog = Join-Path $SmokeDir "$Name-upgrade.log"
@@ -233,7 +251,7 @@ function Invoke-LiveHostUpgrade {
     if ($reported -notcontains $installedShim) {
         throw "$Name upgrade log does not report the running $installedShim, so the files-in-use path went untested"
     }
-    foreach ($image in @($installedHost, $installedShim)) {
+    foreach ($image in $retiredImages) {
         $relative = $image.Substring($installDir.Length + 1)
         $retired = @(Get-ChildItem -LiteralPath $retiredRoot -Recurse -File -Filter (Split-Path -Leaf $image) -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName.EndsWith("\$relative", [System.StringComparison]::OrdinalIgnoreCase) })
@@ -241,11 +259,25 @@ function Invoke-LiveHostUpgrade {
             throw "$Name upgrade did not move the running $image under $retiredRoot"
         }
     }
-    if (Test-Path -LiteralPath $installedHost) {
-        throw "$Name upgrade left $installedHost in the install folder"
+    if (Test-Path -LiteralPath $installedLegacyHost) {
+        throw "$Name upgrade left $installedLegacyHost in the install folder"
     }
-    Write-Host "$Name pid $($liveImages.Id -join ', ') kept running from $retiredRoot"
-    $liveImages | Stop-Process -Force
+    if (-not (Test-Path -LiteralPath $installedServer -PathType Leaf)) {
+        throw "$Name upgrade did not install $installedServer"
+    }
+    if (-not $legacy) {
+        foreach ($image in $serverImages) {
+            if (-not (Test-Path -LiteralPath $image -PathType Leaf)) {
+                throw "$Name upgrade removed the versioned server copy $image"
+            }
+        }
+    }
+    Write-Host "$Name pid $($liveImages.Id -join ', ') kept running through the upgrade"
+    if ($legacy) {
+        $liveImages | Stop-Process -Force
+    } else {
+        Invoke-SmokeProcess -FilePath $installedExe -Arguments @('server', 'stop', '--yes') -Label "$Name server stop" -TimeoutSeconds 60
+    }
     $liveImages | Wait-Process -Timeout 30
 
     Invoke-Msiexec `

@@ -397,7 +397,7 @@ check_perf_gates_job() {
 check_perf_ab_workflow() {
   local file="$1" text required count cache install
   text="$(tr -d '\r' < "$file")"$'\n'
-  for required in "src-app/src/terminal/**" "src-app/src/app/**" "crates/paneflow-host/**" "crates/paneflow-serve/**" "Cargo.lock"; do
+  for required in "src-app/src/terminal/**" "src-app/src/app/**" "crates/paneflow-host/**" "crates/paneflow-serve/**" "crates/paneflow-server/**" "Cargo.lock"; do
     if [[ "$text" != *"      - \"$required\""$'\n'* ]]; then
       contract_error "$file" 1 "the A/B workflow must run on pull requests that touch \"$required\"; list it under paths (HS062)"
     fi
