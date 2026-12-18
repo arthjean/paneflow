@@ -33,6 +33,10 @@ name = "workspace_view"
 path = "tests/workspace_view.rs"
 
 [[test]]
+name = "msi_upgrade"
+path = "tests/msi_upgrade.rs"
+
+[[test]]
 name = "caller_identity"
 path = "../paneflow-host/tests/caller_identity.rs"
 
