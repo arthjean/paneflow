@@ -287,11 +287,11 @@ pub(super) const BUDGETS: &[Budget] = &[
         margin: "the PRD bound (FR-05): no agent runs, so nothing the sidebar shows changes while the TUI pane draws, and 2 leaves room for the window activation; measured 0 against 627 root renders, 10 while each applied agent snapshot and each repeated session listing still notified the app, and one per root render before the sidebar became a cached view, since the root rebuilt it on every frame",
     },
     Budget {
-        counter: "desktop.startup.stale_socket_ipc_server_started_p95_ms",
+        counter: "desktop.startup.stale_lock_instance_claimed_p95_ms",
         limit: Limit::AtMost(5.0),
         unit: "ms",
         scenario: &DESKTOP_STARTUP,
-        margin: "the PRD bound; it guards the removed 140 ms of retries (US-010), measured 0.10 to 0.80 ms over three runs",
+        margin: "the PRD bound; a window.lock left by a crashed window must cost nothing, as the stale socket the window once probed cost 140 ms of retries (US-010); the socket step measured 0.10 to 0.80 ms over three runs",
     },
     Budget {
         counter: "terminal.gate_trickle_publishes",

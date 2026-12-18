@@ -15,7 +15,6 @@
     "LANG": "en_US.UTF-8",
     "PANEFLOW_BIN_DIR": "{root}/home/cache/bin/{version}",
     "PANEFLOW_CLAUDE_PREASSIGN_SESSION_ID": "1",
-    "PANEFLOW_SOCKET_PATH": "{socket}",
     "PANEFLOW_SURFACE_ID": "12",
     "PANEFLOW_TMUX_TEAM": "alpha",
     "PANEFLOW_WORKSPACE_ID": "7",

@@ -8,7 +8,6 @@
     "LANG": "fr_FR.UTF-8",
     "MY_FLAG": "on",
     "PANEFLOW_BIN_DIR": "{root}/home/cache/bin/{version}",
-    "PANEFLOW_SOCKET_PATH": "{socket}",
     "PANEFLOW_SURFACE_ID": "14",
     "PATH": "{root}/home/cache/bin/{version}:/opt/tools/bin:/usr/bin",
     "SHLVL": "0",

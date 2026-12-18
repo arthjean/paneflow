@@ -2,7 +2,7 @@ use std::f32::consts::{PI, TAU};
 
 use gpui::{
     AnyElement, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    StrokeOptions, Styled, Window, canvas, div, point, px,
+    StrokeOptions, Styled, Window, canvas, div, hsla, point, px,
 };
 use paneflow_agent_config::usage::model::UsageLevel;
 
@@ -68,7 +68,7 @@ pub(crate) fn drawable(diameter: f32, stroke: f32) -> bool {
 pub(crate) fn level_color(level: UsageLevel, ui: ColorPalette) -> Hsla {
     match level {
         UsageLevel::Normal => ui.accent_color,
-        UsageLevel::Warn => crate::widgets::callout::warning_hue(),
+        UsageLevel::Warn => hsla(40.0 / 360.0, 0.85, 0.55, 1.0),
         UsageLevel::Critical => ui.danger_color,
     }
 }

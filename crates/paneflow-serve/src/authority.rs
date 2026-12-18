@@ -15,7 +15,6 @@ use crate::registry::ServeError;
 use crate::server::Worker;
 
 const ACTING_PREFIX: &str = "acting:";
-const GRANT_SEPARATOR: char = '|';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Authority {
@@ -156,20 +155,24 @@ pub(crate) fn authorize_call(
     }
 }
 
-pub(crate) fn acting_principal(invoker: &Principal, context: &InvokeContext) -> Principal {
-    match invoker {
-        Principal::Window | Principal::External
-            if matches!(context.origin.as_deref(), Some("key" | "palette")) =>
-        {
-            Principal::Window
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Acting {
+    pub(crate) principal: Principal,
+    pub(crate) client: Option<String>,
+}
+
+impl Acting {
+    fn alone(principal: Principal) -> Self {
+        Self {
+            principal,
+            client: None,
         }
-        other => other.clone(),
     }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ActingRuns {
-    runs: Mutex<HashMap<String, Principal>>,
+    runs: Mutex<HashMap<String, Acting>>,
 }
 
 pub(crate) struct ActingRun<'a> {
@@ -206,11 +209,14 @@ impl ActingRuns {
         self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(token.clone(), principal);
-        let window_grant = context.grant.take().unwrap_or_default();
-        context.grant = Some(format!(
-            "{ACTING_PREFIX}{token}{GRANT_SEPARATOR}{window_grant}"
-        ));
+            .insert(
+                token.clone(),
+                Acting {
+                    principal,
+                    client: context.client_id.clone(),
+                },
+            );
+        context.grant = Some(format!("{ACTING_PREFIX}{token}"));
         token
     }
 
@@ -221,25 +227,20 @@ impl ActingRuns {
             .remove(token);
     }
 
-    pub(crate) fn resolve<'g>(&self, grant: Option<&'g str>) -> (Principal, Option<&'g str>) {
-        let Some(grant) = grant else {
-            return (Principal::Worker, None);
+    pub(crate) fn resolve(&self, grant: Option<&str>) -> Acting {
+        let Some(token) = grant.and_then(|grant| grant.strip_prefix(ACTING_PREFIX)) else {
+            return Acting::alone(Principal::Worker);
         };
-        let Some(rest) = grant.strip_prefix(ACTING_PREFIX) else {
-            return (Principal::Worker, Some(grant));
-        };
-        let (token, window) = rest.split_once(GRANT_SEPARATOR).unwrap_or((rest, ""));
-        let window = (!window.is_empty()).then_some(window);
-        let principal = self
-            .runs
+        self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(token)
             .cloned()
-            .unwrap_or_else(|| Principal::Unverified {
-                reason: "the action that started this call has ended".into(),
-            });
-        (principal, window)
+            .unwrap_or_else(|| {
+                Acting::alone(Principal::Unverified {
+                    reason: "the action that started this call has ended".into(),
+                })
+            })
     }
 }
 
@@ -254,51 +255,40 @@ mod tests {
         }
     }
 
-    fn context(origin: &str) -> InvokeContext {
-        InvokeContext {
-            origin: Some(origin.into()),
-            ..InvokeContext::default()
-        }
-    }
-
     #[test]
-    fn a_run_from_a_key_acts_as_the_window_and_one_from_a_pane_acts_as_that_pane() {
-        assert_eq!(
-            acting_principal(&Principal::External, &context("key")),
-            Principal::Window
-        );
-        assert_eq!(
-            acting_principal(&Principal::External, &context("palette")),
-            Principal::Window
-        );
-        assert_eq!(
-            acting_principal(&Principal::External, &context("cli")),
-            Principal::External
-        );
-        assert_eq!(acting_principal(&pane(), &context("key")), pane());
-    }
-
-    #[test]
-    fn a_run_token_names_its_principal_until_the_run_ends_and_keeps_the_window_grant() {
+    fn a_run_token_names_its_principal_and_launching_client_until_the_run_ends() {
         let runs = ActingRuns::default();
         let mut ctx = InvokeContext {
-            grant: Some("g-window".into()),
+            grant: Some("acting:forged".into()),
+            client_id: Some("app-3".into()),
             ..InvokeContext::default()
         };
         let grant = {
             let _run = runs.start(pane(), &mut ctx);
             let grant = ctx.grant.clone().expect("the run carries a token");
-            assert_eq!(runs.resolve(Some(&grant)), (pane(), Some("g-window")));
+            assert_ne!(grant, "acting:forged", "the worker replaces a sent grant");
+            assert_eq!(
+                runs.resolve(Some(&grant)),
+                Acting {
+                    principal: pane(),
+                    client: Some("app-3".into())
+                }
+            );
             grant
         };
         assert!(matches!(
-            runs.resolve(Some(&grant)).0,
+            runs.resolve(Some(&grant)).principal,
             Principal::Unverified { .. }
         ));
-        assert_eq!(runs.resolve(None), (Principal::Worker, None));
+        assert_eq!(runs.resolve(Some(&grant)).client, None);
+        assert_eq!(runs.resolve(None), Acting::alone(Principal::Worker));
         assert_eq!(
             runs.resolve(Some("g-window")),
-            (Principal::Worker, Some("g-window"))
+            Acting::alone(Principal::Worker)
         );
+        assert!(matches!(
+            runs.resolve(Some("acting:forged")).principal,
+            Principal::Unverified { .. }
+        ));
     }
 }

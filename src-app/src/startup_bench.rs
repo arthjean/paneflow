@@ -22,47 +22,36 @@ enum Scenario {
     Welcome,
     Restore,
     RestoreDock,
-    #[cfg(unix)]
-    StaleSocket,
+    StaleLock,
 }
 
 impl Scenario {
-    #[cfg(unix)]
     const ALL: [Scenario; 4] = [
         Scenario::Welcome,
         Scenario::Restore,
         Scenario::RestoreDock,
-        Scenario::StaleSocket,
+        Scenario::StaleLock,
     ];
-    #[cfg(not(unix))]
-    const ALL: [Scenario; 3] = [Scenario::Welcome, Scenario::Restore, Scenario::RestoreDock];
 
     fn prefix(self) -> &'static str {
         match self {
             Scenario::Welcome => "welcome",
             Scenario::Restore => "restore3",
             Scenario::RestoreDock => "restore3_dock50",
-            #[cfg(unix)]
-            Scenario::StaleSocket => "stale_socket",
+            Scenario::StaleLock => "stale_lock",
         }
     }
 
-    #[cfg(unix)]
     fn before_launch(self, home: &Path) {
         match self {
             Scenario::Welcome | Scenario::Restore | Scenario::RestoreDock => {}
-            Scenario::StaleSocket => leave_stale_socket(home),
+            Scenario::StaleLock => leave_stale_lock(home),
         }
     }
 
-    #[cfg(not(unix))]
-    fn before_launch(self, _home: &Path) {}
-
     fn session(self, cwd: &Path) -> paneflow_config::schema::SessionState {
         let workspaces = match self {
-            Scenario::Welcome => Vec::new(),
-            #[cfg(unix)]
-            Scenario::StaleSocket => Vec::new(),
+            Scenario::Welcome | Scenario::StaleLock => Vec::new(),
             Scenario::Restore | Scenario::RestoreDock => (0..RESTORE_WORKSPACES)
                 .map(|index| {
                     let dock = (matches!(self, Scenario::RestoreDock) && index == 0).then(|| {
@@ -110,36 +99,12 @@ impl Scenario {
     }
 }
 
-#[cfg(unix)]
-fn stale_socket_path(home: &Path) -> PathBuf {
-    let env = paneflow_home::EndpointEnv {
-        paneflow_home: Some(home.as_os_str().to_owned()),
-        socket_path: None,
-        allow_socket_override: None,
-        ..paneflow_home::EndpointEnv::from_process()
-    };
-    paneflow_home::ipc_endpoint_in(&env)
-        .expect("an isolated home resolves an IPC endpoint")
-        .path
-}
-
-#[cfg(unix)]
-fn leave_stale_socket(home: &Path) {
-    let endpoint = stale_socket_path(home);
-    let _ = std::fs::remove_file(&endpoint);
-    drop(
-        std::os::unix::net::UnixListener::bind(&endpoint).unwrap_or_else(|error| {
-            panic!(
-                "cannot bind {} to leave it stale: {error}",
-                endpoint.display()
-            )
-        }),
-    );
-    assert!(
-        std::os::unix::net::UnixStream::connect(&endpoint).is_err(),
-        "the socket left at {} must refuse connections",
-        endpoint.display()
-    );
+fn leave_stale_lock(home: &Path) {
+    let lock = paneflow_home::window_lock_path_in(home);
+    paneflow_home::create_private_dir_all(home)
+        .unwrap_or_else(|error| panic!("cannot create {}: {error}", home.display()));
+    std::fs::write(&lock, b"")
+        .unwrap_or_else(|error| panic!("cannot leave {} stale: {error}", lock.display()));
 }
 
 fn dock_fixture_file(index: usize) -> String {
@@ -501,20 +466,19 @@ mod tests {
         assert_eq!(back, restore);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_stale_socket_scenario_leaves_a_socket_that_refuses_connections() {
+    fn the_stale_lock_scenario_leaves_a_lock_file_no_process_holds() {
         let home = tempfile::tempdir().unwrap();
-        Scenario::StaleSocket.before_launch(home.path());
-        let endpoint = super::stale_socket_path(home.path());
-        assert!(endpoint.exists());
-        assert!(std::os::unix::net::UnixStream::connect(&endpoint).is_err());
-        Scenario::StaleSocket.before_launch(home.path());
-        assert!(
-            endpoint.exists(),
-            "a second launch finds a stale socket again"
-        );
-        let _ = std::fs::remove_file(endpoint);
+        Scenario::StaleLock.before_launch(home.path());
+        let lock = paneflow_home::window_lock_path_in(home.path());
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lock)
+            .expect("the scenario leaves the lock file");
+        assert!(held.try_lock().is_ok(), "no process holds the stale lock");
+        drop(held);
+        Scenario::StaleLock.before_launch(home.path());
+        assert!(lock.exists(), "a second launch finds a stale lock again");
     }
 
     #[test]

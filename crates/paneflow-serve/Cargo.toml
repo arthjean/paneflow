@@ -12,7 +12,6 @@ path = "src/lib.rs"
 
 [dependencies]
 getrandom = "0.4.3"
-interprocess.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 log.workspace = true
 notify.workspace = true

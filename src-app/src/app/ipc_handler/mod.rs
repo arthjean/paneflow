@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, Focusable};
 use paneflow_api::Method;
 use paneflow_config::schema::{LayoutNode, PaneFlowConfig, TerminalSurfaceProfile};
 use paneflow_ipc_client::ai_hook::{
-    AiToolName, LifecycleEventSource, METHOD_SESSION_START, METHOD_STOP, SessionPid, SurfaceId,
+    AiToolName, LifecycleEventSource, METHOD_SESSION_START, METHOD_STOP,
 };
 
 use crate::agent_launcher::TerminalAgent;
@@ -23,8 +23,6 @@ use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};
 
 mod agent_frames;
-#[cfg(test)]
-mod conformance;
 mod gates;
 mod jsonrpc;
 mod params;
@@ -42,9 +40,9 @@ mod worktree_requests;
 use gates::*;
 pub(crate) use jsonrpc::*;
 use params::*;
-#[cfg(all(test, unix))]
-pub(crate) use registry::gate_refusal;
-pub(crate) use registry::{Admission, Call, Route, admit_with, registry};
+#[cfg(test)]
+pub(crate) use registry::{Admission, admit_with};
+pub(crate) use registry::{Call, registry};
 use registry::{RegistryBuilder, spawn_gate_open, spawn_gate_refusal};
 pub(crate) use surface_methods::*;
 use transcript::*;
@@ -74,8 +72,8 @@ pub(crate) enum IpcServeEnd {
 }
 
 pub(crate) async fn serve_ipc_requests(
-    rx: &smol::channel::Receiver<crate::ipc::IpcRequest>,
-    mut handle: impl FnMut(Vec<crate::ipc::IpcRequest>) -> bool,
+    rx: &smol::channel::Receiver<crate::perform_queue::IpcRequest>,
+    mut handle: impl FnMut(Vec<crate::perform_queue::IpcRequest>) -> bool,
 ) -> IpcServeEnd {
     while let Ok(first) = rx.recv().await {
         let batch = drain_ipc_requests(rx, Some(first));
@@ -88,18 +86,18 @@ pub(crate) async fn serve_ipc_requests(
 }
 
 fn drain_ipc_requests(
-    rx: &smol::channel::Receiver<crate::ipc::IpcRequest>,
-    first: Option<crate::ipc::IpcRequest>,
-) -> Vec<crate::ipc::IpcRequest> {
-    let mut ready = Vec::with_capacity(crate::ipc::IPC_DRAIN_MAX_PER_TICK);
+    rx: &smol::channel::Receiver<crate::perform_queue::IpcRequest>,
+    first: Option<crate::perform_queue::IpcRequest>,
+) -> Vec<crate::perform_queue::IpcRequest> {
+    let mut ready = Vec::with_capacity(crate::perform_queue::IPC_DRAIN_MAX_PER_TICK);
     let mut dequeued = 0usize;
     let mut next = first;
 
     loop {
         let req = match next.take() {
             Some(req) => req,
-            None if ready.len() < crate::ipc::IPC_DRAIN_MAX_PER_TICK
-                && dequeued < crate::ipc::IPC_DRAIN_MAX_DEQUEUES_PER_TICK =>
+            None if ready.len() < crate::perform_queue::IPC_DRAIN_MAX_PER_TICK
+                && dequeued < crate::perform_queue::IPC_DRAIN_MAX_DEQUEUES_PER_TICK =>
             {
                 let Ok(req) = rx.try_recv() else {
                     break;
@@ -123,27 +121,19 @@ fn drain_ipc_requests(
 impl PaneFlowApp {
     pub(crate) fn process_ipc_requests(
         &mut self,
-        batch: Vec<crate::ipc::IpcRequest>,
+        batch: Vec<crate::perform_queue::IpcRequest>,
         cx: &mut Context<Self>,
     ) {
         for req in batch {
             if !req.state.try_start() {
                 continue;
             }
-            let granted = req
-                .grant
-                .as_deref()
-                .is_some_and(|grant| self.lua_config.grants.admits(grant, Instant::now()));
-            let gates = paneflow_api::Gates {
-                scripting: req.gates.scripting || granted,
-                ..req.gates
-            };
             let result = match self.handle_ipc_as(
                 &req.caller,
                 &req.method,
                 &req.params,
                 req.caller_pid,
-                gates,
+                req.gates,
                 cx,
             ) {
                 IpcReply::Ready(result) => result,
@@ -162,29 +152,6 @@ impl PaneFlowApp {
             };
             let _ = req.response_tx.send(result);
         }
-    }
-
-    pub(crate) fn broadcast_surface_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.event_bus.has_subscribers() {
-            return;
-        }
-        let current = self.collect_surface_generations(cx);
-        let mut seen: HashSet<u64> = HashSet::with_capacity(current.len());
-        for (sid, generation) in &current {
-            seen.insert(*sid);
-            if self.last_broadcast_gen.get(sid).copied() != Some(*generation) {
-                self.last_broadcast_gen.insert(*sid, *generation);
-                let event = serde_json::json!({
-                    "type": "surface_changed",
-                    "surface_id": sid,
-                    "output_generation": generation,
-                    "ts": crate::ipc_events::now_ms(),
-                });
-                self.event_bus
-                    .broadcast("surface_changed", Some(*sid), &event);
-            }
-        }
-        self.last_broadcast_gen.retain(|k, _| seen.contains(k));
     }
 
     pub(crate) fn handle_ipc(
@@ -316,14 +283,14 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Instant;
 
-    fn test_ipc_request(method: &str, cancelled: bool) -> crate::ipc::IpcRequest {
+    fn test_ipc_request(method: &str, cancelled: bool) -> crate::perform_queue::IpcRequest {
         let (response_tx, _response_rx) = mpsc::channel();
-        crate::ipc::IpcRequest {
+        crate::perform_queue::IpcRequest {
             method: method.to_string(),
             params: serde_json::json!({}),
             response_tx,
             state: {
-                let state = Arc::new(crate::ipc::RequestState::default());
+                let state = Arc::new(crate::perform_queue::RequestState::default());
                 if cancelled {
                     state.try_cancel();
                 }
@@ -331,7 +298,6 @@ mod tests {
             },
             caller_pid: None,
             caller: paneflow_api::Principal::External,
-            grant: None,
             gates: paneflow_api::Gates::CLOSED,
         }
     }
@@ -339,14 +305,14 @@ mod tests {
     #[test]
     fn ipc_drain_caps_live_requests_per_tick() {
         let (tx, rx) = smol::channel::unbounded();
-        for _ in 0..=crate::ipc::IPC_DRAIN_MAX_PER_TICK {
+        for _ in 0..=crate::perform_queue::IPC_DRAIN_MAX_PER_TICK {
             tx.try_send(test_ipc_request("surface.read", false))
                 .expect("queue test request");
         }
 
         let ready = drain_ipc_requests(&rx, None);
 
-        assert_eq!(ready.len(), crate::ipc::IPC_DRAIN_MAX_PER_TICK);
+        assert_eq!(ready.len(), crate::perform_queue::IPC_DRAIN_MAX_PER_TICK);
         assert!(
             rx.try_recv().is_ok(),
             "requests beyond the per-tick budget stay pending"
@@ -358,14 +324,14 @@ mod tests {
         let (tx, rx) = smol::channel::unbounded();
         tx.try_send(test_ipc_request("surface.split", true))
             .expect("queue cancelled request");
-        for _ in 0..crate::ipc::IPC_DRAIN_MAX_PER_TICK {
+        for _ in 0..crate::perform_queue::IPC_DRAIN_MAX_PER_TICK {
             tx.try_send(test_ipc_request("surface.read", false))
                 .expect("queue live request");
         }
 
         let ready = drain_ipc_requests(&rx, None);
 
-        assert_eq!(ready.len(), crate::ipc::IPC_DRAIN_MAX_PER_TICK);
+        assert_eq!(ready.len(), crate::perform_queue::IPC_DRAIN_MAX_PER_TICK);
         assert!(
             rx.try_recv().is_err(),
             "cancelled request did not consume live handler budget"
@@ -375,7 +341,7 @@ mod tests {
     #[test]
     fn ipc_drain_caps_cancelled_dequeues_per_tick() {
         let (tx, rx) = smol::channel::unbounded();
-        for _ in 0..=crate::ipc::IPC_DRAIN_MAX_DEQUEUES_PER_TICK {
+        for _ in 0..=crate::perform_queue::IPC_DRAIN_MAX_DEQUEUES_PER_TICK {
             tx.try_send(test_ipc_request("surface.split", true))
                 .expect("queue cancelled request");
         }
@@ -392,7 +358,7 @@ mod tests {
     #[test]
     fn a_pushed_request_is_served_as_it_arrives() {
         const REQUESTS: usize = 200;
-        let (tx, rx) = smol::channel::bounded(crate::ipc::IPC_REQUEST_QUEUE_CAPACITY);
+        let (tx, rx) = smol::channel::bounded(crate::perform_queue::IPC_REQUEST_QUEUE_CAPACITY);
         let origin = Instant::now();
         let sender = std::thread::spawn(move || {
             for sequence in 0..REQUESTS {
@@ -432,7 +398,7 @@ mod tests {
     #[test]
     fn a_request_flood_yields_the_thread_between_batches() {
         let (tx, rx) = smol::channel::unbounded();
-        for _ in 0..crate::ipc::IPC_DRAIN_MAX_PER_TICK * 2 {
+        for _ in 0..crate::perform_queue::IPC_DRAIN_MAX_PER_TICK * 2 {
             tx.try_send(test_ipc_request("surface.read", false))
                 .expect("queue flood request");
         }
@@ -457,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_closed_request_channel_ends_the_loop_instead_of_spinning() {
-        let (tx, rx) = smol::channel::bounded::<crate::ipc::IpcRequest>(1);
+        let (tx, rx) = smol::channel::bounded::<crate::perform_queue::IpcRequest>(1);
         drop(tx);
         let mut handled = 0usize;
         let started = Instant::now();

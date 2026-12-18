@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Context, Window};
 use paneflow_api::methods::config::{
@@ -48,36 +47,6 @@ pub(crate) struct LuaConfigView {
     pub(crate) reachable: bool,
     outage_noticed: bool,
     last_notice: Option<String>,
-    pub(crate) grants: GestureGrants,
-}
-
-pub(crate) const GESTURE_ORIGINS: [&str; 2] = ["key", "palette"];
-
-#[derive(Default)]
-pub(crate) struct GestureGrants {
-    live: HashMap<String, Instant>,
-}
-
-impl GestureGrants {
-    pub(crate) fn mint(&mut self, now: Instant) -> String {
-        self.live.retain(|_, until| *until > now);
-        let grant = uuid::Uuid::new_v4().simple().to_string();
-        self.live.insert(grant.clone(), now + ACTION_REPLY_DEADLINE);
-        grant
-    }
-
-    pub(crate) fn revoke(&mut self, grant: &str) {
-        self.live.remove(grant);
-    }
-
-    pub(crate) fn admits(&self, grant: &str, now: Instant) -> bool {
-        self.live.get(grant).is_some_and(|until| *until > now)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn live_count(&self) -> usize {
-        self.live.len()
-    }
 }
 
 impl LuaConfigView {
@@ -314,10 +283,11 @@ fn invoke_blocking(
     endpoint: Option<PathBuf>,
     name: String,
     args: Option<Map<String, Value>>,
-    context: InvokeContext,
+    mut context: InvokeContext,
 ) -> Result<(), InvokeFailure> {
     let endpoint = endpoint.ok_or(InvokeFailure::Unreachable)?;
     let link = crate::control_link::link(&endpoint).map_err(|_| InvokeFailure::Unreachable)?;
+    context.client_id = Some(link.client_id());
     let params = json!({
         "name": name,
         "args": args.unwrap_or_default(),
@@ -485,7 +455,6 @@ impl PaneFlowApp {
     ) -> InvokeContext {
         let mut context = InvokeContext {
             origin: Some(origin.to_string()),
-            client_id: Some("window".to_string()),
             ..InvokeContext::default()
         };
         let Some(workspace) = self.active_workspace() else {
@@ -527,20 +496,13 @@ impl PaneFlowApp {
             self.notify_scripting_unavailable(cx);
             return;
         }
-        let mut context = self.focused_invoke_context(origin, window, cx);
-        let grant = GESTURE_ORIGINS
-            .contains(&origin)
-            .then(|| self.lua_config.grants.mint(Instant::now()));
-        context.grant = grant.clone();
+        let context = self.focused_invoke_context(origin, window, cx);
         let title = self.lua_config.title_of(&name);
         let endpoint = crate::control_link::current_endpoint();
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let result =
                 smol::unblock(move || invoke_blocking(endpoint, name, args, context)).await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(grant) = grant.as_deref() {
-                    app.lua_config.grants.revoke(grant);
-                }
                 let Err(failure) = result else {
                     return;
                 };
@@ -627,10 +589,8 @@ impl PaneFlowApp {
             self.notify_scripting_unavailable(cx);
             return;
         };
-        let grant = (row.binding.target == paneflow_api::methods::config::BindingTarget::Lua)
-            .then(|| self.lua_config.grants.mint(Instant::now()));
         let params = paneflow_api::methods::host::ClientActionParams {
-            grant: grant.clone(),
+            grant: None,
             action: row.binding.action.clone(),
             key: Some(row.binding.key.clone()),
             workspace_id,
@@ -648,9 +608,6 @@ impl PaneFlowApp {
             })
             .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(grant) = grant {
-                    app.lua_config.grants.revoke(&grant);
-                }
                 if let Err(message) = result {
                     app.show_toast(first_line(&message), cx);
                 }
@@ -705,29 +662,6 @@ impl PaneFlowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_gesture_grant_admits_its_run_until_revoked_or_past_the_reply_deadline() {
-        let now = Instant::now();
-        let mut grants = GestureGrants::default();
-        let grant = grants.mint(now);
-        let other = grants.mint(now);
-        assert_ne!(grant, other, "each run gets its own grant");
-        assert_eq!(grant.len(), 32, "128 random bits in hex");
-        assert!(grants.admits(&grant, now));
-        assert!(!grants.admits("forged", now));
-        assert!(!grants.admits("", now));
-        assert!(!grants.admits(&grant, now + ACTION_REPLY_DEADLINE));
-        grants.revoke(&grant);
-        assert!(!grants.admits(&grant, now));
-        assert!(grants.admits(&other, now));
-        grants.mint(now + ACTION_REPLY_DEADLINE);
-        assert!(
-            !grants.admits(&other, now),
-            "a grant past its deadline is dropped at the next mint"
-        );
-        assert_eq!(GESTURE_ORIGINS, ["key", "palette"]);
-    }
 
     fn problem(severity: Severity, line: Option<u32>, message: &str) -> ConfigProblem {
         ConfigProblem {

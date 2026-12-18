@@ -763,8 +763,8 @@ fn suite_metric<'a>(document: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 pub(super) fn startup(inputs: &Path, values: &mut Values) -> Value {
-    let name = "desktop.startup.stale_socket_ipc_server_started_p95_ms";
-    let metric = "stale_socket_step_ipc_server_started";
+    let name = "desktop.startup.stale_lock_instance_claimed_p95_ms";
+    let metric = "stale_lock_step_instance_claimed";
     let path = inputs.join("startup.json");
     let measurement = match read_json(&path) {
         Err(error) => Measurement::Missing(format!(

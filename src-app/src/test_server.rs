@@ -57,10 +57,6 @@ impl TestServer {
         }
     }
 
-    pub(crate) fn worker(&self) -> &paneflow_serve::worker::RunningWorker {
-        self.worker.as_ref().expect("the worker part runs")
-    }
-
     pub(crate) fn stop(mut self) {
         self.shut();
     }

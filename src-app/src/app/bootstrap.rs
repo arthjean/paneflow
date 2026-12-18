@@ -3,9 +3,7 @@ use gpui::{AppContext, Context};
 use crate::telemetry;
 use crate::terminal::blink::{BlinkPhase, BlinkPhaseGlobal, step_blink, until_next_blink};
 use crate::window_chrome::title_bar;
-use crate::{PaneFlowApp, ipc, keybindings, update};
-
-const SURFACE_BROADCAST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+use crate::{PaneFlowApp, keybindings, perform_queue, update};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Startup {
@@ -58,10 +56,11 @@ impl PaneFlowApp {
         let title_bar = cx.new(title_bar::TitleBar::new);
         cx.subscribe(&title_bar, Self::handle_title_bar_event)
             .detach();
-        let (ipc_rx, ipc_status, event_bus) = ipc::start_server();
-        crate::startup_trace::mark("ipc_server_started");
+        crate::instance::claim_or_exit();
+        crate::startup_trace::mark("instance_claimed");
+        let requests = perform_queue::start();
+        crate::sandbox_panes::start();
         cx.on_app_quit(|_, cx| {
-            ipc::release_own_socket();
             let language_servers =
                 crate::app::diff_dock::code::language_server::client_for_quit(cx);
             async move {
@@ -77,8 +76,7 @@ impl PaneFlowApp {
         })
         .detach();
         let (app_wake, wake_rx) = super::wake::AppWake::channel();
-        Self::spawn_ipc_dispatch(ipc_rx, cx);
-        Self::spawn_surface_broadcast(event_bus.subscription_signal(), cx);
+        Self::spawn_ipc_dispatch(requests, cx);
         if startup.runs_desktop_services() {
             cx.spawn(
                 async |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
@@ -377,9 +375,6 @@ impl PaneFlowApp {
             ipc_gates: paneflow_api::Gates::CLOSED,
             ipc_caller: paneflow_api::Principal::Window,
             app_wake,
-            ipc_status,
-            event_bus,
-            last_broadcast_gen: std::collections::HashMap::new(),
             tmux_teams: crate::tmux_compat::teams::TmuxTeams::default(),
             deferred_submits: std::collections::HashMap::new(),
             title_bar,
@@ -743,7 +738,7 @@ impl PaneFlowApp {
     }
 
     fn spawn_ipc_dispatch(
-        requests: smol::channel::Receiver<crate::ipc::IpcRequest>,
+        requests: smol::channel::Receiver<crate::perform_queue::IpcRequest>,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(
@@ -759,7 +754,7 @@ impl PaneFlowApp {
                 .await;
                 if end == super::ipc_handler::IpcServeEnd::Closed {
                     log::error!(
-                        "paneflow: the IPC server stopped feeding requests; scripting and CLI requests are no longer served"
+                        "paneflow: the perform queue closed; client.perform actions are no longer served"
                     );
                 }
             },
@@ -789,40 +784,6 @@ impl PaneFlowApp {
                     });
                     if result.is_err() || wake.recv().await.is_err() {
                         break;
-                    }
-                }
-            },
-        )
-        .detach();
-    }
-
-    fn spawn_surface_broadcast(subscribed: smol::channel::Receiver<()>, cx: &mut Context<Self>) {
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                loop {
-                    let active = cx.update(|cx| {
-                        this.update(cx, |app: &mut Self, _: &mut Context<Self>| {
-                            app.event_bus.has_subscribers()
-                        })
-                    });
-                    match active {
-                        Ok(true) => {
-                            smol::Timer::after(SURFACE_BROADCAST_INTERVAL).await;
-                            let result = cx.update(|cx| {
-                                this.update(cx, |app: &mut Self, cx: &mut Context<Self>| {
-                                    app.broadcast_surface_changes(cx);
-                                })
-                            });
-                            if result.is_err() {
-                                break;
-                            }
-                        }
-                        Ok(false) => {
-                            if subscribed.recv().await.is_err() {
-                                break;
-                            }
-                        }
-                        _ => break,
                     }
                 }
             },

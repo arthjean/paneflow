@@ -4566,7 +4566,6 @@ dependencies = [
  "ignore",
  "image",
  "imara-diff",
- "interprocess",
  "jiff",
  "libc",
  "libm",
@@ -4925,7 +4924,6 @@ name = "paneflow-serve"
 version = "0.20.0"
 dependencies = [
  "getrandom 0.4.3",
- "interprocess",
  "jiff",
  "log",
  "notify",

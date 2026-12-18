@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -5,7 +7,12 @@ use super::{NO_FALLBACK, WINDOW, WriteScope};
 use crate::descriptor::{Audience, Gate, Reply, ScopeRule};
 
 pub const SCROLL_REPLAY_MAX_EVENTS: usize = 10_000;
-pub const SCROLL_REPLAY_MAX_DURATION_US: u64 = 60_000_000;
+pub const SCROLL_REPLAY_MAX_DURATION_US: u64 = 20_000_000;
+pub const SCROLL_REPLAY_RETURN_TO_BOTTOM_SETTLE: Duration = Duration::from_millis(250);
+pub const SCROLL_REPLAY_VIEW_READY_TIMEOUT: Duration = Duration::from_secs(8);
+pub const SCROLL_REPLAY_VIEW_READY_POLL: Duration = Duration::from_millis(50);
+pub const SCROLL_REPLAY_VIEW_READY_SETTLE: Duration = Duration::from_millis(600);
+pub const SCROLL_REPLAY_ANSWER_MARGIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +66,9 @@ pub struct ReplayEvent {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ScrollReplayParams {
     pub surface_id: u64,
-    #[schemars(description = "An input trace: at most 10,000 events spanning at most 60 s")]
+    #[schemars(
+        description = "An input trace: at most 10,000 events spanning at most 20 s, and short enough to replay within the wait of the client.perform that carries it"
+    )]
     pub events: Vec<ReplayEvent>,
     #[schemars(
         description = "Return the view to its end before the first event: the live bottom of a terminal, the last line elsewhere",
@@ -106,6 +115,31 @@ pub struct ScrollReplayed {
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_px: Option<f64>,
+}
+
+impl ScrollReplayParams {
+    pub fn span(&self) -> Duration {
+        Duration::from_micros(
+            self.events
+                .iter()
+                .map(|event| event.t_us)
+                .max()
+                .unwrap_or(0),
+        )
+    }
+
+    pub fn longest_answer(&self) -> Duration {
+        let mut longest = self.span() + SCROLL_REPLAY_ANSWER_MARGIN;
+        if self.from_bottom == Some(true) {
+            longest += SCROLL_REPLAY_RETURN_TO_BOTTOM_SETTLE;
+        }
+        if self.view.unwrap_or_default() != ReplayView::Terminal {
+            longest += SCROLL_REPLAY_VIEW_READY_TIMEOUT
+                + SCROLL_REPLAY_VIEW_READY_POLL
+                + SCROLL_REPLAY_VIEW_READY_SETTLE;
+        }
+        longest
+    }
 }
 
 method! {

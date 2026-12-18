@@ -90,47 +90,6 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
-    pub(crate) fn render_sidebar_ipc_banner(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.ipc_status.state() != crate::ipc::IpcState::Disabled {
-            return None;
-        }
-        let ui = crate::theme::active_palette();
-        Some(
-            div()
-                .id("sidebar-ipc-banner")
-                .mx(px(6.))
-                .mb(px(2.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(ui.divider_color)
-                .bg(ui.surface_hover_color)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    svg()
-                        .size(px(14.))
-                        .flex_none()
-                        .path("icons/triangle-alert.svg")
-                        .text_color(ui.text_muted_color),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(ui.text_color)
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child("IPC offline"),
-                )
-                .into_any_element(),
-        )
-    }
-
     fn hand_sidebar_filter_focus_to_workspace(
         &self,
         window: &mut gpui::Window,
@@ -251,11 +210,8 @@ impl PaneFlowApp {
         let bubble_top = self.usage.bubble_top();
         bubble_top.set(None);
         let mut footer = div().relative().flex_none().py(px(9.5));
-        let mut banners: Vec<AnyElement> = self
-            .render_sidebar_ipc_banner(cx)
-            .into_iter()
-            .chain(self.render_sidebar_update_banner(cx))
-            .collect();
+        let mut banners: Vec<AnyElement> =
+            self.render_sidebar_update_banner(cx).into_iter().collect();
         if banners.is_empty() {
             banners.extend(self.render_sidebar_star_banner(cx));
         }

@@ -357,6 +357,8 @@ impl ControlShared {
             ));
         }
         let wait = self.perform_waits.wait(asked.timeout_ms);
+        #[cfg(debug_assertions)]
+        replay_fits(&asked, wait)?;
         let request = format!(
             "perform-{}",
             self.next_request.fetch_add(1, Ordering::Relaxed)
@@ -571,13 +573,157 @@ fn performable_actions(
     }
     PERFORM_ACTIONS
         .iter()
-        .filter(|(_, method)| {
-            let mut args = scope.clone();
-            authorize_request(host, principal, &Value::Null, method, &mut args).is_ok()
-                && closed_gate_refusal(host, principal, method, &args).is_none()
+        .filter(|(action, _)| *action != DISPATCH_ACTION_NAME)
+        .filter(|(action, _)| {
+            let mut asked = serde_json::json!({"action": action, "args": scope.clone()});
+            authorize_perform(host, principal, &Value::Null, &mut asked).is_ok()
         })
         .map(|(action, _)| *action)
         .collect()
+}
+
+const DISPATCH_ACTION: &str = "client.dispatch_action";
+const DISPATCH_ACTION_NAME: &str = "dispatch_action";
+
+fn confine_to_own_session(principal: &Principal, args: &mut Value) {
+    use paneflow_api::authorize::SCOPE_SESSION_ONLY;
+    let Some(fields) = args.as_object_mut() else {
+        return;
+    };
+    let workspace_less = matches!(
+        principal,
+        Principal::Pane {
+            workspace: None,
+            ..
+        }
+    );
+    if workspace_less && fields.contains_key("scope_session") {
+        fields.insert(SCOPE_SESSION_ONLY.to_string(), Value::Bool(true));
+    } else {
+        fields.remove(SCOPE_SESSION_ONLY);
+    }
+}
+
+fn authorize_perform(
+    host: &SessionHost,
+    principal: &Principal,
+    id: &Value,
+    params: &mut Value,
+) -> Result<(), ApiError> {
+    let Some(performed) = params["action"].as_str().and_then(performed_method) else {
+        return Ok(());
+    };
+    if performed == DISPATCH_ACTION && host.runs_sandboxed(principal) {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            format!(
+                "{DISPATCH_ACTION} is not available to a sandboxed pane: the window cannot keep what it starts in the sandbox; use surface.split or workspace.up"
+            ),
+        ));
+    }
+    let mut args = match params.get("args") {
+        Some(args @ Value::Object(_)) => args.clone(),
+        _ => serde_json::json!({}),
+    };
+    authorize_request(host, principal, id, performed, &mut args)
+        .map_err(|envelope| api_error(&envelope))?;
+    confine_to_own_session(principal, &mut args);
+    if let Some(envelope) = closed_gate_refusal(host, principal, performed, &args) {
+        return Err(api_error(&envelope));
+    }
+    if args.get("scope_session").is_some()
+        && args.get("scope").and_then(Value::as_str) == Some("all")
+    {
+        return Err(api_error(&super::refusal_envelope(
+            id,
+            performed,
+            principal,
+            paneflow_api::Refusal::ScopeRefused,
+        )));
+    }
+    if let Some(fields) = params.as_object_mut() {
+        fields.insert("args".to_string(), args);
+    }
+    Ok(())
+}
+
+impl SessionHost {
+    pub fn perform_on_client(
+        &self,
+        principal: &Principal,
+        client_id: &str,
+        action: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let mut params = serde_json::json!({
+            "client_id": client_id,
+            "action": action,
+            "args": args,
+        });
+        authorize_perform(self, principal, &Value::Null, &mut params)
+            .and_then(|()| self.control_shared().perform(params))
+            .map_err(|error| error.message)
+    }
+
+    pub fn client_connected(&self, client_id: &str) -> bool {
+        self.control_shared()
+            .hub
+            .connected_clients()
+            .iter()
+            .any(|connected| connected == client_id)
+    }
+
+    fn runs_sandboxed(&self, principal: &Principal) -> bool {
+        let Principal::Pane { session, .. } = principal else {
+            return false;
+        };
+        SessionId::parse(session)
+            .ok()
+            .and_then(|session| self.inspect(&session).ok())
+            .is_none_or(|summary| summary.manifest.launch.sandbox)
+    }
+}
+
+#[cfg(debug_assertions)]
+const SCROLL_REPLAY: &str = "scroll_replay";
+
+#[cfg(debug_assertions)]
+fn replay_fits(asked: &PerformParams, wait: Duration) -> Result<(), ApiError> {
+    use paneflow_api::methods::debug::{SCROLL_REPLAY_MAX_DURATION_US, ScrollReplayParams};
+    if asked.action != SCROLL_REPLAY {
+        return Ok(());
+    }
+    let Some(replay) = asked
+        .args
+        .clone()
+        .and_then(|args| serde_json::from_value::<ScrollReplayParams>(args).ok())
+    else {
+        return Ok(());
+    };
+    let span = replay.span();
+    if span > Duration::from_micros(SCROLL_REPLAY_MAX_DURATION_US) {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!(
+                "the trace spans {} ms; debug.scroll_replay spans at most {} ms",
+                span.as_millis(),
+                SCROLL_REPLAY_MAX_DURATION_US / 1_000
+            ),
+        ));
+    }
+    let longest = replay.longest_answer();
+    if longest > wait {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!(
+                "the replay may take {} ms to answer (a {} ms trace and its setup), longer than the {} ms this client.perform waits; pass timeout_ms up to {PERFORM_MAX_TIMEOUT_MS} or shorten the trace",
+                longest.as_millis(),
+                span.as_millis(),
+                wait.as_millis()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn performed_method(action: &str) -> Option<&'static str> {
@@ -1632,30 +1778,17 @@ impl Service for HostApi {
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;
-            if let Some(performed) = params["action"].as_str().and_then(performed_method) {
-                let mut args = match params.get("args") {
-                    Some(args @ Value::Object(_)) => args.clone(),
-                    _ => serde_json::json!({}),
-                };
-                authorize_request(host, principal, &id, performed, &mut args)
-                    .map_err(|envelope| api_error(&envelope))?;
-                if let Some(envelope) = closed_gate_refusal(host, principal, performed, &args) {
-                    return Err(api_error(&envelope));
-                }
-                if args.get("scope_session").is_some()
-                    && args.get("scope").and_then(Value::as_str) == Some("all")
-                {
-                    return Err(api_error(&super::refusal_envelope(
-                        &id,
-                        performed,
-                        principal,
-                        paneflow_api::Refusal::ScopeRefused,
-                    )));
-                }
-                if let Some(fields) = params.as_object_mut() {
-                    fields.insert("args".to_string(), args);
-                }
+            if params["action"].as_str() == Some(DISPATCH_ACTION_NAME)
+                && params["client_id"].as_str() != Some(call.client_id)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    format!(
+                        "{DISPATCH_ACTION} reaches only the client that started the run; another client cannot dispatch into it"
+                    ),
+                ));
             }
+            authorize_perform(host, principal, &id, &mut params)?;
             return self.shared.perform(params);
         }
         if method == METHOD_CLIENT_REPLY {
@@ -1908,6 +2041,44 @@ mod tests {
         host.override_permissions(granted(true, true));
         let reached = replay_everywhere().expect_err("no such client");
         assert_eq!(reached.code, ErrorCode::NotFound, "{reached:?}");
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
+    fn a_pane_the_server_cannot_prove_unsandboxed_never_dispatches_a_window_action() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            &test_endpoint(home.path()),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let pane = Principal::Pane {
+            session: SessionId::new().to_string(),
+            workspace: None,
+        };
+        let dispatched = host
+            .perform_on_client(
+                &pane,
+                "no-such-client",
+                "dispatch_action",
+                serde_json::json!({"name": "toggle_zoom"}),
+            )
+            .expect_err("a pane the host does not run is refused");
+        assert!(dispatched.contains("sandboxed pane"), "{dispatched}");
+        let listed = host
+            .perform_on_client(&pane, "no-such-client", "list_actions", Value::Null)
+            .expect_err("no such client");
+        assert!(listed.contains("no connected client"), "{listed}");
+        let window = host
+            .perform_on_client(
+                &Principal::Window,
+                "no-such-client",
+                "dispatch_action",
+                serde_json::json!({"name": "toggle_zoom"}),
+            )
+            .expect_err("no such client");
+        assert!(window.contains("no connected client"), "{window}");
         let _ = host.request_shutdown(true);
     }
 
@@ -2300,6 +2471,25 @@ mod tests {
         assert_eq!(shipped.wait(Some(200)), Duration::from_millis(200));
         assert_eq!(shipped.wait(Some(30_000)), Duration::from_secs(30));
         assert_eq!(shipped.wait(Some(120_000)), Duration::from_secs(30));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_longest_replay_the_window_accepts_answers_within_the_longest_perform_wait() {
+        use paneflow_api::methods::debug::{SCROLL_REPLAY_MAX_DURATION_US, ScrollReplayParams};
+        let longest: ScrollReplayParams = serde_json::from_value(serde_json::json!({
+            "surface_id": 1,
+            "events": [{"t_us": SCROLL_REPLAY_MAX_DURATION_US, "kind": "lines", "dx": 0.0, "dy": 1.0, "phase": "moved", "source": "wheel"}],
+            "from_bottom": true,
+            "view": "markdown",
+        }))
+        .unwrap();
+        let ceiling = ControlShared::new().perform_waits.wait(Some(u64::MAX));
+        assert!(
+            longest.longest_answer() <= ceiling,
+            "{:?} > {ceiling:?}",
+            longest.longest_answer()
+        );
     }
 
     #[test]

@@ -1015,7 +1015,7 @@ impl TerminalView {
             .as_ref()
             .and_then(|env| env.get(key).cloned())
             .or_else(|| {
-                crate::ipc_panes::sandbox_request_of(self.terminal.session_id.as_str())
+                crate::sandbox_panes::sandbox_request_of(self.terminal.session_id.as_str())
                     .map(str::to_string)
             })
     }

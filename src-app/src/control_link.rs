@@ -362,7 +362,7 @@ pub(crate) fn perform(payload: &Value) -> Result<Value, String> {
         Value::Null => json!({}),
         args => args.clone(),
     };
-    crate::ipc::perform_on_window(method, args)
+    crate::perform_queue::perform_on_window(method, args)
 }
 
 #[cfg(test)]
@@ -470,6 +470,127 @@ mod tests {
             );
         }
         link.close();
+    }
+
+    #[test]
+    fn a_started_window_answers_client_perform_with_no_endpoint_of_its_own() {
+        let home = tempfile::tempdir().expect("a window home");
+        let output = crate::app::layout_pins::isolated_child(
+            home.path(),
+            &[
+                "--ignored",
+                "--exact",
+                "control_link::tests::perform_window",
+                "--nocapture",
+            ],
+        )
+        .output()
+        .expect("the isolated window test starts");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn endpoints_named_after(home: &Path) -> Vec<String> {
+        let fingerprint = paneflow_home::home_fingerprint(home);
+        #[cfg(windows)]
+        let directory = PathBuf::from(r"\\.\pipe\");
+        #[cfg(unix)]
+        let directory = paneflow_home::runtime_dir();
+        let mut names: Vec<String> = std::fs::read_dir(&directory)
+            .unwrap_or_else(|error| panic!("cannot list {}: {error}", directory.display()))
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(&fingerprint))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn performed_by_another_client(
+        cx: &mut gpui::VisualTestContext,
+        endpoint: &Path,
+        client_id: &str,
+        action: &str,
+    ) -> Result<Value, LinkError> {
+        let (sent, answered) = channel();
+        let endpoint = endpoint.to_path_buf();
+        let params = json!({"client_id": client_id, "action": action, "timeout_ms": 20000});
+        std::thread::spawn(move || {
+            let outside = Link::open(
+                &endpoint,
+                LinkHello::new("cli", "paneflow-test", "test"),
+                |_, _| {},
+            )
+            .expect("another client connects");
+            let _ = sent.send(outside.call("client.perform", params, WAIT));
+            outside.close();
+        });
+        let deadline = Instant::now() + WAIT;
+        loop {
+            cx.run_until_parked();
+            if let Ok(answer) = answered.try_recv() {
+                return answer;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "client.perform {action} never answered"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "run by a_started_window_answers_client_perform_with_no_endpoint_of_its_own"]
+    fn perform_window(cx: &mut gpui::TestAppContext) {
+        use crate::PaneFlowApp;
+        use crate::app::bootstrap::Startup;
+        crate::app::layout_pins::assert_isolated_home();
+        cx.executor().allow_parking();
+        let home = paneflow_home::paneflow_home().expect("isolated test home");
+        let server = crate::test_server::TestServer::start(&home);
+        let served = endpoints_named_after(&home);
+        assert!(
+            !served.is_empty(),
+            "the server's own endpoint carries the home fingerprint"
+        );
+        let (_app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            endpoints_named_after(&home),
+            served,
+            "the window opened an endpoint of its own"
+        );
+        let window = link(&server.endpoint).expect("the window's control link");
+        let client_id = window.client_id();
+
+        let listed = performed_by_another_client(cx, &server.endpoint, &client_id, "list_actions")
+            .expect("list_actions answers through client.reply");
+        let names: Vec<&str> = listed["actions"]
+            .as_array()
+            .expect("an action list")
+            .iter()
+            .filter_map(|action| action["name"].as_str())
+            .collect();
+        let builtin = crate::keybindings::builtin_actions();
+        assert_eq!(names.len(), builtin.len(), "{listed}");
+        for action in &builtin {
+            assert!(names.contains(&action.name.as_str()), "{listed}");
+        }
+
+        let refused =
+            performed_by_another_client(cx, &server.endpoint, &client_id, "scroll_replay")
+                .expect_err("scroll_replay needs the scripting gate");
+        assert_eq!(
+            refused.data.as_deref().map(|data| data["reason"].clone()),
+            Some(json!(paneflow_api::authorize::REASON_GATE_CLOSED)),
+            "{}",
+            refused.message
+        );
+        drop(server);
     }
 
     fn shell() -> CreateSession {
@@ -676,8 +797,8 @@ mod tests {
 
     #[test]
     fn client_perform_runs_the_window_actions_through_the_window_dispatcher() {
-        let (queue, requests) = smol::channel::bounded::<crate::ipc::IpcRequest>(4);
-        assert!(crate::ipc::install_perform_queue_for_test(queue));
+        let (queue, requests) = smol::channel::bounded::<crate::perform_queue::IpcRequest>(4);
+        assert!(crate::perform_queue::install_perform_queue_for_test(queue));
         let window = std::thread::spawn(move || {
             let mut seen = Vec::new();
             while seen.len() < 3 {

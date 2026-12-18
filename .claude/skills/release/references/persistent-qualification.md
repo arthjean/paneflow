@@ -131,11 +131,9 @@ required cell is a release blocker (NFR-14).
   (`host.status` does not report it).
 - Linux: `/proc` readable for the host, worker, and desktop PIDs (thread and fd
   sampling). The socket directory (`XDG_RUNTIME_DIR`, else `TMPDIR`, else
-  `/tmp`) must keep the socket paths short. The desktop disables its IPC
-  socket, with a logged warning, when the path reaches 104 bytes
-  (`MAX_SOCKET_PATH_BYTES` in `src-app/src/runtime_paths.rs`). The host
-  endpoint has no length check of its own: binding it is left to the kernel's
-  `sun_path` limit, 108 bytes on Linux.
+  `/tmp`) must keep the host endpoint path short: it has no length check of
+  its own, and binding it is left to the kernel's `sun_path` limit, 108 bytes
+  on Linux.
 - macOS: the harness samples resident memory, threads, descriptors, and
   per-thread CPU through `proc_pidinfo`; the report adds `vmmap` physical
   footprint and `sample` call trees from `scripts/profile-host-macos.sh`.

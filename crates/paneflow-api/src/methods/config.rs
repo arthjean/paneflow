@@ -122,7 +122,7 @@ pub struct ActionList {
 pub struct InvokeContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "What started the run: key, palette, cli, api, script, agent, timer or event; api by default"
+        description = "What started the run: key, palette, cli, api, script, agent, timer or event; api by default. Informational: the run acts with the principal of the connection that invokes it, whatever the origin"
     )]
     pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,10 +134,13 @@ pub struct InvokeContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The client the run belongs to, so client.queue reaches its window. The server sets it to the id of the window connection that invokes the run; a caller may name only its own id, and another id is refused"
+    )]
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "An opaque grant the window mints for a run it starts from a key or the palette; the run's writes to that window carry it in the request's grant field and pass the write gate. Never shown to Lua"
+        description = "An opaque token the worker gives every run it starts; the calls the run makes carry it so the server authorizes them as the run's principal. A value sent with the request is replaced. Never shown to Lua"
     )]
     pub grant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

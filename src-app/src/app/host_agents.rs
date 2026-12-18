@@ -838,9 +838,6 @@ impl PaneFlowApp {
             );
         }
         self.sync_attention(cx);
-        if let Some(params) = legacy_ai_params(frame, workspace_id, surface_id) {
-            self.broadcast_ai_frame(&kind, &params);
-        }
         cx.notify();
     }
 

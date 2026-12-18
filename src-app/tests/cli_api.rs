@@ -218,3 +218,127 @@ fn api_call_prints_the_result_and_reports_refusals_with_their_code() {
     );
     server.stop();
 }
+
+const OLD_OWNER_PHRASES: &[&str] = &[
+    "serves the method: window",
+    "answered by the paneflow window",
+    "served by the window",
+    "asked the window",
+    "writes to that window",
+    "the window mints",
+];
+
+fn texts(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| texts(field, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn no_method_description_names_the_window_as_the_process_that_answers_it() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let server = InProcessServer::start(home.path());
+    let listed = paneflow(home.path(), &["api", "list", "--json"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let rows: Value = serde_json::from_slice(&listed.stdout).expect("JSON descriptors");
+    let mut offenders = Vec::new();
+    for row in rows.as_array().expect("method entries") {
+        let mut found = Vec::new();
+        texts(row, &mut found);
+        for text in found {
+            let lowered = text.to_lowercase();
+            if OLD_OWNER_PHRASES
+                .iter()
+                .any(|phrase| lowered.contains(phrase))
+            {
+                offenders.push(format!("{}: {text}", row["name"]));
+            }
+        }
+    }
+    let described = paneflow(home.path(), &["api", "describe", "system.describe"]);
+    assert!(described.status.success(), "{}", stderr(&described));
+    let printed = stdout(&described).to_lowercase();
+    offenders.extend(
+        OLD_OWNER_PHRASES
+            .iter()
+            .filter(|phrase| printed.contains(*phrase))
+            .map(|phrase| format!("api describe system.describe: {phrase}")),
+    );
+    assert!(offenders.is_empty(), "{offenders:#?}");
+    server.stop();
+}
+
+#[test]
+fn the_retired_socket_variable_points_to_paneflow_server() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let server = InProcessServer::start(home.path());
+    let retired = if cfg!(windows) {
+        r"\\.\pipe\paneflow-retired"
+    } else {
+        "/tmp/paneflow-retired.sock"
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_paneflow"))
+        .args(["api", "list"])
+        .env(paneflow_home::HOME_ENV, home.path())
+        .env("PANEFLOW_SOCKET_PATH", retired)
+        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE")
+        .env_remove(paneflow_home::SERVER_ENV)
+        .output()
+        .expect("the paneflow CLI runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warned = stderr(&output);
+    assert!(
+        warned.contains("PANEFLOW_SOCKET_PATH") && warned.contains("PANEFLOW_SERVER"),
+        "{warned}"
+    );
+    let quiet = paneflow(home.path(), &["api", "list"]);
+    assert!(
+        !stderr(&quiet).contains("PANEFLOW_SOCKET_PATH"),
+        "{}",
+        stderr(&quiet)
+    );
+    server.stop();
+}
+
+fn tmux_shim(dir: &Path) -> std::path::PathBuf {
+    let shim = dir.join(format!("tmux{}", std::env::consts::EXE_SUFFIX));
+    let binary = Path::new(env!("CARGO_BIN_EXE_paneflow"));
+    if std::fs::hard_link(binary, &shim).is_err() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(binary, &shim).expect("a tmux link to the binary");
+        #[cfg(not(unix))]
+        std::fs::copy(binary, &shim).expect("a tmux copy of the binary");
+    }
+    shim
+}
+
+#[test]
+fn the_tmux_shim_is_answered_by_the_server() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let tools = tempfile::tempdir().expect("a tool directory");
+    let server = InProcessServer::start(home.path());
+    let mut command = Command::new(tmux_shim(tools.path()));
+    command
+        .args(["display-message", "-p", "#{pane_id}"])
+        .env(paneflow_home::HOME_ENV, home.path())
+        .env_remove("PANEFLOW_SOCKET_PATH")
+        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE");
+    for key in paneflow_host::env::PANE_CONTEXT_ENV {
+        command.env_remove(key);
+    }
+    let output = command
+        .env("PANEFLOW_TMUX_TEAM", "review")
+        .env("PANEFLOW_SURFACE_ID", "7")
+        .output()
+        .expect("the tmux shim runs");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("a team pane can only speak for itself"),
+        "{}",
+        stderr(&output)
+    );
+    server.stop();
+}

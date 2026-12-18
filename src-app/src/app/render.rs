@@ -669,7 +669,6 @@ impl Render for PaneFlowApp {
             tb.left_rail_width = title_bar_rail_width;
             tb.main_menu_open = self.title_bar_menu_open.is_some();
             tb.update_pill = update_pill;
-            tb.ipc_state = self.ipc_status.state();
             tb.cockpit = true;
             tb.cockpit_material_active = backdrop.is_blended();
             tb.detached = true;

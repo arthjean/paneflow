@@ -101,6 +101,10 @@ pub fn unknown_verb_message(verb: &str) -> String {
     format!("paneflow: unknown verb '{verb}'; see `paneflow --help` for the verb list")
 }
 
+pub(crate) fn call_server(method: &str, params: Value) -> Result<Value, String> {
+    server::call(method, params).map_err(|error| error.message)
+}
+
 fn verb_rows() -> Vec<(String, String)> {
     use clap::CommandFactory;
 

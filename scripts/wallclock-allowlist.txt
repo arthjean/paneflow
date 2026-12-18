@@ -52,12 +52,6 @@ src-app/src/app/write_approvals.rs a_host_snapshot_names_each_request_its_source
 src-app/src/diff/git.rs a_tracked_file_replaced_by_a_fifo_reads_as_unreadable_at_once 1
 src-app/src/diff/git.rs a_working_file_read_that_hangs_gives_up_at_its_deadline 1
 src-app/src/fs_probe.rs a_path_that_blocks_30_s_is_left_unresolved_within_the_deadline 1
-src-app/src/ipc.rs a_connecting_peer_wakes_the_wait_before_the_timeout 1
-src-app/src/ipc.rs absent_endpoint_is_reported_without_retry_sleeps 1
-src-app/src/ipc.rs an_idle_listener_sleeps_until_the_timeout 1
-src-app/src/ipc.rs an_interrupted_wait_returns_so_the_loop_waits_again 1
-src-app/src/ipc.rs muted_named_pipe_read_times_out_without_pinning_handler 1
-src-app/src/ipc.rs the_wait_after_start_is_bounded 1
 src-app/src/login_shell_env.rs a_background_job_in_the_rc_does_not_hold_the_capture 1
 src-app/src/login_shell_env.rs endless_rc_output_stops_at_the_cap_and_keeps_the_inherited_path 1
 src-app/src/markdown/view.rs a_fifo_markdown_file_is_refused_at_once 1

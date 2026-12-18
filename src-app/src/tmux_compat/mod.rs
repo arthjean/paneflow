@@ -4,8 +4,6 @@ pub(crate) use paneflow_host::tmux_compat::{
 
 use std::path::{Path, PathBuf};
 
-use paneflow_ipc_client::{IpcClient, IpcTransport};
-
 const SHIM_NAME: &str = "tmux";
 
 pub(crate) fn is_shim_invocation(argv0: Option<&std::ffi::OsStr>) -> bool {
@@ -60,7 +58,7 @@ pub(crate) fn run_shim(argv: &[String]) -> i32 {
         println!("{}", command::VERSION_LINE);
         return 0;
     }
-    match call_desktop(argv) {
+    match call_server(argv) {
         Ok(reply) => {
             let stdout = reply.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
             let stderr = reply.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
@@ -83,7 +81,7 @@ pub(crate) fn run_shim(argv: &[String]) -> i32 {
     }
 }
 
-fn call_desktop(argv: &[String]) -> Result<serde_json::Value, String> {
+fn call_server(argv: &[String]) -> Result<serde_json::Value, String> {
     let team = std::env::var(TEAM_ENV)
         .ok()
         .filter(|token| !token.is_empty())
@@ -92,7 +90,6 @@ fn call_desktop(argv: &[String]) -> Result<serde_json::Value, String> {
         .ok()
         .and_then(|value| value.parse().ok())
         .ok_or("PANEFLOW_SURFACE_ID is not set; run inside a Paneflow pane")?;
-    let endpoint = paneflow_home::ipc_endpoint().ok_or("cannot locate the Paneflow IPC socket")?;
     let mut params = serde_json::json!({
         "team": team,
         "surface_id": surface_id,
@@ -103,7 +100,7 @@ fn call_desktop(argv: &[String]) -> Result<serde_json::Value, String> {
     {
         params["scope_session"] = serde_json::Value::String(session);
     }
-    IpcClient::new(endpoint.path).call(
+    crate::cli::call_server(
         <paneflow_api::methods::tmux::Compat as paneflow_api::Method>::SPEC.name,
         params,
     )

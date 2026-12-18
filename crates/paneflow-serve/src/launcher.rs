@@ -118,19 +118,6 @@ pub fn surface_needs_orchestration(
         || non_empty(&definition.prompt)
 }
 
-pub fn socket_path(home: &Path) -> Option<String> {
-    let process_home = paneflow_home::paneflow_home().is_some_and(|own| {
-        paneflow_home::home_fingerprint(&own) == paneflow_home::home_fingerprint(home)
-    });
-    let path = if process_home {
-        paneflow_home::ipc_endpoint_in(&paneflow_home::EndpointEnv::from_process())
-            .map_or_else(|| paneflow_home::ipc_endpoint_path(home), |spec| spec.path)
-    } else {
-        paneflow_home::ipc_endpoint_path(home)
-    };
-    Some(path.display().to_string())
-}
-
 pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInputs> {
     let location = state.find_surface(surface)?;
     let ws = state.workspaces.get(location.workspace_index)?;
@@ -201,7 +188,6 @@ pub fn prepare(
             initial_size: inputs.size,
             space_env: space_env.as_ref(),
             user_env: inputs.env,
-            socket_path: socket_path(home),
         },
         paneflow_launch::LaunchHome {
             shell_integration_dir: Some(paneflow_launch::LaunchHome::shell_integration_dir_in(

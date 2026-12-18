@@ -1,22 +1,21 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use paneflow_api::methods::host::PERFORM_ACTIONS;
 use paneflow_api::{Catalog, Owner, Principal};
-use paneflow_ipc_client::host_control::{ControlTarget, resolve_control_target};
-use paneflow_ipc_client::{IpcClient, IpcTransport};
+use paneflow_ipc_client::IpcTransport;
 use paneflow_script::{
     Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, SessionIds,
 };
 use serde_json::{Value, json};
 
+use crate::authority::Acting;
 use crate::event_log::{Delivery, Filter, Subscription};
 use crate::server::Worker;
 
 pub struct WorkerBackend {
     worker: Weak<Worker>,
-    home: PathBuf,
     catalog: Option<Catalog>,
     sessions: Mutex<HashMap<String, SessionIds>>,
 }
@@ -25,61 +24,58 @@ impl WorkerBackend {
     pub fn new(worker: &Arc<Worker>) -> Self {
         Self {
             worker: Arc::downgrade(worker),
-            home: worker.home.clone(),
             catalog: paneflow_api::catalog().ok(),
             sessions: Mutex::new(HashMap::new()),
         }
     }
 
-    fn control_target(&self) -> Option<ControlTarget> {
-        let env = paneflow_home::EndpointEnv {
-            paneflow_home: Some(self.home.clone().into_os_string()),
-            ..paneflow_home::EndpointEnv::from_process()
-        };
-        resolve_control_target(
-            paneflow_home::ipc_endpoint_in(&env),
-            Some(paneflow_home::host_endpoint_path(&self.home)),
-            paneflow_home::reserved_host_endpoint(),
-        )
+    fn worker(&self) -> Result<Arc<Worker>, CallError> {
+        self.worker.upgrade().ok_or_else(|| {
+            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
+        })
     }
 
-    fn unreachable(method: &str, owner: &str, reason: impl std::fmt::Display) -> CallError {
-        CallError::new(
-            format!("{method} is served by {owner}, which is not reachable: {reason}"),
-            CallError::UNAVAILABLE,
-        )
-    }
-
-    fn call_window(
+    fn call_client(
         &self,
         method: &str,
         params: Value,
         fallback: bool,
-        grant: Option<&str>,
+        acting: &Acting,
     ) -> Result<Value, CallError> {
-        match self.control_target() {
-            Some(ControlTarget::Controller(socket)) => {
-                let client = IpcClient::new(socket);
-                match grant {
-                    Some(grant) => client.call_granted(method, params, grant),
-                    None => client.call(method, params),
-                }
-                .map_err(|message| wire_error(&message))
-            }
-            Some(ControlTarget::Host(_)) if fallback => self.call_host(method, params),
-            _ => Err(Self::unreachable(
-                method,
-                "the Paneflow window",
-                "no window is attached",
+        let performed = PERFORM_ACTIONS
+            .iter()
+            .find(|(_, performed)| *performed == method)
+            .map(|(action, _)| *action);
+        if crate::control_lane::WORKSPACE_READS.contains(&method) {
+            let worker = self.worker()?;
+            return crate::control_lane::read_workspaces(&worker, &acting.principal, method)
+                .map_err(|error| CallError::new(error.message, error.code));
+        }
+        match (performed, acting.client.as_deref()) {
+            (Some(action), Some(client)) => self
+                .worker()?
+                .core
+                .host()
+                .perform_on_client(&acting.principal, client, action, params)
+                .map_err(|message| CallError::new(message, CallError::UNAVAILABLE)),
+            _ if fallback => self.call_host(method, params),
+            (Some(_), None) => Err(CallError::new(
+                format!(
+                    "{method} runs in a Paneflow window, and no window client started this run"
+                ),
+                CallError::UNAVAILABLE,
+            )),
+            (None, _) => Err(CallError::new(
+                format!(
+                    "{method} is answered by a Paneflow window, which the server does not reach; use a server method instead"
+                ),
+                CallError::UNAVAILABLE,
             )),
         }
     }
 
     fn call_host(&self, method: &str, params: Value) -> Result<Value, CallError> {
-        let worker = self.worker.upgrade().ok_or_else(|| {
-            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
-        })?;
-        worker
+        self.worker()?
             .core
             .transport()
             .call(method, params)
@@ -92,9 +88,7 @@ impl WorkerBackend {
         params: &Value,
         acting: &Principal,
     ) -> Result<Value, CallError> {
-        let worker = self.worker.upgrade().ok_or_else(|| {
-            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
-        })?;
+        let worker = self.worker()?;
         let registry = crate::registry::registry()
             .map_err(|error| CallError::new(error.message, error.code))?;
         registry
@@ -102,12 +96,8 @@ impl WorkerBackend {
             .map_err(|error| CallError::new(error.message, error.code))
     }
 
-    fn acting(&self, grant: Option<&str>) -> Result<(Principal, Option<String>), CallError> {
-        let worker = self.worker.upgrade().ok_or_else(|| {
-            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
-        })?;
-        let (principal, window) = worker.acting.resolve(grant);
-        Ok((principal, window.map(str::to_string)))
+    fn acting(&self, grant: Option<&str>) -> Result<Acting, CallError> {
+        Ok(self.worker()?.acting.resolve(grant))
     }
 
     fn authorize_forward(
@@ -119,24 +109,21 @@ impl WorkerBackend {
         if matches!(acting, Principal::Worker) {
             return Ok(());
         }
-        let worker = self.worker.upgrade().ok_or_else(|| {
-            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
-        })?;
+        let worker = self.worker()?;
         crate::authority::authorize_call(&worker, acting, descriptor, params)
             .map(drop)
             .map_err(|error| CallError::new(error.message, error.code))
     }
 
     fn learn(&self) {
-        let Ok(listed) = self.call_window("surface.list", json!({}), true, None) else {
+        let Ok(listed) = self.call_host("surface.list", json!({})) else {
             return;
         };
         for row in listed["surfaces"].as_array().into_iter().flatten() {
             let Some(surface) = row["surface_id"].as_u64() else {
                 continue;
             };
-            let Ok(status) =
-                self.call_window("surface.status", json!({"surface_id": surface}), true, None)
+            let Ok(status) = self.call_host("surface.status", json!({"surface_id": surface}))
             else {
                 continue;
             };
@@ -202,27 +189,28 @@ impl Backend for WorkerBackend {
                 CallError::METHOD_NOT_FOUND,
             ));
         };
-        let (acting, window_grant) = self.acting(grant)?;
+        let mut acting = self.acting(grant)?;
         if descriptor.spec.owner == Owner::Worker {
-            return self.call_worker(method, &params, &acting);
+            return self.call_worker(method, &params, &acting.principal);
+        }
+        if descriptor.spec.owner == Owner::Window && acting.principal == Principal::Worker {
+            acting.principal = Principal::External;
         }
         let mut params = params;
-        self.authorize_forward(descriptor, &acting, &mut params)?;
+        self.authorize_forward(descriptor, &acting.principal, &mut params)?;
         match descriptor.spec.owner {
-            Owner::Window => self.call_window(
+            Owner::Window => self.call_client(
                 method,
                 params,
                 descriptor.spec.fallback == Some(Owner::Host),
-                window_grant.as_deref(),
+                &acting,
             ),
             Owner::Host | Owner::Worker => self.call_host(method, params),
         }
     }
 
     fn follow(&self) -> Result<Box<dyn EventFeed>, CallError> {
-        let worker = self.worker.upgrade().ok_or_else(|| {
-            CallError::new("the Paneflow worker is stopping", CallError::UNAVAILABLE)
-        })?;
+        let worker = self.worker()?;
         let subscription = subscribe(&worker)?;
         Ok(Box::new(LogFeed {
             worker: self.worker.clone(),
@@ -248,8 +236,13 @@ impl Backend for WorkerBackend {
             .cloned()
     }
 
-    fn window_attached(&self) -> bool {
-        matches!(self.control_target(), Some(ControlTarget::Controller(_)))
+    fn window_attached(&self, grant: Option<&str>) -> bool {
+        let (Ok(acting), Ok(worker)) = (self.acting(grant), self.worker()) else {
+            return false;
+        };
+        acting
+            .client
+            .is_some_and(|client| worker.core.host().client_connected(&client))
     }
 }
 

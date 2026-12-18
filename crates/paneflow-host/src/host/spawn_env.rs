@@ -180,10 +180,7 @@ pub fn sandbox_env(env: &mut BTreeMap<String, String>, home: &Path, session: &Se
                 );
                 env.insert("PANEFLOW_HOST_ENDPOINT".to_string(), endpoint.clone());
             }
-            paneflow_home::PaneServer::Window => {
-                env.insert(paneflow_home::SOCKET_PATH_ENV.to_string(), endpoint.clone());
-            }
-            paneflow_home::PaneServer::Worker => {}
+            paneflow_home::PaneServer::Window | paneflow_home::PaneServer::Worker => {}
         }
         env.insert(server.env().to_string(), endpoint);
     }
@@ -220,5 +217,24 @@ mod tests {
             Some(endpoint)
         );
         assert!(paneflow_home::PANE_CONTEXT_ENV.contains(&paneflow_home::SERVER_ENV));
+    }
+
+    #[test]
+    fn a_sandboxed_pane_names_its_server_and_never_the_retired_window_socket() {
+        let home = tempfile::tempdir().expect("a home");
+        let session = SessionId::new();
+        let mut env = BTreeMap::new();
+        sandbox_env(&mut env, home.path(), &session);
+        let host = paneflow_home::pane_endpoint_path(
+            home.path(),
+            session.as_str(),
+            paneflow_home::PaneServer::Host,
+        );
+        assert_eq!(
+            env.get(paneflow_home::SERVER_ENV),
+            Some(&paneflow_home::server_url(&host)),
+            "{env:?}"
+        );
+        assert!(!env.contains_key(paneflow_home::SOCKET_PATH_ENV), "{env:?}");
     }
 }

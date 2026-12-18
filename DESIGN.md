@@ -195,7 +195,7 @@ region table below gives the card geometry; 4.9 lists what Classic changes.
 | Right rail | Sessions rail | Width 300 | `src-app/src/app/sessions_sidebar.rs` |
 | File tree | The full width of the dock's Files tab; inside a file tab, below its shared toolbar, to the right of the editor | Beside a file: width 256 by default, resized from 160 to 560 by its left edge (7 px hit area, 1 px visible rule, arrow keys step 16, Home and End jump to the bounds), never leaving less than 256 for the editor and staying at 160 when the dock cannot hold both; remembered in `window-state.json` as `files_tree_width` | `src-app/src/app/files_sidebar/mod.rs`, `src-app/src/app/files_sidebar/integration.rs` |
 | Diff dock | Side dock attached to a tab, holding the branch diff and editable file tabs | Width 540 default, 360 minimum, 1400 maximum, clamped to the room the panel has once the pane grid keeps a minimum pane (80) and its gutters, so it drops below 360 only when the panel cannot hold both with the sidebar at its minimum; no cap on file tabs | `src-app/src/app/diff_dock/model.rs` |
-| Footer | The Settings row, with the IPC offline and update banners stacked above it | Persistent primary navigation | `src-app/src/app/sidebar_actions_menu.rs` |
+| Footer | The Settings row, with the update banners stacked above it | Persistent primary navigation | `src-app/src/app/sidebar_actions_menu.rs` |
 
 ### 3.2 Modes
 
@@ -418,7 +418,7 @@ activity registers use their own ramp, never the level colors: level 0 is
 | Filter field, settings control, select trigger, title bar menu trigger | 8 | round | none |
 | Drop overlay, drop placeholder | 8 | round | drop overlay 2 px blue |
 | Sidebar update banner `Retry` | 24 tall, concentric with the host: 7 in the sidebar banner | squircle | none |
-| Toolbar pill, sidebar IPC banner, sidebar branch chip, branch prompt field | 6 | round | IPC banner 1 px `divider_color` |
+| Toolbar pill, sidebar branch chip, branch prompt field | 6 | round | none |
 | Icon button (`icon_button_frame`, `icon_button_radius`): the sidebar header, the title bar toggles and menu, the pane header actions and new tab, the dock header and toolbars, the editor, find, files and image toolbars, terminal search, settings `kit::icon_button`, `dismiss_button`, dialog and modal close buttons; branch prompt primary button | 5, through the interface style's corner scale | round | none |
 | Scrollbar thumb, header chip, filter clear | 3 | round | none |
 
@@ -819,10 +819,7 @@ close button takes the card's top-right corner. The header under that row reserv
 room for the toggle and the card together. The card is not drawn when it would hold
 nothing, as on macOS with no workspace shown. On Windows, when the caption glyphs are visible, a
 centered 1 px by 16 px `divider_color` divider follows it after an 8 px gap; with no
-caption controls it keeps the 8 px edge inset. The title bar
-still carries its own IPC pill code, but the cockpit shell never renders it
-(`tb.cockpit = true` in `app/render.rs`); that code is **Migration**, and the
-sidebar footer owns the IPC banner. Between the center and the diff dock
+caption controls it keeps the 8 px edge inset. Between the center and the diff dock
 toggle sits the update pill, the single control for every update state
 (`resolve_update_pill` in `app/self_update_flow.rs`): height 24, padding 10,
 gap 5, squircle 14 through `squircle_skin`, no border, 12 px Medium like
@@ -1163,16 +1160,14 @@ one toast names what was closed.
 Drop placeholder while dragging: margin 6, radius 8, blue at 0.10 with a 0.22
 border and a 2 px line.
 
-The footer stacks, top to bottom: the IPC offline banner when the socket is
-disabled (margin 6, padding 8 by 6, radius 6, 1 px `divider_color` on `surface_hover_color`, a
-14 px alert glyph and `IPC offline` at 12 px Medium), the manual-check failed
+The footer stacks, top to bottom: the manual-check failed
 banner when the last manual check could not reach the feed (margin 6, height
 30, padding 8 leading and 3 trailing, squircle 14 on the active row tint, a
 14 px `deleted_color` alert glyph, `Update check failed` at 12 px Medium, a 24 px
 `Retry` button at 12 px Medium on `text_color` at 0.08 to 0.12, and a
 `dismiss_button`, both squircle 7 so they sit concentric in the banner; the
-banner itself is not clickable), the star banner in place of both when neither
-shows, from the first launch until it is used or dismissed (the geometry of the
+banner itself is not clickable), the star banner in its place when it does not
+show, from the first launch until it is used or dismissed (the geometry of the
 manual-check banner filled with the star wash of 4.3, a 14 px `star` glyph in
 the star blue and `Star Paneflow on GitHub` at 12 px Medium on `text_color`, a
 tooltip naming the repository, and a `dismiss_button` at squircle 7, the only
@@ -2228,10 +2223,8 @@ A success toast carries no icon; error messages are detected
 and get the 15 px error icon. The release toast is an ordinary toast: the line
 `Updated to Paneflow x.y.z` and a `View release notes` action that opens
 `paneflow.dev/docs/changelog/<tag>` and dismisses it. It lands 1500 ms after
-boot, once the window is painted, and holds four times the default. Callouts (`widgets/callout.rs`) are 16
-px icon, 14
-Semibold title, 13 muted description, with the fixed warning hue. Empty states (`panel_empty_state`) center an 18 px
-muted glyph, an optional 14 Semibold title, and a 12 px muted message; the
+boot, once the window is painted, and holds four times the default. Empty states
+(`panel_empty_state`) center an 18 px muted glyph, an optional 14 Semibold title, and a 12 px muted message; the
 glyph spins while scanning.
 
 ### 5.9 Welcome and empty states

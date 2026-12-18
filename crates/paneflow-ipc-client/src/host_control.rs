@@ -43,60 +43,6 @@ pub fn session_id_from(raw: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ControlTarget {
-    Controller(PathBuf),
-    Host(PathBuf),
-}
-
-pub fn choose_control_target(
-    controller_socket: Option<PathBuf>,
-    controller_is_listening: bool,
-    host_endpoint: Option<PathBuf>,
-) -> Option<ControlTarget> {
-    match (controller_socket, host_endpoint) {
-        (Some(socket), _) if controller_is_listening => Some(ControlTarget::Controller(socket)),
-        (_, Some(endpoint)) => Some(ControlTarget::Host(endpoint)),
-        (Some(socket), None) => Some(ControlTarget::Controller(socket)),
-        (None, None) => None,
-    }
-}
-
-pub fn resolve_host_endpoint(
-    controller: Option<&paneflow_home::IpcEndpoint>,
-    home_host_endpoint: Option<PathBuf>,
-    reserved_host_endpoint: Option<PathBuf>,
-) -> Option<PathBuf> {
-    let home_is_isolated = controller.is_some_and(|endpoint| endpoint.home_is_isolated);
-    let owned_host_endpoint = home_is_isolated
-        .then(|| home_host_endpoint.clone())
-        .flatten();
-    paneflow_home::honored_endpoint_override(
-        host_endpoint_from_env(),
-        owned_host_endpoint.as_deref(),
-        reserved_host_endpoint.as_deref(),
-        paneflow_home::endpoint_override_allowed(),
-    )
-    .or(home_host_endpoint)
-}
-
-pub fn resolve_control_target(
-    controller: Option<paneflow_home::IpcEndpoint>,
-    home_host_endpoint: Option<PathBuf>,
-    reserved_host_endpoint: Option<PathBuf>,
-) -> Option<ControlTarget> {
-    let host_endpoint = resolve_host_endpoint(
-        controller.as_ref(),
-        home_host_endpoint,
-        reserved_host_endpoint,
-    );
-    let controller = controller.map(|endpoint| endpoint.path);
-    let listening = controller
-        .as_deref()
-        .is_some_and(crate::socket_is_listening);
-    choose_control_target(controller, listening, host_endpoint)
-}
-
 pub const FIRST_ANSWER_WINDOW: Duration = Duration::from_secs(1);
 pub const SHORTEST_PROBE: Duration = Duration::from_millis(100);
 
@@ -287,31 +233,6 @@ mod tests {
         ]}));
         assert_eq!(listed, vec![(1, "a".to_string()), (2, "b".to_string())]);
         assert!(listed_sessions(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn an_open_window_keeps_the_controller_socket_and_a_closed_one_falls_back_to_the_host() {
-        let socket = PathBuf::from("/tmp/paneflow.sock");
-        let endpoint = PathBuf::from("/tmp/paneflow-host.sock");
-
-        assert_eq!(
-            choose_control_target(Some(socket.clone()), true, Some(endpoint.clone())),
-            Some(ControlTarget::Controller(socket.clone()))
-        );
-        assert_eq!(
-            choose_control_target(Some(socket.clone()), false, Some(endpoint.clone())),
-            Some(ControlTarget::Host(endpoint.clone()))
-        );
-        assert_eq!(
-            choose_control_target(Some(socket.clone()), false, None),
-            Some(ControlTarget::Controller(socket)),
-            "with no host to fall back to, the existing socket error still surfaces"
-        );
-        assert_eq!(
-            choose_control_target(None, false, Some(endpoint.clone())),
-            Some(ControlTarget::Host(endpoint))
-        );
-        assert_eq!(choose_control_target(None, false, None), None);
     }
 
     #[test]

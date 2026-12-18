@@ -270,11 +270,20 @@ method! {
 
 pub const PERFORM_DEFAULT_TIMEOUT_MS: u64 = 10_000;
 pub const PERFORM_MAX_TIMEOUT_MS: u64 = 30_000;
+#[cfg(debug_assertions)]
 pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
     ("counters", "system.counters"),
     ("scroll_replay", "debug.scroll_replay"),
     ("list_actions", "client.list_actions"),
     ("surface_read", "surface.read"),
+    ("dispatch_action", "client.dispatch_action"),
+];
+#[cfg(not(debug_assertions))]
+pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
+    ("counters", "system.counters"),
+    ("list_actions", "client.list_actions"),
+    ("surface_read", "surface.read"),
+    ("dispatch_action", "client.dispatch_action"),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -345,7 +354,7 @@ method! {
         reply: Reply::Ready,
         params: ClientListParams,
         result: ClientList,
-        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "scroll_replay", "list_actions", "surface_read"]}, "pid": 4242}]})],
+        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "list_actions", "surface_read", "dispatch_action"]}, "pid": 4242}]})],
     }
 }
 
@@ -356,7 +365,7 @@ pub struct PerformParams {
     )]
     pub client_id: String,
     #[schemars(
-        description = "The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for"
+        description = "The client action to run: counters, list_actions, surface_read or dispatch_action, plus scroll_replay in a debug build, each authorized as the method it stands for"
     )]
     pub action: String,
     pub args: Option<serde_json::Value>,
@@ -470,7 +479,7 @@ pub struct KeyResult {
 pub struct ClientActionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "An opaque grant the window mints for the duration of a Lua shortcut"
+        description = "Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does"
     )]
     pub grant: Option<String>,
     pub action: String,

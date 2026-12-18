@@ -551,6 +551,7 @@ fn streams_on_api_control_name_the_connection_that_carries_them() {
 
 const PANE_CLIENT_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_ENDPOINT";
 const PANE_METHOD_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_METHOD";
+const PANE_PARAMS_ENV: &str = "PANEFLOW_TEST_CONTROL_PANE_PARAMS";
 
 #[test]
 #[ignore = "helper subprocess"]
@@ -564,7 +565,10 @@ fn control_pane_client() {
         Ok(Opened::Welcome(mut control)) => control
             .call(
                 &std::env::var(PANE_METHOD_ENV).unwrap_or_else(|_| "system.whoami".to_string()),
-                json!({}),
+                std::env::var(PANE_PARAMS_ENV)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_else(|| json!({})),
             )
             .unwrap_or_else(|error| json!({"error": error.to_string()})),
         _ => json!({"error": "the control connection did not open"}),
@@ -640,6 +644,16 @@ fn pane_answer(
     workspace: Option<paneflow_config::schema::WorkspaceId>,
     method: &str,
 ) -> serde_json::Value {
+    pane_answer_with(client, endpoint, workspace, method, &json!({}))
+}
+
+fn pane_answer_with(
+    client: &mut HostClient,
+    endpoint: &Path,
+    workspace: Option<paneflow_config::schema::WorkspaceId>,
+    method: &str,
+    params: &serde_json::Value,
+) -> serde_json::Value {
     let request = paneflow_host::CreateSession {
         shell: Some(std::env::current_exe().unwrap().display().to_string()),
         args: [
@@ -653,6 +667,7 @@ fn pane_answer(
         env: [
             (PANE_CLIENT_ENV.to_string(), endpoint.display().to_string()),
             (PANE_METHOD_ENV.to_string(), method.to_string()),
+            (PANE_PARAMS_ENV.to_string(), params.to_string()),
         ]
         .into_iter()
         .collect(),
@@ -788,7 +803,17 @@ fn with_no_window_open_the_server_answers_every_read_from_its_own_state() {
 }
 
 fn server_with_a_terminal(scripting: bool) -> (tempfile::TempDir, Server, String) {
+    server_with_a_terminal_and_init(scripting, None)
+}
+
+fn server_with_a_terminal_and_init(
+    scripting: bool,
+    init_lua: Option<&str>,
+) -> (tempfile::TempDir, Server, String) {
     let home = tempfile::tempdir().expect("a home");
+    if let Some(source) = init_lua {
+        std::fs::write(paneflow_home::init_lua_path_in(home.path()), source).unwrap();
+    }
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     std::fs::write(
         home.path().join("paneflow.json"),
@@ -895,6 +920,489 @@ fn with_the_scripting_grant_off_an_outside_caller_cannot_send_text_or_keystrokes
         assert_eq!(
             reply["error"]["data"]["reason"], "gate_closed",
             "{method}: {reply}"
+        );
+    }
+    stop_server(server);
+}
+
+const GESTURE_ACTIONS: &str = r#"local function try(method, params)
+  local answer, message = paneflow.call(method, params)
+  return { done = answer ~= nil, message = message }
+end
+paneflow.action{ name = 'type_it', title = 'Type it', args = { surface_id = 'integer', text = 'string' }, run = function(ctx, args)
+  return {
+    text = try('surface.send_text', { surface_id = args.surface_id, text = args.text, submit = true }),
+    keystroke = try('surface.send_keystroke', { surface_id = args.surface_id, keystroke = 'backspace' }),
+  }
+end }
+paneflow.action{ name = 'replay', title = 'Replay', run = function()
+  return { replay = try('debug.scroll_replay', { surface_id = 1, events = {} }) }
+end }"#;
+
+fn app_link(home: &Path) -> Box<Control> {
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["kind"] = json!("app");
+    match Control::open(&paneflow_home::host_endpoint_path(home), &hello, PATIENCE)
+        .expect("the control upgrade answers")
+    {
+        Opened::Welcome(control) => control,
+        _ => panic!("the server refused the app link"),
+    }
+}
+
+fn init_loaded(link: &mut Control) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let status = link
+            .call("config.status", json!({}))
+            .expect("config.status answers");
+        if status["payload"]["loaded_at_ms"].is_u64() {
+            assert_eq!(status["payload"]["problems"], json!([]), "{status}");
+            return;
+        }
+        assert!(Instant::now() < deadline, "init.lua never loaded: {status}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_lua_run_writes_with_window_authority_only_when_the_genuine_window_starts_it() {
+    let (home, server, session) = server_with_a_terminal_and_init(false, Some(GESTURE_ACTIONS));
+    let mut window = app_link(home.path());
+    let whoami = window
+        .call("system.whoami", json!({}))
+        .expect("whoami answers");
+    assert_eq!(whoami["payload"]["principal"], "window", "{whoami}");
+    init_loaded(&mut window);
+    let listed = window
+        .call("surface.list", json!({}))
+        .expect("surface.list answers");
+    let surface = listed["payload"]["surfaces"][0]["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no surface in {listed}"));
+    let mut outside = control(home.path());
+
+    for origin in ["key", "palette"] {
+        let claimed = outside
+            .call(
+                "action.invoke",
+                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-forged-{origin}")},
+                       "ctx": {"origin": origin, "grant": "g-123"}}),
+            )
+            .expect("action.invoke answers");
+        for write in ["text", "keystroke"] {
+            let attempt = &claimed["payload"]["result"][write];
+            assert_eq!(attempt["done"], false, "{origin} {write}: {claimed}");
+            assert!(
+                attempt["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("disabled"),
+                "{origin} {write}: {claimed}"
+            );
+        }
+        let replayed = outside
+            .call(
+                "action.invoke",
+                json!({"name": "replay", "ctx": {"origin": origin}}),
+            )
+            .expect("action.invoke answers");
+        assert_eq!(
+            replayed["payload"]["result"]["replay"]["done"], false,
+            "{origin}: {replayed}"
+        );
+        let foreign = outside
+            .call(
+                "action.invoke",
+                json!({"name": "replay", "ctx": {"origin": origin, "client_id": window.client_id()}}),
+            )
+            .expect("action.invoke answers");
+        assert_eq!(foreign["error"]["code"], "refused", "{origin}: {foreign}");
+    }
+
+    for origin in ["key", "palette"] {
+        let ran = window
+            .call(
+                "action.invoke",
+                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-gesture-{origin}")},
+                       "ctx": {"origin": origin}}),
+            )
+            .expect("action.invoke answers");
+        for write in ["text", "keystroke"] {
+            assert_eq!(
+                ran["payload"]["result"][write]["done"], true,
+                "{origin} {write}: {ran}"
+            );
+        }
+    }
+    let deadline = Instant::now() + PATIENCE;
+    let text = loop {
+        let read = window
+            .call("surface.read", json!({"session": session}))
+            .expect("surface.read answers");
+        let text = read["payload"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if text.lines().any(|line| line.trim() == "pf-gesture-palette") {
+            break text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window's run never wrote: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(!text.contains("pf-forged"), "an outside run wrote: {text}");
+    window.set_timeout(Duration::from_millis(500));
+    let quiet_until = Instant::now() + Duration::from_secs(2);
+    while let (true, Ok(event)) = (Instant::now() < quiet_until, window.event()) {
+        assert_ne!(
+            event["payload"]["type"], "client.perform",
+            "an outside run reached the window: {event}"
+        );
+    }
+    outside.close();
+    window.close();
+    stop_server(server);
+}
+
+const DEFERRED_ACTIONS: &str = r#"local late = nil
+local function write(args)
+  local answer, message = paneflow.call('surface.send_text', { surface_id = args.surface_id, text = args.text, submit = true })
+  return { done = answer ~= nil, message = message }
+end
+paneflow.action{ name = 'defer_write', title = 'Defer write', args = { surface_id = 'integer', text = 'string' }, run = function(ctx, args)
+  local outcome = nil
+  paneflow.after(0, function() outcome = write(args) end)
+  while outcome == nil do paneflow.sleep(0.05) end
+  return outcome
+end }
+paneflow.action{ name = 'write_later', title = 'Write later', args = { surface_id = 'integer', text = 'string' }, run = function(ctx, args)
+  late = nil
+  paneflow.after(0.3, function() late = write(args) end)
+  return { started = true }
+end }
+paneflow.action{ name = 'late_outcome', title = 'Late outcome', run = function()
+  return late or { pending = true }
+end }
+local handed, booted = nil, nil
+paneflow.every(0.1, function()
+  if handed then booted = write(handed); handed = nil end
+end)
+paneflow.action{ name = 'hand_to_init_timer', title = 'Hand to init timer', args = { surface_id = 'integer', text = 'string' }, run = function(ctx, args)
+  booted = nil
+  handed = args
+  return { started = true }
+end }
+paneflow.action{ name = 'init_timer_outcome', title = 'Init timer outcome', run = function()
+  return booted or { pending = true }
+end }"#;
+
+struct DeferredRig {
+    home: tempfile::TempDir,
+    server: Server,
+    session: String,
+    surface: u64,
+    window: Box<Control>,
+}
+
+impl DeferredRig {
+    fn start() -> Self {
+        let (home, server, session) =
+            server_with_a_terminal_and_init(false, Some(DEFERRED_ACTIONS));
+        let mut window = app_link(home.path());
+        init_loaded(&mut window);
+        let listed = window
+            .call("surface.list", json!({}))
+            .expect("surface.list answers");
+        let surface = listed["payload"]["surfaces"][0]["surface_id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no surface in {listed}"));
+        Self {
+            home,
+            server,
+            session,
+            surface,
+            window,
+        }
+    }
+
+    fn invoke_from_window(&mut self, name: &str, text: &str) -> serde_json::Value {
+        invoke_deferred(&mut self.window, self.surface, name, text)
+    }
+
+    fn invoke_from_outside(&self, name: &str, text: &str) -> serde_json::Value {
+        let mut outside = control(self.home.path());
+        let answer = invoke_deferred(&mut outside, self.surface, name, text);
+        outside.close();
+        answer
+    }
+
+    fn outcome_of(&mut self, action: &str) -> serde_json::Value {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let outcome = self
+                .window
+                .call("action.invoke", json!({"name": action}))
+                .expect("action.invoke answers");
+            if outcome["payload"]["result"]["pending"] != true {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "{action} never settled");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn text_once_written(&mut self, line: &str) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let read = self
+                .window
+                .call("surface.read", json!({"session": self.session}))
+                .expect("surface.read answers");
+            let text = read["payload"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if text.lines().any(|seen| seen.trim() == line) {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "{line} never landed: {text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn stop(self) {
+        self.window.close();
+        stop_server(self.server);
+    }
+}
+
+fn invoke_deferred(link: &mut Control, surface: u64, name: &str, text: &str) -> serde_json::Value {
+    link.call(
+        "action.invoke",
+        json!({"name": name, "args": {"surface_id": surface, "text": text}, "ctx": {"origin": "palette"}}),
+    )
+    .expect("action.invoke answers")
+}
+
+fn refused_by_the_gate(outcome: &serde_json::Value) {
+    assert_eq!(outcome["payload"]["result"]["done"], false, "{outcome}");
+    assert!(
+        outcome["payload"]["result"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("disabled"),
+        "{outcome}"
+    );
+}
+
+fn written_by_the_window_after(rig: &mut DeferredRig, refused: &str) {
+    let written = rig.invoke_from_window("defer_write", "echo pf-deferred-window");
+    assert_eq!(written["payload"]["result"]["done"], true, "{written}");
+    let text = rig.text_once_written("pf-deferred-window");
+    assert!(!text.contains(refused), "{text}");
+}
+
+#[test]
+fn a_deferred_write_of_a_run_an_outside_caller_started_is_refused() {
+    let mut rig = DeferredRig::start();
+    let deferred = rig.invoke_from_outside("defer_write", "echo pf-deferred-outside");
+    refused_by_the_gate(&deferred);
+    written_by_the_window_after(&mut rig, "pf-deferred-outside");
+    rig.stop();
+}
+
+#[test]
+fn a_deferred_write_of_a_live_window_run_still_writes() {
+    let mut rig = DeferredRig::start();
+    written_by_the_window_after(&mut rig, "pf-never-sent");
+    rig.stop();
+}
+
+#[test]
+fn a_deferred_write_that_fires_after_its_run_ended_does_not_write() {
+    let mut rig = DeferredRig::start();
+    let started = rig.invoke_from_window("write_later", "echo pf-deferred-late");
+    assert_eq!(started["payload"]["result"]["started"], true, "{started}");
+    let late = rig.outcome_of("late_outcome");
+    assert_eq!(late["payload"]["result"]["done"], false, "{late}");
+    written_by_the_window_after(&mut rig, "pf-deferred-late");
+    rig.stop();
+}
+
+#[test]
+fn an_init_timer_no_run_started_writes_only_as_an_outside_caller_would() {
+    let mut rig = DeferredRig::start();
+    let handed = rig.invoke_from_window("hand_to_init_timer", "echo pf-deferred-init");
+    assert_eq!(handed["payload"]["result"]["started"], true, "{handed}");
+    let booted = rig.outcome_of("init_timer_outcome");
+    refused_by_the_gate(&booted);
+    written_by_the_window_after(&mut rig, "pf-deferred-init");
+    rig.stop();
+}
+
+fn scripting_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("a home");
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&json!({
+            "shell_integration": false,
+            "ipc": {"orchestration": false, "scripting": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    home
+}
+
+fn trace_of(span_us: u64) -> serde_json::Value {
+    json!([
+        {"t_us": 0, "kind": "lines", "dx": 0.0, "dy": 1.0, "phase": "moved", "source": "wheel"},
+        {"t_us": span_us, "kind": "lines", "dx": 0.0, "dy": 1.0, "phase": "moved", "source": "wheel"},
+    ])
+}
+
+fn answering_window(
+    mut window: Box<Control>,
+    performs: usize,
+) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
+    std::thread::spawn(move || {
+        window.set_timeout(PATIENCE);
+        let mut asked = Vec::new();
+        while asked.len() < performs
+            && let Ok(event) = window.event()
+        {
+            if event["payload"]["type"] != "client.perform" {
+                continue;
+            }
+            let perform = event["payload"]["payload"].clone();
+            window
+                .call(
+                    "client.reply",
+                    json!({"request_id": perform["request_id"], "result": {"replayed": true}}),
+                )
+                .expect("client.reply answers");
+            asked.push(perform);
+        }
+        asked
+    })
+}
+
+#[test]
+fn a_replay_its_client_perform_cannot_wait_for_is_refused_before_it_reaches_the_window() {
+    let home = scripting_home();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let window = control_within(home.path(), PATIENCE);
+    let window_id = window.client_id().to_string();
+    let answered = answering_window(window, 1);
+    let mut caller = control_within(home.path(), PATIENCE);
+    let mut replay = |span_us: u64, timeout_ms: u64| {
+        caller
+            .call(
+                "client.perform",
+                json!({"client_id": window_id, "action": "scroll_replay", "timeout_ms": timeout_ms,
+                       "args": {"surface_id": 1, "events": trace_of(span_us)}}),
+            )
+            .expect("client.perform answers")
+    };
+
+    let past_the_wait = replay(2_000_000, 1_000);
+    assert_eq!(
+        past_the_wait["error"]["code"], "bad_request",
+        "{past_the_wait}"
+    );
+    assert!(
+        past_the_wait["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("timeout_ms"),
+        "{past_the_wait}"
+    );
+    let past_any_wait = replay(25_000_000, 30_000);
+    assert_eq!(
+        past_any_wait["error"]["code"], "bad_request",
+        "{past_any_wait}"
+    );
+    assert!(
+        past_any_wait["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("at most 20000 ms"),
+        "{past_any_wait}"
+    );
+    let within = replay(1_000_000, 5_000);
+    assert_eq!(within["payload"], json!({"replayed": true}), "{within}");
+
+    let asked = answered.join().expect("the window thread ends");
+    assert_eq!(
+        asked[0]["args"]["events"][1]["t_us"], 1_000_000,
+        "only the replay that fits reached the window: {asked:?}"
+    );
+    stop_server(server);
+}
+
+#[test]
+fn a_pane_whose_session_has_no_workspace_asks_the_window_for_its_own_surface_only() {
+    let home = scripting_home();
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let window = control_within(home.path(), PATIENCE);
+    let performs = [
+        json!({"client_id": window.client_id(), "action": "scroll_replay",
+               "args": {"surface_id": 1, "events": []}}),
+        json!({"client_id": window.client_id(), "action": "surface_read",
+               "args": {"surface_id": 1}}),
+    ];
+    let answered = answering_window(window, 2 * performs.len());
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).expect("host hello");
+
+    for perform in &performs {
+        let workspace_less =
+            pane_answer_with(&mut client, &endpoint, None, "client.perform", perform);
+        assert_eq!(
+            workspace_less["payload"],
+            json!({"replayed": true}),
+            "{workspace_less}"
+        );
+        let in_a_workspace = pane_answer_with(
+            &mut client,
+            &endpoint,
+            Some(paneflow_config::schema::WorkspaceId::new()),
+            "client.perform",
+            perform,
+        );
+        assert_eq!(
+            in_a_workspace["payload"],
+            json!({"replayed": true}),
+            "{in_a_workspace}"
+        );
+    }
+
+    let asked = answered.join().expect("the window thread ends");
+    assert_eq!(asked.len(), 2 * performs.len(), "{asked:?}");
+    let sessions: Vec<String> = client
+        .list(None)
+        .expect("session.list")
+        .into_iter()
+        .map(|row| row.session.to_string())
+        .collect();
+    for perform in &asked {
+        let scope = perform["args"]["scope_session"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(sessions.iter().any(|session| session == scope), "{perform}");
+    }
+    for pair in asked.chunks(2) {
+        assert_eq!(pair[0]["args"]["scope_session_only"], true, "{}", pair[0]);
+        assert!(
+            pair[1]["args"].get("scope_session_only").is_none(),
+            "{}",
+            pair[1]
         );
     }
     stop_server(server);

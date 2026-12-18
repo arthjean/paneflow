@@ -12,7 +12,7 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 5;
+pub(super) const PINS: usize = 4;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -175,8 +175,6 @@ fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &m
     pump_until(&app, cx, "the prompt opening", |app, _| {
         app.prompts.shown.is_some()
     });
-    let granted = cx.update(|_, cx| app.read(cx).lua_config.grants.live_count());
-    assert_eq!(granted, 1, "a key press mints one grant for its run");
     assert_eq!(
         shown(&app, cx),
         Some((
@@ -217,9 +215,6 @@ fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &m
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(last(&home)["surface"], json!(surface));
-    pump_until(&app, cx, "the grant ending with its run", |app, _| {
-        app.lua_config.grants.live_count() == 0
-    });
     let attention = cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.attention_items(cx)
@@ -414,69 +409,4 @@ fn pin_an_agent_question_is_named_plain_and_waits_behind_the_users_own_prompt(
         "cancelled"
     );
     finish(cx, worker, &home);
-}
-
-fn send_text_with(
-    app: &Entity<PaneFlowApp>,
-    cx: &mut VisualTestContext,
-    surface: Option<u64>,
-    grant: Option<String>,
-) -> Value {
-    let (response_tx, response_rx) = std::sync::mpsc::channel();
-    let request = crate::ipc::IpcRequest {
-        method: "surface.send_text".to_string(),
-        params: json!({"surface_id": surface, "text": "ls"}),
-        response_tx,
-        state: std::sync::Arc::new(crate::ipc::RequestState::default()),
-        caller_pid: None,
-        caller: paneflow_api::Principal::External,
-        grant,
-        gates: paneflow_api::Gates::CLOSED,
-    };
-    cx.update(|_, cx| app.update(cx, |app, cx| app.process_ipc_requests(vec![request], cx)));
-    cx.run_until_parked();
-    response_rx
-        .recv_timeout(PATIENCE)
-        .expect("surface.send_text answers")
-}
-
-fn refused_by_the_write_gate(reply: &Value) -> bool {
-    let promoted = crate::app::ipc_handler::promote_response(reply.clone(), json!(1));
-    promoted["error"]["code"] == -32601
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_only_a_grant_the_window_minted_and_still_holds_opens_the_write_gate(
-    cx: &mut TestAppContext,
-) {
-    let (app, cx) = mount(cx);
-    let surface = cx.update(|window, cx| {
-        app.read(cx)
-            .focused_invoke_context("key", window, cx)
-            .surface_id
-    });
-    let grant =
-        cx.update(|_, cx| app.update(cx, |app, _| app.lua_config.grants.mint(Instant::now())));
-    let admitted = send_text_with(&app, cx, surface, Some(grant.clone()));
-    assert!(
-        !refused_by_the_write_gate(&admitted),
-        "a live grant passes the write gate: {admitted}"
-    );
-    for (what, other) in [
-        ("no grant", None),
-        (
-            "a forged grant",
-            Some("0123456789abcdef0123456789abcdef".to_string()),
-        ),
-    ] {
-        let reply = send_text_with(&app, cx, surface, other);
-        assert!(refused_by_the_write_gate(&reply), "{what}: {reply}");
-    }
-    cx.update(|_, cx| app.update(cx, |app, _| app.lua_config.grants.revoke(&grant)));
-    let revoked = send_text_with(&app, cx, surface, Some(grant));
-    assert!(
-        refused_by_the_write_gate(&revoked),
-        "a revoked grant: {revoked}"
-    );
 }

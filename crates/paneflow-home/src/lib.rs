@@ -10,7 +10,8 @@ pub use endpoint::runtime_dir;
 pub use endpoint::{
     ALLOW_SOCKET_OVERRIDE_ENV, EndpointEnv, IpcEndpoint, SERVER_ENV, SOCKET_PATH_ENV,
     endpoint_from_env, endpoint_override_allowed, honored_endpoint_override, ipc_endpoint,
-    ipc_endpoint_in, same_endpoint, server_endpoint_from_url, server_url,
+    ipc_endpoint_in, retired_socket_notice, retired_socket_notice_from_process, same_endpoint,
+    server_endpoint_from_url, server_url,
 };
 
 pub use pane::{
@@ -258,6 +259,12 @@ pub fn usage_plans_path_in(home: &Path) -> PathBuf {
 
 pub fn usage_ledger_path_in(home: &Path) -> PathBuf {
     usage_dir_in(home).join("ledger.json")
+}
+
+pub const WINDOW_LOCK_FILE_NAME: &str = "window.lock";
+
+pub fn window_lock_path_in(home: &Path) -> PathBuf {
+    home.join(WINDOW_LOCK_FILE_NAME)
 }
 
 pub const SERVE_DIR_NAME: &str = "serve";

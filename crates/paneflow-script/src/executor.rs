@@ -64,6 +64,7 @@ pub enum RunEnd {
 }
 
 type EndHook = Box<dyn Fn(TaskId)>;
+type SpawnHook = Box<dyn Fn(Option<TaskId>, TaskId, TaskKind)>;
 
 pub struct Executor {
     clock: Arc<dyn Clock>,
@@ -80,6 +81,7 @@ pub struct Executor {
     finished: RefCell<BTreeMap<TaskId, Vec<Waker>>>,
     done: RefCell<std::collections::HashSet<TaskId>>,
     end_hooks: RefCell<Vec<EndHook>>,
+    spawn_hooks: RefCell<Vec<SpawnHook>>,
     slice_started: Cell<Duration>,
 }
 
@@ -103,6 +105,7 @@ impl Executor {
             finished: RefCell::new(BTreeMap::new()),
             done: RefCell::new(std::collections::HashSet::new()),
             end_hooks: RefCell::new(Vec::new()),
+            spawn_hooks: RefCell::new(Vec::new()),
             slice_started: Cell::new(Duration::ZERO),
         })
     }
@@ -131,9 +134,17 @@ impl Executor {
         self.end_hooks.borrow_mut().push(Box::new(hook));
     }
 
+    pub fn on_task_spawn(&self, hook: impl Fn(Option<TaskId>, TaskId, TaskKind) + 'static) {
+        self.spawn_hooks.borrow_mut().push(Box::new(hook));
+    }
+
     pub fn spawn(&self, kind: TaskKind, future: impl Future<Output = ()> + 'static) -> TaskId {
         let id = self.next_task.get();
         self.next_task.set(id + 1);
+        let parent = self.current.get().map(|(parent, _)| parent);
+        for hook in self.spawn_hooks.borrow().iter() {
+            hook(parent, id, kind);
+        }
         self.spawned.borrow_mut().push((
             id,
             Task {

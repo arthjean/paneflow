@@ -226,6 +226,29 @@ fn runtime_dir_is_usable(dir: &Path) -> bool {
 
 pub const SERVER_ENV: &str = "PANEFLOW_SERVER";
 
+pub fn retired_socket_notice(
+    socket_path: Option<&OsStr>,
+    server: Option<&OsStr>,
+) -> Option<String> {
+    let socket = socket_path.filter(|value| !value.is_empty())?;
+    if server.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    Some(format!(
+        "paneflow: {SOCKET_PATH_ENV}={} is retired and ignored: the window no longer listens. \
+         Set {SERVER_ENV} to reach a Paneflow server instead: unix:///path/to/server.sock, \
+         npipe://pipe-name, or the label of a saved host.",
+        Path::new(socket).display()
+    ))
+}
+
+pub fn retired_socket_notice_from_process() -> Option<String> {
+    retired_socket_notice(
+        std::env::var_os(SOCKET_PATH_ENV).as_deref(),
+        std::env::var_os(SERVER_ENV).as_deref(),
+    )
+}
+
 const PIPE_PREFIX: &str = r"\\.\pipe\";
 
 const NPIPE_SCHEME: &str = "npipe://";
@@ -555,6 +578,25 @@ mod tests {
             server_endpoint_from_url("unix:///run/user/1000/paneflow-host-abc.sock"),
             Some(PathBuf::from("/run/user/1000/paneflow-host-abc.sock"))
         );
+    }
+
+    #[test]
+    fn the_retired_socket_variable_points_to_paneflow_server_unless_a_server_is_named() {
+        let socket = OsStr::new("/run/user/1000/paneflow.sock");
+        let notice = retired_socket_notice(Some(socket), None).expect("a notice");
+        assert!(notice.contains(SOCKET_PATH_ENV), "{notice}");
+        assert!(notice.contains(SERVER_ENV), "{notice}");
+        assert!(notice.contains("/run/user/1000/paneflow.sock"), "{notice}");
+        assert_eq!(
+            retired_socket_notice(Some(socket), Some(OsStr::new(""))),
+            Some(notice)
+        );
+        assert_eq!(
+            retired_socket_notice(Some(socket), Some(OsStr::new("npipe://paneflow-host-abc"))),
+            None
+        );
+        assert_eq!(retired_socket_notice(Some(OsStr::new("")), None), None);
+        assert_eq!(retired_socket_notice(None, None), None);
     }
 
     #[test]

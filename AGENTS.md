@@ -264,10 +264,8 @@ desktop itself, agent-desktop can act only on accessible elements, because
 GPUI elements report no bounds.
 When several agents need their own running instance, `scripts/dev.sh --tag
 <name>` (`dev.ps1 -Tag <name>`) sets `PANEFLOW_HOME=~/.paneflow-dev-<name>`:
-an isolated home owns its IPC endpoint (`paneflow-ipc-<fingerprint>`), host
-and worker, and ignores a `PANEFLOW_SOCKET_PATH` it does not own unless
-`PANEFLOW_ALLOW_SOCKET_OVERRIDE=1`, which a harness that pins both needs. A
-tag's host and worker outlive the window: stop them with
+an isolated home owns its server (host and worker), and the window opens no
+endpoint of its own. A tag's host and worker outlive the window: stop them with
 `PANEFLOW_HOME=~/.paneflow-dev-<name> target/debug/paneflow server stop --yes`
 before trashing the home.
 Never stop a Paneflow process by name (`pkill paneflow-host`, `pkill -f
