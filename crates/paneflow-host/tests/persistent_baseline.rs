@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, SessionGeneration, SessionId, bootstrap};
-use paneflow_ipc_client::{IpcClient, IpcTransport};
 use serde_json::{Value, json};
 
 #[path = "persistent_baseline/ab.rs"]
@@ -313,7 +312,7 @@ fn persistent_session_baseline() {
                 (Some(pid), Some(before), Some(after)) => process_sample(pid, before, after, window),
                 _ => json!({"pending": "PANEFLOW_BENCH_DESKTOP was not supplied; desktop mirrors and GPUI deadlines are unmeasured"}),
             },
-            "desktop_restore": desktop.as_ref().map(|desktop| json!({"ready_ms": desktop.restored_ms, "surfaces": desktop.surfaces, "proof": "every restored surface.read contains fixture idle"})),
+            "desktop_restore": desktop.as_ref().map(|desktop| json!({"ready_ms": desktop.restored_ms, "surfaces": desktop.surfaces, "proof": "the server lays out every restored surface and the window's surface_read of each contains fixture idle"})),
             "desktop_geometry": geometry,
             "desktop_panes_prepared": warmed_panes,
         }));

@@ -4428,6 +4428,170 @@
       "examples": [
         {
           "params": {
+            "performs": "counters"
+          },
+          "result": {
+            "clients": [
+              {
+                "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+                "info": {
+                  "actions": [
+                    "counters",
+                    "scroll_replay",
+                    "list_actions",
+                    "surface_read"
+                  ],
+                  "kind": "app",
+                  "name": "paneflow-desktop",
+                  "platform": "windows",
+                  "version": "0.20.0"
+                },
+                "pid": 4242
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "client.list",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "kinds": {
+            "description": "List only the clients of these kinds, such as app; a client whose hello named no kind matches none",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "performs": {
+            "description": "List only the clients whose hello named this client.perform action, such as counters",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ClientListParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ListedClient": {
+            "properties": {
+              "client_id": {
+                "description": "The id client.perform takes; it stays the same when the client reconnects",
+                "type": "string"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the client said about itself in its hello; left out when it said nothing"
+              },
+              "pid": {
+                "description": "The process the server read on the client's local connection, shown only to a local caller outside every pane; left out for any other caller, a remote client or an unread peer",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "clients": {
+            "description": "The connected clients whose hello named a client.perform action the caller is allowed to run, in the order their connections opened; a client that named none is never listed",
+            "items": {
+              "$ref": "#/$defs/ListedClient"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "title": "ClientList",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the connected clients this caller may run a client.perform action on, with the ids client.perform takes."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "action": "counters",
             "client_id": "c-3"
           },
@@ -4449,12 +4613,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
-            "description": "The client action to run: counters, scroll_replay or list_actions, each authorized as the method it stands for",
+            "description": "The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for",
             "type": "string"
           },
           "args": true,
           "client_id": {
-            "description": "The client_id a connected client received in its welcome",
+            "description": "The client_id client.list names, or that a client received in its welcome",
             "type": "string"
           },
           "timeout_ms": {

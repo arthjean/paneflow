@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami <host|window> <endpoint> [engine|desktop|control|worker]|call <host|window> <endpoint> <engine|desktop|control|worker> <method> <params>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -624,7 +624,6 @@ fn outlive_host(_: &[String]) -> Result<(), u8> {
 }
 
 fn whoami(args: &[String]) -> Result<(), u8> {
-    use paneflow_ipc_client::IpcTransport;
     use serde_json::json;
     await_orphaning();
     let server = args.first().map(String::as_str).unwrap_or_default();
@@ -649,7 +648,6 @@ fn whoami(args: &[String]) -> Result<(), u8> {
                 Err(error) => Err(error.to_string()),
             }
         }
-        "window" => paneflow_ipc_client::IpcClient::new(endpoint).call("system.whoami", json!({})),
         _ => return Err(2),
     };
     match answer {
@@ -679,43 +677,81 @@ fn whoami(args: &[String]) -> Result<(), u8> {
     }
 }
 
+fn connected_window(
+    client: &mut paneflow_host::HostClient,
+    action: &str,
+) -> Result<String, String> {
+    let listed = client
+        .call("client.list", serde_json::json!({"performs": action}))
+        .map_err(|error| format!("client.list failed: {error}"))?;
+    let windows: Vec<&str> = listed["clients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|window| window["client_id"].as_str())
+        .collect();
+    match windows.as_slice() {
+        [window] => Ok((*window).to_string()),
+        [] => Err(format!("no connected client performs {action}")),
+        several => Err(format!(
+            "{} connected clients perform {action}: {}",
+            several.len(),
+            several.join(", ")
+        )),
+    }
+}
+
 fn call(args: &[String]) -> Result<(), u8> {
-    use paneflow_ipc_client::IpcTransport;
     let server = args.first().map(String::as_str).unwrap_or_default();
     let endpoint = std::path::PathBuf::from(args.get(1).ok_or(2_u8)?);
-    let method = args.get(3).ok_or(2_u8)?;
+    let named = args.get(3).ok_or(2_u8)?;
     let params: serde_json::Value = args
         .get(4)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_else(|| serde_json::json!({}));
-    let answer: Result<serde_json::Value, String> = match server {
-        "host" => {
-            let hello = host_hello(args.get(2).map(String::as_str));
-            match paneflow_host::HostClient::connect(&endpoint, &hello) {
-                Ok(mut client) => match client.call(method, params) {
-                    Ok(reply) => Ok(reply),
-                    Err(paneflow_host::HostClientError::Rpc {
-                        code,
-                        message,
-                        data,
-                    }) => {
-                        let reason = data
-                            .as_ref()
-                            .and_then(|data| data["reason"].as_str())
-                            .unwrap_or("none")
-                            .to_string();
-                        announce(&format!("call code={code}"))?;
-                        announce(&format!("call reason={reason}"))?;
-                        Err(message)
-                    }
-                    Err(error) => Err(error.to_string()),
-                },
-                Err(error) => Err(error.to_string()),
+    if !matches!(server, "host" | "window") {
+        return Err(2);
+    }
+    let hello = host_hello(args.get(2).map(String::as_str));
+    let answer: Result<serde_json::Value, String> =
+        match paneflow_host::HostClient::connect(&endpoint, &hello) {
+            Ok(mut client) => {
+                let request = if server == "window" {
+                    connected_window(&mut client, named).map(|window| {
+                        let perform = serde_json::json!({
+                            "client_id": window,
+                            "action": named,
+                            "args": params,
+                        });
+                        ("client.perform", perform)
+                    })
+                } else {
+                    Ok((named.as_str(), params))
+                };
+                match request {
+                    Err(message) => Err(message),
+                    Ok((method, params)) => match client.call(method, params) {
+                        Ok(reply) => Ok(reply),
+                        Err(paneflow_host::HostClientError::Rpc {
+                            code,
+                            message,
+                            data,
+                        }) => {
+                            let reason = data
+                                .as_ref()
+                                .and_then(|data| data["reason"].as_str())
+                                .unwrap_or("none")
+                                .to_string();
+                            announce(&format!("call code={code}"))?;
+                            announce(&format!("call reason={reason}"))?;
+                            Err(message)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    },
+                }
             }
-        }
-        "window" => paneflow_ipc_client::IpcClient::new(endpoint).call(method, params),
-        _ => return Err(2),
-    };
+            Err(error) => Err(error.to_string()),
+        };
     match answer {
         Ok(reply) => announce(&format!("call ok={reply}"))?,
         Err(message) => announce(&format!("call error={message}"))?,

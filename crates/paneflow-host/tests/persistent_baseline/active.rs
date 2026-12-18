@@ -60,13 +60,19 @@ pub(super) fn server_counters(endpoint: &Path, pid: u32) -> CounterSample {
 }
 
 pub(super) fn desktop_counters(desktop: &DesktopProcess) -> CounterSample {
-    match IpcClient::new(desktop.endpoint.clone()).call("system.counters", json!({})) {
+    window_counters(
+        desktop.perform_on_window(WINDOW_COUNTERS_ACTION, json!({})),
+        |reason| unavailable("desktop", DESKTOP_COUNTERS, reason),
+    )
+}
+
+pub(super) fn window_counters(
+    performed: Result<Value, String>,
+    unavailable: impl FnOnce(String) -> CounterSample,
+) -> CounterSample {
+    match performed {
         Ok(result) => paneflow_host::work_counters::sample("desktop", &result, DESKTOP_COUNTERS),
-        Err(error) => unavailable(
-            "desktop",
-            DESKTOP_COUNTERS,
-            format!("system.counters failed: {error:?}"),
-        ),
+        Err(error) => unavailable(format!("client.perform counters failed: {error}")),
     }
 }
 
@@ -135,9 +141,9 @@ pub(super) fn run_active_scenario(
     std::thread::sleep(plan.settle);
 
     let desktop_pid = desktop.as_ref().map(|desktop| desktop.child.id());
+    let desktop_counters_before = desktop.as_ref().map(desktop_counters);
     let host_counters_before =
         server_counters(Path::new(&client.identity().endpoint), processes.host_pid);
-    let desktop_counters_before = desktop.as_ref().map(desktop_counters);
     let host_cpu_before = thread_cpu(processes.host_pid);
     let desktop_cpu_before = desktop_pid.map(thread_cpu);
     let started = Instant::now();

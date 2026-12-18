@@ -30,6 +30,7 @@ pub struct LinkHello {
     pub kind: String,
     pub name: String,
     pub version: String,
+    pub actions: Vec<String>,
     pub history: History,
 }
 
@@ -39,8 +40,14 @@ impl LinkHello {
             kind: kind.to_string(),
             name: name.to_string(),
             version: version.to_string(),
+            actions: Vec::new(),
             history: History::shipped(),
         }
+    }
+
+    pub fn performing<'a>(mut self, actions: impl IntoIterator<Item = &'a str>) -> Self {
+        self.actions = actions.into_iter().map(str::to_string).collect();
+        self
     }
 
     pub fn message(&self, token: Option<&str>) -> Value {
@@ -56,6 +63,9 @@ impl LinkHello {
                 "platform": std::env::consts::OS,
             },
         });
+        if !self.actions.is_empty() {
+            hello["client"]["actions"] = json!(self.actions);
+        }
         if let Some(token) = token {
             hello["reconnect_token"] = Value::from(token);
         }

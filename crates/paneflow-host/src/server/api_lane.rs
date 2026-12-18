@@ -58,6 +58,7 @@ fn input_generation(
 
 const ONE_SHOT_CLIENT: &str = "paneflow-call";
 const METHOD_CLIENT_PERFORM: &str = "client.perform";
+const METHOD_CLIENT_LIST: &str = "client.list";
 const SERVER_NAME: &str = "Paneflow server";
 const METHOD_CLIENT_REPLY: &str = "client.reply";
 const METHOD_CLIENT_FOLLOW: &str = "client.follow";
@@ -257,6 +258,76 @@ impl ControlShared {
 
     fn performs(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
         self.performs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn list_clients(
+        &self,
+        mut payload: Value,
+        performable: &[&str],
+        reveal_pids: bool,
+    ) -> Result<Value, ApiError> {
+        use paneflow_api::methods::host::{
+            ClientDescription, ClientList, ClientListParams, ListedClient,
+        };
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove("scope_session");
+        }
+        let asked: ClientListParams = serde_json::from_value(payload).map_err(|error| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                format!("invalid client.list params: {error}"),
+            )
+        })?;
+        let clients = self
+            .hub
+            .clients()
+            .into_iter()
+            .filter(|client| {
+                client
+                    .card
+                    .info
+                    .as_ref()
+                    .and_then(|info| info.actions.as_ref())
+                    .is_some_and(|actions| {
+                        actions
+                            .iter()
+                            .any(|action| performable.contains(&action.as_str()))
+                    })
+            })
+            .filter(|client| {
+                asked.kinds.as_ref().is_none_or(|kinds| {
+                    client
+                        .card
+                        .info
+                        .as_ref()
+                        .and_then(|info| info.kind.as_ref())
+                        .is_some_and(|kind| kinds.contains(kind))
+                })
+            })
+            .filter(|client| {
+                asked.performs.as_ref().is_none_or(|action| {
+                    client
+                        .card
+                        .info
+                        .as_ref()
+                        .and_then(|info| info.actions.as_ref())
+                        .is_some_and(|actions| actions.contains(action))
+                })
+            })
+            .map(|client| ListedClient {
+                client_id: client.client_id,
+                info: client.card.info.map(|info| ClientDescription {
+                    kind: info.kind,
+                    platform: info.platform,
+                    name: info.name,
+                    version: info.version,
+                    label: info.label,
+                    actions: info.actions,
+                }),
+                pid: client.card.pid.filter(|_| reveal_pids),
+            })
+            .collect();
+        Ok(serde_json::json!(ClientList { clients }))
     }
 
     fn perform(&self, payload: Value) -> Result<Value, ApiError> {
@@ -487,6 +558,26 @@ fn read_peer(peer: &Peer) -> PeerRead {
 fn read_peer(peer: &Peer) -> PeerRead {
     peer.socket_fd()
         .map_or_else(remote_peer, paneflow_peer::read_unix_peer)
+}
+
+fn performable_actions(
+    host: &SessionHost,
+    principal: &Principal,
+    params: &Value,
+) -> Vec<&'static str> {
+    let mut scope = serde_json::json!({});
+    if let Some(session) = params.get("scope_session") {
+        scope["scope_session"] = session.clone();
+    }
+    PERFORM_ACTIONS
+        .iter()
+        .filter(|(_, method)| {
+            let mut args = scope.clone();
+            authorize_request(host, principal, &Value::Null, method, &mut args).is_ok()
+                && closed_gate_refusal(host, principal, method, &args).is_none()
+        })
+        .map(|(action, _)| *action)
+        .collect()
 }
 
 fn performed_method(action: &str) -> Option<&'static str> {
@@ -1316,6 +1407,10 @@ impl Service for HostApi {
         }
     }
 
+    fn client_pid(&self, caller: &Caller) -> Option<u32> {
+        caller.peer.as_ref().map(paneflow_peer::PeerIdentity::pid)
+    }
+
     fn caller_key(&self, caller: &Caller) -> String {
         if let Origin::Remote(access) = &self.origin {
             return format!(
@@ -1530,6 +1625,10 @@ impl Service for HostApi {
         }
         if method == "client.bootstrap" {
             return self.bootstrap(&call, permissions, params);
+        }
+        if method == METHOD_CLIENT_LIST {
+            let performable = performable_actions(host, principal, &params);
+            return self.shared.list_clients(params, &performable, local_owner);
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;
@@ -1884,6 +1983,314 @@ mod tests {
         }
         assert!(checked >= 2 * 4 * 2, "{checked}");
         let _ = host.request_shutdown(true);
+    }
+
+    fn opened_control(
+        endpoint: &std::path::Path,
+        kind: &str,
+        actions: &[&str],
+    ) -> Box<paneflow_wire::client::Control> {
+        let mut hello = paneflow_wire::client::hello(1, 1, None);
+        hello["client"]["kind"] = serde_json::json!(kind);
+        if !actions.is_empty() {
+            hello["client"]["actions"] = serde_json::json!(actions);
+        }
+        match paneflow_wire::client::Control::open(endpoint, &hello, Duration::from_secs(10))
+            .unwrap()
+        {
+            paneflow_wire::client::Opened::Welcome(control) => control,
+            _ => panic!("the host endpoint did not welcome the {kind} client"),
+        }
+    }
+
+    fn listing_api(host: &Arc<SessionHost>, origin: Origin) -> HostApi {
+        HostApi {
+            shared: host.control_shared(),
+            host: Arc::clone(host),
+            origin,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            aliases: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn list_as(api: &HostApi, principal: Principal, payload: Value) -> Result<Value, ApiError> {
+        let caller = Caller {
+            principal,
+            client: "client-list".to_string(),
+            peer: None,
+            _control: None,
+        };
+        api.call(Call {
+            client_id: "client-list",
+            principal: &caller,
+            method: "client.list",
+            payload,
+            revision: 1,
+        })
+    }
+
+    fn listed_ids(listed: &Value) -> Vec<String> {
+        listed["clients"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a client list: {listed}"))
+            .iter()
+            .map(|client| client["client_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    struct Listing {
+        host: Arc<SessionHost>,
+        server: Option<super::super::ServerHandle>,
+        counting: Box<paneflow_wire::client::Control>,
+        replaying: Box<paneflow_wire::client::Control>,
+        silent: Box<paneflow_wire::client::Control>,
+        _home: tempfile::TempDir,
+    }
+
+    impl Listing {
+        fn start() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = test_endpoint(home.path());
+            let host =
+                SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+            let server = super::super::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
+            let counting = opened_control(server.endpoint(), "app", &["counters"]);
+            let replaying = opened_control(server.endpoint(), "app", &["scroll_replay"]);
+            let silent = opened_control(server.endpoint(), "cli", &[]);
+            Self {
+                host,
+                server: Some(server),
+                counting,
+                replaying,
+                silent,
+                _home: home,
+            }
+        }
+
+        fn ids(&self, controls: &[&paneflow_wire::client::Control]) -> Vec<String> {
+            controls
+                .iter()
+                .map(|control| control.client_id().to_string())
+                .collect()
+        }
+
+        fn sees(&self, origin: Origin, principal: Principal) -> Vec<String> {
+            let api = listing_api(&self.host, origin);
+            listed_ids(&list_as(&api, principal, serde_json::json!({})).unwrap())
+        }
+
+        fn pids(&self, origin: Origin, principal: Principal) -> Vec<Value> {
+            let api = listing_api(&self.host, origin);
+            let listed = list_as(&api, principal, serde_json::json!({})).unwrap();
+            assert!(!listed_ids(&listed).is_empty(), "{listed}");
+            listed["clients"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|client| client.get("pid").cloned().unwrap_or(Value::Null))
+                .collect()
+        }
+    }
+
+    impl Drop for Listing {
+        fn drop(&mut self) {
+            if let Some(server) = self.server.take() {
+                let _ = server.stop();
+            }
+            let _ = self.host.request_shutdown(true);
+        }
+    }
+
+    #[test]
+    fn client_list_names_only_the_clients_the_caller_may_perform_on_in_connection_order() {
+        let mut listing = Listing::start();
+        let mut lister = opened_control(listing.server.as_ref().unwrap().endpoint(), "cli", &[]);
+        listing.host.override_permissions(granted(true, true));
+        let response = lister.call("client.list", serde_json::json!({})).unwrap();
+        let listed = response["payload"].clone();
+        assert_eq!(
+            listed_ids(&listed),
+            listing.ids(&[&listing.counting, &listing.replaying]),
+            "a client that declared no action is never listed: {response}"
+        );
+        let entry = &listed["clients"][0];
+        assert_eq!(entry["info"]["kind"], "app", "{listed}");
+        assert_eq!(entry["info"]["name"], "paneflow-wire-test", "{listed}");
+        assert_eq!(entry["info"]["actions"], serde_json::json!(["counters"]));
+        assert_eq!(entry["pid"], std::process::id(), "{listed}");
+        let performers = lister
+            .call(
+                "client.list",
+                serde_json::json!({"kinds": ["app"], "performs": "scroll_replay"}),
+            )
+            .unwrap()["payload"]
+            .take();
+        assert_eq!(listed_ids(&performers), listing.ids(&[&listing.replaying]));
+        let typo = lister
+            .call("client.list", serde_json::json!({"kind": "app"}))
+            .unwrap();
+        assert_eq!(typo["error"]["code"], "bad_request", "{typo}");
+        assert!(typo.get("payload").is_none(), "{typo}");
+        let counting_id = listing.counting.client_id().to_string();
+        drop(lister);
+        let replaced = opened_control(
+            listing.server.as_ref().unwrap().endpoint(),
+            "app",
+            &["counters"],
+        );
+        let gone = std::mem::replace(&mut listing.counting, replaced);
+        drop(gone);
+        let left_by = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = listing.sees(Origin::Local, Principal::External);
+            if !seen.contains(&counting_id) {
+                assert_eq!(
+                    seen,
+                    listing.ids(&[&listing.replaying, &listing.counting]),
+                    "a new connection is listed after the ones opened before it"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < left_by,
+                "a closed client stays listed: {seen:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn each_principal_learns_only_the_clients_it_may_perform_on() {
+        let listing = Listing::start();
+        let pane = || table_principal("pane").expect("a pane principal");
+        let both = listing.ids(&[&listing.counting, &listing.replaying]);
+        let counting_only = listing.ids(&[&listing.counting]);
+        let silent = listing.silent.client_id().to_string();
+        listing.host.override_permissions(granted(false, false));
+        assert_eq!(listing.sees(Origin::Local, Principal::Window), both);
+        assert_eq!(
+            listing.sees(Origin::Local, Principal::External),
+            counting_only,
+            "a closed scripting gate hides the client that only replays scroll"
+        );
+        assert_eq!(
+            listing.sees(Origin::Pane(pane()), pane()),
+            counting_only,
+            "the pane lane sees only what its gates let it perform"
+        );
+        listing.host.override_permissions(granted(true, true));
+        assert_eq!(listing.sees(Origin::Local, Principal::External), both);
+        assert_eq!(listing.sees(Origin::Pane(pane()), pane()), both);
+        for principal in [Principal::Window, Principal::External, pane()] {
+            assert!(
+                !listing
+                    .sees(Origin::Local, principal.clone())
+                    .contains(&silent),
+                "{principal:?} learns a client it cannot perform on"
+            );
+        }
+        let own = serde_json::json!(std::process::id());
+        for principal in [Principal::Window, Principal::External] {
+            assert!(
+                listing
+                    .pids(Origin::Local, principal.clone())
+                    .iter()
+                    .all(|pid| *pid == own),
+                "a local {principal:?} outside every pane reads each client's pid"
+            );
+        }
+        let active_remote = super::super::RemoteAccess::authenticated("device-b".into());
+        for (origin, principal) in [
+            (Origin::Pane(pane()), pane()),
+            (Origin::Local, pane()),
+            (Origin::Remote(active_remote), Principal::External),
+        ] {
+            let pids = listing.pids(origin, principal.clone());
+            assert!(
+                pids.iter().all(Value::is_null),
+                "{principal:?} learns a pid: {pids:?}"
+            );
+        }
+        let unverified = list_as(
+            &listing_api(&listing.host, Origin::Local),
+            table_principal("unverified").expect("an unverified principal"),
+            serde_json::json!({}),
+        )
+        .expect_err("an unverified caller is refused");
+        assert_eq!(
+            decided(&Err(unverified.clone())),
+            "refused:unverified_caller"
+        );
+        let revoked_access = super::super::RemoteAccess::authenticated("device-a".into());
+        revoked_access.revoke();
+        let revoked = list_as(
+            &listing_api(&listing.host, Origin::Remote(revoked_access)),
+            Principal::External,
+            serde_json::json!({}),
+        )
+        .expect_err("a revoked remote caller is refused");
+        assert_eq!(revoked.code, ErrorCode::Refused, "{revoked:?}");
+        for refused in [unverified, revoked] {
+            let told = format!("{refused:?}");
+            for id in both.iter().chain([&silent]) {
+                assert!(!told.contains(id.as_str()), "{told}");
+            }
+            assert!(!told.contains("client:"), "{told}");
+            assert!(!told.contains("clients"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_pane_surface_read_perform_carries_its_own_scope_and_never_all() {
+        let listing = Listing::start();
+        let endpoint = listing.server.as_ref().unwrap().endpoint().to_path_buf();
+        let mut window = opened_control(&endpoint, "app", &["surface_read"]);
+        window.set_timeout(Duration::from_secs(10));
+        let window_id = window.client_id().to_string();
+        let api = listing_api(&listing.host, Origin::Local);
+        let pane = Caller {
+            principal: table_principal("pane").expect("a pane principal"),
+            client: "perform-read".to_string(),
+            peer: None,
+            _control: None,
+        };
+        let read = |args: Value| {
+            api.call(Call {
+                client_id: "perform-read",
+                principal: &pane,
+                method: "client.perform",
+                payload: serde_json::json!({
+                    "client_id": window_id,
+                    "action": "surface_read",
+                    "args": args,
+                    "timeout_ms": 200,
+                }),
+                revision: 1,
+            })
+        };
+        listing.host.override_permissions(granted(false, false));
+        let forged = read(serde_json::json!({"surface_id": 3, "scope_session": "s-forged"}))
+            .expect_err("the window never answers");
+        assert_eq!(forged.code, ErrorCode::Timeout, "{forged:?}");
+        let delivered = window.event().expect("the window receives the read");
+        let performed = &delivered["payload"]["payload"];
+        assert_eq!(performed["action"], "surface_read", "{delivered}");
+        assert_eq!(
+            performed["args"]["scope_session"], "s-caller",
+            "a pane reads only inside its own scope: {delivered}"
+        );
+        assert_eq!(performed["args"]["surface_id"], 3, "{delivered}");
+        let everywhere = read(serde_json::json!({"surface_id": 3, "scope": "all"}));
+        assert_eq!(
+            decided(&everywhere),
+            "refused:scope_refused",
+            "{everywhere:?}"
+        );
+        window.set_timeout(Duration::from_millis(300));
+        assert!(
+            window.event().is_err(),
+            "a refused read never reaches the window"
+        );
     }
 
     #[test]

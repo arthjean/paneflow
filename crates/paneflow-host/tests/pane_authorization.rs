@@ -356,3 +356,63 @@ fn a_pane_cannot_move_a_foreign_session_into_its_workspace_nor_resize_it() {
         "{screen}"
     );
 }
+
+fn answering_window(endpoint: &Path) -> (String, std::thread::JoinHandle<Value>) {
+    let mut hello = paneflow_wire::client::hello(1, 1, None);
+    hello["client"]["kind"] = json!("app");
+    hello["client"]["actions"] = json!(["counters"]);
+    let mut window =
+        match paneflow_wire::client::Control::open(endpoint, &hello, Duration::from_secs(10))
+            .unwrap()
+        {
+            paneflow_wire::client::Opened::Welcome(control) => control,
+            _ => panic!("the server did not welcome the window"),
+        };
+    let client_id = window.client_id().to_string();
+    let answering = std::thread::spawn(move || {
+        loop {
+            let event = window.event().unwrap();
+            if event["payload"]["type"] == "client.perform" {
+                let performed = event["payload"]["payload"].clone();
+                let reply = window
+                    .call(
+                        "client.reply",
+                        json!({
+                            "request_id": performed["request_id"],
+                            "result": {"counters": {"root_renders": 7}},
+                        }),
+                    )
+                    .unwrap();
+                assert_eq!(reply["payload"]["delivered"], true, "{reply}");
+                return performed;
+            }
+        }
+    });
+    (client_id, answering)
+}
+
+#[test]
+fn a_pane_finds_the_window_through_client_list_and_reads_its_counters() {
+    let host = Host::start(closed_gates());
+    let (window, answering) = answering_window(&host.endpoint);
+    let args = [
+        "call",
+        "window",
+        &host.endpoint.display().to_string(),
+        "engine",
+        "counters",
+        "{}",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let session = host.session(&WorkspaceId::new(), args);
+    let screen = host.screen_until(&session, "call done");
+    assert!(answering.is_finished(), "{screen}");
+    let performed = answering.join().expect("the window answered");
+    assert_eq!(performed["action"], "counters", "{performed}");
+    assert_eq!(
+        line(&screen, "call ok=").as_deref(),
+        Some(r#"{"counters":{"root_renders":7}}"#),
+        "{screen} (window {window})"
+    );
+}

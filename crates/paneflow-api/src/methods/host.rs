@@ -274,14 +274,89 @@ pub const PERFORM_ACTIONS: &[(&str, &str)] = &[
     ("counters", "system.counters"),
     ("scroll_replay", "debug.scroll_replay"),
     ("list_actions", "client.list_actions"),
+    ("surface_read", "surface.read"),
 ];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientListParams {
+    #[schemars(
+        description = "List only the clients of these kinds, such as app; a client whose hello named no kind matches none"
+    )]
+    pub kinds: Option<Vec<String>>,
+    #[schemars(
+        description = "List only the clients whose hello named this client.perform action, such as counters"
+    )]
+    pub performs: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientDescription {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What sort of program the client is, such as app or cli")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The client.perform actions the client said it runs")]
+    pub actions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedClient {
+    #[schemars(
+        description = "The id client.perform takes; it stays the same when the client reconnects"
+    )]
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "What the client said about itself in its hello; left out when it said nothing"
+    )]
+    pub info: Option<ClientDescription>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The process the server read on the client's local connection, shown only to a local caller outside every pane; left out for any other caller, a remote client or an unread peer"
+    )]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientList {
+    #[schemars(
+        description = "The connected clients whose hello named a client.perform action the caller is allowed to run, in the order their connections opened; a client that named none is never listed"
+    )]
+    pub clients: Vec<ListedClient>,
+}
+
+method! {
+    ClientListing {
+        name: "client.list",
+        summary: "List the connected clients this caller may run a client.perform action on, with the ids client.perform takes.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: ClientListParams,
+        result: ClientList,
+        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "scroll_replay", "list_actions", "surface_read"]}, "pid": 4242}]})],
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PerformParams {
-    #[schemars(description = "The client_id a connected client received in its welcome")]
+    #[schemars(
+        description = "The client_id client.list names, or that a client received in its welcome"
+    )]
     pub client_id: String,
     #[schemars(
-        description = "The client action to run: counters, scroll_replay or list_actions, each authorized as the method it stands for"
+        description = "The client action to run: counters, scroll_replay, list_actions or surface_read, each authorized as the method it stands for"
     )]
     pub action: String,
     pub args: Option<serde_json::Value>,

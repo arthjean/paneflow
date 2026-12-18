@@ -173,14 +173,63 @@ fn blinking_config_with_spaces() -> Vec<u8> {
     serde_json::to_vec(&config).unwrap()
 }
 
+pub(super) const WINDOW_COUNTERS_ACTION: &str = "counters";
+const WINDOW_READ_ACTION: &str = "surface_read";
+const CLIENT_LIST_DEADLINE: Duration = Duration::from_secs(5);
+const PERFORM_DEADLINE: Duration = Duration::from_secs(15);
+
+pub(super) fn window_client(server: &Path, pid: u32) -> Result<String, String> {
+    let listed = paneflow_ipc_client::call_lane::call_once(
+        server,
+        "client.list",
+        &json!({"performs": WINDOW_COUNTERS_ACTION}),
+        CLIENT_LIST_DEADLINE,
+    )
+    .map_err(|error| format!("client.list failed: {error}"))?;
+    listed["clients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|client| client["pid"] == pid)
+        .and_then(|client| client["client_id"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!("no client of pid {pid} performs {WINDOW_COUNTERS_ACTION}: {listed}")
+        })
+}
+
+pub(super) fn perform_on_window(
+    server: &Path,
+    window: &str,
+    action: &str,
+    args: Value,
+) -> Result<Value, String> {
+    paneflow_ipc_client::call_lane::call_once(
+        server,
+        "client.perform",
+        &json!({"client_id": window, "action": action, "args": args}),
+        PERFORM_DEADLINE,
+    )
+    .map_err(|error| error.to_string())
+}
+
 pub(super) struct DesktopProcess {
     pub(super) child: std::process::Child,
-    pub(super) endpoint: PathBuf,
+    pub(super) server: PathBuf,
+    pub(super) window: Option<String>,
     pub(super) restored_ms: f64,
     pub(super) surfaces: Value,
 }
 
 impl DesktopProcess {
+    pub(super) fn perform_on_window(&self, action: &str, args: Value) -> Result<Value, String> {
+        let window = match &self.window {
+            Some(window) => window.clone(),
+            None => window_client(&self.server, self.child.id())?,
+        };
+        perform_on_window(&self.server, &window, action, args)
+    }
+
     pub(super) fn start(home: &Path, sessions: &[SessionId]) -> Option<Self> {
         std::env::var_os("PANEFLOW_BENCH_DESKTOP")?;
         Some(Self::start_enabled(home, sessions))
@@ -345,21 +394,12 @@ impl DesktopProcess {
         )
         .unwrap();
         std::fs::write(home.join("paneflow.json"), config).unwrap();
-        #[cfg(windows)]
-        let endpoint = PathBuf::from(format!(
-            r"\\.\pipe\paneflow-persistent-bench-{}",
-            std::process::id()
-        ));
-        #[cfg(not(windows))]
-        let endpoint = home.join("desktop.sock");
         let log_path = home.join(format!("desktop-{expected_surfaces}.log"));
         let log = std::fs::File::create(&log_path).unwrap();
         let started = Instant::now();
         let child = Command::new(executable)
             .env("PANEFLOW_HOME", home)
             .envs(fixture_agent_accounts(home))
-            .env("PANEFLOW_SOCKET_PATH", &endpoint)
-            .env("PANEFLOW_ALLOW_SOCKET_OVERRIDE", "1")
             .env(
                 "PANEFLOW_UPDATE_FEED_URL",
                 "http://127.0.0.1:9/fixture.json",
@@ -372,15 +412,13 @@ impl DesktopProcess {
             .expect("native desktop starts");
         let mut desktop = Self {
             child,
-            endpoint: endpoint.clone(),
+            server: paneflow_home::host_endpoint_path(home),
+            window: None,
             restored_ms: 0.0,
             surfaces: Value::Null,
         };
-        let ipc = IpcClient::new(endpoint.clone());
         let deadline = Instant::now() + ready_deadline;
-        let mut listed = 0;
-        let mut ready_prefix = 0;
-        let mut last_attempt = String::from("no attempt yet");
+        let mut progress = Restoration::default();
         loop {
             assert!(
                 desktop.child.try_wait().unwrap().is_none(),
@@ -389,50 +427,135 @@ impl DesktopProcess {
             );
             assert!(
                 Instant::now() < deadline,
-                "desktop restoration watchdog: {listed} of {} surfaces listed, the first {ready_prefix} showing {ready_marker:?}; last attempt: {last_attempt}\n{}\n{}",
+                "desktop restoration watchdog: {} of {} surfaces laid out, the first {} showing {ready_marker:?}; last attempt: {}\n{}\n{}",
+                progress.laid_out,
                 expected_surfaces,
+                progress.ready_prefix,
+                progress.last_attempt,
                 log_tail(&log_path),
                 stall_samples(desktop.child.id(), home)
             );
-            if !paneflow_ipc_client::socket_is_listening(&endpoint) {
-                last_attempt = "the desktop socket is not listening".into();
-            } else {
-                match ipc.call("surface.list", json!({})) {
-                    Err(error) => last_attempt = format!("surface.list failed: {error:?}"),
-                    Ok(surfaces) => {
-                        let mut complete = false;
-                        if let Some(entries) = surfaces["surfaces"].as_array() {
-                            listed = entries.len();
-                            last_attempt = format!("surface.list answered {listed} entries");
-                            if listed == expected_surfaces {
-                                ready_prefix = entries
-                                    .iter()
-                                    .take_while(|surface| {
-                                        ready_marker.is_none_or(|marker| {
-                                            ipc.call(
-                                                "surface.read",
-                                                json!({"surface_id": surface["surface_id"], "lines": 24}),
-                                            )
-                                            .is_ok_and(|result| result.to_string().contains(marker))
-                                        })
-                                    })
-                                    .count();
-                                complete = ready_prefix == listed;
-                            }
-                        } else {
-                            last_attempt = format!("surface.list returned {surfaces}");
-                        }
-                        if complete {
-                            desktop.restored_ms = started.elapsed().as_secs_f64() * 1000.0;
-                            desktop.surfaces = surfaces;
-                            return desktop;
-                        }
-                    }
+            match progress.advance(&desktop, expected_surfaces, ready_marker) {
+                Ok((window, surfaces)) => {
+                    desktop.restored_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    desktop.window = Some(window);
+                    desktop.surfaces = json!({"surfaces": surfaces});
+                    return desktop;
                 }
+                Err(reason) => progress.last_attempt = reason,
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+struct Restoration {
+    laid_out: usize,
+    ready_prefix: usize,
+    last_attempt: String,
+}
+
+impl Default for Restoration {
+    fn default() -> Self {
+        Self {
+            laid_out: 0,
+            ready_prefix: 0,
+            last_attempt: "no attempt yet".to_string(),
+        }
+    }
+}
+
+impl Restoration {
+    fn advance(
+        &mut self,
+        desktop: &DesktopProcess,
+        expected_surfaces: usize,
+        ready_marker: Option<&str>,
+    ) -> Result<(String, Vec<Value>), String> {
+        let window = window_client(&desktop.server, desktop.child.id())?;
+        let surfaces = laid_out_terminals(&desktop.server)?;
+        self.laid_out = surfaces.len();
+        if self.laid_out != expected_surfaces {
+            return Err(format!(
+                "the server lays out {} terminal surfaces",
+                self.laid_out
+            ));
+        }
+        let mut window_read = Ok(());
+        self.ready_prefix = surfaces
+            .iter()
+            .take_while(|surface| {
+                let read = perform_on_window(
+                    &desktop.server,
+                    &window,
+                    WINDOW_READ_ACTION,
+                    json!({"surface_id": surface["surface_id"], "lines": 24}),
+                );
+                match read {
+                    Ok(screen) => {
+                        ready_marker.is_none_or(|marker| screen.to_string().contains(marker))
+                    }
+                    Err(reason) => {
+                        window_read = Err(reason);
+                        false
+                    }
+                }
+            })
+            .count();
+        window_read?;
+        if self.ready_prefix != self.laid_out {
+            return Err(format!(
+                "the window shows {ready_marker:?} on {} of {} surfaces",
+                self.ready_prefix, self.laid_out
+            ));
+        }
+        Ok((window, surfaces))
+    }
+}
+
+fn server_call(server: &Path, method: &str, params: Value) -> Result<Value, String> {
+    paneflow_ipc_client::call_lane::call_once(server, method, &params, CLIENT_LIST_DEADLINE)
+        .map_err(|error| format!("{method} failed: {error}"))
+}
+
+pub(super) fn server_screen(server: &Path, session: &Value, lines: u64) -> Result<Value, String> {
+    server_call(
+        server,
+        "surface.read",
+        json!({"session": session, "lines": lines}),
+    )
+}
+
+pub(super) fn laid_out_terminals(server: &Path) -> Result<Vec<Value>, String> {
+    let listed = server_call(server, "workspace.list", json!({}))?;
+    let mut workspaces: Vec<&Value> = listed["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    workspaces.sort_by_key(|workspace| workspace["index"].as_u64());
+    let mut terminals = Vec::new();
+    for workspace in workspaces {
+        let view = server_call(
+            server,
+            "workspace.view",
+            json!({"workspace_id": workspace["workspace_id"]}),
+        )?;
+        for tab in view["tabs"].as_array().into_iter().flatten() {
+            for pane in tab["panes"].as_array().into_iter().flatten() {
+                for surface in pane["surfaces"].as_array().into_iter().flatten() {
+                    if surface["kind"] == "terminal" {
+                        terminals.push(json!({
+                            "surface_id": surface["surface_id"],
+                            "session": surface["session"],
+                            "workspace_id": workspace["workspace_id"],
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    Ok(terminals)
 }
 
 #[cfg(target_os = "macos")]
@@ -515,17 +638,20 @@ pub(super) fn warm_desktop_panes(
     client: &mut HostClient,
     sessions: &[SessionId],
 ) -> Value {
-    let ipc = IpcClient::new(desktop.endpoint.clone());
     let surfaces = desktop.surfaces["surfaces"].as_array().unwrap();
     assert_eq!(surfaces.len(), sessions.len());
     let started = Instant::now();
-    for (surface, session) in surfaces.iter().zip(sessions) {
-        let focused = ipc
-            .call(
-                "surface.focus",
-                json!({"surface_id": surface["surface_id"]}),
-            )
-            .unwrap();
+    for session in sessions {
+        let surface = surfaces
+            .iter()
+            .find(|surface| surface["session"] == session.as_str())
+            .unwrap_or_else(|| panic!("the server lays out no surface for {session}"));
+        let focused = server_call(
+            &desktop.server,
+            "surface.focus",
+            json!({"surface_id": surface["surface_id"]}),
+        )
+        .unwrap();
         assert_eq!(focused["focused"], true);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -540,12 +666,15 @@ pub(super) fn warm_desktop_panes(
         }
     }
     if let Some(first) = surfaces.first() {
-        let focused = ipc
-            .call("surface.focus", json!({"surface_id": first["surface_id"]}))
-            .unwrap();
+        let focused = server_call(
+            &desktop.server,
+            "surface.focus",
+            json!({"surface_id": first["surface_id"]}),
+        )
+        .unwrap();
         assert_eq!(focused["focused"], true);
     }
-    json!({"all_80x24": true, "panes": sessions.len(), "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0, "preparation": "each pane focused once through existing IPC; first pane restored visible before sampling"})
+    json!({"all_80x24": true, "panes": sessions.len(), "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0, "preparation": "each pane focused once through the server's surface.focus; first pane restored visible before sampling"})
 }
 
 #[cfg(windows)]

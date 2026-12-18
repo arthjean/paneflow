@@ -88,6 +88,8 @@ pub struct ClientInfo {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
 }
 
 fn clipped(field: Option<String>) -> Option<String> {
@@ -111,6 +113,7 @@ impl ClientInfo {
             name: clipped(self.name),
             version: clipped(self.version),
             label: self.label,
+            actions: self.actions,
         }
     }
 }
@@ -145,6 +148,10 @@ pub trait Service: Send + Sync + 'static {
     fn ordered(&self, method: &str) -> bool;
 
     fn call(&self, call: Call<'_, Self::Principal>) -> Result<Value, ApiError>;
+
+    fn client_pid(&self, _principal: &Self::Principal) -> Option<u32> {
+        None
+    }
 
     fn client_ended(&self, _client_id: &str) {}
 
@@ -329,9 +336,28 @@ impl Outbox {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientCard {
+    pub info: Option<ClientInfo>,
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedClient {
+    pub client_id: String,
+    pub card: ClientCard,
+}
+
+struct Connected {
+    outbox: Arc<Outbox>,
+    card: ClientCard,
+    opened: u64,
+}
+
 pub struct Hub {
     history: History,
-    outboxes: Mutex<HashMap<String, Arc<Outbox>>>,
+    outboxes: Mutex<HashMap<String, Connected>>,
+    openings: AtomicU64,
 }
 
 impl Hub {
@@ -339,6 +365,7 @@ impl Hub {
         Arc::new(Self {
             history,
             outboxes: Mutex::new(HashMap::new()),
+            openings: AtomicU64::new(0),
         })
     }
 
@@ -347,7 +374,9 @@ impl Hub {
     }
 
     pub fn publish(&self, client_id: &str, event_type: &str, payload: Value) -> Delivery {
-        let outbox = lock(&self.outboxes).get(client_id).cloned();
+        let outbox = lock(&self.outboxes)
+            .get(client_id)
+            .map(|connected| Arc::clone(&connected.outbox));
         match outbox {
             Some(outbox) => outbox.publish(&self.history, event_type, payload),
             None => Delivery::NoClient,
@@ -355,7 +384,10 @@ impl Hub {
     }
 
     pub fn broadcast(&self, event_type: &str, payload: &Value) -> usize {
-        let outboxes: Vec<Arc<Outbox>> = lock(&self.outboxes).values().cloned().collect();
+        let outboxes: Vec<Arc<Outbox>> = lock(&self.outboxes)
+            .values()
+            .map(|connected| Arc::clone(&connected.outbox))
+            .collect();
         outboxes
             .iter()
             .filter(|outbox| {
@@ -368,8 +400,8 @@ impl Hub {
     }
 
     pub fn close_clients(&self) {
-        for outbox in lock(&self.outboxes).values() {
-            outbox.close(CLOSE_GOING_AWAY, "server stopped");
+        for connected in lock(&self.outboxes).values() {
+            connected.outbox.close(CLOSE_GOING_AWAY, "server stopped");
         }
     }
 
@@ -379,15 +411,40 @@ impl Hub {
         clients
     }
 
-    fn attach(&self, client_id: &str, outbox: Arc<Outbox>) {
-        lock(&self.outboxes).insert(client_id.to_string(), outbox);
+    pub fn clients(&self) -> Vec<ConnectedClient> {
+        let mut clients: Vec<(u64, ConnectedClient)> = lock(&self.outboxes)
+            .iter()
+            .map(|(client_id, connected)| {
+                (
+                    connected.opened,
+                    ConnectedClient {
+                        client_id: client_id.clone(),
+                        card: connected.card.clone(),
+                    },
+                )
+            })
+            .collect();
+        clients.sort_by_key(|(opened, _)| *opened);
+        clients.into_iter().map(|(_, client)| client).collect()
+    }
+
+    fn attach(&self, client_id: &str, outbox: Arc<Outbox>, card: ClientCard) {
+        let opened = self.openings.fetch_add(1, Ordering::Relaxed);
+        lock(&self.outboxes).insert(
+            client_id.to_string(),
+            Connected {
+                outbox,
+                card,
+                opened,
+            },
+        );
     }
 
     fn detach(&self, client_id: &str, outbox: &Arc<Outbox>) {
         let mut outboxes = lock(&self.outboxes);
         if outboxes
             .get(client_id)
-            .is_some_and(|current| Arc::ptr_eq(current, outbox))
+            .is_some_and(|current| Arc::ptr_eq(&current.outbox, outbox))
         {
             outboxes.remove(client_id);
         }
@@ -768,6 +825,10 @@ impl<S: Service> Api<S> {
         };
         let client = hello.client.map(ClientInfo::clipped);
         let principal = Arc::new(self.service.admit(&peer, client.as_ref()));
+        let card = ClientCard {
+            pid: self.service.client_pid(&principal),
+            info: client,
+        };
         let caller_key = self.service.caller_key(&principal);
         let opened = self.open_client(hello.reconnect_token.as_deref(), &caller_key, &peer);
         let welcome = json!({
@@ -783,15 +844,16 @@ impl<S: Service> Api<S> {
                 "resumed": opened.resumed,
             },
         });
+        let outbox = Arc::new(Outbox::new(revision, &limits));
+        self.hub.attach(&opened.id, Arc::clone(&outbox), card);
         if writer
             .text(&welcome.to_string(), limits.write_deadline)
             .is_err()
         {
+            self.hub.detach(&opened.id, &outbox);
             self.connection_ended(&opened.id, opened.generation, Teardown::Dropped);
             return;
         }
-        let outbox = Arc::new(Outbox::new(revision, &limits));
-        self.hub.attach(&opened.id, Arc::clone(&outbox));
         if opened.resumed {
             self.service.client_resumed(&opened.id);
         }

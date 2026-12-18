@@ -160,26 +160,14 @@ pub(super) fn start_desktop_with_workspaces(
 }
 
 pub(super) fn surface_showing(desktop: &DesktopProcess, marker: &str) -> Result<u64, String> {
-    let ipc = IpcClient::new(desktop.endpoint.clone());
-    let listed = ipc
-        .call("surface.list", json!({}))
-        .map_err(|error| format!("surface.list failed: {error:?}"))?;
-    let surfaces: Vec<u64> = listed["surfaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|surface| surface["surface_id"].as_u64())
-        .collect();
+    let surfaces = laid_out_terminals(&desktop.server)?;
     surfaces
         .iter()
-        .copied()
-        .find(|surface_id| {
-            ipc.call(
-                "surface.read",
-                json!({"surface_id": surface_id, "lines": 60}),
-            )
-            .is_ok_and(|read| read.to_string().contains(marker))
+        .find(|surface| {
+            server_screen(&desktop.server, &surface["session"], 60)
+                .is_ok_and(|read| read.to_string().contains(marker))
         })
+        .and_then(|surface| surface["surface_id"].as_u64())
         .ok_or_else(|| format!("none of the {} surfaces shows {marker:?}", surfaces.len()))
 }
 

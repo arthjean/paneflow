@@ -228,7 +228,8 @@ pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
         APP_KIND,
         crate::terminal::host_link::CLIENT_NAME,
         env!("CARGO_PKG_VERSION"),
-    );
+    )
+    .performing(PERFORM_ACTIONS.iter().map(|(action, _)| *action));
     let link =
         Link::open(endpoint, hello, answer_event).map_err(|error| refusal(endpoint, error))?;
     links.insert(endpoint.to_path_buf(), link.clone());
@@ -643,12 +644,43 @@ mod tests {
     }
 
     #[test]
-    fn client_perform_runs_scroll_replay_and_list_actions_through_the_window_dispatcher() {
+    fn client_list_finds_the_app_link_by_the_actions_it_performs() {
+        let server = Server::start();
+        let app = link(&server.endpoint).expect("the app's control link");
+        let _bystander = paneflow_host::HostClient::connect(
+            &server.endpoint,
+            &ClientHello::local(crate::terminal::host_link::CLIENT_NAME),
+        )
+        .expect("another connection of the desktop");
+        let listed = crate::test_server::call(
+            &server.endpoint,
+            "client.list",
+            json!({"kinds": [APP_KIND], "performs": "counters"}),
+            WAIT,
+        );
+        let windows = listed["clients"].as_array().expect("a client list");
+        assert_eq!(windows.len(), 1, "{listed}");
+        assert_eq!(windows[0]["client_id"], app.client_id(), "{listed}");
+        assert_eq!(windows[0]["pid"], std::process::id(), "{listed}");
+        assert_eq!(
+            windows[0]["info"]["actions"],
+            json!(
+                PERFORM_ACTIONS
+                    .iter()
+                    .map(|(action, _)| *action)
+                    .collect::<Vec<_>>()
+            ),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn client_perform_runs_the_window_actions_through_the_window_dispatcher() {
         let (queue, requests) = smol::channel::bounded::<crate::ipc::IpcRequest>(4);
         assert!(crate::ipc::install_perform_queue_for_test(queue));
         let window = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            while seen.len() < 2 {
+            while seen.len() < 3 {
                 let Ok(request) = requests.recv_blocking() else {
                     break;
                 };
@@ -663,13 +695,21 @@ mod tests {
         let replay = perform(&json!({"action": "scroll_replay", "args": {"surface_id": 3}}))
             .expect("scroll_replay answers");
         let actions = perform(&json!({"action": "list_actions"})).expect("list_actions answers");
+        let read =
+            perform(&json!({"action": "surface_read", "args": {"surface_id": 3, "lines": 24}}))
+                .expect("surface_read answers");
         assert_eq!(replay, json!({"answered": "debug.scroll_replay"}));
         assert_eq!(actions, json!({"answered": "client.list_actions"}));
+        assert_eq!(read, json!({"answered": "surface.read"}));
         assert_eq!(
             window.join().expect("the window thread"),
             vec![
                 ("debug.scroll_replay".to_string(), json!({"surface_id": 3})),
                 ("client.list_actions".to_string(), json!({})),
+                (
+                    "surface.read".to_string(),
+                    json!({"surface_id": 3, "lines": 24})
+                ),
             ]
         );
         assert!(perform(&json!({"action": "unknown"})).is_err());

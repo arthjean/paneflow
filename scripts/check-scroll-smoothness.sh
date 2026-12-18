@@ -11,7 +11,7 @@ usage: scripts/check-scroll-smoothness.sh [--native-display] [--reduce-motion] [
 Builds the debug desktop, runs it on an Xvfb display with Mesa lavapipe (or on
 the machine's own display with --native-display) and an isolated PANEFLOW_HOME,
 prints numbered lines into a terminal pane, replays
-every trace of the paneflow-scroll suite through debug.scroll_replay, scores
+every trace of the paneflow-scroll suite through client.perform scroll_replay on the window client.list names, scores
 the frame probe with scroll-metrics and writes report.json (M1 to M8 per
 trace, with the frames that moved and the frames painted off a whole quantum, the measured frame interval and I1, whose window before the suite
 starts once the desktop renders at most once in 3 s) under
@@ -234,7 +234,6 @@ jq -cn --argjson on "$reduce_motion" '{telemetry: {enabled: false}, terminal: {c
 frames="$work/frames.jsonl"
 inputs="$work/inputs.jsonl"
 desktop_log="$work/desktop.log"
-endpoint="$home/desktop.sock"
 
 screen_width=1600
 screen_height=1000
@@ -261,8 +260,15 @@ base_env=(HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="${X
 
 pf() {
   env -i "${base_env[@]}" \
-    PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
-    PANEFLOW_IPC_SCRIPTING=1 "$paneflow" "$@"
+    PANEFLOW_HOME="$home" PANEFLOW_IPC_SCRIPTING=1 "$paneflow" "$@"
+}
+
+perform_window() {
+  local action=$1 args_file=$2 request
+  request="$work/perform-$action.json"
+  jq -cn --arg client "$window_client" --arg action "$action" --slurpfile args "$args_file" \
+    '{client_id: $client, action: $action, args: $args[0], timeout_ms: 30000}' >"$request"
+  pf api call client.perform --args "@$request"
 }
 
 stop_instance() {
@@ -332,28 +338,30 @@ fi
 
 echo "== starting the debug desktop on the $display_name with home $home"
 env -i "${base_env[@]}" SHELL=/bin/sh ${display_env[@]+"${display_env[@]}"} \
-  PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
+  PANEFLOW_HOME="$home" \
   PANEFLOW_IPC_SCRIPTING=1 PANEFLOW_SCROLL_PROBE_OUT="$frames" PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
   PANEFLOW_SCROLL_POLICY="$policy" PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
   "$paneflow" >"$desktop_log" 2>&1 &
 desktop_pid=$!
 
-ready=false
+window_client=""
 for _ in $(seq 1 600); do
-  kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it answered (display or GPU adapter failure?)"
-  if [ -S "$endpoint" ] && pf api call system.ping >/dev/null 2>&1; then
-    ready=true
-    break
+  kill -0 "$desktop_pid" 2>/dev/null || fail_start "the desktop exited before it joined the server (display or GPU adapter failure?)"
+  if pf server status >/dev/null 2>&1; then
+    window_client=$(pf api call client.list --args '{"performs":"counters"}' 2>/dev/null | jq -r --argjson pid "$desktop_pid" '[.clients[] | select(.pid == $pid) | .client_id][0] // empty') || window_client=""
   fi
+  [ -n "$window_client" ] && break
   sleep 0.1
 done
-[ "$ready" = true ] || fail_start "the desktop did not answer system.ping within 60 s"
+[ -n "$window_client" ] || fail_start "client.list named no window of pid $desktop_pid within 60 s"
+echo "== window $window_client (pid $desktop_pid) joined the server"
 
+echo '{}' >"$work/no-args.json"
 root_renders() {
   local value
-  value=$(pf api call system.counters | jq -r '[.. | objects | select(has("root_renders")) | .root_renders][0] | if type == "number" then . else (.value // .count // .total) end')
+  value=$(perform_window counters "$work/no-args.json" | jq -r '[.. | objects | select(has("root_renders")) | .root_renders][0] | if type == "number" then . else (.value // .count // .total) end')
   if ! [[ "$value" =~ ^[0-9]+$ ]]; then
-    echo "::error::system.counters returned no root_renders count ($value)" >&2
+    echo "::error::client.perform counters returned no root_renders count ($value)" >&2
     exit 1
   fi
   echo "$value"
@@ -377,7 +385,7 @@ else
     fi
     sleep 0.1
   done
-  [ "$painted" = true ] || fail_start "the desktop answered IPC but painted no frame on the $display_name within 30 s; the display cannot be opened"
+  [ "$painted" = true ] || fail_start "the window joined the server but painted no frame on the $display_name within 30 s; the display cannot be opened"
   adapter="native display: the desktop painted on the $display_name"
   echo "== ${adapter}"
 fi
@@ -418,10 +426,19 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 [ "$created" = true ] || fail_start "workspace.create failed: $(cat "$work/workspace.json")"
+created_index=$(jq -r '.index' "$work/workspace.json")
 surface=""
+session=""
 for _ in $(seq 1 100); do
-  surface=$(pf api call surface.list 2>/dev/null | jq -r '.surfaces[0].surface_id // empty')
-  [ -n "$surface" ] && break
+  workspace_id=$(pf api call workspace.list 2>/dev/null | jq -r --argjson index "$created_index" '[.workspaces[] | select(.index == $index) | .workspace_id][0] // empty')
+  if [ -n "$workspace_id" ]; then
+    terminal=$(pf api call workspace.view "workspace_id=$workspace_id" 2>/dev/null | jq -c '[.tabs[].panes[].surfaces[] | select(.kind == "terminal" and .session != null)][0] // empty')
+    if [ -n "$terminal" ]; then
+      surface=$(jq -r '.surface_id' <<<"$terminal")
+      session=$(jq -r '.session' <<<"$terminal")
+      break
+    fi
+  fi
   sleep 0.1
 done
 [ -n "$surface" ] || fail_start "no terminal surface appeared"
@@ -437,7 +454,7 @@ probe_surface="terminal:$surface"
 if [ "$view" != terminal ]; then
   echo "== opening the $view view${view_open:+ on $view_open}"
   replay_request <<<'[]' >"$work/open-request.json"
-  opened=$(pf api call debug.scroll_replay --args "@$work/open-request.json" 2>&1) || fail_start "the $view view did not open: $opened"
+  opened=$(perform_window scroll_replay "$work/open-request.json" 2>&1) || fail_start "the $view view did not open: $opened"
   probe_surface=$(jq -r '.probe_surface' <<<"$opened")
   view_line_px=$(jq -r '.line_px' <<<"$opened")
   view_travel_px=$("$metrics" suite travel-px --line-px "$view_line_px" ${suite_flags[@]+"${suite_flags[@]}"})
@@ -453,10 +470,10 @@ lines=$(( 2 * travel_rows + 100 ))
 [ "$view" != terminal ] && lines=0
 if [ "$view" = terminal ]; then
 echo "== printing $lines numbered lines into surface $surface (largest suite travel: $travel_rows rows or fewer)"
-pf api call surface.send_text --args "$(jq -cn --argjson id "$surface" --arg text "i=1; while [ \$i -le $lines ]; do echo \"scroll line \$i\"; i=\$((i+1)); done" '{surface_id: $id, text: $text, submit: true}')" >/dev/null
+pf api call surface.send_text --args "$(jq -cn --arg session "$session" --arg text "i=1; while [ \$i -le $lines ]; do echo \"scroll line \$i\"; i=\$((i+1)); done" '{session: $session, text: $text, submit: true}')" >/dev/null
 printed=false
 for _ in $(seq 1 300); do
-  if pf api call surface.read --args "{\"surface_id\":$surface,\"lines\":5,\"fenced\":false}" 2>/dev/null | jq -e --arg last "scroll line $lines" '.text | contains($last)' >/dev/null; then
+  if pf api call surface.read --args "{\"session\":\"$session\",\"lines\":5,\"fenced\":false}" 2>/dev/null | jq -e --arg last "scroll line $lines" '.text | contains($last)' >/dev/null; then
     printed=true
     break
   fi
@@ -509,7 +526,7 @@ for trace in "$work"/suite/*.jsonl; do
   fi
   request="$work/specs/$name.request.json"
   jq -cs . "$trace" | replay_request >"$request"
-  replay=$(pf api call debug.scroll_replay --args "@$request")
+  replay=$(perform_window scroll_replay "$request")
   sleep "$(awk -v us="$settle_us" 'BEGIN { printf "%.3f", us / 1000000 }')"
   started=$(jq -r '.started_us' <<<"$replay")
   finished=$(jq -r '.finished_us' <<<"$replay")
@@ -663,7 +680,7 @@ glided_route() {
 replay_at_rest() {
   local events=$1
   replay_request <<<"$events" >"$work/pixel-request.json"
-  pf api call debug.scroll_replay --args "@$work/pixel-request.json" >"$work/pixel-replay.json"
+  perform_window scroll_replay "$work/pixel-request.json" >"$work/pixel-replay.json"
   sleep "$rest_after_replay_s"
 }
 

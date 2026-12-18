@@ -84,7 +84,6 @@ printf '%s\n' '{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}
 inputs="$work/inputs.jsonl"
 desktop_log="$work/desktop.log"
 sway_log="$work/sway.log"
-endpoint="$home/desktop.sock"
 width=1600
 height=1000
 printf 'output * resolution %sx%s\ndefault_border none\n' "$width" "$height" >"$work/sway.config"
@@ -94,8 +93,7 @@ desktop_pid=""
 
 pf() {
   env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="$runtime" \
-    PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
-    "$paneflow" "$@"
+    PANEFLOW_HOME="$home" "$paneflow" "$@"
 }
 
 finish() {
@@ -158,22 +156,22 @@ echo "== starting the debug desktop on $socket with home $home"
 env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="$runtime" \
   SHELL=/bin/sh WAYLAND_DISPLAY="$socket" XDG_SESSION_TYPE=wayland \
   VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
-  PANEFLOW_HOME="$home" PANEFLOW_SOCKET_PATH="$endpoint" PANEFLOW_ALLOW_SOCKET_OVERRIDE=1 \
-  PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
+  PANEFLOW_HOME="$home" PANEFLOW_SCROLL_TRACE_OUT="$inputs" \
   PANEFLOW_UPDATE_FEED_URL=http://127.0.0.1:9/fixture.json RUST_LOG=info \
   "$paneflow" >"$desktop_log" 2>&1 &
 desktop_pid=$!
 
-ready=false
+window_client=""
 for _ in $(seq 1 600); do
-  kill -0 "$desktop_pid" 2>/dev/null || fail "the desktop exited before it answered"
-  if [ -S "$endpoint" ] && pf api call system.ping >/dev/null 2>&1; then
-    ready=true
-    break
+  kill -0 "$desktop_pid" 2>/dev/null || fail "the desktop exited before it joined the server"
+  if pf server status >/dev/null 2>&1; then
+    window_client=$(pf api call client.list --args '{"performs":"counters"}' 2>/dev/null | jq -r --argjson pid "$desktop_pid" '[.clients[] | select(.pid == $pid) | .client_id][0] // empty') || window_client=""
   fi
+  [ -n "$window_client" ] && break
   sleep 0.1
 done
-[ "$ready" = true ] || fail "the desktop did not answer system.ping within 60 s"
+[ -n "$window_client" ] || fail "client.list named no window of pid $desktop_pid within 60 s"
+echo "== window $window_client (pid $desktop_pid) joined the server"
 
 rect=""
 for _ in $(seq 1 300); do

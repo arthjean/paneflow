@@ -11,8 +11,8 @@ pub mod transport;
 pub mod ws;
 
 pub use control::{
-    Api, CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Call, ClientInfo, ControlLimits, Delivery,
-    Hub, Service,
+    Api, CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Call, ClientCard, ClientInfo,
+    ConnectedClient, ControlLimits, Delivery, Hub, Service,
 };
 pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};

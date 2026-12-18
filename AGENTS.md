@@ -544,7 +544,11 @@ thresholds and per-OS protocol are frozen in
 
 Each process exposes monotonic counters through a status method that does not
 wait for the GPUI thread: `host.status`, `worker.status`, and the desktop's
-`system.counters`. `crates/paneflow-host/src/work_counters.rs` holds the
+`system.counters`. Outside tools reach the desktop's counters through the
+server: `client.list` with `{"performs": "counters"}` lists the clients that
+run it, the one whose `pid` is the launched desktop is the window, and
+`client.perform` runs its `counters` action.
+`crates/paneflow-host/src/work_counters.rs` holds the
 vocabulary and the reader: a missing counter reads `pending`, never 0, and a
 changed `process_identity` invalidates a window instead of producing a delta.
 `host.status` also reports each live session's terminal memory under

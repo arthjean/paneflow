@@ -284,21 +284,13 @@ fn role_pid(variable: &str) -> Option<u32> {
 fn counter_sample(role: &str, pid: u32) -> Option<CounterSample> {
     match role {
         "desktop" => {
-            let endpoint = std::env::var_os("PANEFLOW_HW_DESKTOP_ENDPOINT")
-                .map(PathBuf::from)
-                .or_else(|| paneflow_home::ipc_endpoint().map(|endpoint| endpoint.path))?;
-            Some(
-                match IpcClient::new(endpoint).call("system.counters", json!({})) {
-                    Ok(result) => {
-                        paneflow_host::work_counters::sample("desktop", &result, DESKTOP_COUNTERS)
-                    }
-                    Err(error) => pending_sample(
-                        "desktop",
-                        DESKTOP_COUNTERS,
-                        format!("system.counters failed: {error:?}"),
-                    ),
-                },
-            )
+            let server = paneflow_home::host_endpoint_path_for_current_home()?;
+            let performed = window_client(&server, pid).and_then(|window| {
+                perform_on_window(&server, &window, WINDOW_COUNTERS_ACTION, json!({}))
+            });
+            Some(active::window_counters(performed, |reason| {
+                pending_sample("desktop", DESKTOP_COUNTERS, reason)
+            }))
         }
         "server" => Some(active::server_counters(
             &paneflow_home::host_endpoint_path_for_current_home()?,
@@ -373,26 +365,26 @@ pub(super) fn measure(state: &str, label: &str, window: Duration) -> Value {
     let gpu = gpu_sources(desktop_pid, window);
     std::thread::sleep(window.saturating_sub(started.elapsed()));
     let elapsed = started.elapsed();
+    let cpu_after: Vec<Option<Attribution>> =
+        roles.iter().map(|(_, pid)| pid.map(thread_cpu)).collect();
+    let mut counters_after: Vec<Option<CounterSample>> = roles
+        .iter()
+        .rev()
+        .map(|(role, pid)| pid.and_then(|pid| counter_sample(role, pid)))
+        .collect();
+    counters_after.reverse();
     let mut processes = serde_json::Map::new();
     for (index, (role, pid)) in roles.iter().enumerate() {
-        let Some(pid) = pid else {
+        let (Some(pid), Some(before), Some(after)) = (pid, &cpu_before[index], &cpu_after[index])
+        else {
             processes.insert(
                 role.to_string(),
                 not_measured(format!("no paneflow {role} process was running")),
             );
             continue;
         };
-        let after = thread_cpu(*pid);
-        let mut sample = process_sample(
-            *pid,
-            cpu_before[index]
-                .as_ref()
-                .expect("sampled before the window"),
-            &after,
-            elapsed,
-        );
-        let counters_after = counter_sample(role, *pid);
-        sample["work_counters"] = match (&counters_before[index], &counters_after) {
+        let mut sample = process_sample(*pid, before, after, elapsed);
+        sample["work_counters"] = match (&counters_before[index], &counters_after[index]) {
             (Some(before), Some(after)) => active::window_json(before, after),
             _ => not_measured(format!("no {role} endpoint for the current PANEFLOW_HOME")),
         };

@@ -203,12 +203,28 @@ try {
         return $null
     }
 
+    function Invoke-Window([string]$Action, [string]$ArgsJson, [string]$RequestPath) {
+        $request = '{"client_id":' + (ConvertTo-Json $script:windowClient -Compress) + ',"action":' + (ConvertTo-Json $Action -Compress) + ',"args":' + $ArgsJson + ',"timeout_ms":30000}'
+        [IO.File]::WriteAllText($RequestPath, $request, $utf8)
+        Invoke-Pf api call client.perform --args "@$RequestPath"
+    }
+
+    function Get-WindowClient {
+        $null = Invoke-Pf server status
+        if ($script:pfStatus -ne 0) { return $null }
+        $listed = Invoke-Pf api call client.list --args '{"performs":"counters"}'
+        if ($script:pfStatus -ne 0) { return $null }
+        $match = @(($listed | ConvertFrom-Json).clients | Where-Object { $_.pid -eq $desktopPid }) | Select-Object -First 1
+        if ($match) { return [string]$match.client_id }
+        $null
+    }
+
     function Get-RootRenders {
-        $counters = Invoke-Pf api call system.counters
+        $counters = Invoke-Window 'counters' '{}' (Join-Path $work 'counters-request.json')
         $value = $null
         if ($script:pfStatus -eq 0) { $value = Find-RootRenders ($counters | ConvertFrom-Json) }
         if ("$value" -notmatch '^[0-9]+$') {
-            Write-RunError "system.counters returned no root_renders count ($counters)"
+            Write-RunError "client.perform counters returned no root_renders count ($counters)"
             Exit-Run 1
         }
         [long]$value
@@ -247,26 +263,27 @@ try {
         if (-not $script:desktop) { Stop-Start 'the desktop process did not start' }
         $desktopPid = $script:desktop.Id
 
-        $ready = $false
+        $script:windowClient = $null
         for ($i = 0; $i -lt 600; $i++) {
-            if (Test-DesktopExited) { Stop-Start 'the desktop exited before it answered (display or GPU adapter failure?)' }
-            $null = Invoke-Pf api call system.ping
-            if ($script:pfStatus -eq 0) { $ready = $true; break }
+            if (Test-DesktopExited) { Stop-Start 'the desktop exited before it joined the server (display or GPU adapter failure?)' }
+            $script:windowClient = Get-WindowClient
+            if ($script:windowClient) { break }
             Start-Sleep -Milliseconds 100
         }
-        if (-not $ready) { Stop-Start 'the desktop did not answer system.ping within 60 s' }
+        if (-not $script:windowClient) { Stop-Start "client.list named no window of pid $desktopPid within 60 s" }
+        Write-Host "== window $($script:windowClient) (pid $desktopPid) joined the server"
 
         $painted = $false
         for ($i = 0; $i -lt 300; $i++) {
             if (Test-DesktopExited) { Stop-Start "the desktop exited before it painted on the $displayName" }
-            $counters = Invoke-Pf api call system.counters
+            $counters = Invoke-Window 'counters' '{}' (Join-Path $work 'counters-request.json')
             if ($script:pfStatus -eq 0) {
                 $renders = Find-RootRenders ($counters | ConvertFrom-Json)
                 if ("$renders" -match '^[0-9]+$' -and [long]$renders -gt 0) { $painted = $true; break }
             }
             Start-Sleep -Milliseconds 100
         }
-        if (-not $painted) { Stop-Start "the desktop answered IPC but painted no frame on the $displayName within 30 s; the display cannot be opened" }
+        if (-not $painted) { Stop-Start "the window joined the server but painted no frame on the $displayName within 30 s; the display cannot be opened" }
         $adapter = "native display: the desktop painted on the $displayName"
         Write-Host "== $adapter"
 
@@ -305,12 +322,20 @@ try {
             Start-Sleep -Milliseconds 100
         }
         if (-not $created) { Stop-Start "workspace.create failed: $createReply" }
+        $createdIndex = ($createReply | ConvertFrom-Json).index
         $surface = $null
+        $session = $null
         for ($i = 0; $i -lt 100; $i++) {
-            $list = Invoke-Pf api call surface.list
+            $list = Invoke-Pf api call workspace.list
             if ($script:pfStatus -eq 0) {
-                $surfaces = @(($list | ConvertFrom-Json).surfaces)
-                if ($surfaces.Count -gt 0 -and $null -ne $surfaces[0].surface_id) { $surface = [long]$surfaces[0].surface_id; break }
+                $workspace = @(($list | ConvertFrom-Json).workspaces | Where-Object { $_.index -eq $createdIndex }) | Select-Object -First 1
+                if ($workspace) {
+                    $workspaceView = Invoke-Pf api call workspace.view "workspace_id=$($workspace.workspace_id)"
+                    if ($script:pfStatus -eq 0) {
+                        $terminal = @(($workspaceView | ConvertFrom-Json).tabs.panes.surfaces | Where-Object { $_.kind -eq 'terminal' -and $_.session }) | Select-Object -First 1
+                        if ($terminal) { $surface = [long]$terminal.surface_id; $session = [string]$terminal.session; break }
+                    }
+                }
             }
             Start-Sleep -Milliseconds 100
         }
@@ -328,9 +353,8 @@ try {
         }
 
         function Invoke-Replay([string]$EventsJson, [string]$RequestPath) {
-            [IO.File]::WriteAllText($RequestPath, (New-ReplayRequest $EventsJson), $utf8)
-            $reply = Invoke-Pf api call debug.scroll_replay --args "@$RequestPath"
-            if ($script:pfStatus -ne 0) { throw "debug.scroll_replay failed: $reply" }
+            $reply = Invoke-Window 'scroll_replay' (New-ReplayRequest $EventsJson) $RequestPath
+            if ($script:pfStatus -ne 0) { throw "client.perform scroll_replay failed: $reply" }
             $reply
         }
 
@@ -354,11 +378,11 @@ try {
         if ($View -eq 'terminal') {
             Write-Host "== printing $lines numbered lines into surface $surface (largest suite travel: $travelRows rows or fewer)"
             $loop = 'for ($i = 1; $i -le {0}; $i++) {{ "scroll line $i" }}' -f $lines
-            $send = [ordered]@{ surface_id = $surface; text = $loop; submit = $true } | ConvertTo-Json -Compress
+            $send = [ordered]@{ session = $session; text = $loop; submit = $true } | ConvertTo-Json -Compress
             $sendPath = Join-Path $work 'send-request.json'
             [IO.File]::WriteAllText($sendPath, $send, $utf8)
             $readPath = Join-Path $work 'read-request.json'
-            [IO.File]::WriteAllText($readPath, ([ordered]@{ surface_id = $surface; lines = 10; fenced = $false } | ConvertTo-Json -Compress), $utf8)
+            [IO.File]::WriteAllText($readPath, ([ordered]@{ session = $session; lines = 10; fenced = $false } | ConvertTo-Json -Compress), $utf8)
             function Read-PaneText {
                 $read = Invoke-Pf api call surface.read --args "@$readPath"
                 if ($script:pfStatus -ne 0) { return '' }

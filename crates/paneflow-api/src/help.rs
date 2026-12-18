@@ -161,7 +161,7 @@ pub fn llms_txt(help: &Value) -> String {
     out.push_str("## Protocol\n\n");
     let control = &protocol["control"];
     out.push_str(&format!(
-        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\"}}}}`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`.\n",
+        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token. A client that answers `client.perform` lists its actions in `client.actions`, and `client.list` reports them. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\"}}}}`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`.\n",
         text(&control["path"]),
         text(&control["subprotocol"]),
         text(&control["hello_bytes"]),
