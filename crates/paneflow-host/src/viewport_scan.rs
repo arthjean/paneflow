@@ -7,7 +7,7 @@ use paneflow_terminal_ghostty::ProgramStatusReport;
 
 use crate::host::{ScanTarget, SessionHost};
 use crate::manifest::HostedSessionRuntime;
-use crate::pane_facts::{ForegroundProcess, PaneFacts, ProcessRef};
+use crate::pane_facts::{ForegroundProcess, PaneFacts};
 use crate::process::ProcessIdentity;
 use crate::program_status::{DeclaredStatus, ReportCounts};
 use crate::runtime::ViewportScan;
@@ -149,22 +149,6 @@ impl ViewportTracker {
 
     pub fn record_scanned_terminal(&mut self, resets: u64) {
         self.scanned_resets = resets;
-    }
-
-    pub fn describe_foreground(&self, owner: Option<&ProcessRef>) -> Option<ForegroundProcess> {
-        let owner = owner?;
-        let held = self
-            .facts
-            .foreground
-            .as_ref()
-            .filter(|held| held.pid == owner.pid && held.name == owner.name);
-        Some(match held {
-            Some(held) => ForegroundProcess {
-                cwd: crate::owner_facts::cwd(owner.pid),
-                ..held.clone()
-            },
-            None => ForegroundProcess::read(owner),
-        })
     }
 
     pub fn record_facts(&mut self, facts: &PaneFacts) -> bool {
@@ -375,7 +359,7 @@ fn publish_scan(
     let edges = tracker.observe(ScreenView::of(&scan), observation);
     let facts = PaneFacts {
         title_owner: scan.title_owner.clone(),
-        foreground: tracker.describe_foreground(scan.foreground.as_ref()),
+        foreground: scan.foreground.as_ref().map(ForegroundProcess::read),
         program_records: scan.program_records.clone(),
     };
     let facts_moved = tracker.record_facts(&facts);
@@ -418,6 +402,7 @@ fn publish_scan(
 mod tests {
     use super::*;
 
+    use crate::pane_facts::ProcessRef;
     use paneflow_terminal_ghostty::ProgramStatusState;
 
     const FACTS_REFRESH: Duration = crate::HostTimings::DEFAULT.facts_refresh;
@@ -656,27 +641,22 @@ mod tests {
 
     #[test]
     fn the_current_process_is_described_with_its_argv0_and_its_cwd() {
-        let tracker = ViewportTracker::default();
         let owner = ProcessRef {
             pid: std::process::id(),
             name: "harness".to_string(),
         };
 
-        let described = tracker
-            .describe_foreground(Some(&owner))
-            .expect("a foreground");
+        let described = ForegroundProcess::read(&owner);
 
         assert_eq!(described.pid, owner.pid);
         assert_eq!(described.name, "harness");
         assert!(described.argv0.is_some());
         let cwd = std::env::current_dir().expect("cwd");
         assert_eq!(described.cwd.map(std::path::PathBuf::from), Some(cwd));
-        assert_eq!(tracker.describe_foreground(None), None);
     }
 
     #[test]
     fn a_process_whose_argv_cannot_be_read_is_published_with_its_name_alone() {
-        let tracker = ViewportTracker::default();
         let mut exited = std::process::Command::new(std::env::current_exe().expect("harness"))
             .args(["--exact", "no_such_test", "--list"])
             .stdout(std::process::Stdio::null())
@@ -689,9 +669,7 @@ mod tests {
             name: "system".to_string(),
         };
 
-        let described = tracker
-            .describe_foreground(Some(&owner))
-            .expect("a foreground");
+        let described = ForegroundProcess::read(&owner);
 
         assert_eq!(described.name, "system");
         assert_eq!(described.argv0, None);

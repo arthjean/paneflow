@@ -139,6 +139,7 @@ pub struct ForegroundLeader {
     pub process_group: u32,
     pub started_at: u64,
     pub name: String,
+    pub argv: Option<Vec<String>>,
 }
 
 impl ForegroundLeader {
@@ -151,6 +152,7 @@ impl ForegroundLeader {
             process_group,
             started_at,
             name,
+            argv: crate::process::process_argv(process_group),
         })
     }
 }
@@ -892,6 +894,7 @@ mod tests {
 
     const CLAUDE: &str = "com.anthropic.claude-code";
     const CODEX: &str = "com.openai.codex";
+    const FX: &str = "sh.fx.cli";
 
     #[test]
     fn the_group_leader_wins_over_a_deeper_direct_match() {
@@ -1151,10 +1154,20 @@ mod tests {
     }
 
     fn leader(process_group: u32, started_at: u64, name: &str) -> Option<ForegroundLeader> {
+        leader_running(process_group, started_at, name, &[name])
+    }
+
+    fn leader_running(
+        process_group: u32,
+        started_at: u64,
+        name: &str,
+        argv: &[&str],
+    ) -> Option<ForegroundLeader> {
         Some(ForegroundLeader {
             process_group,
             started_at,
             name: name.to_string(),
+            argv: Some(argv.iter().map(|arg| arg.to_string()).collect()),
         })
     }
 
@@ -1254,6 +1267,27 @@ mod tests {
         );
         assert_eq!(execed, ForegroundRuntime::Observed(None));
         assert_eq!(walks, 3);
+    }
+
+    #[test]
+    fn an_exec_that_keeps_the_leader_name_invalidates_the_held_observation() {
+        let mut cache = ForegroundCache::default();
+        let mut walks = 0;
+        let launcher = scan(
+            &mut cache,
+            leader_running(100, 8, "bash", &["bash", "-c", "exec -a fx bash agent.sh"]),
+            &mut walks,
+            ForegroundRuntime::Observed(None),
+        );
+        assert_eq!(launcher, ForegroundRuntime::Observed(None));
+        let execed = scan(
+            &mut cache,
+            leader_running(100, 8, "bash", &["fx", "agent.sh"]),
+            &mut walks,
+            observed(FX),
+        );
+        assert_eq!(execed, observed(FX));
+        assert_eq!(walks, 2);
     }
 
     #[test]
@@ -1400,6 +1434,10 @@ mod tests {
             crate::process::process_start_time(child.id())
         );
         assert_eq!(stamp.name, "sleep");
+        assert_eq!(
+            stamp.argv,
+            Some(vec!["sleep".to_string(), "30".to_string()])
+        );
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(ForegroundLeader::read(Some(group)), None);

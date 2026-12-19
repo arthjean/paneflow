@@ -290,6 +290,27 @@ fn an_fx_row_survives_a_retitle_and_the_end_of_its_records() {
 }
 
 #[test]
+fn an_fx_exec_in_place_under_the_launcher_name_is_read_again() {
+    let mut pane = Pane::open("worker-fx-exec-in-place");
+    let launcher_line = format!("bash -c 'read -r _; exec -a fx bash {}'", pane.script);
+    pane.type_line(&launcher_line);
+    let launcher = pane.wait_for_row("a scan records the launcher before its exec", |row| {
+        row["facts"]["foreground"]["argv0"] == "bash"
+    });
+
+    pane.type_line("exec");
+    pane.type_line("state=idle:app=fx");
+    let row = pane.wait_for_row("the exec under the same name is read again", |row| {
+        row["facts"]["foreground"]["argv0"] == "fx" && is_fx(row)
+    });
+    assert_eq!(
+        row["facts"]["foreground"]["pid"], launcher["facts"]["foreground"]["pid"],
+        "the exec keeps the pid: {row}"
+    );
+    pane.stop();
+}
+
+#[test]
 fn a_blocked_subagent_raises_attention_and_a_needs_input_notice() {
     let mut pane = Pane::open("worker-fx-subagent");
     pane.start_as("fx");
