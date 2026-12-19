@@ -682,22 +682,35 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
     #[cfg(windows)]
     let mut command = {
         let mut command = std::process::Command::new("cmd");
-        command.args(["/D", "/C", "pause"]);
+        command
+            .args(["/D", "/C", "pause"])
+            .stdout(std::process::Stdio::null());
         command
     };
     #[cfg(unix)]
     let mut command = {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("60");
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", "echo running; read -r line"])
+            .stdout(std::process::Stdio::piped());
         command
     };
     let mut child = command
         .env("PANEFLOW_INSPECT_SECRET", SECRET)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    #[cfg(unix)]
+    {
+        let mut running = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut running,
+        )
+        .unwrap();
+        assert_eq!(running, "running\n");
+    }
     let pid = child.id();
     #[cfg(windows)]
     let origin = crate::program_resume::PaneOrigin {
@@ -753,6 +766,57 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
     assert!(!summary.to_string().contains(SECRET));
     let _ = child.kill();
     let _ = child.wait();
+    host.stop(&session, None).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn share_one_cpu_with_the_programs_this_thread_starts() {
+    let cpu = usize::try_from(unsafe { libc::sched_getcpu() }).unwrap();
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::CPU_SET(cpu, &mut set) };
+    let pinned =
+        unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    assert_eq!(pinned, 0, "{}", std::io::Error::last_os_error());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn session_inspect_never_shows_a_program_caught_while_it_starts_without_its_path() {
+    const STARTS: usize = 128;
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    let origin = own_origin();
+    let path = std::env::var("PATH").unwrap();
+    for start in 0..STARTS {
+        if start == STARTS / 2 {
+            share_one_cpu_with_the_programs_this_thread_starts();
+        }
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let admitted = crate::program_resume::admit_pid(pid, &origin).unwrap();
+        inject(&host, &session, command_report(pid, &["nvim"]), admitted);
+        let summary = serde_json::to_value(host.inspect(&session).unwrap()).unwrap();
+        let shown = summary["program_resume"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["owner"]["pid"] == pid)
+            .map(|record| record["facts"]["path"].clone())
+            .unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            shown == serde_json::json!({ "known": path }) || shown == "unreadable",
+            "pid {pid} shows PATH as {shown}"
+        );
+    }
     host.stop(&session, None).unwrap();
 }
 

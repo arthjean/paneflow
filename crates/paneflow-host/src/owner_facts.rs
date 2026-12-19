@@ -15,6 +15,11 @@ pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
 }
 
 pub fn read(pid: u32, parents: Fact<Vec<ParentKind>>) -> OwnerFacts {
+    let facts = read_loaded_image(pid).unwrap_or_default();
+    OwnerFacts { parents, ..facts }
+}
+
+fn read_image(pid: u32) -> OwnerFacts {
     let environment = os::environment_variables(pid)
         .map(|variables| search_paths(variables.iter().map(String::as_str), PathStyle::host()));
     OwnerFacts {
@@ -23,8 +28,87 @@ pub fn read(pid: u32, parents: Fact<Vec<ParentKind>>) -> OwnerFacts {
         path: environment.as_ref().map(|paths| paths.path.clone()).into(),
         pathext: environment.and_then(|paths| paths.pathext),
         cwd: os::cwd(pid).into(),
-        parents,
-        parent_programs: Vec::new(),
+        ..OwnerFacts::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_loaded_image(pid: u32) -> Option<OwnerFacts> {
+    const LOAD_CHECKS: u32 = 10;
+    const FIRST_LOAD_PAUSE: std::time::Duration = std::time::Duration::from_micros(50);
+    let stat_path = format!("/proc/{pid}/stat");
+    let image = || std::fs::read(&stat_path).map_or(ImageState::Gone, |stat| image_state(&stat));
+    for check in 0..LOAD_CHECKS {
+        if check > 0 {
+            std::thread::sleep(FIRST_LOAD_PAUSE * 2u32.pow(check - 1));
+        }
+        match image() {
+            ImageState::Gone => return None,
+            ImageState::Loading => {}
+            before @ ImageState::InPlace { .. } => {
+                let value = read_image(pid);
+                if image() == before {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    log::debug!(
+        "paneflow-host: process {pid} was still loading a program when its facts were read"
+    );
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_loaded_image(pid: u32) -> Option<OwnerFacts> {
+    Some(read_image(pid))
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageState {
+    InPlace {
+        start_code: u64,
+        end_code: u64,
+        start_stack: u64,
+    },
+    Loading,
+    Gone,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn image_state(stat: &[u8]) -> ImageState {
+    const STATE_FIELD: usize = 3;
+    const START_CODE_FIELD: usize = 26;
+    let Some(command_end) = stat.iter().rposition(|byte| *byte == b')') else {
+        return ImageState::Gone;
+    };
+    let Ok(after_command) = std::str::from_utf8(&stat[command_end + 1..]) else {
+        return ImageState::Gone;
+    };
+    let mut fields = after_command.split_ascii_whitespace();
+    if fields
+        .next()
+        .is_none_or(|state| state.len() != 1 || matches!(state, "Z" | "X"))
+    {
+        return ImageState::Gone;
+    }
+    let mut addresses = fields.skip(START_CODE_FIELD - STATE_FIELD - 1);
+    let mut address = || addresses.next()?.parse::<u64>().ok();
+    let (start_code, end_code, start_stack) = (address(), address(), address());
+    match (start_code, end_code, start_stack) {
+        (Some(start_code), Some(end_code), Some(start_stack))
+            if (end_code == 0 || start_stack == 0)
+                && (start_code, end_code, start_stack) != (1, 1, 0) =>
+        {
+            ImageState::Loading
+        }
+        (Some(start_code), Some(end_code), Some(start_stack)) => ImageState::InPlace {
+            start_code,
+            end_code,
+            start_stack,
+        },
+        _ => ImageState::Gone,
     }
 }
 
@@ -679,6 +763,97 @@ mod tests {
             user,
             Fact::Known(crate::sandbox::current_user_sid().unwrap())
         );
+    }
+
+    fn stat_line(command: &[u8], state: &str, addresses: &str) -> Vec<u8> {
+        let mut stat = b"4242 (".to_vec();
+        stat.extend_from_slice(command);
+        stat.extend_from_slice(
+            format!(
+                ") {state} 1 4242 4242 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 12345 2445312 133 18446744073709551615 {addresses}"
+            )
+            .as_bytes(),
+        );
+        stat
+    }
+
+    #[test]
+    fn a_process_has_its_program_in_place_after_its_elf_tables_are_ready() {
+        let addresses = "94558430380032 94558430397377 140724724510784";
+        let in_place = ImageState::InPlace {
+            start_code: 94558430380032,
+            end_code: 94558430397377,
+            start_stack: 140724724510784,
+        };
+        assert_eq!(image_state(&stat_line(b"sleep", "S", addresses)), in_place);
+        assert_eq!(
+            image_state(&stat_line(b"a) R 1 (b\xff", "R", addresses)),
+            in_place
+        );
+        assert_eq!(
+            image_state(&stat_line(b"sleep", "R", "94558430380032 94558430397377 0")),
+            ImageState::Loading
+        );
+        assert_eq!(
+            image_state(&stat_line(b"sleep", "S", "1 1 0")),
+            ImageState::InPlace {
+                start_code: 1,
+                end_code: 1,
+                start_stack: 0,
+            }
+        );
+        assert_eq!(
+            image_state(&stat_line(b"sleep", "Z", addresses)),
+            ImageState::Gone
+        );
+        assert_eq!(
+            image_state(&stat_line(b"sleep", "X", "0 0 0")),
+            ImageState::Gone
+        );
+        assert_eq!(image_state(b"4242 (sleep) S 1 4242"), ImageState::Gone);
+        assert_eq!(image_state(b"4242 sleep"), ImageState::Gone);
+    }
+
+    #[test]
+    fn a_published_stack_does_not_make_an_unfinished_image_readable() {
+        assert_eq!(
+            image_state(&stat_line(b"sleep", "R", "0 0 140724724510784")),
+            ImageState::Loading
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_process_has_its_program_in_place() {
+        let stat = std::fs::read("/proc/self/stat").unwrap();
+        assert!(
+            matches!(image_state(&stat), ImageState::InPlace { .. }),
+            "{}",
+            String::from_utf8_lossy(&stat)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loaded_process_without_an_environment_has_a_known_absent_path() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "printf 'ready\\n'; read -r line"])
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut ready,
+        )
+        .unwrap();
+        let facts = read(child.id(), Fact::Unreadable);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(ready, "ready\n");
+        assert_eq!(facts.path, Fact::Known(None));
     }
 
     #[cfg(target_os = "linux")]
