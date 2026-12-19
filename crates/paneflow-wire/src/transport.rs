@@ -339,23 +339,29 @@ impl SendHalf {
         if self.shared.broken.load(Ordering::Acquire) {
             return Err(broken_off());
         }
-        self.send_raw(payload, timeout.max(SHORTEST_WAIT))
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    unread_in_time()
-                } else {
-                    error
-                }
-            })
+        let Err(failure) = self.send_raw(payload, timeout.max(SHORTEST_WAIT)) else {
+            return Ok(());
+        };
+        if !(failure.nothing_sent && is_timeout(&failure.error)) {
+            self.shared.break_off();
+        }
+        Err(if failure.error.kind() == io::ErrorKind::WouldBlock {
+            unread_in_time()
+        } else {
+            failure.error
+        })
     }
 
-    fn send_raw(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+    fn send_raw(&self, payload: &[u8], timeout: Duration) -> Result<(), SendFailure> {
         match &self.shared.transport {
-            Transport::Remote(remote) => remote.send_all(payload, timeout),
+            Transport::Remote(remote) => remote
+                .send_all(payload, timeout)
+                .map_err(SendFailure::maybe_sent),
             #[cfg(windows)]
             Transport::Local(pipe) => {
                 let pipe = pipe.get();
-                paneflow_ipc_client::windows_pipe::write_all(pipe, payload, timeout)?;
+                paneflow_ipc_client::windows_pipe::write_all(pipe, payload, timeout)
+                    .map_err(SendFailure::maybe_sent)?;
                 pipe.mark_dirty();
                 Ok(())
             }
@@ -364,11 +370,54 @@ impl SendHalf {
                 use interprocess::local_socket::traits::Stream as _;
                 use std::io::Write;
                 let Stream::UdSocket(socket) = send;
-                let _ = socket.set_send_timeout(Some(timeout));
+                let deadline = Instant::now() + timeout;
                 let mut writer = send;
-                writer.write_all(payload)?;
-                writer.flush()
+                let mut written = 0;
+                while written < payload.len() {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let outcome = if remaining.is_zero() {
+                        Err(unread_in_time())
+                    } else {
+                        socket
+                            .set_send_timeout(Some(remaining))
+                            .and_then(|()| writer.write(&payload[written..]))
+                    };
+                    match outcome {
+                        Ok(0) => {
+                            return Err(SendFailure::after(
+                                written,
+                                io::ErrorKind::WriteZero.into(),
+                            ));
+                        }
+                        Ok(count) => written += count,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(SendFailure::after(written, error)),
+                    }
+                }
+                Ok(())
             }
+        }
+    }
+}
+
+struct SendFailure {
+    error: io::Error,
+    nothing_sent: bool,
+}
+
+impl SendFailure {
+    fn maybe_sent(error: io::Error) -> Self {
+        Self {
+            error,
+            nothing_sent: false,
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn after(written: usize, error: io::Error) -> Self {
+        Self {
+            error,
+            nothing_sent: written == 0,
         }
     }
 }

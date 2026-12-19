@@ -148,3 +148,54 @@ fn an_unpaired_certificate_cannot_open_control_or_commit_a_different_key() {
     assert!(matches!(receive(&mut stream), Ok(Message::Refused)));
     assert!(service.pending().is_none());
 }
+
+#[test]
+fn a_tls_send_cut_short_by_its_deadline_breaks_the_link() {
+    const PAYLOAD: usize = 64 * 1024 * 1024;
+    let wait = Duration::from_secs(20);
+    let server_key = Device::generate().unwrap();
+    let (pin, config) = tls::server(&server_key.0).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(wait)).unwrap();
+        let mut conn = rustls::ServerConnection::new(config).unwrap();
+        while conn.is_handshaking() {
+            conn.complete_io(&mut socket).unwrap();
+        }
+        released.recv_timeout(wait).unwrap();
+        let mut stream = rustls::StreamOwned::new(conn, socket);
+        let mut received = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        while let Ok(read) = stream.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            received.extend_from_slice(&chunk[..read]);
+        }
+        received
+    });
+    let device = Device::generate().unwrap();
+    let channel = transport::api(&address, pin, &device.0, wait).unwrap();
+    let (recv, mut send) = paneflow_wire::Duplex::remote(channel).split();
+    let peer = send.peer();
+    let cut = send
+        .send_all(&vec![7u8; PAYLOAD], Duration::from_millis(200))
+        .expect_err("a peer that does not read cannot take 64 MiB in 200 ms");
+    assert_eq!(cut.kind(), io::ErrorKind::TimedOut, "{cut}");
+    assert!(peer.is_broken(), "a message cut short left the link open");
+    release.send(()).unwrap();
+    let after = send
+        .send_all(b"after the cut", wait)
+        .expect_err("a link broken inside a message takes no further message");
+    assert_eq!(after.kind(), io::ErrorKind::BrokenPipe, "{after}");
+    drop((send, recv, peer));
+    let received = server.join().unwrap();
+    assert!(received.len() < PAYLOAD, "{} bytes", received.len());
+    assert!(
+        received.iter().all(|&byte| byte == 7),
+        "the peer received bytes after the cut"
+    );
+}

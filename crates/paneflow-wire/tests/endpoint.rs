@@ -4,6 +4,7 @@
 mod common;
 
 use std::io;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use paneflow_wire::client::{Control, Opened, call_once, hello};
 use paneflow_wire::data::{
     DATA_PATH, DataStream, Handshake, TERMINAL_SUBPROTOCOL, Ticket, Welcome,
 };
-use paneflow_wire::link::{Link, LinkEvent, LinkHello};
+use paneflow_wire::link::{DISCONNECTED, Link, LinkEvent, LinkHello};
 use paneflow_wire::transport::RemoteStream;
 use paneflow_wire::ws::{Message, MessageRead};
 use paneflow_wire::{
@@ -416,4 +417,271 @@ fn local_calls_control_reconnect_and_data_share_the_local_endpoint() {
 #[test]
 fn remote_calls_control_reconnect_and_data_share_the_selected_authority() {
     exercise(true);
+}
+
+const CUT_PAYLOAD: usize = 4 * 1024 * 1024;
+const CUT_BYTE: u8 = 7;
+const AFTER_THE_CUT: &[u8] = b"after the cut";
+
+fn drain_after(
+    release: Receiver<()>,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        release.recv_timeout(TIMEOUT).unwrap();
+        let mut received = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        while let Ok(read) = read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            received.extend_from_slice(&chunk[..read]);
+        }
+        received
+    })
+}
+
+fn assert_a_cut_send_breaks_the_link(
+    mut send: paneflow_wire::transport::SendHalf,
+    recv: paneflow_wire::transport::RecvHalf,
+    release: Sender<()>,
+    drained: std::thread::JoinHandle<Vec<u8>>,
+) {
+    let peer = send.peer();
+    let cut = send
+        .send_all(&vec![CUT_BYTE; CUT_PAYLOAD], Duration::from_millis(200))
+        .expect_err("a peer that stops reading times out with a partial write");
+    assert_eq!(cut.kind(), io::ErrorKind::TimedOut, "{cut}");
+    assert!(peer.is_broken(), "a message cut short left the link open");
+    release.send(()).unwrap();
+    let after = send
+        .send_all(AFTER_THE_CUT, TIMEOUT)
+        .expect_err("a link broken inside a message takes no further message");
+    assert_eq!(after.kind(), io::ErrorKind::BrokenPipe, "{after}");
+    drop((send, recv, peer));
+    let received = drained.join().unwrap();
+    assert!(received.len() < CUT_PAYLOAD, "{} bytes", received.len());
+    assert!(
+        received.iter().all(|&byte| byte == CUT_BYTE),
+        "the peer received bytes after the cut"
+    );
+}
+
+#[test]
+fn a_local_send_cut_short_by_its_deadline_breaks_the_link() {
+    let endpoint = endpoint();
+    let (accepted, streams) = channel();
+    let accepted = Mutex::new(accepted);
+    listen(&endpoint.path, move |stream| {
+        let _ = accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(stream);
+    });
+    let (recv, send) = Duplex::connect(&endpoint.path, TIMEOUT).unwrap().split();
+    let (mut server, _) = Duplex::accepted(streams.recv_timeout(TIMEOUT).unwrap(), Vec::new())
+        .unwrap()
+        .split();
+    let (release, released) = channel();
+    let drained = drain_after(released, move |chunk| {
+        server.recv(chunk, Instant::now() + TIMEOUT)
+    });
+    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tcp_send_cut_short_by_its_deadline_breaks_the_link() {
+    use std::os::fd::AsRawFd;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    let send_buffer: libc::c_int = 16 * 1024;
+    assert_eq!(
+        unsafe {
+            libc::setsockopt(
+                client.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                std::ptr::from_ref(&send_buffer).cast(),
+                std::mem::size_of_val(&send_buffer) as libc::socklen_t,
+            )
+        },
+        0,
+        "{}",
+        io::Error::last_os_error()
+    );
+    server.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let (recv, send) = Duplex::remote(client).split();
+    let (release, released) = channel();
+    let drained = drain_after(released, move |chunk| io::Read::read(&mut server, chunk));
+    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_local_send_that_times_out_before_its_first_byte_keeps_the_link() {
+    use std::os::fd::AsRawFd;
+    let endpoint = endpoint();
+    let (accepted, streams) = channel();
+    let accepted = Mutex::new(accepted);
+    listen(&endpoint.path, move |stream| {
+        let _ = accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(stream);
+    });
+    let (_recv, mut send) = Duplex::connect(&endpoint.path, TIMEOUT).unwrap().split();
+    let (mut server, _) = Duplex::accepted(streams.recv_timeout(TIMEOUT).unwrap(), Vec::new())
+        .unwrap()
+        .split();
+    let peer = send.peer();
+    let socket = peer.socket_fd().unwrap().as_raw_fd();
+    let mut filled = 0usize;
+    for size in [64 * 1024, 1] {
+        let bytes = vec![CUT_BYTE; size];
+        loop {
+            let sent =
+                unsafe { libc::send(socket, bytes.as_ptr().cast(), size, libc::MSG_DONTWAIT) };
+            if sent < 0 {
+                let error = io::Error::last_os_error();
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+                break;
+            }
+            filled += usize::try_from(sent).unwrap();
+        }
+    }
+    let unsent = send
+        .send_all(b"x", Duration::from_millis(200))
+        .expect_err("a full socket cannot take one more byte");
+    assert_eq!(unsent.kind(), io::ErrorKind::TimedOut, "{unsent}");
+    assert!(
+        !peer.is_broken(),
+        "a send that wrote nothing broke the link"
+    );
+    let expected = filled + b"tail".len();
+    let drained = std::thread::spawn(move || {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut received = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        while received.len() < expected {
+            let read = server.recv(&mut chunk, deadline).unwrap();
+            assert_ne!(read, 0, "the link closed after {} bytes", received.len());
+            received.extend_from_slice(&chunk[..read]);
+        }
+        received
+    });
+    send.send_all(b"tail", TIMEOUT).unwrap();
+    let received = drained.join().unwrap();
+    assert_eq!(received.len(), expected);
+    assert!(received[..filled].iter().all(|&byte| byte == CUT_BYTE));
+    assert!(received.ends_with(b"tail"));
+}
+
+struct CutOnce {
+    recv: Mutex<paneflow_wire::transport::RecvHalf>,
+    send: Mutex<paneflow_wire::transport::SendHalf>,
+    peer: paneflow_wire::Peer,
+    cut_next: Arc<AtomicBool>,
+}
+
+impl RemoteStream for CutOnce {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        self.recv
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv(buffer, Instant::now() + timeout)
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        let mut send = self
+            .send
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if payload.len() > 1 && self.cut_next.swap(false, Ordering::SeqCst) {
+            send.send_all(&payload[..payload.len() / 2], timeout)?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        send.send_all(payload, timeout)
+    }
+
+    fn break_off(&self) {
+        self.peer.break_off();
+    }
+}
+
+#[test]
+fn a_link_whose_request_is_cut_short_drains_its_calls_and_reconnects_on_a_fresh_stream() {
+    let server = default_server();
+    let cut_next = Arc::new(AtomicBool::new(false));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let path = server.path().to_path_buf();
+    let target = {
+        let cut_next = Arc::clone(&cut_next);
+        let opened = Arc::clone(&opened);
+        Endpoint::remote("cut.example", move |timeout| {
+            let duplex = Duplex::connect(&path, timeout)?;
+            opened.fetch_add(1, Ordering::SeqCst);
+            let peer = duplex.peer();
+            let (recv, send) = duplex.split();
+            Ok(CutOnce {
+                recv: Mutex::new(recv),
+                send: Mutex::new(send),
+                peer,
+                cut_next: Arc::clone(&cut_next),
+            })
+        })
+        .unwrap()
+    };
+    let (link, events) =
+        Link::open_with_channel(target, LinkHello::new("cli", "cut", "1")).unwrap();
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
+    assert_eq!(
+        link.call("echo", json!({"n": 1}), TIMEOUT).unwrap(),
+        json!({"n": 1})
+    );
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call("block", json!({"gate": "cut"}), TIMEOUT))
+    };
+    common::wait_until("the blocking call runs", || server.probe.running() == 1);
+    cut_next.store(true, Ordering::SeqCst);
+    let cut = link
+        .call("echo", json!({"n": 2}), TIMEOUT)
+        .expect_err("a request cut short is not sent");
+    assert_eq!(cut.code, DISCONNECTED, "{cut}");
+    let drained = waiting
+        .join()
+        .unwrap()
+        .expect_err("a call pending on the cut stream is answered");
+    assert_eq!(drained.code, DISCONNECTED, "{drained}");
+    assert_eq!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Disconnected
+    );
+    assert!(matches!(
+        events.recv_timeout(TIMEOUT).unwrap(),
+        LinkEvent::Connected { .. }
+    ));
+    assert_eq!(
+        link.call("echo", json!({"n": 3}), TIMEOUT).unwrap(),
+        json!({"n": 3})
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+    server.probe.open("cut");
+    let echoed: Vec<_> = server
+        .probe
+        .seen_payloads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|payload| payload.get("n").is_some())
+        .cloned()
+        .collect();
+    assert_eq!(echoed, [json!({"n": 1}), json!({"n": 3})]);
+    link.close();
 }
