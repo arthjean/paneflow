@@ -1288,6 +1288,54 @@ fn unsupported_manifests_are_left_in_place() {
 }
 
 #[test]
+fn a_pane_is_handed_and_shares_only_the_endpoints_its_server_serves() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    let session = SessionId::new();
+    let pane_endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
+    let claimed: BTreeMap<String, String> = paneflow_home::RETIRED_ENDPOINT_ENV
+        .iter()
+        .map(|key| (key.to_string(), pane_endpoint.display().to_string()))
+        .collect();
+    let named_endpoints = |sandbox: bool| -> BTreeMap<String, PathBuf> {
+        host.launch_env(&session, SessionGeneration::FIRST, None, &claimed, sandbox)
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let named = paneflow_home::server_endpoint_from_url(&value).or_else(|| {
+                    let path = PathBuf::from(&value);
+                    let pipe = value
+                        .get(..9)
+                        .is_some_and(|head| head.eq_ignore_ascii_case(r"\\.\pipe\"));
+                    let socket =
+                        path.is_absolute() && path.extension().is_some_and(|ext| ext == "sock");
+                    (pipe || socket).then_some(path)
+                })?;
+                Some((key, named))
+            })
+            .collect()
+    };
+    let served = |served: &Path| {
+        BTreeMap::from([
+            ("PANEFLOW_HOST_ENDPOINT".to_string(), served.to_path_buf()),
+            (paneflow_home::SERVER_ENV.to_string(), served.to_path_buf()),
+        ])
+    };
+    assert_eq!(named_endpoints(false), served(&endpoint));
+    let mut sandboxed = served(&pane_endpoint);
+    sandboxed.insert(
+        paneflow_home::PANE_HOST_ENDPOINT_ENV.to_string(),
+        pane_endpoint.clone(),
+    );
+    assert_eq!(named_endpoints(true), sandboxed);
+    assert_eq!(
+        host.sandbox_plan(&session, home.path(), &BTreeMap::new())
+            .shared_endpoints,
+        vec![endpoint]
+    );
+}
+
+#[test]
 fn every_pane_marker_the_host_exports_is_shed_by_a_nested_desktop() {
     let env = launch_env(
         &SessionId::new(),

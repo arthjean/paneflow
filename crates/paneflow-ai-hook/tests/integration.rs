@@ -265,32 +265,6 @@ fn unique_ipc_path() -> (PathBuf, PathKeepalive) {
     )
 }
 
-#[cfg(unix)]
-fn paired_ipc_paths() -> (PathBuf, PathBuf, PathKeepalive) {
-    let directory = tempfile::TempDir::new().expect("temp directory");
-    let sequence = UNIQUE.fetch_add(1, Ordering::Relaxed);
-    (
-        directory
-            .path()
-            .join(format!("paneflow-host-{sequence}.sock")),
-        directory
-            .path()
-            .join(format!("paneflow-serve-{sequence}.sock")),
-        directory,
-    )
-}
-
-#[cfg(windows)]
-fn paired_ipc_paths() -> (PathBuf, PathBuf, PathKeepalive) {
-    let sequence = UNIQUE.fetch_add(1, Ordering::Relaxed);
-    let suffix = format!("{}-{sequence}", std::process::id());
-    (
-        PathBuf::from(format!(r"\\.\pipe\paneflow-host-{suffix}")),
-        PathBuf::from(format!(r"\\.\pipe\paneflow-serve-{suffix}")),
-        PathKeepalive,
-    )
-}
-
 struct HookEnv<'a> {
     endpoint: Option<&'a Path>,
     session: Option<&'a str>,
@@ -1043,7 +1017,7 @@ fn answered_output() -> Value {
 
 #[test]
 fn an_answered_question_reports_to_the_host_first_then_prints_the_servers_output() {
-    let (host_path, _serve_path, keepalive) = paired_ipc_paths();
+    let (host_path, keepalive) = unique_ipc_path();
     let reported = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let host = MockHost::script(
         host_path.clone(),
@@ -1096,7 +1070,7 @@ fn an_answered_question_reports_to_the_host_first_then_prints_the_servers_output
 
 #[test]
 fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
-    let (host_path, _serve_path, keepalive) = paired_ipc_paths();
+    let (host_path, keepalive) = unique_ipc_path();
     let host = MockHost::script(
         host_path.clone(),
         Some(keepalive),
@@ -1123,7 +1097,7 @@ fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
         "ask_user_question"
     );
 
-    let (host_path, _serve_path, _keepalive) = paired_ipc_paths();
+    let (host_path, _keepalive) = unique_ipc_path();
     let recorder = Recorder::start(host_path.clone());
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),
@@ -1142,7 +1116,7 @@ fn a_declined_answer_or_a_hook_without_the_answer_argument_writes_nothing() {
 
 #[test]
 fn an_unreachable_worker_or_a_question_permission_writes_nothing_within_the_hook_bound() {
-    let (host_path, _serve_path, keepalive) = paired_ipc_paths();
+    let (host_path, keepalive) = unique_ipc_path();
     let _host = MockHost::at(
         host_path.clone(),
         Some(keepalive),
@@ -1159,7 +1133,7 @@ fn an_unreachable_worker_or_a_question_permission_writes_nothing_within_the_hook
     assert!(status.success());
     assert!(stdout.is_empty());
 
-    let (host_path, _serve_path, _keepalive) = paired_ipc_paths();
+    let (host_path, _keepalive) = unique_ipc_path();
     let recorder = Recorder::start(host_path.clone());
     let (status, _, stdout) = run_reporter(
         Path::new(HOOK_BIN),

@@ -114,18 +114,15 @@ fn open(endpoint: impl Into<Endpoint>) -> Result<Server, LinkError> {
     })
 }
 
-fn honored_server(url: Option<&str>, reserved: Option<&Path>, allow: bool) -> Option<PathBuf> {
+fn honored_server(url: Option<&str>, reserved: Option<&Path>) -> Option<PathBuf> {
     paneflow_home::honored_endpoint_override(
         url.and_then(paneflow_home::server_endpoint_from_url),
-        None,
         reserved,
-        allow,
     )
 }
 
 fn start_local(endpoint: &Path) -> Result<Server, CliError> {
-    let pane_endpoint =
-        paneflow_home::pane_endpoint_for_current_home(paneflow_home::PaneServer::Host);
+    let pane_endpoint = paneflow_home::pane_endpoint_for_current_home();
     let unreachable = |reason: String| {
         CliError::runtime(format!(
             "the Paneflow server on {} is not reachable: {reason}",
@@ -248,7 +245,6 @@ fn resolve_address(target: &str) -> Result<Server, CliError> {
     if let Some(path) = honored_server(
         Some(target),
         paneflow_home::reserved_host_endpoint().as_deref(),
-        paneflow_home::endpoint_override_allowed(),
     ) {
         return open(path.as_path())
             .map_err(|error| CliError::target(format!("{target}: {}", error_text(&error))));
@@ -493,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn paneflow_server_naming_the_installed_app_is_ignored_even_when_overrides_are_allowed() {
+    fn paneflow_server_naming_the_installed_app_is_ignored() {
         let reserved = paneflow_home::host_endpoint_path(Path::new(if cfg!(windows) {
             r"C:\Users\someone\.paneflow"
         } else {
@@ -507,18 +503,8 @@ mod tests {
         }));
         let named = paneflow_home::server_url(&other);
 
-        assert_eq!(
-            honored_server(Some(&installed), Some(&reserved), false),
-            None
-        );
-        assert_eq!(
-            honored_server(Some(&installed), Some(&reserved), true),
-            None
-        );
-        assert_eq!(
-            honored_server(Some(&named), Some(&reserved), false),
-            Some(other)
-        );
-        assert_eq!(honored_server(None, Some(&reserved), false), None);
+        assert_eq!(honored_server(Some(&installed), Some(&reserved)), None);
+        assert_eq!(honored_server(Some(&named), Some(&reserved)), Some(other));
+        assert_eq!(honored_server(None, Some(&reserved)), None);
     }
 }

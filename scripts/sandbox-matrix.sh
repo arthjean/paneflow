@@ -19,7 +19,7 @@ Suites:
 Distributions: ubuntu-22.04 ubuntu-24.04 debian-13 arch opensuse-leap-16
 (the suite's defaults when none is named).
 
-Needs: /dev/kvm, qemu-system-x86_64, qemu-img, genisoimage, podman, curl, ssh.
+Needs: /dev/kvm, qemu-system-x86_64, qemu-img, genisoimage, podman, curl, ssh, python3.
 Images are kept in ${PANEFLOW_MATRIX_CACHE:-~/.cache/paneflow-sandbox-matrix}.
 EOF
   exit 2
@@ -85,7 +85,7 @@ image_url() {
   esac
 }
 
-for tool in qemu-system-x86_64 qemu-img genisoimage curl ssh scp ssh-keygen; do
+for tool in qemu-system-x86_64 qemu-img genisoimage curl ssh scp ssh-keygen python3; do
   command -v "$tool" >/dev/null || {
     echo "sandbox-matrix: $tool is missing" >&2
     exit 1
@@ -116,6 +116,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
+read_test_artifacts() {
+  python3 -c '
+import json
+import sys
+
+prefix = sys.argv[1]
+tests = set(sys.argv[2:])
+for line in sys.stdin:
+    if not line.startswith("{"):
+        sys.stderr.write(line)
+        continue
+    message = json.loads(line)
+    if message["reason"] == "compiler-message":
+        sys.stderr.write(message["message"].get("rendered") or "")
+    if message["reason"] != "compiler-artifact":
+        continue
+    target = message["target"]
+    executable = message.get("executable")
+    if target["kind"] != ["test"] or target["name"] not in tests or not executable:
+        continue
+    if not executable.startswith(prefix):
+        sys.exit(f"sandbox-matrix: unexpected Cargo test path {executable}")
+    print(target["name"], executable[len(prefix):], sep="\t")
+' "$GUEST_ROOT/target/" "${TESTS[@]}"
+}
+
 build() {
   command -v podman >/dev/null || {
     echo "sandbox-matrix: podman is missing; it builds the tests against the oldest glibc" >&2
@@ -136,23 +162,33 @@ build() {
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq >/dev/null
       apt-get install -y -qq gcc libc6-dev >/dev/null
-      cargo test --locked --offline -p paneflow-server --test sandboxed_pane --test caller_identity --test linux_kernel_matrix --no-run
-    ' >&2
+      cargo test --locked --offline -p paneflow-server --test sandboxed_pane --test caller_identity --test linux_kernel_matrix --no-run --message-format=json
+    ' | read_test_artifacts
 }
 
-if [ "$SKIP_BUILD" -eq 0 ]; then
-  echo "sandbox-matrix: building the sandbox tests in $BUILD_IMAGE" >&2
-  build
-fi
 HOST_BINARY="$CACHE/target/debug/paneflow-server"
 FIXTURE_BINARY="$CACHE/target/debug/paneflow-session-fixture"
 test_binary() {
-  find "$CACHE/target/debug/deps" -maxdepth 1 -type f -name "$1-*" -perm -u+x -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-
+  local dir roots=()
+  for dir in "$CACHE/target/debug/deps" "$CACHE/target/debug/build/paneflow-server"; do
+    [ ! -d "$dir" ] || roots+=("$dir")
+  done
+  [ "${#roots[@]}" -gt 0 ] || return 0
+  find "${roots[@]}" -type f -name "$1-*" -perm -u+x -printf '%T@ %p\n' | sort -rn | sed -n '1s/^[^ ]* //p'
 }
 declare -A TEST_BINARIES=()
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  echo "sandbox-matrix: building the sandbox tests in $BUILD_IMAGE" >&2
+  build > "$RUN/test-artifacts"
+  while IFS=$'\t' read -r name path; do
+    TEST_BINARIES[$name]="$CACHE/target/$path"
+  done < "$RUN/test-artifacts"
+fi
 for name in "${TESTS[@]}"; do
-  TEST_BINARIES[$name]="$(test_binary "$name")"
-  if [ -z "${TEST_BINARIES[$name]}" ]; then
+  if [ "$SKIP_BUILD" -eq 1 ]; then
+    TEST_BINARIES[$name]="$(test_binary "$name")"
+  fi
+  if [ ! -x "${TEST_BINARIES[$name]:-}" ]; then
     echo "sandbox-matrix: the $name test binary is missing under $CACHE/target; run without --skip-build" >&2
     exit 1
   fi
@@ -185,15 +221,16 @@ field bwrap "$(bwrap --version 2>&1)"
 field landlock_abi "$(python3 -c 'import ctypes; print(max(ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1), 0))' 2>&1)"
 field lsm "$(cat /sys/kernel/security/lsm 2>&1)"
 field userns_sysctl "$(sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces 2>/dev/null)"
-field bwrap_apparmor_profile "$(ls /etc/apparmor.d 2>/dev/null | grep -i bwrap)"
+field bwrap_apparmor_profile "$(sudo grep -Fx 'bwrap (enforce)' /sys/kernel/security/apparmor/profiles 2>/dev/null)"
 field xdg_runtime_dir "${XDG_RUNTIME_DIR:-unset}"
 raw="$(bwrap --unshare-all --die-with-parent --bind / / --proc /proc --dev /dev sh -c 'echo started as pid $$; grep NoNewPrivs /proc/self/status' 2>&1)"
 field bwrap_unshare_all_exit "$?"
 field bwrap_unshare_all "$raw"
 tests="$(PANEFLOW_SANDBOX_REQUIRED=1 "$1" --test-threads=1 2>&1)"
-field paneflow_sandbox_exit "$?"
+sandbox_exit="$?"
+field paneflow_sandbox_exit "$sandbox_exit"
 field paneflow_sandbox "$(printf '%s' "$tests" | grep -E '^test |test result|PANEFLOW_SANDBOX_REQUIRED|panicked' | tail -n 12)"
-if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+if [ "$sandbox_exit" != "0" ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
   sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
   raw="$(bwrap --unshare-all --die-with-parent --bind / / --proc /proc --dev /dev sh -c 'echo started as pid $$' 2>&1)"
   field restriction_off_bwrap_exit "$?"
@@ -238,6 +275,39 @@ value() {
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
+guest_user_data() {
+  local extra_packages="" profile_setup=""
+  if [ "$1" = ubuntu-24.04 ] && [ "$SUITE" = sandbox ]; then
+    extra_packages=$'  - apparmor\n  - apparmor-profiles'
+    profile_setup="$(cat <<'EOF'
+      apparmor_parser --add /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+      test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+      grep -Fx 'bwrap (enforce)' /sys/kernel/security/apparmor/profiles
+EOF
+)"
+  fi
+  cat <<EOF
+#cloud-config
+users:
+  - name: $GUEST_USER
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/sh
+    ssh_authorized_keys:
+      - $(cat "$RUN/key.pub")
+package_update: true
+packages:
+  - bubblewrap
+$extra_packages
+runcmd:
+  - |
+      set -eu
+      mkdir -p $GUEST_ROOT/target/debug/deps
+      chown -R $GUEST_USER $GUEST_ROOT
+$profile_setup
+      touch $GUEST_ROOT/ready
+EOF
+}
+
 run_distro() {
   local distro="$1" url image overlay log report
   url="$(image_url "$distro")"
@@ -252,22 +322,7 @@ run_distro() {
   fi
   qemu-img create -q -f qcow2 -F qcow2 -b "$image" "$overlay" 12G
   mkdir -p "$RUN/seed-$distro"
-  cat >"$RUN/seed-$distro/user-data" <<EOF
-#cloud-config
-users:
-  - name: $GUEST_USER
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    shell: /bin/sh
-    ssh_authorized_keys:
-      - $(cat "$RUN/key.pub")
-package_update: true
-packages:
-  - bubblewrap
-runcmd:
-  - mkdir -p $GUEST_ROOT/target/debug/deps
-  - chown -R $GUEST_USER $GUEST_ROOT
-  - touch $GUEST_ROOT/ready
-EOF
+  guest_user_data "$distro" > "$RUN/seed-$distro/user-data"
   printf 'instance-id: paneflow-matrix-%s\nlocal-hostname: matrix\n' "$distro" >"$RUN/seed-$distro/meta-data"
   genisoimage -quiet -output "$RUN/seed-$distro.iso" -volid cidata -joliet -rock \
     "$RUN/seed-$distro/user-data" "$RUN/seed-$distro/meta-data"

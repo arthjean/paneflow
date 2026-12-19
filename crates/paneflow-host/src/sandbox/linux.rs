@@ -139,11 +139,13 @@ fn comes_back(plan: &SandboxPlan, entry: &Path, name: &std::ffi::OsStr) -> bool 
 
 pub fn layout(plan: &SandboxPlan) -> Layout {
     let mut hidden: Vec<PathBuf> = Vec::new();
-    for endpoint in &plan.shared_endpoints {
-        let Some(parent) = endpoint.parent() else {
-            continue;
-        };
-        let hide = parent.to_path_buf();
+    let hide_roots = plan
+        .shared_endpoints
+        .iter()
+        .filter_map(|endpoint| endpoint.parent())
+        .chain(std::iter::once(plan.runtime_dir.as_path()));
+    for root in hide_roots {
+        let hide = root.to_path_buf();
         if hide.parent().is_none() || hide.starts_with(&plan.pane_dir) {
             continue;
         }
@@ -440,6 +442,7 @@ mod tests {
         std::fs::create_dir_all(runtime.join("paneflow-dev")).unwrap();
         SandboxPlan {
             helper: Ok(PathBuf::from("/opt/paneflow-server")),
+            runtime_dir: runtime.clone(),
             ssh_agent: None,
             ..SandboxPlan::new(
                 &home,
@@ -470,6 +473,30 @@ mod tests {
                 ),
             ],
             "the session bus, the systemd sockets and a container daemon socket stay out"
+        );
+    }
+
+    #[test]
+    fn bwrap_masks_the_runtime_directory_when_the_server_listens_elsewhere() {
+        let root = tempfile::tempdir().unwrap();
+        let custom = root.path().join("custom");
+        let plan = SandboxPlan {
+            shared_endpoints: vec![custom.join("server.sock")],
+            ..plan(root.path())
+        };
+        let args = bwrap_args(&plan, Path::new("/opt/paneflow-server"), "/bin/sh", &[]);
+        let masked: Vec<_> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--tmpfs")
+            .map(|pair| Path::new(&pair[1]))
+            .collect();
+        assert_eq!(
+            masked,
+            [
+                custom.as_path(),
+                plan.runtime_dir.as_path(),
+                paneflow_home::panes_dir_in(&plan.home).as_path(),
+            ]
         );
     }
 

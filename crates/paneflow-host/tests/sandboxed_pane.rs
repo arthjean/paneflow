@@ -5,7 +5,6 @@
 mod child;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -16,6 +15,7 @@ use paneflow_host::server::ServerHandle;
 use paneflow_host::{CreateSession, HostError, SessionHost};
 use serde_json::{Value, json};
 
+const PROBE_PREFIX: &str = "PANEFLOW_SANDBOX_PROBE_";
 const PROBE_OUT: &str = "PANEFLOW_SANDBOX_PROBE_OUT";
 const PROBE_SHARED: &str = "PANEFLOW_SANDBOX_PROBE_SHARED";
 const PROBE_ABSTRACT: &str = "PANEFLOW_SANDBOX_PROBE_ABSTRACT";
@@ -23,31 +23,27 @@ const PROBE_OUTSIDE_SOCKET: &str = "PANEFLOW_SANDBOX_PROBE_OUTSIDE_SOCKET";
 const PROBE_AGENT_DIR: &str = "PANEFLOW_SANDBOX_PROBE_AGENT_DIR";
 
 fn whoami(endpoint: &str) -> Value {
-    let stream = UnixStream::connect(endpoint).expect("the pane endpoint answers");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut writer = stream.try_clone().unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut reply = String::new();
-    for (id, method, params) in [
-        (
-            1,
-            "host.hello",
-            json!({"client": "sandbox-probe", "protocol": paneflow_host::HOST_PROTOCOL_VERSION}),
-        ),
-        (2, "system.whoami", json!({})),
-    ] {
-        writeln!(
-            writer,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-        )
-        .unwrap();
-        reply.clear();
-        reader.read_line(&mut reply).unwrap();
-    }
-    serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
+    paneflow_host::HostClient::connect(
+        Path::new(endpoint),
+        &paneflow_host::protocol::ClientHello::control("sandbox-probe"),
+    )
+    .and_then(|mut control| control.call("system.whoami", json!({})))
+    .unwrap_or_else(|error| json!({"error": error.to_string()}))
+}
+
+fn endpoint_env() -> BTreeMap<String, Value> {
+    std::env::vars()
+        .filter(|(key, _)| key.starts_with("PANEFLOW_") && !key.starts_with(PROBE_PREFIX))
+        .filter_map(|(key, value)| {
+            let endpoint = paneflow_home::server_endpoint_from_url(&value).or_else(|| {
+                let path = PathBuf::from(&value);
+                (path.is_absolute() && path.extension().is_some_and(|ext| ext == "sock"))
+                    .then_some(path)
+            })?;
+            let reached = connect_error(UnixStream::connect(endpoint));
+            Some((key, json!({"value": value, "reached": reached})))
+        })
+        .collect()
 }
 
 fn connect_error(outcome: std::io::Result<UnixStream>) -> Value {
@@ -76,6 +72,7 @@ fn probe_inside_the_sandbox() {
     let report = json!({
         "whoami": whoami(&std::env::var("PANEFLOW_PANE_HOST_ENDPOINT").unwrap()),
         "host_endpoint_env": std::env::var("PANEFLOW_HOST_ENDPOINT").ok(),
+        "endpoint_env": endpoint_env(),
         "shared": connect_error(UnixStream::connect(std::env::var(PROBE_SHARED).unwrap())),
         "abstract": connect_error(
             SocketAddr::from_abstract_name(std::env::var(PROBE_ABSTRACT).unwrap().as_bytes())
@@ -229,12 +226,18 @@ fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
     let session = paneflow_host::SessionId::parse(&session).unwrap();
     assert_eq!(report["whoami"]["principal"], "pane", "{report}");
     assert_eq!(report["whoami"]["session"], session.as_str(), "{report}");
-    let pane_host = paneflow_home::pane_endpoint_path(
-        fixture.home.path(),
-        session.as_str(),
-        paneflow_home::PaneServer::Host,
-    );
+    let pane_host = paneflow_home::pane_endpoint_path(fixture.home.path(), session.as_str());
     assert_eq!(report["host_endpoint_env"], pane_host.display().to_string());
+    let served = |value: String| json!({"value": value, "reached": "connected"});
+    assert_eq!(
+        report["endpoint_env"],
+        json!({
+            "PANEFLOW_HOST_ENDPOINT": served(pane_host.display().to_string()),
+            "PANEFLOW_PANE_HOST_ENDPOINT": served(pane_host.display().to_string()),
+            "PANEFLOW_SERVER": served(paneflow_home::server_url(&pane_host)),
+        }),
+        "a sandboxed pane is handed only the endpoint the server opened for it: {report}"
+    );
     assert_eq!(report["shared"], json!(libc::ENOENT), "{report}");
     if paneflow_host::sandbox::landlock_abi() >= 6 {
         assert_eq!(report["abstract"], json!(libc::EPERM), "{report}");
@@ -262,14 +265,14 @@ fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
         "a session bus or a systemd socket would start a process outside the sandbox: {report}"
     );
     let deadline = Instant::now() + Duration::from_secs(60);
-    while pane_host.exists() || fixture.host.pane_endpoint_open(&session) {
+    let pane_dir = paneflow_home::pane_dir_in(fixture.home.path(), session.as_str());
+    while pane_host.exists() || fixture.host.pane_endpoint_open(&session) || pane_dir.exists() {
         assert!(
             Instant::now() < deadline,
-            "the pane endpoint outlived its session"
+            "the pane endpoint or its directory outlived its session"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!paneflow_home::pane_dir_in(fixture.home.path(), session.as_str()).exists());
 }
 
 #[test]
@@ -383,14 +386,7 @@ fn a_launch_env_request_sandboxes_the_pane_across_a_restart_and_an_unknown_one_i
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        paneflow_home::pane_endpoint_path(
-            fixture.home.path(),
-            session.as_str(),
-            paneflow_home::PaneServer::Host,
-        )
-        .exists()
-    );
+    assert!(paneflow_home::pane_endpoint_path(fixture.home.path(), session.as_str()).exists());
     fixture.host.stop(&session, None).unwrap();
 }
 

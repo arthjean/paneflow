@@ -5,7 +5,6 @@
 mod child;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,6 +15,7 @@ use paneflow_host::server::ServerHandle;
 use paneflow_host::{CreateSession, HostError, SessionHost};
 use serde_json::{Value, json};
 
+const PROBE_PREFIX: &str = "PANEFLOW_SANDBOX_PROBE_";
 const PROBE_OUT: &str = "PANEFLOW_SANDBOX_PROBE_OUT";
 const PROBE_SHARED: &str = "PANEFLOW_SANDBOX_PROBE_SHARED";
 const PROBE_NEIGHBOR_SOCKET: &str = "PANEFLOW_SANDBOX_PROBE_NEIGHBOR_SOCKET";
@@ -46,31 +46,27 @@ fn connect(path: &str) -> Value {
 }
 
 fn whoami(endpoint: &str) -> Value {
-    let stream = UnixStream::connect(endpoint).expect("the pane endpoint answers");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut writer = stream.try_clone().unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut reply = String::new();
-    for (id, method, params) in [
-        (
-            1,
-            "host.hello",
-            json!({"client": "sandbox-probe", "protocol": paneflow_host::HOST_PROTOCOL_VERSION}),
-        ),
-        (2, "system.whoami", json!({})),
-    ] {
-        writeln!(
-            writer,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-        )
-        .unwrap();
-        reply.clear();
-        reader.read_line(&mut reply).unwrap();
-    }
-    serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
+    paneflow_host::HostClient::connect(
+        Path::new(endpoint),
+        &paneflow_host::protocol::ClientHello::control("sandbox-probe"),
+    )
+    .and_then(|mut control| control.call("system.whoami", json!({})))
+    .unwrap_or_else(|error| json!({"error": error.to_string()}))
+}
+
+fn endpoint_env() -> BTreeMap<String, Value> {
+    std::env::vars()
+        .filter(|(key, _)| key.starts_with("PANEFLOW_") && !key.starts_with(PROBE_PREFIX))
+        .filter_map(|(key, value)| {
+            let endpoint = paneflow_home::server_endpoint_from_url(&value).or_else(|| {
+                let path = PathBuf::from(&value);
+                (path.is_absolute() && path.extension().is_some_and(|ext| ext == "sock"))
+                    .then_some(path)
+            })?;
+            let reached = connect(&endpoint.display().to_string());
+            Some((key, json!({"value": value, "reached": reached})))
+        })
+        .collect()
 }
 
 fn process_path(pid: i32) -> Value {
@@ -186,6 +182,7 @@ fn probe_inside_the_macos_sandbox() {
     ]));
     let report = json!({
         "whoami": whoami(&std::env::var("PANEFLOW_PANE_HOST_ENDPOINT").unwrap()),
+        "endpoint_env": endpoint_env(),
         "shared": shared,
         "neighbor": connect(&std::env::var(PROBE_NEIGHBOR_SOCKET).unwrap()),
         "outside_socket": connect(&std::env::var(PROBE_OUTSIDE_SOCKET).unwrap()),
@@ -311,10 +308,6 @@ impl Drop for Reaped {
 #[test]
 fn a_seatbelt_pane_reaches_only_its_own_endpoints_and_signals_only_its_own_processes() {
     let fixture = Fixture::open();
-    let worker_endpoint = paneflow_home::serve_endpoint_path(fixture.home.path());
-    let window_endpoint = paneflow_home::ipc_endpoint_path(fixture.home.path());
-    let _worker = UnixListener::bind(&worker_endpoint).unwrap();
-    let _window = UnixListener::bind(&window_endpoint).unwrap();
     let neighbor_dir = paneflow_home::pane_dir_in(fixture.home.path(), "neighbor");
     std::fs::create_dir_all(&neighbor_dir).unwrap();
     let neighbor_socket = neighbor_dir.join("host.sock");
@@ -323,7 +316,7 @@ fn a_seatbelt_pane_reaches_only_its_own_endpoints_and_signals_only_its_own_proce
     let _outside = UnixListener::bind(&outside_socket).unwrap();
     let outside = Reaped(Command::new("/bin/sleep").arg("300").spawn().unwrap());
     let out = fixture.cwd.path().join("probe.json");
-    let shared = [&fixture.endpoint, &worker_endpoint, &window_endpoint];
+    let shared = [&fixture.endpoint];
     let mut env = BTreeMap::from([
         (PROBE_OUT.to_string(), out.display().to_string()),
         (
@@ -362,6 +355,17 @@ fn a_seatbelt_pane_reaches_only_its_own_endpoints_and_signals_only_its_own_proce
     }
     assert_eq!(report["whoami"]["principal"], "pane", "{report}");
     assert_eq!(report["whoami"]["session"], session.as_str(), "{report}");
+    let pane_host = paneflow_home::pane_endpoint_path(fixture.home.path(), &session);
+    let served = |value: String| json!({"value": value, "reached": "connected"});
+    assert_eq!(
+        report["endpoint_env"],
+        json!({
+            "PANEFLOW_HOST_ENDPOINT": served(pane_host.display().to_string()),
+            "PANEFLOW_PANE_HOST_ENDPOINT": served(pane_host.display().to_string()),
+            "PANEFLOW_SERVER": served(paneflow_home::server_url(&pane_host)),
+        }),
+        "a sandboxed pane is handed only the endpoint the server opened for it: {report}"
+    );
     for endpoint in shared {
         assert_eq!(
             report["shared"][endpoint.display().to_string()],

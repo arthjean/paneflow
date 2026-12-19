@@ -8,17 +8,15 @@ mod write;
 #[cfg(unix)]
 pub use endpoint::runtime_dir;
 pub use endpoint::{
-    ALLOW_SOCKET_OVERRIDE_ENV, EndpointEnv, IpcEndpoint, SERVER_ENV, SOCKET_PATH_ENV,
-    endpoint_from_env, endpoint_override_allowed, honored_endpoint_override, ipc_endpoint,
-    ipc_endpoint_in, retired_socket_notice, retired_socket_notice_from_process, same_endpoint,
+    RETIRED_ENDPOINT_ENV, SERVER_ENV, SOCKET_PATH_ENV, honored_endpoint_override,
+    retired_socket_notice, retired_socket_notice_from_process, same_endpoint,
     server_endpoint_from_url, server_url,
 };
 
 pub use pane::{
-    PANE_CONTEXT_ENV, PANE_ENDPOINT_ENV, PANE_HOST_ENDPOINT_ENV, PANE_SERVE_ENDPOINT_ENV,
-    PANE_WINDOW_ENDPOINT_ENV, PANES_DIR_NAME, PaneServer, SANDBOX_SHARED_SID, SANDBOX_SID_PREFIX,
-    is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home, pane_endpoint_from,
-    pane_endpoint_path, pane_endpoint_session, pane_sandbox_sid, panes_dir_in,
+    PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SHARED_SID,
+    SANDBOX_SID_PREFIX, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
+    pane_endpoint_from, pane_endpoint_path, pane_endpoint_session, pane_sandbox_sid, panes_dir_in,
 };
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,
@@ -238,7 +236,7 @@ pub fn host_endpoint_path(home: &Path) -> PathBuf {
 }
 
 pub fn host_endpoint_path_for_current_home() -> Option<PathBuf> {
-    pane_endpoint_for_current_home(PaneServer::Host)
+    pane_endpoint_for_current_home()
         .or_else(|| paneflow_home().map(|home| host_endpoint_path(&home)))
 }
 
@@ -326,61 +324,6 @@ pub fn init_lua_path() -> Option<PathBuf> {
     paneflow_home().map(|home| init_lua_path_in(&home))
 }
 
-const SERVE_ENDPOINT_PREFIX: &str = "paneflow-serve-";
-
-#[cfg(windows)]
-pub fn serve_endpoint_path(home: &Path) -> PathBuf {
-    PathBuf::from(format!(
-        r"\\.\pipe\{SERVE_ENDPOINT_PREFIX}{}",
-        home_fingerprint(home)
-    ))
-}
-
-#[cfg(unix)]
-pub fn serve_endpoint_path(home: &Path) -> PathBuf {
-    runtime_dir().join(format!(
-        "{SERVE_ENDPOINT_PREFIX}{}.sock",
-        home_fingerprint(home)
-    ))
-}
-
-pub fn serve_endpoint_path_for_current_home() -> Option<PathBuf> {
-    pane_endpoint_for_current_home(PaneServer::Worker)
-        .or_else(|| paneflow_home().map(|home| serve_endpoint_path(&home)))
-}
-
-pub fn serve_endpoint_beside_host_endpoint(host_endpoint: &Path) -> Option<PathBuf> {
-    let name = host_endpoint.file_name()?.to_str()?;
-    let rest = name.strip_prefix(HOST_ENDPOINT_PREFIX)?;
-    let mut serve = String::with_capacity(SERVE_ENDPOINT_PREFIX.len() + rest.len());
-    serve.push_str(SERVE_ENDPOINT_PREFIX);
-    serve.push_str(rest);
-    Some(host_endpoint.with_file_name(serve))
-}
-
-const IPC_ENDPOINT_PREFIX: &str = "paneflow-ipc-";
-
-#[cfg(windows)]
-pub fn ipc_endpoint_path(home: &Path) -> PathBuf {
-    PathBuf::from(format!(
-        r"\\.\pipe\{IPC_ENDPOINT_PREFIX}{}",
-        home_fingerprint(home)
-    ))
-}
-
-#[cfg(unix)]
-pub fn ipc_endpoint_path(home: &Path) -> PathBuf {
-    ipc_endpoint_path_in(&runtime_dir(), home)
-}
-
-#[cfg(unix)]
-fn ipc_endpoint_path_in(runtime_dir: &Path, home: &Path) -> PathBuf {
-    runtime_dir.join(format!(
-        "{IPC_ENDPOINT_PREFIX}{}.sock",
-        home_fingerprint(home)
-    ))
-}
-
 pub fn legacy_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join(LEGACY_SUBDIR).join("paneflow.json"))
 }
@@ -459,23 +402,6 @@ fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_worker_endpoint_beside_a_host_endpoint_is_the_one_of_the_same_home() {
-        let home = Path::new(if cfg!(windows) {
-            r"C:\Users\someone\.paneflow-dev-tagged"
-        } else {
-            "/home/someone/.paneflow-dev-tagged"
-        });
-        assert_eq!(
-            serve_endpoint_beside_host_endpoint(&host_endpoint_path(home)),
-            Some(serve_endpoint_path(home))
-        );
-        assert_eq!(
-            serve_endpoint_beside_host_endpoint(Path::new("elsewhere.sock")),
-            None
-        );
-    }
 
     #[test]
     fn an_explicit_home_never_imports_the_legacy_state() {
@@ -646,14 +572,12 @@ mod tests {
     }
 
     #[test]
-    fn an_isolated_home_owns_an_ipc_endpoint_the_default_one_does_not_share() {
+    fn an_isolated_home_owns_a_host_endpoint_the_default_one_does_not_share() {
         let first = Path::new("/tmp/paneflow-dev-alpha");
         let second = Path::new("/tmp/paneflow-dev-beta");
-        assert_ne!(ipc_endpoint_path(first), ipc_endpoint_path(second));
-        assert_ne!(ipc_endpoint_path(first), host_endpoint_path(first));
-        assert_ne!(ipc_endpoint_path(first), serve_endpoint_path(first));
+        assert_ne!(host_endpoint_path(first), host_endpoint_path(second));
         assert!(
-            ipc_endpoint_path(first)
+            host_endpoint_path(first)
                 .to_string_lossy()
                 .contains(&home_fingerprint(first))
         );

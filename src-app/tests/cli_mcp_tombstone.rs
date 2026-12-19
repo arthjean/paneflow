@@ -15,8 +15,7 @@ fn paneflow(home: &Path, args: &[&str]) -> Output {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("OPENCODE_CONFIG")
         .env_remove("OPENCODE_CONFIG_DIR")
-        .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE");
+        .env_remove("PANEFLOW_SOCKET_PATH");
     for key in paneflow_host::env::PANE_CONTEXT_ENV {
         command.env_remove(key);
     }

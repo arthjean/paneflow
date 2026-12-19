@@ -1203,11 +1203,7 @@ impl SessionHost {
             &self.home,
             session.as_str(),
             cwd,
-            crate::sandbox::shared_endpoints_for(
-                &self.home,
-                Path::new(&self.identity.endpoint),
-                None,
-            ),
+            [PathBuf::from(&self.identity.endpoint)],
         );
         if let Some(sid) = test_sandbox_sid(user) {
             plan.pane_sid.clone_from(sid);
@@ -1264,7 +1260,6 @@ impl SessionHost {
             });
         self.pane_endpoints.ensure(
             &self.home,
-            paneflow_home::PaneServer::Host,
             crate::pane_endpoint::PaneIdentity {
                 session: session.to_string(),
                 workspace: workspace.map(ToString::to_string),

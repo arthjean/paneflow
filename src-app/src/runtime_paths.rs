@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use paneflow_home::SOCKET_PATH_ENV;
-
 pub const APP_SUBDIR: &str = if cfg!(debug_assertions) {
     "paneflow-dev"
 } else {
@@ -24,7 +22,9 @@ pub(crate) unsafe fn shed_inherited_instance_env() {
         if foreign_home {
             std::env::remove_var(paneflow_home::HOME_ENV);
         }
-        std::env::remove_var(SOCKET_PATH_ENV);
+        for key in paneflow_home::RETIRED_ENDPOINT_ENV {
+            std::env::remove_var(key);
+        }
     }
 }
 

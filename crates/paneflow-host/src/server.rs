@@ -4854,7 +4854,6 @@ mod tests {
         });
         let listener = crate::pane_endpoint::PaneListener::open(
             home.path(),
-            paneflow_home::PaneServer::Host,
             crate::pane_endpoint::PaneIdentity {
                 session: caller.to_string(),
                 workspace: Some(workspace.to_string()),
@@ -4903,7 +4902,6 @@ mod tests {
         });
         let listener = crate::pane_endpoint::PaneListener::open(
             home.path(),
-            paneflow_home::PaneServer::Host,
             crate::pane_endpoint::PaneIdentity {
                 session: caller.to_string(),
                 workspace: Some(workspace.to_string()),

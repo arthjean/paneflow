@@ -49,7 +49,6 @@ pub(crate) fn isolated_child(home: &std::path::Path, args: &[&str]) -> Command {
         .env(paneflow_home::HOME_ENV, home)
         .env("PANEFLOW_ALLOW_MULTIPLE", "1")
         .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE")
         .env_remove("PANEFLOW_IPC_SCRIPTING")
         .env_remove("PANEFLOW_IPC_ORCHESTRATION")
         .env_remove("PANEFLOW_SURFACE_ID")

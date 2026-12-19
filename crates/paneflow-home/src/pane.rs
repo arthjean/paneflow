@@ -4,8 +4,8 @@ use std::path::{Component, Path, PathBuf};
 pub const PANES_DIR_NAME: &str = "panes";
 
 pub const PANE_HOST_ENDPOINT_ENV: &str = "PANEFLOW_PANE_HOST_ENDPOINT";
-pub const PANE_SERVE_ENDPOINT_ENV: &str = "PANEFLOW_PANE_SERVE_ENDPOINT";
-pub const PANE_WINDOW_ENDPOINT_ENV: &str = "PANEFLOW_PANE_WINDOW_ENDPOINT";
+
+const PANE_ENDPOINT_STEM: &str = "host";
 
 pub const PANE_CONTEXT_ENV: &[&str] = &[
     "PANEFLOW_SURFACE_ID",
@@ -21,46 +21,11 @@ pub const PANE_CONTEXT_ENV: &[&str] = &[
     "PANEFLOW_AI_PID",
     "PANEFLOW_TMUX_TEAM",
     PANE_HOST_ENDPOINT_ENV,
-    PANE_SERVE_ENDPOINT_ENV,
-    PANE_WINDOW_ENDPOINT_ENV,
-];
-
-pub const PANE_ENDPOINT_ENV: [&str; 3] = [
-    PANE_HOST_ENDPOINT_ENV,
-    PANE_SERVE_ENDPOINT_ENV,
-    PANE_WINDOW_ENDPOINT_ENV,
 ];
 
 pub const SANDBOX_SID_PREFIX: &str = "S-1-9-1347";
 
 pub const SANDBOX_SHARED_SID: &str = "S-1-9-1347-0";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PaneServer {
-    Host,
-    Worker,
-    Window,
-}
-
-impl PaneServer {
-    pub const ALL: [Self; 3] = [Self::Host, Self::Worker, Self::Window];
-
-    pub const fn env(self) -> &'static str {
-        match self {
-            Self::Host => PANE_HOST_ENDPOINT_ENV,
-            Self::Worker => PANE_SERVE_ENDPOINT_ENV,
-            Self::Window => PANE_WINDOW_ENDPOINT_ENV,
-        }
-    }
-
-    pub const fn stem(self) -> &'static str {
-        match self {
-            Self::Host => "host",
-            Self::Worker => "serve",
-            Self::Window => "window",
-        }
-    }
-}
 
 pub fn panes_dir_in(home: &Path) -> PathBuf {
     home.join(PANES_DIR_NAME)
@@ -79,16 +44,15 @@ pub fn is_pane_session_name(session: &str) -> bool {
 }
 
 #[cfg(unix)]
-pub fn pane_endpoint_path(home: &Path, session: &str, server: PaneServer) -> PathBuf {
-    pane_dir_in(home, session).join(format!("{}.sock", server.stem()))
+pub fn pane_endpoint_path(home: &Path, session: &str) -> PathBuf {
+    pane_dir_in(home, session).join(format!("{PANE_ENDPOINT_STEM}.sock"))
 }
 
 #[cfg(windows)]
-pub fn pane_endpoint_path(home: &Path, session: &str, server: PaneServer) -> PathBuf {
+pub fn pane_endpoint_path(home: &Path, session: &str) -> PathBuf {
     PathBuf::from(format!(
-        r"\\.\pipe\{}{session}-{}",
-        pane_pipe_prefix(home),
-        server.stem()
+        r"\\.\pipe\{}{session}-{PANE_ENDPOINT_STEM}",
+        pane_pipe_prefix(home)
     ))
 }
 
@@ -97,13 +61,13 @@ fn pane_pipe_prefix(home: &Path) -> String {
     format!("paneflow-pane-{}-", crate::home_fingerprint(home))
 }
 
-pub fn pane_endpoint_session(home: &Path, server: PaneServer, path: &Path) -> Option<String> {
-    let session = endpoint_session(home, server, path)?;
-    crate::same_endpoint(&pane_endpoint_path(home, &session, server), path).then_some(session)
+pub fn pane_endpoint_session(home: &Path, path: &Path) -> Option<String> {
+    let session = endpoint_session(home, path)?;
+    crate::same_endpoint(&pane_endpoint_path(home, &session), path).then_some(session)
 }
 
 #[cfg(unix)]
-fn endpoint_session(home: &Path, server: PaneServer, path: &Path) -> Option<String> {
+fn endpoint_session(home: &Path, path: &Path) -> Option<String> {
     if !path.is_absolute()
         || path
             .components()
@@ -119,12 +83,12 @@ fn endpoint_session(home: &Path, server: PaneServer, path: &Path) -> Option<Stri
         return None;
     };
     let session = session.to_str()?;
-    (is_pane_session_name(session) && file == OsStr::new(&format!("{}.sock", server.stem())))
+    (is_pane_session_name(session) && file == OsStr::new(&format!("{PANE_ENDPOINT_STEM}.sock")))
         .then(|| session.to_string())
 }
 
 #[cfg(windows)]
-fn endpoint_session(home: &Path, server: PaneServer, path: &Path) -> Option<String> {
+fn endpoint_session(home: &Path, path: &Path) -> Option<String> {
     let mut components = path.components();
     let (Some(Component::Prefix(_)), Some(Component::RootDir), Some(Component::Normal(name)), None) = (
         components.next(),
@@ -140,19 +104,19 @@ fn endpoint_session(home: &Path, server: PaneServer, path: &Path) -> Option<Stri
         .get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(&prefix))
         .and_then(|_| name.get(prefix.len()..))?
-        .strip_suffix(&format!("-{}", server.stem()))?;
+        .strip_suffix(&format!("-{PANE_ENDPOINT_STEM}"))?;
     is_pane_session_name(session).then(|| session.to_string())
 }
 
-pub fn pane_endpoint_from(home: &Path, server: PaneServer, raw: Option<&OsStr>) -> Option<PathBuf> {
+pub fn pane_endpoint_from(home: &Path, raw: Option<&OsStr>) -> Option<PathBuf> {
     let path = PathBuf::from(raw.filter(|raw| !raw.is_empty())?);
-    pane_endpoint_session(home, server, &path)?;
+    pane_endpoint_session(home, &path)?;
     Some(path)
 }
 
-pub fn pane_endpoint_for_current_home(server: PaneServer) -> Option<PathBuf> {
+pub fn pane_endpoint_for_current_home() -> Option<PathBuf> {
     let home = crate::paneflow_home()?;
-    pane_endpoint_from(&home, server, std::env::var_os(server.env()).as_deref())
+    pane_endpoint_from(&home, std::env::var_os(PANE_HOST_ENDPOINT_ENV).as_deref())
 }
 
 pub fn pane_sandbox_sid(session: &str) -> String {
@@ -178,42 +142,40 @@ mod tests {
 
     #[test]
     fn a_pane_endpoint_resolves_back_to_its_session() {
-        for server in PaneServer::ALL {
-            let path = pane_endpoint_path(&home(), SESSION, server);
-            assert_eq!(
-                pane_endpoint_session(&home(), server, &path).as_deref(),
-                Some(SESSION),
-                "{server:?}"
-            );
-            assert_eq!(
-                pane_endpoint_from(&home(), server, Some(path.as_os_str())),
-                Some(path)
-            );
-        }
+        let path = pane_endpoint_path(&home(), SESSION);
+        assert_eq!(
+            pane_endpoint_session(&home(), &path).as_deref(),
+            Some(SESSION)
+        );
+        assert_eq!(
+            pane_endpoint_from(&home(), Some(path.as_os_str())),
+            Some(path)
+        );
     }
 
     #[test]
-    fn an_endpoint_of_another_server_or_home_is_not_honored() {
-        let host = pane_endpoint_path(&home(), SESSION, PaneServer::Host);
-        assert_eq!(
-            pane_endpoint_from(&home(), PaneServer::Worker, Some(host.as_os_str())),
-            None
-        );
+    fn an_endpoint_of_another_home_or_a_retired_server_is_not_honored() {
+        let host = pane_endpoint_path(&home(), SESSION);
+        for retired in ["serve", "window"] {
+            let name = host.to_string_lossy().replace(PANE_ENDPOINT_STEM, retired);
+            assert_eq!(
+                pane_endpoint_from(&home(), Some(OsStr::new(&name))),
+                None,
+                "{name}"
+            );
+        }
         let other = PathBuf::from(if cfg!(windows) {
             r"C:\Users\someone\.paneflow-other"
         } else {
             "/home/someone/.paneflow-other"
         });
-        assert_eq!(
-            pane_endpoint_from(&other, PaneServer::Host, Some(host.as_os_str())),
-            None
-        );
+        assert_eq!(pane_endpoint_from(&other, Some(host.as_os_str())), None);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_unix_pane_endpoint_must_lie_under_the_home_panes_directory() {
-        let honored = |raw: &str| pane_endpoint_from(&home(), PaneServer::Host, Some(raw.as_ref()));
+        let honored = |raw: &str| pane_endpoint_from(&home(), Some(raw.as_ref()));
         assert!(
             honored(&format!(
                 "/home/someone/.paneflow-dev/panes/{SESSION}/host.sock"
@@ -231,7 +193,7 @@ mod tests {
         ] {
             assert_eq!(honored(&refused), None, "{refused}");
         }
-        assert_eq!(pane_endpoint_from(&home(), PaneServer::Host, None), None);
+        assert_eq!(pane_endpoint_from(&home(), None), None);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+const PROBE_PREFIX: &str = "PANEFLOW_SANDBOX_PROBE_";
 const PROBE_OUT: &str = "PANEFLOW_SANDBOX_PROBE_OUT";
 const PROBE_SHARED: &str = "PANEFLOW_SANDBOX_PROBE_SHARED";
 const PROBE_OUTSIDE_DIR: &str = "PANEFLOW_SANDBOX_PROBE_OUTSIDE_DIR";
@@ -104,6 +105,18 @@ fn open_pipe(path: &str, write: bool) -> Value {
             .write(write)
             .open(path),
     )
+}
+
+fn endpoint_env() -> BTreeMap<String, String> {
+    std::env::vars()
+        .filter(|(key, _)| key.starts_with("PANEFLOW_") && !key.starts_with(PROBE_PREFIX))
+        .filter(|(_, value)| {
+            paneflow_home::server_endpoint_from_url(value).is_some()
+                || value
+                    .get(..9)
+                    .is_some_and(|head| head.eq_ignore_ascii_case(r"\\.\pipe\"))
+        })
+        .collect()
 }
 
 fn run_tool(program: &str, args: &[&str], cwd: &Path) -> Value {
@@ -270,6 +283,7 @@ fn probe_inside_the_windows_sandbox() {
         "restricted_sids": restricted_sids(),
         "whoami": whoami.unwrap_or_else(|error| json!({"error": error})),
         "host_endpoint_env": std::env::var("PANEFLOW_HOST_ENDPOINT").ok(),
+        "endpoint_env": endpoint_env(),
         "shared": shared,
         "pane_host": open_pipe(&pane_host, true),
         "cwd_write": outcome(std::fs::write(cwd.join("written-in-cwd"), b"x")),
@@ -410,8 +424,11 @@ impl Drop for Fixture {
 #[test]
 fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its_own_endpoints() {
     let fixture = Fixture::open();
-    let worker_endpoint = paneflow_home::serve_endpoint_path(fixture.home.path());
-    let _worker = bind_owner_only(&worker_endpoint, "paneflow-serve").unwrap();
+    let owner_only = PathBuf::from(format!(
+        r"\\.\pipe\paneflow-owner-only-probe-{}",
+        std::process::id()
+    ));
+    let _owner_only = bind_owner_only(&owner_only, "paneflow").unwrap();
     let window_endpoint = PathBuf::from(format!(
         r"\\.\pipe\paneflow-window-probe-{}",
         std::process::id()
@@ -419,7 +436,7 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     let _window = bind_with_sddl(&window_endpoint, "paneflow", WINDOW_PIPE_SDDL).unwrap();
     let shared = [
         fixture.endpoint.as_path(),
-        worker_endpoint.as_path(),
+        owner_only.as_path(),
         window_endpoint.as_path(),
     ];
     let neighbor_out = fixture.cwd.path().join("neighbor-probe.json");
@@ -475,12 +492,17 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     assert_eq!(report["nul_write"], json!("ok"), "{report}");
     assert_eq!(report["whoami"]["principal"], "pane", "{report}");
     assert_eq!(report["whoami"]["session"], session.as_str(), "{report}");
-    let pane_host = paneflow_home::pane_endpoint_path(
-        fixture.home.path(),
-        &session,
-        paneflow_home::PaneServer::Host,
-    );
+    let pane_host = paneflow_home::pane_endpoint_path(fixture.home.path(), &session);
     assert_eq!(report["host_endpoint_env"], pane_host.display().to_string());
+    assert_eq!(
+        report["endpoint_env"],
+        json!({
+            "PANEFLOW_HOST_ENDPOINT": pane_host.display().to_string(),
+            "PANEFLOW_PANE_HOST_ENDPOINT": pane_host.display().to_string(),
+            "PANEFLOW_SERVER": paneflow_home::server_url(&pane_host),
+        }),
+        "a sandboxed pane is handed only the endpoint the server opened for it: {report}"
+    );
     for (path, opened) in report["shared"].as_object().unwrap() {
         assert_eq!(
             opened["write"],
