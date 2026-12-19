@@ -29,6 +29,7 @@ pub const BACKLOG_EXCEEDED: &str = "event backlog exceeded";
 pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
 pub const PROTOCOL_ERROR: &str = "protocol error";
 pub const EVENT_DROPPED: &str = "event_dropped";
+pub const REASON_BUSY: &str = "busy";
 
 const FIELD_BYTES: usize = 256;
 const TOKEN_BYTES: usize = 32;
@@ -1179,7 +1180,8 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Resu
         .to_string();
     let seq = connection.outbox.last_seq();
     let Some(call) = connection.reserve(id)? else {
-        let error = ApiError::new(ErrorCode::Refused, "too many pending requests");
+        let error = ApiError::new(ErrorCode::Refused, "too many pending requests")
+            .with_data(Some(json!({"reason": REASON_BUSY})));
         connection
             .outbox
             .push(Outgoing::Text(error_response(id, seq, &error)));

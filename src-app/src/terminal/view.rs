@@ -305,6 +305,13 @@ pub(super) fn resolve_hover_links(
 struct DeferredLaunch {
     intent: SessionIntent,
     pending: Option<crate::terminal::pty_session::PendingTerminalBackend>,
+    awaits: Awaited,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    ServerId,
+    ServerLayout,
 }
 
 pub struct TerminalView {
@@ -733,7 +740,13 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         launch.surface_id = crate::layout_ids::surface_id_for_new_terminal();
-        let deferred = crate::layout_ids::awaits_server_id(launch.surface_id);
+        let deferred = if crate::layout_ids::awaits_server_id(launch.surface_id) {
+            Some(Awaited::ServerId)
+        } else if crate::layout_ids::awaits_server_layout() {
+            Some(Awaited::ServerLayout)
+        } else {
+            None
+        };
         #[cfg(test)]
         if cx.has_global::<DisplayOnlyTerminals>() {
             let mut terminal = TerminalState::new_display_only(24, 80);
@@ -747,10 +760,11 @@ impl TerminalView {
             }
             let mut view = Self::from_terminal_state(launch, terminal, cx);
             if fake_host {
-                if deferred {
+                if let Some(awaits) = deferred {
                     view.deferred_launch = Some(DeferredLaunch {
                         intent,
                         pending: None,
+                        awaits,
                     });
                 } else {
                     view.record_fake_launch(intent, cx);
@@ -772,10 +786,11 @@ impl TerminalView {
             terminal.session_id = session;
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
-        if deferred {
+        if let Some(awaits) = deferred {
             view.deferred_launch = Some(DeferredLaunch {
                 intent,
                 pending: Some(pending),
+                awaits,
             });
         } else {
             view.begin_hosted_attach(intent, params, pending, cx);
@@ -786,6 +801,8 @@ impl TerminalView {
     #[cfg(test)]
     fn record_fake_launch(&self, intent: SessionIntent, cx: &mut Context<Self>) {
         let session = self.terminal.session_id.clone();
+        let refused = matches!(intent, SessionIntent::Reattach)
+            && crate::app::fake_host::refuses_reattach(cx, &session);
         crate::app::fake_host::record(
             cx,
             match intent {
@@ -795,6 +812,28 @@ impl TerminalView {
                 }
             },
         );
+        if refused {
+            cx.spawn(async move |view, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.terminal.mark_host_link(HostLinkState::Unavailable(
+                        "The session is no longer running.".into(),
+                    ));
+                    cx.emit(TerminalEvent::HostLinkResolved);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn launch_unclaimed_restore(&mut self, cx: &mut Context<Self>) {
+        if self
+            .deferred_launch
+            .as_ref()
+            .is_some_and(|deferred| deferred.awaits == Awaited::ServerLayout)
+        {
+            self.launch_as_surface(self.launch.surface_id, cx);
+        }
     }
 
     pub(crate) fn launch_as_surface(&mut self, surface_id: u64, cx: &mut Context<Self>) {

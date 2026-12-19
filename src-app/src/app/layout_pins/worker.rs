@@ -12,7 +12,7 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 22;
+pub(super) const PINS: usize = 24;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -349,6 +349,100 @@ fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_s
     let status = server_layout_status(&home);
     assert_eq!(status["lease_calls"], 0, "{status}");
     assert_eq!(status["adopt_calls"], 0, "{status}");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_restored_pane_the_server_lays_out_attaches_its_session_once(cx: &mut TestAppContext) {
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let session = paneflow_config::schema::SessionId::new();
+    let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
+        "version": 3,
+        "active_workspace": 0,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": home.display().to_string(),
+            "tabs": [{
+                "title": "restored",
+                "layout": {
+                    "type": "pane",
+                    "surfaces": [{"surface_type": "terminal", "session": session}],
+                },
+            }],
+            "active_tab": 0,
+        }],
+    }))
+    .expect("a restorable session");
+    let (mut rig, server) = Rig::mount_restored_beside(
+        cx,
+        &state,
+        vec![(session.clone(), "a".into())],
+        crate::app::fake_host::FakeHost::default(),
+        || Running::open(&home),
+    );
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        rig.requests(),
+        ["reattach a"],
+        "the window attaches the restored session once"
+    );
+    let shown = rig.terminal("a");
+    let surface = rig.surface_id("a");
+    let registered = rig.cx.update(|_, cx| {
+        rig.app
+            .read(cx)
+            .layout
+            .surface(paneflow_layout::SurfaceId(surface))
+    });
+    assert!(
+        matches!(registered, Some(crate::pane::PaneSurface::Terminal(view)) if view == shown),
+        "the shown terminal is the one the server's layout names"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast(
+    cx: &mut TestAppContext,
+) {
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let session = paneflow_config::schema::SessionId::new();
+    let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
+        "version": 3,
+        "active_workspace": 0,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": home.display().to_string(),
+            "tabs": [{
+                "title": "restored",
+                "layout": {
+                    "type": "pane",
+                    "surfaces": [{"surface_type": "terminal", "session": session}],
+                },
+            }],
+            "active_tab": 0,
+        }],
+    }))
+    .expect("a restorable session without surface ids");
+    let host = crate::app::fake_host::FakeHost::default();
+    host.refuse_reattach(session.clone());
+    let (mut rig, server) = Rig::mount_restored_beside(
+        cx,
+        &state,
+        vec![(session.clone(), "a".into())],
+        host,
+        || Running::open(&home),
+    );
+    assert_converged(&mut rig, &home);
+    rig.cx.run_until_parked();
+    assert_eq!(rig.requests(), ["reattach a"]);
+    assert_eq!(
+        rig.toasts(),
+        ["1 of 1 panes could not be resumed"],
+        "the resume toast counts the refused pane the window shows"
+    );
     finish(&mut rig, server);
 }
 

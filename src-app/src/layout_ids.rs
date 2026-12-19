@@ -8,6 +8,7 @@ static IDS: LazyLock<IdSource> = LazyLock::new(IdSource::default);
 thread_local! {
     static REQUESTED_SURFACE: Cell<Option<u64>> = const { Cell::new(None) };
     static LAUNCHING_NOW: Cell<bool> = const { Cell::new(false) };
+    static AWAITING_SERVER_LAYOUT: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn source() -> IdSource {
@@ -40,6 +41,17 @@ pub(crate) fn launching_now<R>(build: impl FnOnce() -> R) -> R {
     let built = build();
     LAUNCHING_NOW.with(|now| now.set(previous));
     built
+}
+
+pub(crate) fn awaiting_server_layout<R>(build: impl FnOnce() -> R) -> R {
+    let previous = AWAITING_SERVER_LAYOUT.with(|awaiting| awaiting.replace(true));
+    let built = build();
+    AWAITING_SERVER_LAYOUT.with(|awaiting| awaiting.set(previous));
+    built
+}
+
+pub(crate) fn awaits_server_layout() -> bool {
+    AWAITING_SERVER_LAYOUT.with(Cell::get)
 }
 
 pub(crate) fn awaits_server_id(surface_id: u64) -> bool {

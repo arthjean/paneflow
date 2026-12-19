@@ -41,6 +41,7 @@ impl HostRequest {
 pub(crate) struct FakeHost {
     requests: Arc<Mutex<Vec<HostRequest>>>,
     spawned_surfaces: Arc<Mutex<std::collections::HashMap<SessionId, u64>>>,
+    refused: Arc<Mutex<std::collections::HashSet<SessionId>>>,
 }
 
 impl gpui::Global for FakeHost {}
@@ -51,6 +52,12 @@ impl FakeHost {
             .lock()
             .map(|mut requests| std::mem::take(&mut *requests))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn refuse_reattach(&self, session: SessionId) {
+        if let Ok(mut refused) = self.refused.lock() {
+            refused.insert(session);
+        }
     }
 
     pub(crate) fn spawned_with_surface(&self, session: SessionId, surface: u64) {
@@ -91,6 +98,14 @@ pub(crate) fn record(cx: &App, request: HostRequest) -> bool {
         }
         None => false,
     }
+}
+
+pub(crate) fn refuses_reattach(cx: &App, session: &SessionId) -> bool {
+    cx.try_global::<FakeHost>().is_some_and(|host| {
+        host.refused
+            .lock()
+            .is_ok_and(|refused| refused.contains(session))
+    })
 }
 
 pub(crate) fn hosted_session() -> crate::terminal::host_link::HostedSession {

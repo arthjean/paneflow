@@ -1144,3 +1144,77 @@ fn a_call_the_link_gave_up_on_keeps_its_server_slot_until_the_server_answers() {
     );
     link.close();
 }
+
+fn total_capacity_taken() -> (Server, Control, String) {
+    let server = serve_api(
+        ControlLimits {
+            max_pending_total: 1,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut holder = open(&server);
+    let held = holder
+        .send_request("block", json!({"gate": "total"}))
+        .unwrap();
+    wait_until("the only slot is taken", || server.probe.running() == 1);
+    (server, holder, held)
+}
+
+#[test]
+fn a_refusal_for_capacity_names_the_busy_reason() {
+    let (server, mut holder, held) = total_capacity_taken();
+    let refused = open(&server).call("echo", json!({})).unwrap();
+    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "busy", "{refused}");
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+}
+
+#[test]
+fn a_link_sends_a_call_refused_for_capacity_again_until_the_server_has_room() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let (server, mut holder, held) = total_capacity_taken();
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "refused", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call("echo", json!({"retried": true}), TIMEOUT))
+    };
+    wait_until("the refused call is sent again", || {
+        link.requests_sent() >= 2
+    });
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    assert_eq!(waiting.join().unwrap().unwrap()["retried"], true);
+    link.close();
+}
+
+#[test]
+fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let (server, mut holder, held) = total_capacity_taken();
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "refused", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let refused = link
+        .call("echo", json!({}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(refused.code, "refused", "{refused}");
+    assert_eq!(refused.reason(), Some("busy"), "{refused}");
+    assert!(refused.is_capacity_refusal(), "{refused}");
+    assert!(
+        link.requests_sent() >= 2,
+        "the link never sent the call again"
+    );
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    link.close();
+}

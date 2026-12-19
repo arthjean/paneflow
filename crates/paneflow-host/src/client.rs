@@ -759,6 +759,30 @@ mod tests {
     }
 
     #[test]
+    fn a_server_refusal_for_capacity_is_a_capacity_refusal_and_a_principal_refusal_is_not() {
+        let endpoint = paneflow_wire::Endpoint::from(Path::new("fixture"));
+        let refusal = |data: Value| {
+            control_error(
+                &endpoint,
+                LinkError::of_response(&json!({
+                    "code": "refused",
+                    "message": "fixture",
+                    "data": data,
+                })),
+            )
+        };
+        let busy = refusal(json!({"reason": paneflow_wire::control::REASON_BUSY}));
+        assert!(busy.is_capacity_refusal(), "{busy:?}");
+        assert_eq!(busy.code(), Some(protocol::ERR_BUSY));
+        let principal = refusal(Value::Null);
+        assert!(!principal.is_capacity_refusal(), "{principal:?}");
+        assert_eq!(
+            principal.code(),
+            Some(paneflow_api::principal::ERR_PRINCIPAL_REFUSED)
+        );
+    }
+
+    #[test]
     fn only_the_busy_code_is_a_capacity_refusal() {
         let rpc = |code| HostClientError::Rpc {
             code,

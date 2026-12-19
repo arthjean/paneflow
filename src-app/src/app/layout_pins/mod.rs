@@ -181,10 +181,12 @@ pub(crate) struct Rig<'a> {
 impl<'a> Rig<'a> {
     pub(crate) fn mount(cx: &'a mut TestAppContext) -> Self {
         forget_the_previous_pin();
-        Self::mount_with(cx, FakeHost::default())
+        let mut rig = Self::mount_with(cx, FakeHost::default(), Startup::Conformance);
+        rig.log.clear();
+        rig
     }
 
-    fn mount_with(cx: &'a mut TestAppContext, host: FakeHost) -> Self {
+    fn mount_with(cx: &'a mut TestAppContext, host: FakeHost, startup: Startup) -> Self {
         assert_isolated_home();
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -192,7 +194,7 @@ impl<'a> Rig<'a> {
             cx.set_global(host.clone());
         });
         let cx = cx.add_empty_window();
-        let app = cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
+        let app = cx.new(|cx| PaneFlowApp::start(startup, cx));
         cx.update(|_, cx| {
             crate::app::window::observe_closed_windows(
                 app.downgrade(),
@@ -209,7 +211,6 @@ impl<'a> Rig<'a> {
             log: Vec::new(),
         };
         rig.sync();
-        rig.log.clear();
         rig
     }
 
@@ -257,12 +258,33 @@ impl<'a> Rig<'a> {
         }
         std::fs::write(&path, serde_json::to_vec(state).expect("a session file"))
             .expect("the session file is written");
-        let mut rig = Self::mount_with(cx, host);
+        let mut rig = Self::mount_with(cx, host, Startup::Conformance);
         std::fs::remove_file(&path).expect("the session file is removed");
         rig.names = names;
         rig.sync();
         rig.log.clear();
         rig
+    }
+
+    pub(super) fn mount_restored_beside<S>(
+        cx: &'a mut TestAppContext,
+        state: &SessionState,
+        names: Vec<(SessionId, String)>,
+        host: FakeHost,
+        server: impl FnOnce() -> S,
+    ) -> (Self, S) {
+        forget_the_previous_pin();
+        let path = paneflow_config::loader::session_path().expect("a session path");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).expect("the session directory");
+        }
+        std::fs::write(&path, serde_json::to_vec(state).expect("a session file"))
+            .expect("the session file is written");
+        let started = server();
+        let mut rig = Self::mount_with(cx, host, Startup::ConformanceWithServer);
+        rig.names = names;
+        rig.sync();
+        (rig, started)
     }
 
     pub(super) fn session_of(&self, name: &str) -> SessionId {
