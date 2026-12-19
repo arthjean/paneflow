@@ -1,6 +1,4 @@
-pub(crate) use paneflow_host::tmux_compat::{
-    TEAM_ENV, command, compat_dir_in, env_prefix, teammate_command, teams,
-};
+pub(crate) use paneflow_host::tmux_compat::{TEAM_ENV, command, compat_dir_in, env_prefix, teams};
 
 use std::path::{Path, PathBuf};
 
@@ -109,6 +107,7 @@ fn call_server(argv: &[String]) -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paneflow_host::tmux_compat::teammate_command;
 
     #[test]
     fn a_desktop_started_from_a_team_pane_sheds_the_team_token() {

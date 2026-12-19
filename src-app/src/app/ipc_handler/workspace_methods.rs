@@ -86,7 +86,6 @@ impl WorkspaceUpRequest {
 
 pub(crate) fn workspace_up_request(
     params: &serde_json::Value,
-    gates: paneflow_api::Gates,
 ) -> Result<WorkspaceUpRequest, JsonRpcError> {
     let name = opt_str(params, "name")?.unwrap_or("Workspace").to_string();
     let space = opt_str(params, "space")?.map(str::to_string);
@@ -134,16 +133,6 @@ pub(crate) fn workspace_up_request(
         }
         planned.push(plan);
     }
-    let spec = paneflow_api::methods::workspace::Up::SPEC;
-    let setup_runs = worktree_requests
-        .iter()
-        .flatten()
-        .any(super::worktree_requests::runs_setup);
-    if (setup_runs || pane_specs.iter().any(pane_spec_requires_orchestration))
-        && !spawn_gate_open(&spec, gates)
-    {
-        return Err(spawn_gate_refusal(&spec, gates));
-    }
     dedupe_planned_pane_labels(&mut planned);
     Ok(WorkspaceUpRequest {
         name,
@@ -153,34 +142,6 @@ pub(crate) fn workspace_up_request(
         managed_worktrees,
         pane_worktrees,
         worktree_requests,
-    })
-}
-
-pub(crate) struct WorkspaceCreateRequest {
-    name: String,
-    space: Option<String>,
-    cwd: Option<String>,
-    layout: Option<LayoutNode>,
-}
-
-pub(crate) fn workspace_create_request(
-    params: &serde_json::Value,
-    gates: paneflow_api::Gates,
-) -> Result<WorkspaceCreateRequest, JsonRpcError> {
-    let name = opt_str(params, "name")?.unwrap_or("Terminal").to_string();
-    let space = opt_str(params, "space")?.map(str::to_string);
-    let cwd = opt_str(params, "cwd")?.map(str::to_string);
-    let layout = parse_layout_param(params)?;
-    let spec = paneflow_api::methods::workspace::Create::SPEC;
-    if layout.as_ref().is_some_and(layout_requires_orchestration) && !spawn_gate_open(&spec, gates)
-    {
-        return Err(spawn_gate_refusal(&spec, gates));
-    }
-    Ok(WorkspaceCreateRequest {
-        name,
-        space,
-        cwd,
-        layout,
     })
 }
 
@@ -194,28 +155,6 @@ pub(crate) fn resolve_target_space(
     };
     crate::app::spaces::find_space(config, value)
         .ok_or_else(|| JsonRpcError::invalid_params(format!("unknown space: {value}")))
-}
-
-pub(crate) fn workspace_list_value(
-    workspaces: &[Workspace],
-    shown: Option<usize>,
-    config: &paneflow_config::schema::PaneFlowConfig,
-) -> serde_json::Value {
-    let list: Vec<_> = workspaces
-        .iter()
-        .enumerate()
-        .map(|(i, ws)| {
-            serde_json::json!({
-                "index": i,
-                "title": ws.title,
-                "cwd": ws.cwd,
-                "panes": ws.pane_count(),
-                "active": Some(i) == shown,
-                "space": crate::app::spaces::space_json(config, ws.space.as_ref()),
-            })
-        })
-        .collect();
-    serde_json::json!({"workspaces": list})
 }
 
 pub(crate) fn requested_focus(planned: &[PlannedPane]) -> Option<usize> {
@@ -303,51 +242,13 @@ pub(super) fn prompt_input(prompt: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn surplus_panes(tab: &crate::workspace::Tab, kept: usize) -> Vec<Entity<Pane>> {
-    tab.saved_layout
-        .as_ref()
-        .or(tab.root.as_ref())
-        .map(|tree| tree.collect_leaves().into_iter().skip(kept).collect())
-        .unwrap_or_default()
-}
-
-fn index_out_of_bounds(index: usize, len: usize) -> JsonRpcError {
-    JsonRpcError::invalid_params(format!("index {index} is out of bounds ({len} workspaces)"))
-}
-
-pub(crate) fn parse_layout_param(
-    params: &serde_json::Value,
-) -> Result<Option<LayoutNode>, JsonRpcError> {
-    let Some(raw) = params.get("layout") else {
-        return Ok(None);
-    };
-    if raw.is_null() {
-        return Ok(None);
-    }
-    serde_json::from_value::<LayoutNode>(raw.clone())
-        .map(Some)
-        .map_err(|e| JsonRpcError::invalid_params(format!("invalid layout: {e}")))
-}
-
 impl PaneFlowApp {
-    pub(super) fn workspace_up_reply(
-        &mut self,
-        params: &serde_json::Value,
-        cx: &mut Context<Self>,
-    ) -> IpcReply {
-        match workspace_up_request(params, self.ipc_gates) {
-            Ok(request) => IpcReply::Async(self.spawn_workspace_up(request, cx)),
-            Err(error) => IpcReply::Ready(error.into_value()),
-        }
-    }
-
     pub(crate) fn launch_workspace_up_for_user(
         &mut self,
         params: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Result<gpui::Task<Result<usize, String>>, String> {
-        let request = workspace_up_request(params, paneflow_api::Gates::OPEN)
-            .map_err(|error| error.message)?;
+        let request = workspace_up_request(params).map_err(|error| error.message)?;
         let reply = self.spawn_workspace_up(request, cx);
         Ok(cx.spawn(async move |_, _| {
             let reply = reply.await;
@@ -402,91 +303,11 @@ impl PaneFlowApp {
         })
     }
 
-    pub(super) fn workspace_create_reply(
-        &mut self,
-        params: &serde_json::Value,
-        cx: &mut Context<Self>,
-    ) -> IpcReply {
-        let WorkspaceCreateRequest {
-            name,
-            space,
-            cwd,
-            layout,
-        } = match workspace_create_request(params, self.ipc_gates) {
-            Ok(request) => request,
-            Err(error) => return IpcReply::Ready(error.into_value()),
-        };
-        let Some(raw) = cwd else {
-            return IpcReply::Ready(self.finish_workspace_create(name, space, None, layout, cx));
-        };
-        IpcReply::Async(cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
-            let cwd = match probe_off_thread(PATH_PROBE_TIMEOUT, move || {
-                canonicalize_workspace_cwd(&raw)
-            })
-            .await
-            {
-                None => return unresolved_path_error("cwd").into_value(),
-                Some(Err(error)) => return error.into_value(),
-                Some(Ok(cwd)) => cwd,
-            };
-            this.update(cx, |app, cx| {
-                app.finish_workspace_create(name, space, Some(cwd), layout, cx)
-            })
-            .unwrap_or_else(|_| app_shutting_down())
-        }))
-    }
-
     fn target_space(
         &self,
         requested: Option<&str>,
     ) -> Result<Option<paneflow_config::schema::SpaceId>, JsonRpcError> {
         resolve_target_space(&self.cached_config, self.active_space.as_ref(), requested)
-    }
-
-    fn finish_workspace_create(
-        &mut self,
-        name: String,
-        space: Option<String>,
-        cwd: Option<PathBuf>,
-        mut layout: Option<LayoutNode>,
-        cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        let space = match self.target_space(space.as_deref()) {
-            Ok(space) => space,
-            Err(error) => return error.into_value(),
-        };
-        let ws_id = next_workspace_id_in(space.as_ref());
-        let ws = if layout.is_some() {
-            Workspace::empty_with_cwd_and_id(
-                ws_id,
-                &name,
-                cwd.unwrap_or_else(crate::launch_cwd::implicit_launch_cwd),
-            )
-        } else if let Some(dir) = cwd {
-            let terminal = cx.new(|cx| TerminalView::with_cwd(ws_id, Some(dir.clone()), None, cx));
-            let pane = self.create_pane(terminal, ws_id, cx);
-            Workspace::with_cwd_and_id(ws_id, &name, dir, pane)
-        } else {
-            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
-            let pane = self.create_pane(terminal, ws_id, cx);
-            Workspace::with_id(ws_id, &name, pane)
-        };
-        Self::spawn_initial_git_stats(ws_id, ws.cwd.clone(), cx);
-        let idx = self.add_workspace_in(ws, space, cx);
-
-        let panes = if let Some(ref mut layout) = layout {
-            if let Err(e) = self.apply_layout_to(idx, layout, cx) {
-                self.close_workspace_through_model(idx, false, cx);
-                return JsonRpcError::invalid_params(format!("layout could not be applied: {e}"))
-                    .into_value();
-            }
-            self.workspaces[idx].pane_count()
-        } else {
-            1
-        };
-
-        cx.notify();
-        serde_json::json!({"index": idx, "title": name, "panes": panes})
     }
 
     fn finish_workspace_up(
@@ -734,118 +555,6 @@ impl PaneFlowApp {
         }
         Some(false)
     }
-
-    pub(super) fn workspace_list(
-        &mut self,
-        _call: Call<'_, paneflow_api::methods::NoParams>,
-        _cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        workspace_list_value(
-            &self.workspaces,
-            self.shown_workspace_idx(),
-            &self.cached_config,
-        )
-    }
-
-    pub(super) fn workspace_current(
-        &mut self,
-        _call: Call<'_, paneflow_api::methods::NoParams>,
-        cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        if let Some(ws) = self.active_workspace() {
-            let layout = ws.serialize_layout_without_scrollback(cx);
-            serde_json::json!({
-                "index": self.active_idx,
-                "title": ws.title,
-                "cwd": ws.cwd,
-                "panes": ws.pane_count(),
-                "space": crate::app::spaces::space_json(&self.cached_config, ws.space.as_ref()),
-                "layout": layout.and_then(|l| serde_json::to_value(l).ok()),
-            })
-        } else {
-            serde_json::json!(null)
-        }
-    }
-
-    pub(super) fn workspace_select(
-        &mut self,
-        call: Call<'_, paneflow_api::methods::workspace::IndexParams>,
-        cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        let Some(idx) = call.params.index else {
-            return JsonRpcError::invalid_params("missing 'index' parameter").into_value();
-        };
-        if idx < self.workspaces.len() {
-            self.activate_workspace_without_window(idx, cx);
-            serde_json::json!({"selected": idx})
-        } else {
-            index_out_of_bounds(idx, self.workspaces.len()).into_value()
-        }
-    }
-
-    pub(super) fn workspace_close(
-        &mut self,
-        call: Call<'_, paneflow_api::methods::workspace::IndexParams>,
-        cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        let Some(idx) = call.params.index else {
-            return JsonRpcError::invalid_params("missing 'index' parameter").into_value();
-        };
-        if self.workspaces.len() <= 1 {
-            return JsonRpcError::invalid_params("Cannot close the last workspace").into_value();
-        }
-        if idx >= self.workspaces.len() {
-            return index_out_of_bounds(idx, self.workspaces.len()).into_value();
-        }
-        match self.close_without_prompt(crate::app::close_policy::CloseTarget::Workspace(idx), cx) {
-            Ok(()) => serde_json::json!({"closed": idx}),
-            Err(refusal) => JsonRpcError::confirmation_required(refusal.message()).into_value(),
-        }
-    }
-
-    pub(super) fn workspace_restore_layout(
-        &mut self,
-        call: Call<'_, paneflow_api::methods::workspace::RestoreLayoutParams>,
-        cx: &mut Context<Self>,
-    ) -> serde_json::Value {
-        let params = call.raw;
-        let mut layout = match parse_layout_param(params) {
-            Ok(Some(layout)) => layout,
-            Ok(None) => {
-                return JsonRpcError::invalid_params("missing 'layout' parameter").into_value();
-            }
-            Err(error) => return error.into_value(),
-        };
-        let spec = paneflow_api::methods::workspace::RestoreLayout::SPEC;
-        if layout_requires_orchestration(&layout) && !spawn_gate_open(&spec, self.ipc_gates) {
-            return spawn_gate_refusal(&spec, self.ipc_gates).into_value();
-        }
-        let needed = layout.leaf_count();
-        if needed == 0 || needed > MAX_PANES {
-            return JsonRpcError::invalid_params(format!(
-                "layout must hold between 1 and {MAX_PANES} panes"
-            ))
-            .into_value();
-        }
-        let surplus = self
-            .active_workspace()
-            .map(|ws| surplus_panes(ws.active_tab(), needed))
-            .unwrap_or_default();
-        for pane in &surplus {
-            let target = crate::app::close_policy::CloseTarget::Pane(pane.clone());
-            if let Some(refusal) = self.close_refusal(&target, cx) {
-                return JsonRpcError::confirmation_required(refusal.message()).into_value();
-            }
-        }
-        layout.adopt_surface_names();
-        match self.apply_layout_from_json(&mut layout, cx) {
-            Ok(()) => {
-                let panes = self.active_workspace().map_or(0, |ws| ws.pane_count());
-                serde_json::json!({"restored": true, "panes": panes})
-            }
-            Err(e) => JsonRpcError::invalid_params(e).into_value(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -925,12 +634,9 @@ mod tests {
         } else {
             "/paneflow-nonexistent-9d1f/sub"
         };
-        let request = workspace_up_request(
-            &serde_json::json!({
-                "panes": [{}, {"cwd": bogus}]
-            }),
-            paneflow_api::Gates::OPEN,
-        )
+        let request = workspace_up_request(&serde_json::json!({
+            "panes": [{}, {"cwd": bogus}]
+        }))
         .expect("parsing never touches the filesystem");
         let error = request
             .resolve_cwds()
@@ -940,12 +646,9 @@ mod tests {
         assert!(error.message.starts_with("pane 1:"), "{}", error.message);
 
         let tmp = tempfile::tempdir().unwrap();
-        let resolved = workspace_up_request(
-            &serde_json::json!({
-                "panes": [{"cwd": tmp.path().to_str().unwrap()}]
-            }),
-            paneflow_api::Gates::OPEN,
-        )
+        let resolved = workspace_up_request(&serde_json::json!({
+            "panes": [{"cwd": tmp.path().to_str().unwrap()}]
+        }))
         .unwrap()
         .resolve_cwds()
         .expect("an existing folder resolves");
@@ -955,33 +658,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|cwd| cwd.is_dir())
         );
-    }
-
-    #[test]
-    fn a_workspace_create_request_defers_its_cwd() {
-        let request = workspace_create_request(
-            &serde_json::json!({
-                "name": "api",
-                "cwd": "/paneflow-nonexistent-9d1f"
-            }),
-            paneflow_api::Gates::OPEN,
-        )
-        .expect("parsing never touches the filesystem");
-        assert_eq!(request.cwd.as_deref(), Some("/paneflow-nonexistent-9d1f"));
-        assert_eq!(request.name, "api");
-    }
-
-    #[test]
-    fn a_mistyped_workspace_create_is_refused_before_the_orchestration_gate() {
-        for params in [
-            serde_json::json!({"name": 5, "layout": {"type": "pane", "surfaces": [{"env": {"A": "1"}}]}}),
-            serde_json::json!({"cwd": ["/tmp"], "layout": {"type": "pane", "surfaces": [{"command": "make"}]}}),
-        ] {
-            let error = workspace_create_request(&params, paneflow_api::Gates::OPEN)
-                .err()
-                .unwrap_or_else(|| panic!("{params} must be refused"));
-            assert_eq!(error.code, JsonRpcError::INVALID_PARAMS, "{params}");
-        }
     }
 
     #[test]
@@ -1009,63 +685,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_layout_param_absent_returns_none() {
-        let params = serde_json::json!({"name": "ws"});
-        assert!(parse_layout_param(&params).expect("ok").is_none());
-    }
-
-    #[test]
-    fn parse_layout_param_null_returns_none() {
-        let params = serde_json::json!({"layout": null});
-        assert!(parse_layout_param(&params).expect("ok").is_none());
-    }
-
-    #[test]
-    fn parse_layout_param_valid_pane_returns_some() {
-        let params = serde_json::json!({
-            "layout": { "type": "pane", "surfaces": [] }
-        });
-        let layout = parse_layout_param(&params).expect("ok").expect("some");
-        assert_eq!(layout.leaf_count(), 1);
-    }
-
-    #[test]
-    fn parse_layout_param_valid_split_returns_some() {
-        let params = serde_json::json!({
-            "layout": {
-                "type": "split",
-                "direction": "vertical",
-                "ratios": [0.5, 0.5],
-                "children": [
-                    { "type": "pane", "surfaces": [] },
-                    { "type": "pane", "surfaces": [] }
-                ]
-            }
-        });
-        let layout = parse_layout_param(&params).expect("ok").expect("some");
-        assert_eq!(layout.leaf_count(), 2);
-    }
-
-    #[test]
-    fn parse_layout_param_string_payload_returns_invalid_params() {
-        let params = serde_json::json!({"layout": "not an object"});
-        let err = parse_layout_param(&params).expect_err("err");
-        assert_eq!(err.code, JsonRpcError::INVALID_PARAMS);
-        assert!(
-            err.message.starts_with("invalid layout:"),
-            "got {:?}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn parse_layout_param_unknown_tag_returns_invalid_params() {
-        let params = serde_json::json!({"layout": { "type": "unknown_kind" }});
-        let err = parse_layout_param(&params).expect_err("err");
-        assert_eq!(err.code, JsonRpcError::INVALID_PARAMS);
-    }
-
-    #[test]
     fn workspace_create_refuses_a_missing_or_file_cwd_as_invalid_params() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let file = tmp.path().join("file");
@@ -1089,13 +708,10 @@ mod tests {
         let repo = tmp.path().join("repo");
         crate::git_fixture::committed_repo(&repo, &[("README.md", "init\n")]);
 
-        let request = workspace_up_request(
-            &serde_json::json!({"panes": [
-                {"cwd": repo, "worktree": {"branch": "feat/window", "copy_env": false}},
-                {"cwd": repo}
-            ]}),
-            paneflow_api::Gates::OPEN,
-        )
+        let request = workspace_up_request(&serde_json::json!({"panes": [
+            {"cwd": repo, "worktree": {"branch": "feat/window", "copy_env": false}},
+            {"cwd": repo}
+        ]}))
         .expect("a worktree request parses");
         let (request, prepared) = request
             .prepare_worktrees()
@@ -1121,26 +737,10 @@ mod tests {
     }
 
     #[test]
-    fn a_window_workspace_up_refuses_a_worktree_setup_without_orchestration() {
-        let refused = workspace_up_request(
-            &serde_json::json!({"panes": [
-                {"cwd": "/tmp", "worktree": {"branch": "feat/x", "setup": "make"}}
-            ]}),
-            paneflow_api::Gates::CLOSED,
-        )
-        .err()
-        .expect("a setup runs a command");
-        assert!(
-            refused.message.contains("orchestration"),
-            "{}",
-            refused.message
-        );
-        let exclusive = workspace_up_request(
-            &serde_json::json!({"panes": [
-                {"worktree": {"branch": "feat/x"}, "managed_worktree": {"path": "/tmp"}}
-            ]}),
-            paneflow_api::Gates::OPEN,
-        )
+    fn a_pane_cannot_ask_for_a_new_worktree_and_a_managed_one() {
+        let exclusive = workspace_up_request(&serde_json::json!({"panes": [
+            {"worktree": {"branch": "feat/x"}, "managed_worktree": {"path": "/tmp"}}
+        ]}))
         .err()
         .expect("the two forms are exclusive");
         assert!(
@@ -1186,56 +786,22 @@ mod tests {
         config
     }
 
-    fn spaced_workspace(id: u64, space: Option<paneflow_config::schema::SpaceId>) -> Workspace {
-        let mut workspace =
-            Workspace::empty_with_cwd_and_id(id, format!("ws{id}"), std::path::PathBuf::new());
-        workspace.space = space;
-        workspace
-    }
-
     #[test]
-    fn workspace_list_names_each_space_and_keeps_global_indices() {
-        let workspaces = vec![
-            spaced_workspace(1, None),
-            spaced_workspace(2, Some(space(1))),
-            spaced_workspace(3, None),
-        ];
-        let value = workspace_list_value(&workspaces, Some(2), &spaced_config());
-        let list = value["workspaces"].as_array().unwrap();
-        let indices: Vec<_> = list.iter().map(|ws| ws["index"].as_u64()).collect();
-        assert_eq!(indices, vec![Some(0), Some(1), Some(2)]);
-        assert_eq!(list[0]["space"], serde_json::Value::Null);
-        assert_eq!(
-            list[1]["space"],
-            serde_json::json!({ "id": space(1).as_str(), "name": "Work" })
-        );
-        assert_eq!(list[2]["active"], true);
-        assert_eq!(list[1]["active"], false);
-    }
-
-    #[test]
-    fn a_created_workspace_lands_in_the_requested_space_or_the_active_one() {
+    fn a_launched_workspace_lands_in_the_requested_space_or_the_active_one() {
         let config = spaced_config();
-        let request = workspace_create_request(
-            &serde_json::json!({ "space": "WORK" }),
-            paneflow_api::Gates::OPEN,
-        )
-        .unwrap();
+        let request =
+            workspace_up_request(&serde_json::json!({ "space": "WORK", "panes": [{}] })).unwrap();
         assert_eq!(
             resolve_target_space(&config, None, request.space.as_deref()),
             Ok(Some(space(1)))
         );
-        let up = workspace_up_request(
-            &serde_json::json!({ "space": "Default", "panes": [{}] }),
-            paneflow_api::Gates::OPEN,
-        )
-        .unwrap();
+        let up = workspace_up_request(&serde_json::json!({ "space": "Default", "panes": [{}] }))
+            .unwrap();
         assert_eq!(
             resolve_target_space(&config, Some(&space(1)), up.space.as_deref()),
             Ok(None)
         );
-        let absent =
-            workspace_create_request(&serde_json::json!({}), paneflow_api::Gates::OPEN).unwrap();
+        let absent = workspace_up_request(&serde_json::json!({ "panes": [{}] })).unwrap();
         assert_eq!(
             resolve_target_space(&config, Some(&space(1)), absent.space.as_deref()),
             Ok(Some(space(1)))
@@ -1248,12 +814,9 @@ mod tests {
             .expect_err("no space is named Client");
         assert_eq!(error.code, JsonRpcError::INVALID_PARAMS);
         assert_eq!(error.message, "unknown space: Client");
-        let error = workspace_create_request(
-            &serde_json::json!({ "space": 3 }),
-            paneflow_api::Gates::OPEN,
-        )
-        .err()
-        .expect("a space is named by a string");
+        let error = workspace_up_request(&serde_json::json!({ "space": 3, "panes": [{}] }))
+            .err()
+            .expect("a space is named by a string");
         assert_eq!(error.message, "'space' must be a string");
     }
 }

@@ -56,12 +56,6 @@ pub(super) enum RuntimeMessage {
         offset: usize,
         reply: SyncSender<Result<ghostty::RowWindow, String>>,
     },
-    SearchRows {
-        query: String,
-        max_rows: usize,
-        generation: u64,
-        reply: SyncSender<Result<ghostty::RowSearch, String>>,
-    },
     SelectionText(SyncSender<Result<Option<String>, ghostty::GhosttyError>>),
     SelectAll(SyncSender<Result<Option<String>, String>>),
     HyperlinkHover(ghostty::Point),

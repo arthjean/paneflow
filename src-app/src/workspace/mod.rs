@@ -16,10 +16,9 @@ pub use tab::{CONFINE_TIMEOUT, SpawnCwd, Tab};
 pub(crate) const MAX_TABS_PER_WORKSPACE: usize = 32;
 
 use gpui::{App, Entity, Window};
-use paneflow_config::schema::{ButtonCommand, LayoutNode};
+use paneflow_config::schema::ButtonCommand;
 
 use crate::ai_types::AgentSession;
-use crate::launch_cwd;
 use crate::layout::LayoutTree;
 use crate::pane::Pane;
 
@@ -115,6 +114,7 @@ pub(crate) fn workspace_space(id: u64) -> Option<paneflow_config::schema::SpaceI
 }
 
 impl Workspace {
+    #[cfg(test)]
     fn build(id: u64, title: String, cwd: String, root: LayoutTree) -> Self {
         Self::build_with_tab(id, title, cwd, Tab::new(String::new(), Some(root)))
     }
@@ -166,23 +166,12 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
     pub fn with_id(id: u64, title: impl Into<String>, pane: Entity<Pane>) -> Self {
-        let cwd = launch_cwd::implicit_launch_cwd().display().to_string();
+        let cwd = crate::launch_cwd::implicit_launch_cwd()
+            .display()
+            .to_string();
         Self::build(id, title.into(), cwd, LayoutTree::Leaf(pane))
-    }
-
-    pub fn with_cwd_and_id(
-        id: u64,
-        title: impl Into<String>,
-        cwd: std::path::PathBuf,
-        pane: Entity<Pane>,
-    ) -> Self {
-        Self::build(
-            id,
-            title.into(),
-            cwd.display().to_string(),
-            LayoutTree::Leaf(pane),
-        )
     }
 
     pub fn empty_with_cwd_and_id(
@@ -331,7 +320,11 @@ impl Workspace {
         self.active_tab().focus_first(window, cx);
     }
 
-    pub fn serialize_layout_without_scrollback(&self, cx: &App) -> Option<LayoutNode> {
+    #[cfg(test)]
+    pub fn serialize_layout_without_scrollback(
+        &self,
+        cx: &App,
+    ) -> Option<paneflow_config::schema::LayoutNode> {
         self.active_tab().serialize_without_scrollback(cx)
     }
 

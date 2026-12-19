@@ -78,49 +78,6 @@ impl LayoutBridge {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn split_tab_through_model(
-        &mut self,
-        tab: u64,
-        anchor: Option<&Entity<Pane>>,
-        direction: SplitDirection,
-        new_pane: &Entity<Pane>,
-        cx: &mut Context<Self>,
-    ) -> Result<(), OpError> {
-        self.adopt_layout(cx);
-        let tab = self.layout.tab_id(tab).ok_or(OpError::NotFound)?;
-        let target = match anchor {
-            Some(anchor) => self.layout.pane_id(anchor).ok_or(OpError::NotFound)?,
-            None => {
-                let state = self.layout.model.state();
-                let (ws, idx) = state.find_tab(tab).ok_or(OpError::NotFound)?;
-                state.workspaces[ws].tabs[idx]
-                    .root
-                    .as_ref()
-                    .and_then(paneflow_layout::Node::first_pane)
-                    .map(|pane| pane.id)
-                    .ok_or(OpError::NotFound)?
-            }
-        };
-        let pane = match self
-            .layout
-            .stage_tree(&LayoutTree::Leaf(new_pane.clone()), cx)
-        {
-            NewNode::Pane(pane) => pane,
-            NewNode::Split { .. } => return Err(OpError::Invalid),
-        };
-        self.apply_layout_op(
-            Op::Split {
-                target,
-                direction: super::model_direction(direction),
-                edge: paneflow_layout::Edge::After,
-                pane,
-                focus: false,
-            },
-            cx,
-        )
-        .map(|_| ())
-    }
-
     pub(crate) fn open_tab_through_model(
         &mut self,
         ws_idx: usize,

@@ -15,7 +15,7 @@ const PERFORM_EVENT: &str = "client.perform";
 const REPLY_METHOD: &str = "client.reply";
 const REPLY_DEADLINE: Duration = Duration::from_secs(10);
 const REACHABILITY_PROBE: Duration = Duration::from_secs(1);
-const COUNTERS_METHOD: &str = "system.counters";
+pub(crate) const COUNTERS_METHOD: &str = "system.counters";
 
 static LINKS: LazyLock<Mutex<HashMap<PathBuf, Link>>> = LazyLock::new(Mutex::default);
 
@@ -798,14 +798,14 @@ mod tests {
     #[test]
     fn client_perform_runs_the_window_actions_through_the_window_dispatcher() {
         let (queue, requests) = smol::channel::bounded::<crate::perform_queue::IpcRequest>(4);
-        assert!(crate::perform_queue::install_perform_queue_for_test(queue));
+        crate::perform_queue::install_perform_queue_for_test(queue);
         let window = std::thread::spawn(move || {
             let mut seen = Vec::new();
             while seen.len() < 3 {
                 let Ok(request) = requests.recv_blocking() else {
                     break;
                 };
-                assert_eq!(request.caller, paneflow_api::Principal::Window);
+                assert_eq!(request.gates, crate::perform_queue::window_gates());
                 seen.push((request.method.clone(), request.params.clone()));
                 let _ = request
                     .response_tx

@@ -168,17 +168,6 @@ pub type EnvMap = BTreeMap<String, String>;
 
 pub const DEBUG_ONLY_PREFIX: &str = "debug.";
 
-pub const WINDOW_ANSWERS_TOO: [&str; 8] = [
-    "surface.split",
-    "surface.focus",
-    "surface.rename",
-    "workspace.create",
-    "workspace.up",
-    "workspace.select",
-    "workspace.close",
-    "workspace.restore_layout",
-];
-
 pub(crate) const WINDOW: Owner = Owner::Window;
 pub(crate) const HOST_FALLBACK: Option<Owner> = Some(Owner::Host);
 pub(crate) const NO_FALLBACK: Option<Owner> = None;
@@ -258,7 +247,6 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<surface::Focus>(),
         Descriptor::of::<surface::Status>(),
         Descriptor::of::<surface::FleetList>(),
-        Descriptor::of::<events::Subscribe>(),
         Descriptor::of::<tmux::Compat>(),
         Descriptor::of::<config::ListBuiltinActions>(),
         Descriptor::of::<config::DispatchAction>(),

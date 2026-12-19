@@ -52,16 +52,6 @@ pub(crate) fn unsaved_summary(count: usize) -> String {
     )
 }
 
-pub(crate) fn unsaved_close_error(names: &[String]) -> Option<String> {
-    (!names.is_empty()).then(|| {
-        format!(
-            "Workspace has unsaved changes in {}: {}",
-            super::plural(names.len(), "file", "files"),
-            names.join(", ")
-        )
-    })
-}
-
 pub(crate) fn file_rows(
     views: &[Entity<CodeView>],
     cx: &gpui::App,
@@ -339,14 +329,5 @@ mod tests {
     fn the_summary_counts_the_unsaved_files() {
         assert_eq!(unsaved_summary(1), "You have unsaved changes in 1 file.");
         assert_eq!(unsaved_summary(3), "You have unsaved changes in 3 files.");
-    }
-
-    #[test]
-    fn an_ipc_close_names_every_unsaved_file() {
-        assert_eq!(unsaved_close_error(&[]), None);
-        assert_eq!(
-            unsaved_close_error(&["main.rs".to_string(), "lib.rs".to_string()]).as_deref(),
-            Some("Workspace has unsaved changes in 2 files: main.rs, lib.rs")
-        );
     }
 }

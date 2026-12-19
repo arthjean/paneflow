@@ -1,7 +1,5 @@
 use gpui::{Context, Focusable, Window};
-use paneflow_config::schema::LayoutNode;
 
-use crate::layout::MAX_PANES;
 use crate::{
     LayoutEvenHorizontal, LayoutEvenVertical, LayoutMainVertical, LayoutTiled, PaneFlowApp,
     SplitEqualize, ToggleZoom,
@@ -100,35 +98,6 @@ impl PaneFlowApp {
         if self.apply_preset_through_model(preset, cx) {
             self.settle_layout_focus(window, cx);
         }
-    }
-
-    pub(crate) fn apply_layout_from_json(
-        &mut self,
-        layout: &mut LayoutNode,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        paneflow_config::schema::validate_layout(layout);
-        let Some(ws_idx) = self.shown_workspace_idx() else {
-            let needed = layout.leaf_count();
-            if needed == 0 {
-                return Err("Layout has no panes".into());
-            }
-            if needed > MAX_PANES {
-                return Err(format!("Layout exceeds maximum pane count ({MAX_PANES})"));
-            }
-            return Err("No active workspace".into());
-        };
-        self.restore_layout_through_model(ws_idx, layout, cx)
-    }
-
-    pub(crate) fn apply_layout_to(
-        &mut self,
-        ws_idx: usize,
-        layout: &mut LayoutNode,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        paneflow_config::schema::validate_layout(layout);
-        self.restore_layout_through_model(ws_idx, layout, cx)
     }
 
     pub(crate) fn handle_layout_even_h(

@@ -24,13 +24,6 @@ pub(super) fn parse(
     }))
 }
 
-pub(super) fn runs_setup(request: &Request) -> bool {
-    request
-        .setup
-        .as_deref()
-        .is_some_and(|setup| !setup.is_empty())
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Prepared {
     pub(super) worktrees: Vec<Option<(Plan, ManagedWorktree)>>,

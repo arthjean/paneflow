@@ -630,21 +630,6 @@ paneflow.events = {}
 ---@return integer? code
 paneflow.events.follow = function(params) end
 
----@class paneflow.events.subscribe.params
----@field surfaces? integer[] Only stream events about these surfaces
----@field types? string[] Only stream these event types: surface_changed and the ai.* lifecycle types
-
----@class paneflow.events.subscribe.result
----@field id integer
----@field type "subscribed"
-
----Stream surface and agent events as JSON lines: a subscribed frame, then events, heartbeat and dropped frames.
----@param params paneflow.events.subscribe.params?
----@return paneflow.events.subscribe.result? result
----@return string? message
----@return integer? code
-paneflow.events.subscribe = function(params) end
-
 ---@class paneflow.fleet
 paneflow.fleet = {}
 

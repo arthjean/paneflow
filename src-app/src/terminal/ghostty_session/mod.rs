@@ -38,8 +38,8 @@ use super::service_detector::ServiceOutputTail;
 use super::types::{
     Cell, CellFlags, Color, Content, CursorShape, GridLineText, GridMetrics, HyperlinkSource,
     HyperlinkZone, Line, Modes, MouseShape, NamedColor, OverscanRow, Point, RenderableCursor, Rgb,
-    ScrollbackMatches, ScrollbackWindow, SelectionGeometry, SelectionKind, SelectionRange,
-    TerminalQueryError, TerminalWindowSize,
+    ScrollbackWindow, SelectionGeometry, SelectionKind, SelectionRange, TerminalQueryError,
+    TerminalWindowSize,
 };
 
 mod attached_runtime;
@@ -1195,40 +1195,6 @@ impl GhosttySession {
         })
     }
 
-    pub(super) fn search_rows(
-        &self,
-        query: &str,
-        max_rows: usize,
-        timeout: Duration,
-    ) -> Result<ScrollbackMatches, TerminalQueryError> {
-        let generation = self
-            .inner
-            .search_generation
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        let outcome = self.query_within(timeout, |reply| RuntimeMessage::SearchRows {
-            query: query.to_owned(),
-            max_rows,
-            generation,
-            reply,
-        });
-        if matches!(outcome, Err(TerminalQueryError::TimedOut(_))) {
-            let _ = self.inner.search_generation.compare_exchange(
-                generation,
-                generation.wrapping_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-        }
-        match outcome? {
-            ghostty::RowSearch::Complete(found) => Ok(ScrollbackMatches {
-                matches: found.matches,
-                truncated: found.truncated,
-            }),
-            ghostty::RowSearch::Superseded => Err(TerminalQueryError::Superseded),
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn extract_scrollback(&self) -> Option<String> {
         self.request(RuntimeMessage::ExtractScrollback)
@@ -1282,11 +1248,6 @@ impl GhosttySession {
             .recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|_| panic!("the runtime never reached the hold"));
         HeldRuntime { release, timed_out }
-    }
-
-    #[cfg(test)]
-    pub(super) fn search_generation_for_test(&self) -> u64 {
-        self.inner.search_generation.load(Ordering::Acquire)
     }
 
     #[cfg(test)]

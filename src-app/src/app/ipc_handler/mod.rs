@@ -2,9 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Entity, Focusable};
-use paneflow_api::Method;
-use paneflow_config::schema::{LayoutNode, PaneFlowConfig, TerminalSurfaceProfile};
+use gpui::{App, AppContext, Context, Entity};
+use paneflow_config::schema::{PaneFlowConfig, TerminalSurfaceProfile};
 use paneflow_ipc_client::ai_hook::{
     AiToolName, LifecycleEventSource, METHOD_SESSION_START, METHOD_STOP,
 };
@@ -23,27 +22,22 @@ use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, ai_types};
 
 mod agent_frames;
-mod gates;
 mod jsonrpc;
 mod params;
+mod probe;
 mod registry;
+use probe::{PATH_PROBE_TIMEOUT, probe_off_thread, unresolved_path_error};
 #[cfg(debug_assertions)]
 mod scroll_replay;
-mod split;
-use split::{PATH_PROBE_TIMEOUT, probe_off_thread, unresolved_path_error};
 mod surface_methods;
-mod tmux_compat;
 mod transcript;
 mod workspace_methods;
 mod worktree_requests;
 
-use gates::*;
 pub(crate) use jsonrpc::*;
 use params::*;
-#[cfg(test)]
-pub(crate) use registry::{Admission, admit_with};
-pub(crate) use registry::{Call, registry};
-use registry::{RegistryBuilder, spawn_gate_open, spawn_gate_refusal};
+use registry::RegistryBuilder;
+pub(crate) use registry::registry;
 pub(crate) use surface_methods::*;
 use transcript::*;
 pub(crate) use workspace_methods::*;
@@ -128,14 +122,7 @@ impl PaneFlowApp {
             if !req.state.try_start() {
                 continue;
             }
-            let result = match self.handle_ipc_as(
-                &req.caller,
-                &req.method,
-                &req.params,
-                req.caller_pid,
-                req.gates,
-                cx,
-            ) {
+            let result = match registry().serve(self, &req.method, &req.params, req.gates, cx) {
                 IpcReply::Ready(result) => result,
                 IpcReply::Deferred(job) => {
                     answer_off_thread(job, req.response_tx).detach();
@@ -153,89 +140,19 @@ impl PaneFlowApp {
             let _ = req.response_tx.send(result);
         }
     }
-
-    pub(crate) fn handle_ipc(
-        &mut self,
-        method: &str,
-        params: &serde_json::Value,
-        caller_pid: Option<i64>,
-        caller: &paneflow_api::Principal,
-        gates: paneflow_api::Gates,
-        cx: &mut Context<Self>,
-    ) -> IpcReply {
-        registry().serve(self, method, params, (caller_pid, caller), gates, cx)
-    }
-
-    pub(crate) fn handle_ipc_as(
-        &mut self,
-        caller: &paneflow_api::Principal,
-        method: &str,
-        params: &serde_json::Value,
-        caller_pid: Option<i64>,
-        gates: paneflow_api::Gates,
-        cx: &mut Context<Self>,
-    ) -> IpcReply {
-        let outer = std::mem::replace(&mut self.ipc_caller, caller.clone());
-        let reply = self.handle_ipc(method, params, caller_pid, caller, gates, cx);
-        self.ipc_caller = outer;
-        reply
-    }
-
-    pub(crate) fn ipc_caller_session(&self) -> Option<&str> {
-        match &self.ipc_caller {
-            paneflow_api::Principal::Pane { session, .. } => Some(session.as_str()),
-            _ => None,
-        }
-    }
-}
-
-fn identity() -> serde_json::Value {
-    serde_json::json!({
-        "name": "PaneFlow",
-        "version": env!("CARGO_PKG_VERSION"),
-        "protocol": "jsonrpc-2.0"
-    })
 }
 
 fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
-    use paneflow_api::methods::{config, events, surface, system, tmux, workspace};
+    use paneflow_api::methods::{config, surface};
 
     let builder = builder
-        .inline::<system::Ping>(|_| serde_json::json!({"pong": true}))
-        .inline::<system::Identify>(|_| identity())
-        .inline::<system::Counters>(|_| crate::work_counters::counters())
-        .ready::<system::Capabilities>(|app, _, _| {
-            capabilities_value(app.ipc_gates.scripting, app.ipc_gates.orchestration)
-        })
-        .ready::<workspace::List>(PaneFlowApp::workspace_list)
-        .asynchronous::<workspace::Create>(|app, call, cx| app.workspace_create_reply(call.raw, cx))
-        .ready::<workspace::Select>(PaneFlowApp::workspace_select)
-        .ready::<workspace::Close>(PaneFlowApp::workspace_close)
-        .ready::<workspace::Current>(PaneFlowApp::workspace_current)
-        .ready::<workspace::RestoreLayout>(PaneFlowApp::workspace_restore_layout)
-        .asynchronous::<workspace::Up>(|app, call, cx| app.workspace_up_reply(call.raw, cx))
-        .ready::<surface::List>(PaneFlowApp::surface_list)
         .deferred::<surface::Read>(|app, call, cx| app.surface_read_reply(call.raw, cx))
-        .deferred::<surface::Search>(|app, call, cx| app.surface_search_reply(call.raw, cx))
-        .ready::<surface::Rename>(PaneFlowApp::surface_rename)
-        .ready::<surface::SendText>(PaneFlowApp::surface_send_text)
-        .ready::<surface::SendKeystroke>(PaneFlowApp::surface_send_keystroke)
-        .asynchronous::<surface::Split>(|app, call, cx| app.surface_split_reply(call.raw, cx))
-        .ready::<surface::Focus>(PaneFlowApp::surface_focus)
-        .ready::<surface::Status>(PaneFlowApp::surface_status)
-        .ready::<surface::FleetList>(PaneFlowApp::fleet_list)
-        .stream::<events::Subscribe>()
-        .asynchronous::<tmux::Compat>(|app, call, cx| {
-            app.tmux_compat_reply(call.raw, call.caller_pid, call.caller, cx)
-        })
         .inline::<config::ListBuiltinActions>(
             |_| serde_json::json!({"actions": crate::keybindings::builtin_actions()}),
         )
         .asynchronous::<config::DispatchAction>(|app, call, cx| {
             app.client_dispatch_action_reply(call.params.name, cx)
-        })
-        .inline::<system::Describe>(|call| registry().describe(call.params.method.as_deref()))
-        .inline_for_caller::<system::WhoAmI>(paneflow_api::Principal::whoami_value);
+        });
     #[cfg(debug_assertions)]
     let builder = builder.asynchronous::<paneflow_api::methods::debug::ScrollReplay>(
         PaneFlowApp::debug_scroll_replay_reply,
@@ -296,8 +213,6 @@ mod tests {
                 }
                 state
             },
-            caller_pid: None,
-            caller: paneflow_api::Principal::External,
             gates: paneflow_api::Gates::CLOSED,
         }
     }

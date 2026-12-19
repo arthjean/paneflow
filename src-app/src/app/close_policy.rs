@@ -29,18 +29,6 @@ pub(crate) enum CloseTarget {
     DiffTerminal(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnsavedRefusal(pub(crate) Vec<String>);
-
-impl UnsavedRefusal {
-    pub(crate) fn message(&self) -> String {
-        format!(
-            "{}; save or discard them in Paneflow first",
-            crate::app::unsaved_dialog::unsaved_close_error(&self.0).unwrap_or_default()
-        )
-    }
-}
-
 pub(crate) const STALE_CLOSE_MESSAGE: &str =
     "Nothing was closed: the tabs changed while the dialog was open";
 
@@ -100,34 +88,6 @@ impl PaneFlowApp {
                 _ => Vec::new(),
             },
         }
-    }
-
-    pub(crate) fn close_refusal(
-        &self,
-        target: &CloseTarget,
-        cx: &gpui::App,
-    ) -> Option<UnsavedRefusal> {
-        let unsaved = self.unsaved_views_for_close(target, cx);
-        if unsaved.is_empty() {
-            return None;
-        }
-        let names = crate::app::unsaved_dialog::file_rows(&unsaved, cx)
-            .into_iter()
-            .map(|(name, _)| name.to_string())
-            .collect();
-        Some(UnsavedRefusal(names))
-    }
-
-    pub(crate) fn close_without_prompt(
-        &mut self,
-        target: CloseTarget,
-        cx: &mut Context<Self>,
-    ) -> Result<(), UnsavedRefusal> {
-        if let Some(refusal) = self.close_refusal(&target, cx) {
-            return Err(refusal);
-        }
-        self.perform_close(target, CloseIntent::Hold, None, cx);
-        Ok(())
     }
 
     pub(crate) fn request_close(

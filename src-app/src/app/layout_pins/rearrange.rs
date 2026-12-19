@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::TestAppContext;
 use paneflow_config::schema::TerminalSurfaceProfile;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Rig;
 use crate::agent_sessions::SessionAgent;
@@ -14,7 +17,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom,
 };
 
-pub(super) const PINS: usize = 32;
+pub(super) const PINS: usize = 27;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -457,73 +460,6 @@ fn pin_zoom_shows_one_pane_keeps_the_saved_tree_and_needs_two_panes(cx: &mut Tes
     assert_eq!(rig.requests(), Vec::<String>::new());
 }
 
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_restore_layout_keeps_the_first_panes_and_stops_the_surplus(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    three_panes(&mut rig);
-    let reply = rig.ipc(
-        "workspace.restore_layout",
-        json!({"layout": {"type": "split", "direction": "horizontal", "ratios": [0.3, 0.7],
-            "children": [{"type": "pane", "surfaces": [{}]}, {"type": "pane", "surfaces": [{}]}]}}),
-    );
-    assert_eq!(reply["result"]["restored"], json!(true), "{reply}");
-    assert_eq!(rig.shape(0, 0), "H(0.300 a, 0.700 b)");
-    assert_eq!(rig.requests(), ["stop c"]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_restore_layout_with_more_leaves_spawns_the_missing_ones(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.requests();
-    let reply = rig.ipc(
-        "workspace.restore_layout",
-        json!({"layout": {"type": "split", "direction": "vertical",
-            "children": [{"type": "pane", "surfaces": [{}]}, {"type": "pane", "surfaces": [{}]}]}}),
-    );
-    assert_eq!(reply["result"]["restored"], json!(true), "{reply}");
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-    assert_eq!(rig.requests(), ["create b"]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_surface_name_of_a_restored_layout_names_the_pane_it_opens(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.requests();
-    let reply = rig.ipc(
-        "workspace.restore_layout",
-        json!({"layout": {"type": "split", "direction": "vertical", "children": [
-            {"type": "pane", "surfaces": [{"name": "kept-pane"}]},
-            {"type": "pane", "surfaces": [{"name": "  rl-logs  "}]},
-            {"type": "pane", "surfaces": [{"name": "title", "custom_name": "chosen"}]},
-            {"type": "pane", "surfaces": [{}]}]}}),
-    );
-    assert_eq!(reply["result"]["restored"], json!(true), "{reply}");
-    assert_eq!(rig.requests(), ["create b", "create c", "create d"]);
-    let names: Vec<Option<String>> = ["a", "b", "c", "d"]
-        .into_iter()
-        .map(|pane| {
-            let terminal = rig.terminal(pane);
-            rig.cx
-                .read(|cx| terminal.read(cx).terminal.custom_name.clone())
-        })
-        .collect();
-    assert_eq!(
-        names,
-        [
-            None,
-            Some("rl-logs".to_string()),
-            Some("chosen".to_string()),
-            None
-        ],
-        "a reused pane keeps its name, a new one takes the layout's name, a custom name wins"
-    );
-}
-
 fn wait_for_typed(rig: &mut Rig<'_>, name: &str, expected: &str) {
     let terminal = rig.terminal(name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -541,37 +477,6 @@ fn wait_for_typed(rig: &mut Rig<'_>, name: &str, expected: &str) {
         rig.cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_command_and_a_prompt_of_a_layout_are_typed_into_the_panes_it_opens(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.requests();
-    let reply = rig.ipc_with(
-        "workspace.restore_layout",
-        json!({"layout": {"type": "split", "direction": "vertical", "children": [
-            {"type": "pane", "surfaces": [{}]},
-            {"type": "pane", "surfaces": [{"command": "echo restored-by-layout"}]},
-            {"type": "pane", "surfaces": [{"prompt": "prefilled-by-layout"}]}]}}),
-        paneflow_api::Gates::OPEN,
-    );
-    assert_eq!(reply["result"]["restored"], json!(true), "{reply}");
-    assert_eq!(rig.requests(), ["create b", "create c"]);
-    wait_for_typed(&mut rig, "b", "echo restored-by-layout\r");
-    wait_for_typed(&mut rig, "c", "prefilled-by-layout");
-    let created = rig.ipc_with(
-        "workspace.create",
-        json!({"name": "made", "layout": {"type": "pane",
-            "surfaces": [{"command": "echo created-by-layout"}]}}),
-        paneflow_api::Gates::OPEN,
-    );
-    assert!(created["result"]["index"].is_u64(), "{created}");
-    assert_eq!(rig.requests(), ["create d"]);
-    wait_for_typed(&mut rig, "d", "echo created-by-layout\r");
 }
 
 #[gpui::test]
@@ -688,6 +593,28 @@ fn pin_a_shell_command_of_the_config_joins_the_palette_and_runs_in_a_new_tab(
     wait_for_typed(&mut rig, "b", "echo qa-command-ran\r");
 }
 
+fn launch_workspace_up(rig: &mut Rig<'_>, params: Value) -> Result<usize, String> {
+    let launched = rig.act(|app, _, cx| app.launch_workspace_up_for_user(&params, cx))?;
+    let slot: Rc<RefCell<Option<Result<usize, String>>>> = Rc::default();
+    let sink = slot.clone();
+    rig.cx
+        .update(|_, cx| cx.spawn(async move |_| *sink.borrow_mut() = Some(launched.await)))
+        .detach();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while slot.borrow().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the workspace launch never finished"
+        );
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    rig.cx.run_until_parked();
+    let outcome = slot.borrow_mut().take().expect("the launch finished");
+    rig.act(|_, _, _| ());
+    outcome
+}
+
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_workspace_up_with_an_invalid_pane_in_the_middle_creates_nothing(cx: &mut TestAppContext) {
@@ -695,24 +622,19 @@ fn pin_workspace_up_with_an_invalid_pane_in_the_middle_creates_nothing(cx: &mut 
     rig.workspace("alpha");
     rig.requests();
     let missing = std::env::temp_dir().join("paneflow-layout-pin-missing-dir");
-    let reply = rig.ipc(
-        "workspace.up",
+    let refused = launch_workspace_up(
+        &mut rig,
         json!({"name": "delta", "panes": [{"label": "one"}, {"cwd": missing}, {"label": "three"}]}),
-    );
-    assert_eq!(reply["error"]["code"], json!(-32602), "{reply}");
-    assert!(
-        reply["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.starts_with("pane 1: ")),
-        "{reply}"
-    );
+    )
+    .expect_err("a missing pane folder refuses the whole launch");
+    assert!(refused.starts_with("pane 1: "), "{refused}");
     assert_eq!(rig.workspaces(), ["*alpha"]);
     assert_eq!(rig.requests(), Vec::<String>::new());
-    let reply = rig.ipc(
-        "workspace.up",
+    launch_workspace_up(
+        &mut rig,
         json!({"name": "delta", "panes": [{"label": "one"}, {"label": "two"}]}),
-    );
-    assert!(reply.get("result").is_some(), "{reply}");
+    )
+    .expect("the launch opens its workspace");
     assert_eq!(rig.workspaces(), ["alpha", "*delta"]);
     assert_eq!(rig.tabs(1), ["*=V(0.500 b, 0.500 c)"]);
     assert_eq!(rig.requests(), ["create b", "create c"]);
@@ -797,37 +719,6 @@ fn pin_a_panicking_op_keeps_the_last_projected_tree(cx: &mut TestAppContext) {
     split_v(&mut rig);
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.125 b, 0.125 d, 0.250 c)");
     assert_eq!(rig.requests(), vec!["create d".to_string()]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_focusing_a_surface_hidden_by_zoom_leaves_zoom_and_the_zoomed_one_keeps_it(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    three_panes(&mut rig);
-    zoom(&mut rig, "b");
-    let b = rig.surface_id("b");
-    let reply = rig.ipc("surface.focus", json!({"surface_id": b}));
-    assert_eq!(reply["result"]["focused"], json!(true), "{reply}");
-    assert_eq!(rig.model_shape(), "V(0.500 a, 0.250 b, 0.250 c)");
-    let zoomed = rig.cx.update(|_, cx| {
-        rig.app
-            .read(cx)
-            .active_workspace()
-            .is_some_and(|ws| ws.active_tab().is_zoomed())
-    });
-    assert!(zoomed, "the visible zoomed pane keeps the zoom");
-    let a = rig.surface_id("a");
-    rig.ipc("surface.focus", json!({"surface_id": a}));
-    let zoomed = rig.cx.update(|_, cx| {
-        rig.app
-            .read(cx)
-            .active_workspace()
-            .is_some_and(|ws| ws.active_tab().is_zoomed())
-    });
-    assert!(!zoomed, "focusing a hidden pane leaves zoom");
-    assert_eq!(rig.requests(), Vec::<String>::new());
 }
 
 #[gpui::test]

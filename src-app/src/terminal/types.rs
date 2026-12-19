@@ -413,19 +413,12 @@ pub struct ScrollbackWindow {
     pub eof: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScrollbackMatches {
-    pub matches: Vec<(i32, String)>,
-    pub truncated: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalQueryError {
     Unavailable,
     Busy,
     TimedOut(std::time::Duration),
     Failed(String),
-    Superseded,
 }
 
 impl std::fmt::Display for TerminalQueryError {
@@ -439,7 +432,6 @@ impl std::fmt::Display for TerminalQueryError {
                 timeout.as_millis()
             ),
             Self::Failed(reason) => write!(f, "the terminal runtime failed: {reason}"),
-            Self::Superseded => f.write_str("the search was superseded by a newer search"),
         }
     }
 }

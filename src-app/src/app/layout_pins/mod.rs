@@ -16,7 +16,6 @@ mod worker;
 mod worktree_flows;
 mod worktrees;
 
-use std::cell::RefCell;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -30,7 +29,6 @@ use serde_json::Value;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::{FakeHost, HostRequest};
-use crate::app::ipc_handler::{IpcReply, promote_response};
 use crate::pane::{Pane, PaneEvent};
 use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
@@ -162,6 +160,31 @@ pub(super) fn forget_the_previous_pin() {
     let _ = std::fs::remove_file(&session);
 }
 
+pub(super) fn perform(
+    cx: &mut VisualTestContext,
+    action: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let (sent, answered) = std::sync::mpsc::channel();
+    let payload = serde_json::json!({"action": action, "args": args});
+    std::thread::spawn(move || {
+        let _ = sent.send(crate::control_link::perform(&payload));
+    });
+    let deadline = Instant::now() + IPC_WAIT;
+    loop {
+        cx.run_until_parked();
+        if let Ok(answer) = answered.try_recv() {
+            cx.run_until_parked();
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "client.perform {action} never answered"
+        );
+        std::thread::sleep(PUMP_INTERVAL);
+    }
+}
+
 pub(crate) fn assert_isolated_home() {
     assert_eq!(
         std::env::var(CHILD_ENV).as_deref(),
@@ -290,13 +313,12 @@ impl<'a> Rig<'a> {
     }
 
     pub(super) fn listed_surface_ids(&mut self) -> Vec<u64> {
-        let reply = self.ipc("surface.list", serde_json::json!({}));
-        let mut ids: Vec<u64> = reply["result"]["surfaces"]
-            .as_array()
-            .unwrap_or_else(|| panic!("surface.list lists surfaces: {reply}"))
-            .iter()
-            .filter_map(|surface| surface["surface_id"].as_u64())
-            .collect();
+        let mut ids: Vec<u64> = self.act(|app, _, cx| {
+            app.collect_surface_meta(cx)
+                .into_iter()
+                .map(|surface| surface.surface_id)
+                .collect()
+        });
         ids.sort_unstable();
         ids
     }
@@ -335,49 +357,22 @@ impl<'a> Rig<'a> {
         self.sync();
     }
 
-    pub(super) fn ipc(&mut self, method: &str, params: Value) -> Value {
-        self.ipc_with(method, params, paneflow_api::Gates::CLOSED)
+    pub(super) fn rename_surface_from_the_server(&mut self, name: &str, new_name: Option<&str>) {
+        let surface = paneflow_layout::SurfaceId(self.surface_id(name));
+        let name = new_name.map(str::to_string);
+        self.act(|app, _, cx| {
+            let mut server = app.layout.model().clone();
+            server
+                .apply(paneflow_layout::Op::RenameSurface { surface, name }, 0)
+                .expect("the server renames the surface");
+            app.reconcile_layout(server.snapshot(), cx);
+        });
     }
 
-    pub(super) fn ipc_with(
-        &mut self,
-        method: &str,
-        params: Value,
-        gates: paneflow_api::Gates,
-    ) -> Value {
-        self.ipc_as(method, params, gates, &paneflow_api::Principal::Window)
-    }
-
-    pub(super) fn ipc_as(
-        &mut self,
-        method: &str,
-        params: Value,
-        gates: paneflow_api::Gates,
-        caller: &paneflow_api::Principal,
-    ) -> Value {
-        let reply =
-            self.act(|app, _, cx| app.handle_ipc_as(caller, method, &params, None, gates, cx));
-        let slot: Rc<RefCell<Option<Value>>> = Rc::default();
-        match reply {
-            IpcReply::Ready(value) => *slot.borrow_mut() = Some(value),
-            IpcReply::Deferred(job) => *slot.borrow_mut() = Some(job()),
-            IpcReply::Async(task) => {
-                let sink = slot.clone();
-                self.cx
-                    .update(|_, cx| cx.spawn(async move |_| *sink.borrow_mut() = Some(task.await)))
-                    .detach();
-            }
-        }
-        let deadline = Instant::now() + IPC_WAIT;
-        while slot.borrow().is_none() {
-            assert!(Instant::now() < deadline, "{method} never answered");
-            self.cx.run_until_parked();
-            std::thread::sleep(PUMP_INTERVAL);
-        }
-        self.cx.run_until_parked();
+    pub(super) fn perform(&mut self, action: &str, args: Value) -> Result<Value, String> {
+        let answer = perform(self.cx, action, args);
         self.sync();
-        let answer = slot.borrow_mut().take().unwrap_or(Value::Null);
-        promote_response(answer, Value::from(1))
+        answer
     }
 
     fn settle_pending_focus(&mut self) {

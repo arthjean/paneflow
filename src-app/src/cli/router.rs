@@ -41,10 +41,10 @@ mod tests {
         }
         for method in paneflow_host::control::CONTROLLER_ONLY_METHODS {
             let spec = catalog.get(method).expect(method).spec;
-            let expected = if paneflow_api::methods::WINDOW_ANSWERS_TOO.contains(method) {
-                Owner::Worker
-            } else {
+            let expected = if ["workspace.list", "workspace.current"].contains(method) {
                 Owner::Window
+            } else {
+                Owner::Worker
             };
             assert_eq!(spec.owner, expected, "{method}");
             assert_eq!(spec.fallback, None, "{method}");

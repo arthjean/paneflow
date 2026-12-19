@@ -1,5 +1,4 @@
 use gpui::{App, Entity, Window};
-use paneflow_config::schema::LayoutNode;
 
 use crate::layout::LayoutTree;
 use crate::pane::Pane;
@@ -154,7 +153,11 @@ impl Tab {
         }
     }
 
-    pub fn serialize_without_scrollback(&self, cx: &App) -> Option<LayoutNode> {
+    #[cfg(test)]
+    pub fn serialize_without_scrollback(
+        &self,
+        cx: &App,
+    ) -> Option<paneflow_config::schema::LayoutNode> {
         let tree = self.saved_layout.as_ref().or(self.root.as_ref())?;
         Some(tree.serialize_without_scrollback(cx))
     }

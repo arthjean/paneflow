@@ -12,8 +12,6 @@ pub struct IpcRequest {
     pub params: Value,
     pub response_tx: mpsc::Sender<Value>,
     pub state: Arc<RequestState>,
-    pub caller_pid: Option<i64>,
-    pub caller: paneflow_api::Principal,
     pub gates: paneflow_api::Gates,
 }
 
@@ -60,34 +58,36 @@ const IPC_STARTED_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) fn start() -> smol::channel::Receiver<IpcRequest> {
     let (tx, rx) = smol::channel::bounded(IPC_REQUEST_QUEUE_CAPACITY);
-    let _ = PERFORM_QUEUE.set(tx);
+    install(tx);
     rx
 }
 
-static PERFORM_QUEUE: std::sync::OnceLock<smol::channel::Sender<IpcRequest>> =
-    std::sync::OnceLock::new();
+static PERFORM_QUEUE: std::sync::Mutex<Option<smol::channel::Sender<IpcRequest>>> =
+    std::sync::Mutex::new(None);
+
+fn install(queue: smol::channel::Sender<IpcRequest>) {
+    *PERFORM_QUEUE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(queue);
+}
 
 #[cfg(test)]
-pub(crate) fn install_perform_queue_for_test(queue: smol::channel::Sender<IpcRequest>) -> bool {
-    PERFORM_QUEUE.set(queue).is_ok()
+pub(crate) fn install_perform_queue_for_test(queue: smol::channel::Sender<IpcRequest>) {
+    install(queue);
 }
 
 pub(crate) fn perform_on_window(method: &str, params: Value) -> Result<Value, String> {
     let queue = PERFORM_QUEUE
-        .get()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
         .ok_or_else(|| "this Paneflow process runs no window".to_string())?;
-    let principal = paneflow_api::Principal::Window;
-    let gates = window_policy().current().gates_for(&principal);
     let envelope = dispatch_to_gpui(
-        queue,
+        &queue,
         method.to_string(),
         params,
         json!(method),
-        Caller {
-            pid: None,
-            principal,
-        },
-        gates,
+        window_gates(),
     );
     match envelope.get("error") {
         Some(error) if !error.is_null() => Err(error["message"]
@@ -103,7 +103,6 @@ fn dispatch_to_gpui(
     method: String,
     params: Value,
     id: Value,
-    caller: Caller,
     gates: paneflow_api::Gates,
 ) -> Value {
     let (resp_tx, resp_rx) = mpsc::channel();
@@ -114,8 +113,6 @@ fn dispatch_to_gpui(
         params,
         response_tx: resp_tx,
         state: Arc::clone(&state),
-        caller_pid: caller.pid,
-        caller: caller.principal,
         gates,
     };
 
@@ -136,11 +133,6 @@ fn dispatch_to_gpui(
         started_reply_timeout,
         id,
     )
-}
-
-struct Caller {
-    pid: Option<i64>,
-    principal: paneflow_api::Principal,
 }
 
 fn await_or_cancel(
@@ -183,6 +175,12 @@ fn await_or_cancel(
     }
 }
 
+pub(crate) fn window_gates() -> paneflow_api::Gates {
+    window_policy()
+        .current()
+        .gates_for(&paneflow_api::Principal::Window)
+}
+
 fn window_policy() -> paneflow_host::policy::PolicySource {
     paneflow_host::policy::PolicySource::new(
         paneflow_home::config_path().unwrap_or_default(),
@@ -192,7 +190,7 @@ fn window_policy() -> paneflow_host::policy::PolicySource {
 
 #[cfg(test)]
 mod dispatch_tests {
-    use super::{Caller, IpcRequest, RequestState, await_or_cancel, dispatch_to_gpui};
+    use super::{IpcRequest, RequestState, await_or_cancel, dispatch_to_gpui};
     use serde_json::json;
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
@@ -206,8 +204,6 @@ mod dispatch_tests {
             params: json!({}),
             response_tx,
             state: Arc::new(RequestState::default()),
-            caller_pid: None,
-            caller: paneflow_api::Principal::External,
             gates: paneflow_api::Gates::CLOSED,
         }
     }
@@ -222,10 +218,6 @@ mod dispatch_tests {
             "surface.read".to_string(),
             json!({ "surface_id": 1 }),
             json!("req-overload"),
-            Caller {
-                pid: None,
-                principal: paneflow_api::Principal::External,
-            },
             paneflow_api::Gates::CLOSED,
         );
 
@@ -244,10 +236,6 @@ mod dispatch_tests {
             "surface.read".to_string(),
             json!({ "surface_id": 1 }),
             json!("req-closed"),
-            Caller {
-                pid: None,
-                principal: paneflow_api::Principal::External,
-            },
             paneflow_api::Gates::CLOSED,
         );
 

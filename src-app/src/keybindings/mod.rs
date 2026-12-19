@@ -4,9 +4,9 @@ mod defaults;
 mod display;
 mod registry;
 
-pub use apply::{
-    host_os, keyboard_layout_changed, keystrokes_conflict, parse_keystroke, register_editing_keys,
-};
+#[cfg(test)]
+pub use apply::parse_keystroke;
+pub use apply::{host_os, keyboard_layout_changed, keystrokes_conflict, register_editing_keys};
 pub use chord_query::{ChordFit, ChordPattern};
 pub use display::{
     ShortcutEntry, default_keys, effective_shortcuts, format_keystroke, is_bare_modifier,

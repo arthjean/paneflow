@@ -43,19 +43,18 @@ fn activate(rig: &mut Rig<'_>) {
 }
 
 fn listed(rig: &mut Rig<'_>, name: &str) -> (String, Option<String>) {
-    let surface_id = rig.surface_id(name);
-    let reply = rig.ipc("surface.list", json!({}));
-    let surface = reply["result"]["surfaces"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .iter()
-        .find(|surface| surface["surface_id"] == surface_id)
-        .unwrap_or_else(|| panic!("surface {name} is listed: {reply}"))
-        .clone();
-    (
-        surface["state"].as_str().unwrap_or_default().to_string(),
-        surface["tab_state"].as_str().map(str::to_string),
-    )
+    let terminal = rig.terminal(name);
+    let pane = rig.pane(name);
+    rig.act(|app, _, cx| {
+        let state = crate::pane_state::of_terminal(&terminal.read(cx).terminal, cx);
+        let tab_state = app
+            .workspaces
+            .iter()
+            .flat_map(|workspace| workspace.tabs())
+            .find(|tab| tab.collect_panes().contains(&pane))
+            .map(|tab| crate::pane_state::of_tab(tab, cx).wire().to_string());
+        (state.wire().to_string(), tab_state)
+    })
 }
 
 fn state(rig: &mut Rig<'_>, name: &str) -> String {
@@ -551,7 +550,7 @@ impl<'a> Shown<'a> {
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_working_row_shows_three_rex_dots_and_an_idle_row_an_empty_slot(cx: &mut TestAppContext) {
+fn pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot(cx: &mut TestAppContext) {
     let mut shown = Shown::mount(cx);
     shown.open_tab();
     shown.select(1);

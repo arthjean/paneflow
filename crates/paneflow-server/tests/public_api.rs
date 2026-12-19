@@ -277,6 +277,32 @@ fn api_help_lists_every_served_method_with_the_schemas_of_its_arguments_and_resu
 }
 
 #[test]
+fn system_describe_lists_the_live_event_stream_and_refuses_the_retired_window_stream() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = start_server(home.path());
+    let (client, _received) = link(&server);
+    let retired = client
+        .call(
+            "system.describe",
+            json!({"method": "events.subscribe"}),
+            PATIENCE,
+        )
+        .expect_err("the window event stream was retired");
+    assert_eq!(retired.code, "method_not_found", "{retired:?}");
+    let direct = client
+        .call("events.subscribe", json!({}), PATIENCE)
+        .expect_err("the retired method cannot be called");
+    assert_eq!(direct.code, "method_not_found", "{direct:?}");
+    client
+        .call(
+            "system.describe",
+            json!({"method": "events.follow"}),
+            PATIENCE,
+        )
+        .expect("the server event stream remains available");
+}
+
+#[test]
 fn llms_txt_renders_the_protocol_the_limits_every_method_and_every_event() {
     let home = tempfile::tempdir().expect("a home");
     let server = start_server(home.path());

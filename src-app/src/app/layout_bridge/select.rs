@@ -122,18 +122,4 @@ impl PaneFlowApp {
             log::debug!("layout: the selected surface was refused: {error}");
         }
     }
-
-    pub(crate) fn rename_surface_through_model(
-        &mut self,
-        surface: gpui::EntityId,
-        name: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.adopt_layout(cx);
-        let Some(surface) = self.layout.surface_id_of(surface) else {
-            return false;
-        };
-        self.apply_layout_op(Op::RenameSurface { surface, name }, cx)
-            .is_ok()
-    }
 }

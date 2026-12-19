@@ -1,39 +1,9 @@
 use gpui::{Context, Entity};
-use paneflow_config::schema::LayoutNode;
-use paneflow_layout::{NewNode, Op, OpError, Preset, TabId};
+use paneflow_layout::{Op, OpError, Preset, TabId};
 
 use crate::PaneFlowApp;
-use crate::layout::{LayoutTree, MAX_PANES};
+use crate::layout::LayoutTree;
 use crate::pane::Pane;
-
-type LaunchInput = (u64, Option<String>, Option<String>);
-
-fn launch_inputs_of(node: &NewNode, found: &mut Vec<LaunchInput>) {
-    match node {
-        NewNode::Pane(pane) => {
-            for surface in &pane.surfaces {
-                let definition = &surface.definition;
-                if definition
-                    .surface_type
-                    .as_deref()
-                    .is_some_and(|kind| kind != "terminal")
-                {
-                    continue;
-                }
-                let command = definition.command.clone().filter(|text| !text.is_empty());
-                let prompt = definition.prompt.clone().filter(|text| !text.is_empty());
-                if command.is_some() || prompt.is_some() {
-                    found.push((surface.id.0, command, prompt));
-                }
-            }
-        }
-        NewNode::Split { children, .. } => {
-            for child in children {
-                launch_inputs_of(child, found);
-            }
-        }
-    }
-}
 
 impl PaneFlowApp {
     fn model_active_tab(&mut self, ws_idx: usize, cx: &mut Context<Self>) -> Option<TabId> {
@@ -144,34 +114,6 @@ impl PaneFlowApp {
         let _ = self.apply_layout_op(Op::SetZoom { tab, pane: None }, cx);
     }
 
-    pub(crate) fn reveal_surface_through_model(
-        &mut self,
-        surface_id: u64,
-        cx: &mut Context<Self>,
-    ) -> Option<crate::app::ipc_handler::SurfaceLocation> {
-        let loc = self.locate_surface(surface_id)?;
-        self.adopt_layout(cx);
-        let pane_id = self.layout.pane_id(&loc.pane)?;
-        let state = self.layout.model.state();
-        let (ws, tab) = state.find_pane(pane_id)?;
-        let tab = &state.workspaces[ws].tabs[tab];
-        let (tab, hidden) = (tab.id, tab.zoomed.is_some_and(|zoomed| zoomed != pane_id));
-        let app_tab = self.layout.app_tab_id(tab)?;
-        let tab_idx = self.workspaces[loc.workspace_idx]
-            .tabs()
-            .iter()
-            .position(|t| t.id == app_tab)?;
-        let pending = self.pending_pane_focus.clone();
-        if self.workspaces[loc.workspace_idx].active_tab_idx() != tab_idx {
-            self.select_tab_through_model(loc.workspace_idx, tab_idx, cx);
-        }
-        if hidden {
-            let _ = self.apply_layout_op(Op::SetZoom { tab, pane: None }, cx);
-        }
-        self.pending_pane_focus = pending;
-        self.locate_surface(surface_id)
-    }
-
     pub(crate) fn reveal_pane_through_model(
         &mut self,
         ws_idx: usize,
@@ -228,84 +170,6 @@ impl PaneFlowApp {
         };
         if let Some(tab) = self.model_active_tab(ws_idx, cx) {
             let _ = self.apply_layout_op(Op::Equalize { tab }, cx);
-        }
-    }
-
-    pub(crate) fn restore_layout_through_model(
-        &mut self,
-        ws_idx: usize,
-        layout: &LayoutNode,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let needed = layout.leaf_count();
-        if needed == 0 {
-            return Err("Layout has no panes".into());
-        }
-        if needed > MAX_PANES {
-            return Err(format!("Layout exceeds maximum pane count ({MAX_PANES})"));
-        }
-        let Some(tab) = self.model_active_tab(ws_idx, cx) else {
-            return Err("No active workspace".into());
-        };
-        let fallback = std::path::PathBuf::from(&self.workspaces[ws_idx].cwd);
-        let node = self.layout.model.reserve_node(layout);
-        self.stage_restored_surfaces(&node, &fallback);
-        let mut launches = Vec::new();
-        launch_inputs_of(&node, &mut launches);
-        self.apply_layout_op(Op::RestoreLayout { tab, layout: node }, cx)
-            .map_err(|error| match error {
-                OpError::PaneLimit => format!("Layout exceeds maximum pane count ({MAX_PANES})"),
-                _ => "No active workspace".into(),
-            })?;
-        for (surface, command, prompt) in launches {
-            let Some(terminal) = self.terminal_for_surface(surface) else {
-                continue;
-            };
-            match (command, prompt) {
-                (Some(command), prompt) => {
-                    Self::schedule_launch_command(&terminal, command, prompt, usize::MAX, cx);
-                }
-                (None, Some(prompt)) => {
-                    Self::schedule_prompt_prefill(&terminal, prompt, usize::MAX, cx);
-                }
-                (None, None) => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn stage_restored_surfaces(&mut self, node: &NewNode, fallback: &std::path::Path) {
-        match node {
-            NewNode::Pane(pane) => {
-                for surface in &pane.surfaces {
-                    let definition = surface.definition.clone();
-                    let fallback = fallback.to_path_buf();
-                    self.layout.staged_surfaces.insert(
-                        surface.id,
-                        Box::new(move |_, ws_id, cx| {
-                            match Self::build_restored_surface(ws_id, &definition, &fallback, cx) {
-                                Some(surface) => surface,
-                                None => {
-                                    let view = gpui::AppContext::new(cx, |cx| {
-                                        crate::terminal::TerminalView::with_cwd(
-                                            ws_id,
-                                            Some(fallback),
-                                            None,
-                                            cx,
-                                        )
-                                    });
-                                    super::subscribed_terminal(view, cx)
-                                }
-                            }
-                        }),
-                    );
-                }
-            }
-            NewNode::Split { children, .. } => {
-                for child in children {
-                    self.stage_restored_surfaces(child, fallback);
-                }
-            }
         }
     }
 

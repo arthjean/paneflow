@@ -26,7 +26,6 @@ use crate::pane::{Pane, PaneSurface};
 use crate::workspace::Workspace;
 
 pub(crate) use effects::HeldSurface;
-pub(crate) use gestures::model_direction;
 
 pub(crate) type Spawner =
     Box<dyn FnOnce(&mut PaneFlowApp, u64, &mut Context<PaneFlowApp>) -> PaneSurface>;
@@ -56,7 +55,6 @@ pub(crate) struct LayoutBridge {
     staged_workspaces: HashMap<WorkspaceId, Workspace>,
     held: HashMap<SessionId, HeldSurface>,
     pub(crate) sync: sync::LayoutSync,
-    pub(crate) acting_pane: Option<String>,
     focus_sent: Option<PaneId>,
     pub(crate) closing_worktrees: Vec<ClosingWorktrees>,
     #[cfg(test)]
@@ -90,7 +88,6 @@ impl LayoutBridge {
             staged_workspaces: HashMap::new(),
             held: HashMap::new(),
             sync: sync::LayoutSync::default(),
-            acting_pane: None,
             focus_sent: None,
             closing_worktrees: Vec::new(),
             #[cfg(test)]
@@ -808,11 +805,10 @@ impl PaneFlowApp {
         self.terminal_for_surface(surface_id)?;
         let state = self.layout.model.state();
         let location = state.find_surface(SurfaceId(surface_id))?;
-        let (workspace_idx, tab_idx) = state.find_pane(location.pane)?;
+        let (workspace_idx, _) = state.find_pane(location.pane)?;
         let pane = self.layout.panes.get(&location.pane)?.clone();
         Some(crate::app::ipc_handler::SurfaceLocation {
             workspace_idx,
-            tab_idx,
             pane,
         })
     }

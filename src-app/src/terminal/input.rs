@@ -9,7 +9,6 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, TouchPhase, Window,
 };
 
-use paneflow_host::InputOrigin;
 use paneflow_terminal_ghostty as ghostty;
 
 use crate::app::diff_dock::code::spawn_blocking_then;
@@ -1405,20 +1404,6 @@ impl TerminalView {
         self.prefill(&format!("{text} "), |_, _, _| {}, window, cx)
     }
 
-    pub(crate) fn write_program_injected_text(&self, text: &str) -> Result<(), &'static str> {
-        let mode = self.terminal.session_backend().modes();
-        if mode.contains(Modes::BRACKETED_PASTE) {
-            super::view::input_outcome(self.terminal.write_ghostty_paste_from(
-                normalize_paste_text(text),
-                false,
-                ghostty::ClipboardLocation::Standard,
-                InputOrigin::Program,
-            ))
-        } else {
-            self.write_program_text(text)
-        }
-    }
-
     pub(super) fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
@@ -1707,7 +1692,7 @@ mod tests {
     use paneflow_terminal_ghostty as ghostty;
 
     use super::{engine_axis, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text};
-    use crate::terminal::types::{Modes, ShellQuoting};
+    use crate::terminal::types::ShellQuoting;
     use std::path::PathBuf;
 
     #[test]
@@ -1773,11 +1758,6 @@ mod tests {
     #[test]
     fn character_preferred_altgr_bypasses_control_escape_routing() {
         let keystroke = gpui::Keystroke::parse("ctrl-alt-q").unwrap();
-        assert_eq!(
-            crate::keys::to_esc_str(&keystroke, &Modes::empty(), false).as_deref(),
-            Some("\x11"),
-            "without the character-input signal, Ctrl+Q maps to DC1"
-        );
         assert!(
             super::direct_key(&keystroke, false, true, ghostty::KeyAction::Press).is_none(),
             "AltGr character input must wait for the text commit"

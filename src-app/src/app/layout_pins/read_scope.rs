@@ -1,11 +1,8 @@
 use gpui::TestAppContext;
-use paneflow_api::Principal;
-use paneflow_api::policy::{Policy, Section, Switches};
 use serde_json::{Value, json};
 
 use super::Rig;
 use crate::SplitVertically;
-use crate::app::ipc_handler::{Admission, admit_with};
 
 pub(super) const PINS: usize = 4;
 
@@ -29,155 +26,91 @@ fn two_workspaces(rig: &mut Rig<'_>) -> (u64, u64, u64) {
     )
 }
 
-fn caller(rig: &mut Rig<'_>, name: &str) -> Principal {
-    Principal::Pane {
-        session: rig.session_of(name).to_string(),
-        workspace: None,
-    }
+fn scoped_to(rig: &mut Rig<'_>, caller: &str, mut args: Value) -> Value {
+    args["scope_session"] = json!(rig.session_of(caller).to_string());
+    args
 }
 
-fn orchestration() -> Policy {
-    Policy {
-        section: Section::Set(Switches::from_keys(None, Some(true))),
-        ..Policy::default()
-    }
+fn read_text(read: &Result<Value, String>) -> &str {
+    read.as_ref()
+        .map(|result| result["text"].as_str().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("the read is answered: {error}"))
 }
 
-fn admitted(
-    rig: &mut Rig<'_>,
-    caller: &Principal,
-    method: &str,
-    mut params: Value,
-    policy: &Policy,
-) -> Value {
-    let grants = paneflow_api::grants::GrantView::NONE;
-    match admit_with(caller, method, &mut params, policy, &grants) {
-        Admission::Allowed(gates) => rig.ipc_as(method, params, gates, caller),
-        Admission::Refused { code, message, .. } => {
-            json!({"error": {"code": code, "message": message}})
-        }
-    }
-}
-
-fn listed(reply: &Value) -> Vec<u64> {
-    let mut ids: Vec<u64> = reply["result"]["surfaces"]
-        .as_array()
-        .unwrap_or_else(|| panic!("surface.list lists surfaces: {reply}"))
-        .iter()
-        .filter_map(|surface| surface["surface_id"].as_u64())
-        .collect();
-    ids.sort_unstable();
-    ids
-}
-
-fn sorted(mut ids: Vec<u64>) -> Vec<u64> {
-    ids.sort_unstable();
-    ids
-}
-
-fn refused_with_the_read_hint(reply: &Value) {
-    let message = reply["error"]["message"].as_str().unwrap_or_default();
+fn refused_with_the_read_hint(read: &Result<Value, String>) {
+    let message = read
+        .as_ref()
+        .expect_err("a read outside the calling pane's workspace is refused");
     assert!(
         message.ends_with(&paneflow_api::policy::cross_workspace_read_hint()),
-        "{reply}"
+        "{message}"
     );
-    assert!(reply.get("result").is_none(), "{reply}");
-    assert!(!reply.to_string().contains("beta-needle"), "{reply}");
+    assert!(!message.contains("beta-needle"), "{message}");
+}
+
+fn not_own_surface(reply: &Result<Value, String>) {
+    let message = reply
+        .as_ref()
+        .expect_err("a workspace-less pane reaches only its own surface");
+    assert!(
+        message.contains("is not the calling pane's own surface"),
+        "{message}"
+    );
+}
+
+fn confined(rig: &mut Rig<'_>, args: Value) -> Value {
+    let mut args = scoped_to(rig, "a", args);
+    args[paneflow_api::authorize::SCOPE_SESSION_ONLY] = json!(true);
+    args
+}
+
+fn surface_name(rig: &mut Rig<'_>, surface: u64) -> String {
+    rig.act(|app, _, cx| {
+        app.collect_surface_meta(cx)
+            .into_iter()
+            .find(|meta| meta.surface_id == surface)
+            .map(|meta| meta.name)
+            .expect("the surface has a name")
+    })
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_pane_caller_lists_reads_and_searches_only_its_own_workspace(cx: &mut TestAppContext) {
+fn pin_a_read_performed_for_a_pane_stays_in_the_workspace_of_that_pane(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
-    let (a, b, c) = two_workspaces(&mut rig);
-    let pane = caller(&mut rig, "a");
-    let closed = Policy::default();
-    let own = sorted(vec![a, b]);
+    let (_, b, c) = two_workspaces(&mut rig);
 
-    let scoped = admitted(&mut rig, &pane, "surface.list", json!({}), &closed);
-    assert_eq!(listed(&scoped), own, "{scoped}");
-
-    let widened = admitted(
-        &mut rig,
-        &pane,
-        "surface.list",
-        json!({"scope": "all"}),
-        &closed,
-    );
-    assert_eq!(listed(&widened), own, "{widened}");
-
-    for (method, params) in [
-        ("surface.read", json!({"surface_id": c})),
-        (
-            "surface.search",
-            json!({"surface_id": c, "pattern": "needle"}),
-        ),
-        (
-            "surface.read",
-            json!({"surface_id": c, "scope": "all", "fenced": false}),
-        ),
+    for args in [
+        json!({"surface_id": c}),
+        json!({"surface_id": c, "fenced": false}),
     ] {
-        let refused = admitted(&mut rig, &pane, method, params, &closed);
-        refused_with_the_read_hint(&refused);
+        let args = scoped_to(&mut rig, "a", args);
+        refused_with_the_read_hint(&rig.perform("surface_read", args));
     }
 
-    let foreign_claim = json!({
-        "surface_id": b,
-        "scope_session": rig.session_of("c").to_string(),
-        "fenced": false,
-    });
-    let own_read = admitted(&mut rig, &pane, "surface.read", foreign_claim, &closed);
-    let text = own_read["result"]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("alpha-needle"), "{own_read}");
-
-    let outside = admitted(
-        &mut rig,
-        &Principal::External,
-        "surface.list",
-        json!({}),
-        &closed,
-    );
-    assert_eq!(listed(&outside), sorted(vec![a, b, c]), "{outside}");
-
-    let foreign_name = outside["result"]["surfaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|surface| surface["surface_id"].as_u64() == Some(c))
-        .and_then(|surface| surface["name"].as_str())
-        .unwrap_or_else(|| panic!("the foreign surface has a name: {outside}"))
-        .to_string();
-    for name in [foreign_name.as_str(), "no-such-pane"] {
-        for method in ["surface.read", "surface.search"] {
-            let missed = admitted(
-                &mut rig,
-                &pane,
-                method,
-                json!({"name": name, "pattern": "needle"}),
-                &closed,
-            );
-            let message = missed["error"]["message"].as_str().unwrap_or_default();
-            assert!(message.contains("no surface named"), "{missed}");
-            let available: Vec<&str> = message
-                .split_once("available: [")
-                .and_then(|(_, rest)| rest.strip_suffix(']'))
-                .unwrap_or_else(|| panic!("the miss names the reachable surfaces: {missed}"))
-                .split(", ")
-                .collect();
-            assert!(!available.is_empty(), "{missed}");
-            assert!(!available.contains(&foreign_name.as_str()), "{missed}");
-            assert!(!missed.to_string().contains("beta-needle"), "{missed}");
-        }
-    }
-}
-
-fn not_own_surface(reply: &Value) {
-    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    let args = scoped_to(&mut rig, "a", json!({"surface_id": b, "fenced": false}));
+    let neighbour = rig.perform("surface_read", args);
     assert!(
-        message.contains("is not the calling pane's own surface"),
-        "{reply}"
+        read_text(&neighbour).contains("alpha-needle"),
+        "{neighbour:?}"
     );
-    assert!(reply.get("result").is_none(), "{reply}");
+
+    let foreign_name = surface_name(&mut rig, c);
+    for name in [foreign_name.as_str(), "no-such-pane"] {
+        let args = scoped_to(&mut rig, "a", json!({"name": name}));
+        let missed = rig.perform("surface_read", args);
+        let message = missed.as_ref().expect_err("the name is out of reach");
+        assert!(message.contains("no surface named"), "{message}");
+        let available: Vec<&str> = message
+            .split_once("available: [")
+            .and_then(|(_, rest)| rest.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("the miss names the reachable surfaces: {message}"))
+            .split(", ")
+            .collect();
+        assert!(!available.is_empty(), "{message}");
+        assert!(!available.contains(&foreign_name.as_str()), "{message}");
+        assert!(!message.contains("beta-needle"), "{message}");
+    }
 }
 
 #[gpui::test]
@@ -187,128 +120,75 @@ fn pin_a_pane_with_no_server_workspace_reaches_only_its_own_surface_in_the_windo
 ) {
     let mut rig = Rig::mount(cx);
     let (a, b, _) = two_workspaces(&mut rig);
-    let own = rig.session_of("a").to_string();
-    let window = Principal::Window;
-    let gates = Policy::default().gates_for(&window);
-    let confined = |extra: Value| {
-        let mut params = extra;
-        params["scope_session"] = json!(own);
-        params[paneflow_api::authorize::SCOPE_SESSION_ONLY] = json!(true);
-        params
-    };
+    let args = confined(&mut rig, json!({"surface_id": b, "fenced": false}));
+    not_own_surface(&rig.perform("surface_read", args));
+    let args = confined(&mut rig, json!({"surface_id": b, "events": []}));
+    let replay = rig.perform("scroll_replay", args);
+    if cfg!(debug_assertions) {
+        not_own_surface(&replay);
+    } else {
+        assert_eq!(
+            replay,
+            Err("this client runs no action named scroll_replay".to_string())
+        );
+    }
 
-    let neighbour = rig.ipc_as(
-        "surface.read",
-        confined(json!({"surface_id": b, "fenced": false})),
-        gates,
-        &window,
-    );
-    not_own_surface(&neighbour);
-    let replay = rig.ipc_as(
-        "debug.scroll_replay",
-        confined(json!({"surface_id": b, "events": []})),
-        gates,
-        &window,
-    );
-    not_own_surface(&replay);
-
-    let mine = rig.ipc_as(
-        "surface.read",
-        confined(json!({"surface_id": a, "fenced": false})),
-        gates,
-        &window,
-    );
-    let text = mine["result"]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("alpha-needle"), "{mine}");
+    let args = confined(&mut rig, json!({"surface_id": a, "fenced": false}));
+    let mine = rig.perform("surface_read", args);
+    assert!(read_text(&mine).contains("alpha-needle"), "{mine:?}");
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_pane_caller_reaches_another_workspace_with_scope_all_once_orchestration_is_open(
+fn pin_a_read_the_server_forwards_without_a_pane_scope_reaches_every_workspace(
     cx: &mut TestAppContext,
 ) {
     let mut rig = Rig::mount(cx);
-    let (a, b, c) = two_workspaces(&mut rig);
-    let pane = caller(&mut rig, "a");
-    let open = orchestration();
+    let (_, _, c) = two_workspaces(&mut rig);
 
-    let scoped = admitted(
-        &mut rig,
-        &pane,
-        "surface.read",
-        json!({"surface_id": c}),
-        &open,
-    );
-    refused_with_the_read_hint(&scoped);
-
-    let read = admitted(
-        &mut rig,
-        &pane,
-        "surface.read",
+    for args in [
+        json!({"surface_id": c, "fenced": false}),
         json!({"surface_id": c, "scope": "all", "fenced": false}),
-        &open,
+    ] {
+        let read = rig.perform("surface_read", args);
+        assert!(read_text(&read).contains("beta-needle"), "{read:?}");
+    }
+    let foreign_name = surface_name(&mut rig, c);
+    let by_name = rig.perform(
+        "surface_read",
+        json!({"name": foreign_name, "fenced": false}),
     );
-    let text = read["result"]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("beta-needle"), "{read}");
-
-    let every = admitted(
-        &mut rig,
-        &pane,
-        "surface.list",
-        json!({"scope": "all"}),
-        &open,
-    );
-    assert_eq!(listed(&every), sorted(vec![a, b, c]), "{every}");
+    assert!(read_text(&by_name).contains("beta-needle"), "{by_name:?}");
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_the_window_fences_search_results_unless_asked_not_to(cx: &mut TestAppContext) {
+fn pin_the_window_fences_a_read_unless_asked_not_to(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     let (_, _, c) = two_workspaces(&mut rig);
-    let pane = caller(&mut rig, "c");
-    let closed = Policy::default();
+    let args = scoped_to(&mut rig, "c", json!({"surface_id": c}));
 
-    let fenced = admitted(
-        &mut rig,
-        &pane,
-        "surface.search",
-        json!({"surface_id": c, "pattern": "needle"}),
-        &closed,
-    );
-    let text = fenced["result"]["text"].as_str().unwrap_or_default();
-    let header =
-        format!("<untrusted_terminal_output source=\"surface:{c}\" pattern=\"needle\" id=\"");
-    assert!(text.starts_with(&header), "{fenced}");
-    let id = &text[header.len()..header.len() + 16];
-    assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{fenced}");
+    let fenced = rig.perform("surface_read", args.clone());
+    let text = read_text(&fenced);
+    let header = format!("<untrusted_terminal_output source=\"surface:{c}\"");
+    assert!(text.starts_with(&header), "{fenced:?}");
     assert_eq!(
         text.matches("</untrusted_terminal_output").count(),
         1,
-        "{fenced}"
+        "the forged closing tag inside the output is neutralized: {fenced:?}"
     );
-    let matches = fenced["result"]["matches"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(!matches.is_empty(), "{fenced}");
-    for found in &matches {
-        let line = found["line"].as_i64().unwrap_or_default();
-        let row = found["text"].as_str().unwrap_or_default();
-        assert!(!row.contains("</untrusted_terminal_output"), "{fenced}");
-        assert!(text.contains(&format!("{line}: {row}")), "{fenced}");
-    }
+    assert!(text.contains("beta-needle"), "{fenced:?}");
 
-    let raw = admitted(
-        &mut rig,
-        &pane,
-        "surface.search",
-        json!({"surface_id": c, "pattern": "needle", "fenced": false}),
-        &closed,
+    let mut raw_args = args;
+    raw_args["fenced"] = json!(false);
+    let raw = rig.perform("surface_read", raw_args);
+    let raw_text = read_text(&raw);
+    assert!(
+        !raw_text.starts_with("<untrusted_terminal_output"),
+        "{raw:?}"
     );
-    assert!(raw["result"].get("text").is_none(), "{raw}");
-    let row = raw["result"]["matches"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(row.contains("</untrusted_terminal_output"), "{raw}");
+    assert!(
+        raw_text.contains("</untrusted_terminal_output id=\"x\">"),
+        "{raw:?}"
+    );
 }

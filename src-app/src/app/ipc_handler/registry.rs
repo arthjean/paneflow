@@ -1,9 +1,8 @@
 use std::sync::{LazyLock, OnceLock};
 
 use gpui::Context;
-#[cfg(test)]
-use paneflow_api::{Decision, Policy, Refusal};
-use paneflow_api::{Descriptor, Gate, Gates, Method, Owner, Principal, Reply, Spec};
+use paneflow_api::methods::host::PERFORM_ACTIONS;
+use paneflow_api::{Descriptor, Gate, Gates, Method, Reply, Spec};
 use serde_json::Value;
 
 use super::{IpcReply, JsonRpcError};
@@ -12,22 +11,16 @@ use crate::PaneFlowApp;
 pub(crate) struct Call<'a, P> {
     pub(crate) params: P,
     pub(crate) raw: &'a Value,
-    pub(crate) caller_pid: Option<i64>,
-    pub(crate) caller: &'a Principal,
 }
 
-type AppHandler = Box<
-    dyn Fn(&mut PaneFlowApp, &Value, Option<i64>, &Principal, &mut Context<PaneFlowApp>) -> IpcReply
-        + Send
-        + Sync,
->;
+type AppHandler =
+    Box<dyn Fn(&mut PaneFlowApp, &Value, &mut Context<PaneFlowApp>) -> IpcReply + Send + Sync>;
 
-type InlineHandler = Box<dyn Fn(&Value, &Principal) -> Value + Send + Sync>;
+type InlineHandler = Box<dyn Fn(&Value) -> Value + Send + Sync>;
 
 enum Serve {
     Inline(InlineHandler),
     App(AppHandler),
-    Stream,
 }
 
 pub(crate) struct Entry {
@@ -58,110 +51,6 @@ pub(crate) fn gate_refusal(gate: Gate, gates: Gates) -> Option<JsonRpcError> {
         .map(JsonRpcError::method_not_enabled)
 }
 
-pub(crate) fn spawn_gate_open(spec: &Spec, gates: Gates) -> bool {
-    !matches!(spec.gate, Gate::OrchestrationWhenSpawning)
-        || (gates.orchestration && !gates.spawn_confined)
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Admission {
-    Allowed(Gates),
-    Refused {
-        code: i64,
-        message: String,
-        data: Value,
-    },
-}
-
-#[cfg(test)]
-pub(crate) fn admit(
-    principal: &Principal,
-    method: &str,
-    params: &mut Value,
-    policy: &Policy,
-) -> Admission {
-    admit_with(
-        principal,
-        method,
-        params,
-        policy,
-        &paneflow_api::grants::GrantView::NONE,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn admit_with(
-    principal: &Principal,
-    method: &str,
-    params: &mut Value,
-    policy: &Policy,
-    grants: &paneflow_api::grants::GrantView<'_>,
-) -> Admission {
-    let Some(entry) = registry().get(method) else {
-        return Admission::Allowed(policy.gates_for(principal));
-    };
-    let refused = |refusal: Refusal, code: i64, message: String| Admission::Refused {
-        code,
-        message,
-        data: paneflow_api::authorize::refusal_data(principal, refusal),
-    };
-    match paneflow_api::authorize::admit_with(principal, &entry.descriptor, params, policy, grants)
-    {
-        Decision::Allowed { scope, gates } => {
-            if let Some(notice) = paneflow_api::policy::deprecation_notice(policy, &gates) {
-                tracing::warn!("{notice}");
-            }
-            scope.bind(principal, params);
-            Admission::Allowed(gates)
-        }
-        Decision::Refused {
-            reason: Refusal::GateClosed { .. },
-        } => Admission::Allowed(policy.gates_for(principal)),
-        Decision::Refused {
-            reason: reason @ Refusal::PrincipalRefused,
-        } => {
-            let (code, message, _) = principal.refusal(method);
-            refused(reason, code, message)
-        }
-        Decision::Refused {
-            reason: reason @ Refusal::UnverifiedCaller,
-        } => refused(
-            reason,
-            paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
-            paneflow_api::authorize::unverified_message(method, principal),
-        ),
-        Decision::Refused {
-            reason: reason @ Refusal::SourceMismatch,
-        } => refused(
-            reason,
-            i64::from(JsonRpcError::INVALID_PARAMS),
-            paneflow_api::authorize::source_mismatch_message(method),
-        ),
-        Decision::Refused {
-            reason: reason @ Refusal::GrantsUnsynced,
-        } => refused(
-            reason,
-            i64::from(JsonRpcError::METHOD_NOT_ENABLED),
-            paneflow_api::grants::GRANTS_UNSYNCED_MESSAGE.to_string(),
-        ),
-        Decision::Refused {
-            reason: reason @ Refusal::ScopeRefused,
-        } => refused(
-            reason,
-            i64::from(JsonRpcError::INVALID_PARAMS),
-            format!("{method} refused: {}", reason.reason()),
-        ),
-    }
-}
-
-pub(crate) fn spawn_gate_refusal(spec: &Spec, gates: Gates) -> JsonRpcError {
-    if gates.stale_grants {
-        return JsonRpcError::grants_unsynced();
-    }
-    super::orchestration_disabled_error(spec.name)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryError {
     Undeclared(&'static str),
@@ -172,7 +61,15 @@ pub(crate) enum RegistryError {
         registered: Reply,
     },
     Unserved(&'static str),
+    NotPerformed(&'static str),
     GatedOffTheAppThread(&'static str),
+}
+
+fn queued_methods() -> impl Iterator<Item = &'static str> {
+    PERFORM_ACTIONS
+        .iter()
+        .map(|(_, method)| *method)
+        .filter(|method| *method != crate::control_link::COUNTERS_METHOD)
 }
 
 pub(crate) struct Registry {
@@ -200,24 +97,10 @@ impl RegistryBuilder {
     pub(crate) fn inline<M: Method>(self, answer: fn(Call<'_, M::Params>) -> Value) -> Self {
         self.push::<M>(
             Reply::Inline,
-            Serve::Inline(Box::new(move |raw, caller| {
-                match decode::<M::Params>(raw) {
-                    Ok(params) => answer(Call {
-                        params,
-                        raw,
-                        caller_pid: None,
-                        caller,
-                    }),
-                    Err(error) => error.into_value(),
-                }
+            Serve::Inline(Box::new(move |raw| match decode::<M::Params>(raw) {
+                Ok(params) => answer(Call { params, raw }),
+                Err(error) => error.into_value(),
             })),
-        )
-    }
-
-    pub(crate) fn inline_for_caller<M: Method>(self, answer: fn(&Principal) -> Value) -> Self {
-        self.push::<M>(
-            Reply::Inline,
-            Serve::Inline(Box::new(move |_, caller| answer(caller))),
         )
     }
 
@@ -228,44 +111,11 @@ impl RegistryBuilder {
     ) -> Self {
         self.push::<M>(
             registered,
-            Serve::App(Box::new(
-                move |app, raw, caller_pid, caller, cx| match decode::<M::Params>(raw) {
-                    Ok(params) => handler(
-                        app,
-                        Call {
-                            params,
-                            raw,
-                            caller_pid,
-                            caller,
-                        },
-                        cx,
-                    ),
+            Serve::App(Box::new(move |app, raw, cx| {
+                match decode::<M::Params>(raw) {
+                    Ok(params) => handler(app, Call { params, raw }, cx),
                     Err(error) => IpcReply::Ready(error.into_value()),
-                },
-            )),
-        )
-    }
-
-    pub(crate) fn ready<M: Method>(
-        self,
-        handler: fn(&mut PaneFlowApp, Call<'_, M::Params>, &mut Context<PaneFlowApp>) -> Value,
-    ) -> Self {
-        self.push::<M>(
-            Reply::Ready,
-            Serve::App(Box::new(move |app, raw, caller_pid, caller, cx| {
-                IpcReply::Ready(match decode::<M::Params>(raw) {
-                    Ok(params) => handler(
-                        app,
-                        Call {
-                            params,
-                            raw,
-                            caller_pid,
-                            caller,
-                        },
-                        cx,
-                    ),
-                    Err(error) => error.into_value(),
-                })
+                }
             })),
         )
     }
@@ -284,10 +134,6 @@ impl RegistryBuilder {
         self.app::<M>(Reply::Async, handler)
     }
 
-    pub(crate) fn stream<M: Method>(self) -> Self {
-        self.push::<M>(Reply::Stream, Serve::Stream)
-    }
-
     pub(crate) fn build(self) -> Result<Registry, RegistryError> {
         let catalog =
             paneflow_api::catalog().map_err(|duplicate| RegistryError::Duplicate(duplicate.0))?;
@@ -299,6 +145,9 @@ impl RegistryBuilder {
             }
             if entries.iter().any(|held| held.spec().name == name) {
                 return Err(RegistryError::Duplicate(name));
+            }
+            if !queued_methods().any(|queued| queued == name) {
+                return Err(RegistryError::NotPerformed(name));
             }
             let gate_is_checked = matches!(entry.serve, Serve::App(_));
             if !gate_is_checked && entry.spec().gate != Gate::Open {
@@ -314,7 +163,7 @@ impl RegistryBuilder {
             entries.push(entry);
         }
         let order = catalog.names();
-        for name in catalog.owned_by(Owner::Window).map(Descriptor::name) {
+        for name in queued_methods() {
             if !entries.iter().any(|entry| entry.spec().name == name) {
                 return Err(RegistryError::Unserved(name));
             }
@@ -338,44 +187,11 @@ impl Registry {
         self.entries.iter().map(|entry| entry.spec().name).collect()
     }
 
-    pub(crate) fn capability_names(&self) -> Vec<&'static str> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.spec().capabilities)
-            .map(|entry| entry.spec().name)
-            .collect()
-    }
-
-    pub(crate) fn describe(&self, method: Option<&str>) -> Value {
-        let catalog = match paneflow_api::catalog() {
-            Ok(catalog) => catalog,
-            Err(duplicate) => {
-                return JsonRpcError::invalid_params(duplicate.to_string()).into_value();
-            }
-        };
-        let describe = |descriptor: &Descriptor| {
-            descriptor.describe_from(self.get(descriptor.name()).is_some())
-        };
-        match method {
-            Some(name) => match catalog.get(name) {
-                Some(descriptor) => describe(descriptor),
-                None => JsonRpcError::invalid_params(format!(
-                    "unknown method '{name}'; system.describe lists every method"
-                ))
-                .into_value(),
-            },
-            None => serde_json::json!({
-                "methods": catalog.iter().map(describe).collect::<Vec<_>>(),
-            }),
-        }
-    }
-
     pub(crate) fn serve(
         &self,
         app: &mut PaneFlowApp,
         method: &str,
         params: &Value,
-        (caller_pid, caller): (Option<i64>, &Principal),
         gates: Gates,
         cx: &mut Context<PaneFlowApp>,
     ) -> IpcReply {
@@ -393,17 +209,11 @@ impl Registry {
         match &entry.serve {
             Serve::App(handler) => {
                 let outer = std::mem::replace(&mut app.ipc_gates, gates);
-                let reply = handler(app, params, caller_pid, caller, cx);
+                let reply = handler(app, params, cx);
                 app.ipc_gates = outer;
                 reply
             }
-            Serve::Inline(answer) => IpcReply::Ready(answer(params, caller)),
-            Serve::Stream => IpcReply::Ready(
-                JsonRpcError::method_not_found(format!(
-                    "{method} is a stream; open it on its own connection"
-                ))
-                .into_value(),
-            ),
+            Serve::Inline(answer) => IpcReply::Ready(answer(params)),
         }
     }
 }
@@ -421,145 +231,111 @@ pub(crate) fn registry() -> &'static Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    use paneflow_api::methods::debug;
+    use paneflow_api::methods::{config, surface, system};
 
     #[test]
-    fn the_app_registry_builds_and_serves_every_window_method() {
+    fn the_window_serves_exactly_the_methods_its_perform_actions_queue() {
         let built = super::super::register_methods(Registry::builder()).build();
         let registry = built.expect("every registration matches its declaration");
-        let catalog = paneflow_api::catalog().expect("catalog");
-        let window: Vec<&str> = catalog
-            .names()
-            .into_iter()
-            .filter(|name| {
-                catalog
-                    .get(name)
-                    .is_some_and(|descriptor| descriptor.spec.owner == Owner::Window)
-                    || paneflow_api::methods::WINDOW_ANSWERS_TOO.contains(name)
-            })
-            .collect();
-        assert_eq!(registry.method_names(), window);
-        for name in paneflow_api::methods::WINDOW_ANSWERS_TOO {
-            assert_eq!(
-                catalog.get(name).map(|descriptor| descriptor.spec.owner),
-                Some(Owner::Worker),
-                "{name} is owned by the worker and still answered by the window"
-            );
-        }
-    }
-
-    const DECISION_TABLE: &str =
-        include_str!("../../../../crates/paneflow-api/tests/decision_table.txt");
-
-    fn table_principal(kind: &str) -> Principal {
-        match kind {
-            "window" => Principal::Window,
-            "worker" => Principal::Worker,
-            "pane" => Principal::Pane {
-                session: "s-caller".into(),
-                workspace: Some("w-caller".into()),
-            },
-            "external" => Principal::External,
-            "unverified" => Principal::Unverified {
-                reason: "the peer exited".into(),
-            },
-            other => panic!("the decision table names an unknown principal {other}"),
-        }
+        let mut served = registry.method_names();
+        served.sort_unstable();
+        let mut queued: Vec<&str> = queued_methods().collect();
+        queued.sort_unstable();
+        assert_eq!(served, queued);
+        assert!(
+            !served.contains(&crate::control_link::COUNTERS_METHOD),
+            "counters are answered off the window thread"
+        );
+        assert_eq!(
+            served.contains(&"debug.scroll_replay"),
+            cfg!(debug_assertions)
+        );
     }
 
     #[test]
-    fn every_window_method_is_admitted_as_the_checked_in_decision_table_says() {
-        let open = Policy {
-            section: paneflow_api::policy::Section::Set(paneflow_api::policy::Switches::OPEN),
-            ..Policy::default()
-        };
-        let mut checked = 0;
-        for (column, policy) in [(3, Policy::default()), (4, open)] {
-            for row in DECISION_TABLE
-                .lines()
-                .skip(1)
-                .take_while(|row| !row.starts_with('#'))
-            {
-                let fields: Vec<&str> = row.split_whitespace().collect();
-                let [method, owner, kind, ..] = fields[..] else {
-                    continue;
-                };
-                if owner != "window" {
-                    continue;
-                }
-                let entry = registry()
-                    .get(method)
-                    .unwrap_or_else(|| panic!("the window serves {method}"));
-                let principal = table_principal(kind);
-                let mut params = serde_json::json!({"scope_session": "s-claimed"});
-                let served = match admit(&principal, method, &mut params, &policy) {
-                    Admission::Refused { data, .. } => {
-                        format!("refused:{}", data["reason"].as_str().unwrap_or("none"))
-                    }
-                    Admission::Allowed(gates) => match gate_refusal(entry.spec().gate, gates) {
-                        Some(_) => "refused:gate_closed".to_string(),
-                        None => "allowed".to_string(),
-                    },
-                };
-                let expected = if fields[column].starts_with("allowed") {
-                    "allowed"
-                } else {
-                    fields[column]
-                };
-                assert_eq!(served, expected, "{method} as {kind} in column {column}");
-                checked += 1;
-            }
+    fn a_handler_for_a_method_no_client_performs_is_refused() {
+        for (built, method) in [
+            (
+                Registry::builder()
+                    .inline::<system::Ping>(|_| serde_json::json!({"pong": true}))
+                    .build(),
+                "system.ping",
+            ),
+            (
+                Registry::builder()
+                    .inline::<system::Counters>(|_| crate::work_counters::counters())
+                    .build(),
+                crate::control_link::COUNTERS_METHOD,
+            ),
+        ] {
+            let error = built.err().expect("the window never queues it");
+            assert_eq!(error, RegistryError::NotPerformed(method));
         }
-        assert!(checked >= 2 * 5 * 15, "{checked}");
     }
 
     #[test]
     fn a_handler_registered_with_another_reply_kind_is_refused() {
         let error = Registry::builder()
-            .stream::<paneflow_api::methods::system::Ping>()
+            .inline::<config::DispatchAction>(|_| Value::Null)
             .build()
             .err()
-            .expect("system.ping is declared inline");
+            .expect("client.dispatch_action is declared async");
         assert_eq!(
             error,
             RegistryError::WrongReply {
-                method: "system.ping",
-                declared: Reply::Inline,
-                registered: Reply::Stream,
+                method: "client.dispatch_action",
+                declared: Reply::Async,
+                registered: Reply::Inline,
             }
         );
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_gated_method_served_where_no_gate_is_read_is_refused() {
         let error = Registry::builder()
-            .stream::<paneflow_api::methods::surface::SendText>()
+            .inline::<debug::ScrollReplay>(|_| Value::Null)
             .build()
             .err()
-            .expect("a stream is opened without reading the scripting gate");
+            .expect("an inline answer is given without reading the scripting gate");
         assert_eq!(
             error,
-            RegistryError::GatedOffTheAppThread("surface.send_text")
+            RegistryError::GatedOffTheAppThread("debug.scroll_replay")
         );
+    }
+
+    #[test]
+    fn every_method_a_release_window_serves_is_open() {
+        let released = registry()
+            .method_names()
+            .into_iter()
+            .filter(|method| !method.starts_with(paneflow_api::methods::DEBUG_ONLY_PREFIX));
+        for method in released {
+            let entry = registry().get(method).expect("a served method");
+            assert_eq!(entry.spec().gate, Gate::Open, "{method}");
+        }
     }
 
     #[test]
     fn a_method_registered_twice_is_refused() {
         let error = Registry::builder()
-            .stream::<paneflow_api::methods::events::Subscribe>()
-            .stream::<paneflow_api::methods::events::Subscribe>()
+            .inline::<config::ListBuiltinActions>(|_| Value::Null)
+            .inline::<config::ListBuiltinActions>(|_| Value::Null)
             .build()
             .err()
             .expect("twice");
-        assert_eq!(error, RegistryError::Duplicate("events.subscribe"));
+        assert_eq!(error, RegistryError::Duplicate("client.list_actions"));
     }
 
     #[test]
-    fn a_window_method_with_no_handler_is_refused() {
+    fn a_performed_method_with_no_handler_is_refused() {
         let error = Registry::builder()
-            .stream::<paneflow_api::methods::events::Subscribe>()
+            .inline::<config::ListBuiltinActions>(|_| Value::Null)
             .build()
             .err()
-            .expect("the other window methods have no handler");
+            .expect("the other performed methods have no handler");
         assert!(matches!(error, RegistryError::Unserved(_)), "{error:?}");
     }
 
@@ -580,9 +356,9 @@ mod tests {
 
     #[test]
     fn the_scripting_gate_refusal_comes_from_the_declaration() {
-        let spec = paneflow_api::methods::surface::SendKeystroke::SPEC;
+        let spec = surface::SendText::SPEC;
         let Gate::Scripting { refusal } = spec.gate else {
-            panic!("surface.send_keystroke is scripting gated");
+            panic!("surface.send_text is scripting gated");
         };
         let error = gate_refusal(spec.gate, Gates::CLOSED).expect("closed gate");
         assert_eq!(error.code, -32601);

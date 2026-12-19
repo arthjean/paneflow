@@ -1443,17 +1443,21 @@ mod tests {
     }
 
     #[test]
-    fn every_host_method_is_authorized_as_the_checked_in_decision_table_says() {
+    fn every_host_and_window_method_is_authorized_as_the_checked_in_decision_table_says() {
         let (_home, host, server) = start();
         let mut checked = 0;
         for (column, open) in [(3, false), (4, true)] {
             host.override_permissions(granted(open, open));
-            for row in DECISION_TABLE.lines().filter(|row| !row.starts_with('#')) {
+            let method_table = DECISION_TABLE
+                .lines()
+                .skip(1)
+                .take_while(|row| !row.starts_with('#'));
+            for row in method_table {
                 let fields: Vec<&str> = row.split_whitespace().collect();
                 let [method, owner, kind, ..] = fields[..] else {
                     continue;
                 };
-                if owner != "host" {
+                if !matches!(owner, "host" | "window") {
                     continue;
                 }
                 let principal = table_principal(kind).expect("a known principal");
@@ -1472,7 +1476,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked >= 2 * 5 * 20, "{checked}");
+        assert!(checked >= 2 * 5 * 35, "{checked}");
         server.stop().unwrap();
     }
 

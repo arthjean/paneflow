@@ -1,12 +1,11 @@
 use gpui::TestAppContext;
 use paneflow_config::schema::{DetachedPaneLocation, DetachedPaneSession};
-use serde_json::json;
 
 use super::Rig;
 use crate::pane::PaneEvent;
 use crate::{SplitVertically, ToggleZoom};
 
-pub(super) const PINS: usize = 8;
+pub(super) const PINS: usize = 7;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -109,45 +108,16 @@ fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext)
             .as_ref()
             .map(|ids| ids.tab)
     );
+    rig.focus("a");
     rig.requests();
-    let anchor = rig.surface_id("a");
-    let reply = rig.ipc(
-        "surface.split",
-        json!({"surface_id": anchor, "direction": "vertical"}),
-    );
+    rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
     assert_eq!(rig.requests(), ["create d"]);
     let fresh = rig.surface_id("d");
-    assert_eq!(reply["result"]["surface_id"], json!(fresh), "{reply}");
     assert!(
         fresh > restored[2],
         "a new surface takes an id above the counter"
     );
     assert!(rig.model_surface_ids().contains(&fresh));
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_surface_in_a_background_tab_or_behind_another_resolves_to_its_pane(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    two_panes_and_a_stacked_surface(&mut rig);
-    let behind = rig.surface_id("b");
-    let reply = rig.ipc("surface.focus", json!({"surface_id": behind}));
-    assert_eq!(reply["result"]["focused"], json!(true), "{reply}");
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
-    assert_eq!(
-        rig.focused().as_deref(),
-        Some("c"),
-        "the pane of b takes focus"
-    );
-    let missing = rig.ipc("surface.focus", json!({"surface_id": 987_654_321u64}));
-    assert_eq!(
-        missing["error"]["message"],
-        json!("surface_id 987654321 not found"),
-        "{missing}"
-    );
-    assert_eq!(rig.requests(), Vec::<String>::new());
 }
 
 #[gpui::test]

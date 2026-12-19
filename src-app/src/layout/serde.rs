@@ -2,14 +2,19 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use gpui::{App, Entity};
-use paneflow_config::schema::{LayoutNode, SurfaceDefinition};
+#[cfg(test)]
+use gpui::App;
+use gpui::Entity;
+use paneflow_config::schema::LayoutNode;
+#[cfg(test)]
+use paneflow_config::schema::SurfaceDefinition;
 
 use crate::pane::Pane;
 
 use super::tree::{LayoutChild, LayoutTree, SplitDirection};
 
 impl LayoutTree {
+    #[cfg(test)]
     pub fn serialize_without_scrollback(&self, cx: &App) -> LayoutNode {
         match self {
             LayoutTree::Leaf(pane) => {

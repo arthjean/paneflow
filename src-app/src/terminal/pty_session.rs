@@ -1063,25 +1063,6 @@ impl TerminalState {
         )
     }
 
-    pub(super) fn write_ghostty_paste_from(
-        &self,
-        text: String,
-        allow_unsafe: bool,
-        location: paneflow_terminal_ghostty::ClipboardLocation,
-        origin: InputOrigin,
-    ) -> BackendInputResult {
-        self.dispatch_ghostty_input(
-            PendingTerminalInput::Paste {
-                target: None,
-                text,
-                allow_unsafe,
-                location,
-                origin,
-            },
-            true,
-        )
-    }
-
     fn notify_or_buffer(&self, input: Cow<'static, [u8]>) -> BackendInputResult {
         self.buffer_input(input, InputOrigin::Typed)
     }
@@ -1581,33 +1562,6 @@ mod tests {
     const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     #[test]
-    fn search_rows_returns_unique_lines_and_reports_only_real_overflow() {
-        let state = TerminalState::new_display_only(5, 80);
-        state.write_output(
-            b"first needle needle\r\nsecond needle\r\nthird needle\r\nwithout marker",
-        );
-        let backend = state.session_backend();
-
-        let limited = backend
-            .search_rows("needle", 2, QUERY_TIMEOUT)
-            .expect("search answers");
-        assert_eq!(limited.matches.len(), 2);
-        assert!(limited.truncated);
-        assert_eq!(limited.matches[0].1, "first needle needle");
-        assert_eq!(limited.matches[1].1, "second needle");
-
-        let exact = backend
-            .search_rows("needle", 3, QUERY_TIMEOUT)
-            .expect("search answers");
-        assert_eq!(exact.matches.len(), 3);
-        assert!(
-            !exact.truncated,
-            "exactly max_matches hits is not a truncated result"
-        );
-        assert_eq!(exact.matches[2].1, "third needle");
-    }
-
-    #[test]
     fn read_rows_returns_the_requested_window_only() {
         let state = TerminalState::new_display_only(5, 80);
         let output: String = (0..40).map(|index| format!("row {index}\r\n")).collect();
@@ -1632,12 +1586,6 @@ mod tests {
 
         assert_eq!(
             backend.read_rows(10, 0, timeout),
-            Err(crate::terminal::types::TerminalQueryError::TimedOut(
-                timeout
-            ))
-        );
-        assert_eq!(
-            backend.search_rows("row", 10, timeout),
             Err(crate::terminal::types::TerminalQueryError::TimedOut(
                 timeout
             ))

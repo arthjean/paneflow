@@ -266,21 +266,6 @@ impl TerminalSessionBackend {
         self.ghostty.read_rows(lines, offset, timeout)
     }
 
-    pub(crate) fn search_rows(
-        &self,
-        query: &str,
-        max_rows: usize,
-        timeout: std::time::Duration,
-    ) -> Result<crate::terminal::types::ScrollbackMatches, crate::terminal::types::TerminalQueryError>
-    {
-        self.ghostty.search_rows(query, max_rows, timeout)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn write_output_for_test(&self, bytes: &[u8]) {
-        self.ghostty.write_output(bytes);
-    }
-
     #[cfg(test)]
     pub(crate) fn stall_runtime_for_test(&self, duration: std::time::Duration) {
         self.ghostty.stall_runtime_for_test(duration);
@@ -289,11 +274,6 @@ impl TerminalSessionBackend {
     #[cfg(test)]
     pub(crate) fn hold_runtime_for_test(&self) -> crate::terminal::ghostty_session::HeldRuntime {
         self.ghostty.hold_runtime_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn search_generation_for_test(&self) -> u64 {
-        self.ghostty.search_generation_for_test()
     }
 
     #[cfg(test)]

@@ -543,6 +543,7 @@ impl TerminalView {
         }
     }
 
+    #[cfg(test)]
     pub fn new(workspace_id: u64, cx: &mut Context<Self>) -> Self {
         Self::with_cwd(workspace_id, None, None, cx)
     }
@@ -1280,35 +1281,6 @@ impl TerminalView {
         self.terminal.write_to_pty(bytes);
     }
 
-    pub fn send_keystroke(&self, keystroke_str: &str) -> Result<(), String> {
-        let keystroke = crate::keybindings::parse_keystroke(keystroke_str)?;
-        let mode = self.terminal.session_backend().modes();
-        if let Some(seq) = crate::keys::to_esc_str(&keystroke, &mode, self.option_as_meta) {
-            if sequence_would_submit(&seq) {
-                return Err(format!(
-                    "keystroke '{keystroke_str}' would submit (CR/LF); use \
-                     surface.send_text with submit=true (`paneflow send --submit`) instead"
-                ));
-            }
-            input_outcome(self.terminal.write_program_input(seq.as_bytes().to_vec()))
-                .map_err(str::to_owned)
-        } else if let Some(ref key_char) = keystroke.key_char {
-            if sequence_would_submit(key_char) {
-                return Err(format!(
-                    "keystroke '{keystroke_str}' would submit (CR/LF); use \
-                     surface.send_text with submit=true (`paneflow send --submit`) instead"
-                ));
-            }
-            input_outcome(
-                self.terminal
-                    .write_program_input(key_char.as_bytes().to_vec()),
-            )
-            .map_err(str::to_owned)
-        } else {
-            Err(format!("keystroke '{keystroke_str}' produces no input"))
-        }
-    }
-
     pub fn marked_text_range(&self) -> Option<std::ops::Range<usize>> {
         if self.ime_marked_text.is_empty() {
             None
@@ -1340,10 +1312,6 @@ fn link_under(zones: &[HyperlinkZone], point: Point) -> Option<HyperlinkZone> {
                 && point.column <= zone.end.column
         })
         .cloned()
-}
-
-fn sequence_would_submit(seq: &str) -> bool {
-    seq.contains('\r') || seq.contains('\n')
 }
 
 pub(crate) const INPUT_REJECTED: &str =
@@ -2397,29 +2365,6 @@ mod tests {
             let node = a11y_node(&toggle);
             assert_eq!(node.label(), Some(SEARCH_REGEX_TOGGLE_LABEL));
             assert_eq!(node.toggled(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn sequence_would_submit_flags_cr_and_lf_only() {
-        assert!(sequence_would_submit("\r"));
-        assert!(sequence_would_submit("\n"));
-        assert!(sequence_would_submit("text\rmore"));
-        assert!(!sequence_would_submit("\x1b[A"));
-        assert!(!sequence_would_submit("\x03"));
-        assert!(!sequence_would_submit("a"));
-    }
-
-    #[test]
-    fn enter_like_keystrokes_resolve_to_submitting_sequences() {
-        for name in ["enter", "ctrl-m", "ctrl-j"] {
-            let ks = gpui::Keystroke::parse(name).expect("parse");
-            let seq = crate::keys::to_esc_str(&ks, &Modes::empty(), false)
-                .unwrap_or_else(|| panic!("{name} must resolve to a sequence"));
-            assert!(
-                sequence_would_submit(&seq),
-                "{name} resolved to {seq:?}, expected a CR/LF sequence"
-            );
         }
     }
 

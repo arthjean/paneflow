@@ -1,7 +1,7 @@
 use gpui::TestAppContext;
 use paneflow_config::schema::TerminalSurfaceProfile;
 use paneflow_layout::Op;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Rig;
 use crate::app::workspace_ops::SurfaceLaunch;
@@ -73,16 +73,15 @@ fn pin_every_layout_op_publishes_exactly_one_event_of_its_type_with_the_model_id
     rig.workspace("alpha");
     let mut mark = published(&mut rig).len();
 
-    let reply = rig.ipc("workspace.create", json!({"name": "gamma"}));
-    assert!(reply.get("result").is_some(), "{reply}");
+    let folder = tempfile::tempdir().expect("a workspace folder");
+    let path = folder.path().to_path_buf();
+    rig.act(|app, _, cx| app.open_workspace_folders(std::slice::from_ref(&path), cx));
     let events = since(&mut rig, &mut mark);
     let gamma = model_workspace(&mut rig, 1);
     assert_eq!(one(&events, "workspace.created")["workspace_id"], gamma);
     assert_eq!(one(&events, "tab.created")["workspace_id"], gamma);
-    assert_eq!(one(&events, "pane.created")["workspace_id"], gamma);
-    let created = one(&events, "surface.created");
-    assert_eq!(created["workspace_id"], gamma);
-    assert!(created["surface_id"].as_u64().is_some() && created["session"].is_string());
+    rig.act(|app, window, cx| app.select_workspace(0, window, cx));
+    since(&mut rig, &mut mark);
 
     rig.act(|app, _, cx| {
         app.apply_layout_op(
@@ -143,12 +142,14 @@ fn pin_every_layout_op_publishes_exactly_one_event_of_its_type_with_the_model_id
     let before_split = rig.revision();
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
     let events = since(&mut rig, &mut mark);
-    let b = model_pane(&mut rig, "d");
+    let b = model_pane(&mut rig, "c");
     let pane = one(&events, "pane.created");
     assert_eq!(pane["pane_id"], b);
     assert_eq!(pane["tab_id"], first);
     assert_eq!(pane["workspace_id"], alpha);
-    assert_eq!(one(&events, "surface.created")["pane_id"], b);
+    let created = one(&events, "surface.created");
+    assert_eq!(created["pane_id"], b);
+    assert!(created["surface_id"].as_u64().is_some(), "{created}");
     let changed = one(&events, "layout.changed");
     assert_eq!(changed["tab_id"], first);
     assert_eq!(changed["data"]["revision"], before_split + 1);
@@ -167,22 +168,11 @@ fn pin_every_layout_op_publishes_exactly_one_event_of_its_type_with_the_model_id
         a
     );
 
-    let surface = rig.surface_id("a");
-    let reply = rig.ipc(
-        "surface.rename",
-        json!({"surface_id": surface, "name": "custom"}),
-    );
-    assert!(reply.get("result").is_some(), "{reply}");
-    let events = since(&mut rig, &mut mark);
-    let renamed = one(&events, "surface.renamed");
-    assert_eq!(renamed["surface_id"], surface);
-    assert_eq!(renamed["pane_id"], a);
-
-    rig.emit("d", PaneEvent::NewTab);
+    rig.emit("c", PaneEvent::NewTab);
     let events = since(&mut rig, &mut mark);
     assert_eq!(one(&events, "surface.created")["pane_id"], b);
 
-    rig.focus("d");
+    rig.focus("c");
     since(&mut rig, &mut mark);
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
     let events = since(&mut rig, &mut mark);

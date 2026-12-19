@@ -99,10 +99,6 @@ fleet.list window window allowed:instance allowed:instance allowed:instance none
 fleet.list window pane allowed:instance allowed:instance allowed:instance none
 fleet.list window external allowed:instance allowed:instance allowed:instance none
 fleet.list window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
-events.subscribe window window allowed:instance allowed:instance allowed:instance none
-events.subscribe window pane allowed:instance allowed:instance allowed:instance none
-events.subscribe window external allowed:instance allowed:instance allowed:instance none
-events.subscribe window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 tmux.compat window window allowed:instance allowed:instance allowed:instance none
 tmux.compat window pane allowed:instance allowed:instance allowed:instance none
 tmux.compat window external allowed:instance allowed:instance allowed:instance none

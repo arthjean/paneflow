@@ -410,7 +410,6 @@ legacy_keys_source = "crates/paneflow-config/src/schema/config.rs"
 public_schema = "schemas/paneflow.schema.json"
 declared_status = "app/declared_status.rs"
 dispatch_module = "app/ipc_handler/mod.rs"
-gates_module = "app/ipc_handler/gates.rs"
 grok_identity_source = "crates/paneflow-agent-config/src/usage/grok_identity.rs"
 status_line_source = "crates/paneflow-ai-hook/src/status_line.rs"
 usage_directories = ("crates/paneflow-agent-config/src/usage", "crates/paneflow-serve/src/usage", "src-app/src/app/usage")
@@ -469,7 +468,6 @@ bridge_budgets = {
 rule_sources = (
     app_root + declared_status,
     app_root + dispatch_module,
-    app_root + gates_module,
     git_builder,
     legacy_keys_source,
     public_schema,
@@ -648,8 +646,6 @@ def check_app_source(relative, text, legacy_keys):
         for number, line in enumerate(text.split("\n"), 1):
             if compares_a_method_name(line):
                 report(relative, number, "the dispatch module compares a method name by hand; route the method through the registry declaration instead (AU-085)")
-    if rel == gates_module:
-        check_capabilities(relative, text)
     if not any(part in ("cli", "layout_pins", "layout_bridge") for part in directories) and not name.endswith("_tests.rs"):
         production_part = before_test_cfg_module(text)
         for needle in ("HostClient::connect(", "HostControl::connect("):
@@ -662,20 +658,6 @@ def check_app_source(relative, text, legacy_keys):
         for number, line in enumerate(text.split("\n"), 1):
             if '"session.stop"' in line or "client.stop(" in line:
                 report(relative, number, "the quit dialog and every close path stop sessions through host_link::stop_session; call it instead (TD-069)")
-
-
-def check_capabilities(relative, text):
-    head, found, rest = text.partition("fn capabilities_value")
-    if not found:
-        report(relative, 1, "capabilities_value is not defined here; scripts/check-source-hygiene.sh checks that it lists no method by hand, so update the rule if it moved (AU-085)")
-        return
-    body = rest.split("\n}\n", 1)[0]
-    offset = len(head) + len(found)
-    for needle in ('"system.', '"surface.'):
-        for start in substring_positions(body, needle):
-            report(relative, line_at(text, offset + start), "capabilities_value lists a method by hand; derive it from registry().capability_names() (AU-085)")
-    if "registry().capability_names()" not in body:
-        report(relative, line_at(text, len(head)), "capabilities_value must derive the method list from registry().capability_names() (AU-085)")
 
 
 def check_git_spawns(relative, text):

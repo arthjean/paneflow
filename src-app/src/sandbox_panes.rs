@@ -13,10 +13,6 @@ type SandboxRequests = std::collections::BTreeMap<String, &'static str>;
 static SANDBOXED: std::sync::RwLock<SandboxRequests> =
     std::sync::RwLock::new(std::collections::BTreeMap::new());
 
-pub(crate) fn is_sandboxed(session: &str) -> bool {
-    sandbox_request_of(session).is_some()
-}
-
 pub(crate) fn sandbox_request_of(session: &str) -> Option<&'static str> {
     SANDBOXED
         .read()
@@ -136,7 +132,7 @@ mod tests {
                     )])
                 );
                 remember_sandboxed(rows);
-                assert!(is_sandboxed(&session));
+                assert!(sandbox_request_of(&session).is_some());
             }
             Err(paneflow_host::HostError::SpawnFailed { reason, .. }) => {
                 assert!(

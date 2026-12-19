@@ -14,8 +14,6 @@ impl JsonRpcError {
     pub(crate) const BUSY: i32 = -32000;
     pub(crate) const REQUEST_TIMED_OUT: i32 = -32002;
     pub(crate) const RUNTIME_UNAVAILABLE: i32 = -32003;
-    pub(crate) const CONFIRMATION_REQUIRED: i32 = -32005;
-    pub(crate) const REQUEST_CANCELLED: i32 = -32800;
     pub(crate) const INTERNAL: i32 = -32603;
 
     pub(crate) fn invalid_params(message: impl Into<String>) -> Self {
@@ -50,17 +48,8 @@ impl JsonRpcError {
         }
     }
 
-    pub(crate) fn confirmation_required(message: impl Into<String>) -> Self {
-        Self {
-            code: Self::CONFIRMATION_REQUIRED,
-            message: message.into(),
-            data: None,
-        }
-    }
-
     pub(crate) fn runtime_query(error: &crate::terminal::types::TerminalQueryError) -> Self {
         let code = match error {
-            crate::terminal::types::TerminalQueryError::Superseded => Self::REQUEST_CANCELLED,
             crate::terminal::types::TerminalQueryError::Busy => Self::BUSY,
             crate::terminal::types::TerminalQueryError::TimedOut(_) => Self::REQUEST_TIMED_OUT,
             crate::terminal::types::TerminalQueryError::Unavailable
@@ -70,14 +59,6 @@ impl JsonRpcError {
             code,
             message: error.to_string(),
             data: None,
-        }
-    }
-
-    pub(crate) fn grants_unsynced() -> Self {
-        Self {
-            code: Self::METHOD_NOT_ENABLED,
-            message: paneflow_api::grants::GRANTS_UNSYNCED_MESSAGE.to_string(),
-            data: Some(serde_json::json!({"reason": paneflow_api::grants::REASON_GRANTS_UNSYNCED})),
         }
     }
 
@@ -151,7 +132,6 @@ mod tests {
         assert_eq!(code(TerminalQueryError::Busy), -32000);
         assert_eq!(code(TerminalQueryError::Unavailable), -32003);
         assert_eq!(code(TerminalQueryError::Failed("x".into())), -32003);
-        assert_eq!(code(TerminalQueryError::Superseded), -32800);
     }
 
     #[test]

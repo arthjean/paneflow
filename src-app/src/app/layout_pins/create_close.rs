@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 39 + if cfg!(unix) { 3 } else { 0 };
+pub(super) const PINS: usize = 34;
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
@@ -55,306 +55,6 @@ fn pin_split_by_key_puts_the_new_pane_after_the_focused_one_and_focuses_it(
     assert_eq!(rig.shape(0, 0), "V(0.500 H(0.500 a, 0.500 c), 0.500 b)");
     assert_eq!(rig.focused().as_deref(), Some("c"));
     assert_eq!(rig.requests(), ["create a", "create b", "create c"]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_split_by_ipc_spawns_next_to_the_anchor_and_leaves_focus(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.focus("a");
-    rig.requests();
-    let anchor = rig.surface_id("a");
-    let reply = rig.ipc(
-        "surface.split",
-        json!({"surface_id": anchor, "direction": "horizontal"}),
-    );
-    assert_eq!(reply["result"]["split"], json!(true), "{reply}");
-    assert_eq!(reply["result"]["new_tab"], json!(false), "{reply}");
-    assert_eq!(rig.shape(0, 0), "H(0.500 a, 0.500 b)");
-    assert_eq!(rig.focused().as_deref(), Some("a"));
-    assert_eq!(rig.requests(), ["create b"]);
-}
-
-#[cfg(unix)]
-mod teams {
-    use super::*;
-
-    fn pane_principal(rig: &mut Rig<'_>, name: &str) -> paneflow_api::Principal {
-        paneflow_api::Principal::Pane {
-            session: rig.session_of(name).to_string(),
-            workspace: None,
-        }
-    }
-
-    #[gpui::test]
-    #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-    fn pin_a_team_answers_tmux_only_to_a_process_in_the_pane_it_names(cx: &mut TestAppContext) {
-        let mut rig = Rig::mount(cx);
-        rig.workspace("alpha");
-        rig.focus("a");
-        split_v(&mut rig);
-        rig.requests();
-        let lead = rig.surface_id("a");
-        let token = rig.act(|app, _, _| app.tmux_teams.issue());
-        let closed = paneflow_api::Gates::CLOSED;
-        let split = json!({"team": token, "surface_id": lead, "argv": [
-            "split-window", "-h", "-P", "-F", "#{pane_id}", "echo spawned-through-the-team-token"
-        ]});
-        let outsider = pane_principal(&mut rig, "b");
-        for caller in [outsider, paneflow_api::Principal::External] {
-            let refused = rig.ipc_as("tmux.compat", split.clone(), closed, &caller);
-            assert_eq!(refused["result"]["exit"], json!(1), "{refused}");
-            assert!(
-                refused["result"]["stderr"]
-                    .as_str()
-                    .is_some_and(|stderr| stderr.contains("does not run in")),
-                "{refused}"
-            );
-        }
-        assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-        assert_eq!(rig.requests(), Vec::<String>::new());
-
-        let leader = pane_principal(&mut rig, "a");
-        let shown = rig.ipc_as(
-            "tmux.compat",
-            json!({"team": token, "surface_id": lead, "argv": ["display-message", "-p", "#{pane_id}"]}),
-            closed,
-            &leader,
-        );
-        assert_eq!(
-            shown["result"],
-            json!({"stdout": "%0", "stderr": "", "exit": 0})
-        );
-        let opened = rig.ipc_as("tmux.compat", split, closed, &leader);
-        assert_eq!(
-            opened["result"],
-            json!({"stdout": "%1", "stderr": "", "exit": 0})
-        );
-        assert_eq!(rig.requests(), ["create c"]);
-        let teammate = pane_principal(&mut rig, "c");
-        let teammate_surface = rig.surface_id("c");
-        let listed = rig.ipc_as(
-            "tmux.compat",
-            json!({"team": token, "surface_id": teammate_surface,
-                "argv": ["display-message", "-p", "#{pane_id}"]}),
-            closed,
-            &teammate,
-        );
-        assert_eq!(
-            listed["result"],
-            json!({"stdout": "%1", "stderr": "", "exit": 0})
-        );
-    }
-
-    struct TeamRig {
-        token: String,
-        leader: paneflow_api::Principal,
-        lead: u64,
-    }
-
-    fn team_with_one_teammate(rig: &mut Rig<'_>) -> TeamRig {
-        rig.workspace("alpha");
-        rig.focus("a");
-        split_v(rig);
-        rig.requests();
-        let lead = rig.surface_id("a");
-        let token = rig.act(|app, _, _| app.tmux_teams.issue());
-        let leader = pane_principal(rig, "a");
-        let opened = rig.ipc_as(
-            "tmux.compat",
-            json!({"team": token, "surface_id": lead, "argv": [
-                "split-window", "-h", "-P", "-F", "#{pane_id}", "echo teammate-1-started; cat"
-            ]}),
-            paneflow_api::Gates::CLOSED,
-            &leader,
-        );
-        assert_eq!(
-            opened["result"],
-            json!({"stdout": "%1", "stderr": "", "exit": 0})
-        );
-        assert_eq!(rig.requests(), ["create c"]);
-        TeamRig {
-            token,
-            leader,
-            lead,
-        }
-    }
-
-    fn send_keys(
-        rig: &mut Rig<'_>,
-        team: &TeamRig,
-        keys: &[&str],
-        gates: paneflow_api::Gates,
-    ) -> serde_json::Value {
-        let mut argv = vec!["send-keys", "-t", "%1"];
-        argv.extend_from_slice(keys);
-        let reply = rig.ipc_as(
-            "tmux.compat",
-            json!({"team": team.token, "surface_id": team.lead, "argv": argv}),
-            gates,
-            &team.leader,
-        );
-        reply["result"].clone()
-    }
-
-    fn scripting_open() -> paneflow_api::Gates {
-        paneflow_api::Gates {
-            scripting: true,
-            ..paneflow_api::Gates::CLOSED
-        }
-    }
-
-    fn without_the_launch_command(queued: &str) -> String {
-        const LAUNCH_START: &str = "CLAUDE_CODE_TMUX_TRUECOLOR=1 ";
-        const LAUNCH_END: &str = "sh -c 'echo teammate-1-started; cat'\r";
-        let Some(start) = queued.find(LAUNCH_START) else {
-            return queued.to_string();
-        };
-        match queued[start..].find(LAUNCH_END) {
-            Some(end) => format!(
-                "{}{}",
-                &queued[..start],
-                &queued[start + end + LAUNCH_END.len()..]
-            ),
-            None => queued.to_string(),
-        }
-    }
-
-    fn wait_for_queued(rig: &mut Rig<'_>, name: &str, expected: &str) {
-        let terminal = rig.terminal(name);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let queued = rig.cx.read(|cx| {
-                without_the_launch_command(&terminal.read(cx).terminal.queued_input_text())
-            });
-            if queued == expected {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{name} received {queued:?}, expected {expected:?}"
-            );
-            rig.cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
-    #[gpui::test]
-    #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-    fn pin_send_keys_types_words_then_presses_enter_in_a_teammate(cx: &mut TestAppContext) {
-        let mut rig = Rig::mount(cx);
-        let team = team_with_one_teammate(&mut rig);
-        let ok = json!({"stdout": "", "stderr": "", "exit": 0});
-
-        let refused = send_keys(
-            &mut rig,
-            &team,
-            &["x", "Enter"],
-            paneflow_api::Gates::CLOSED,
-        );
-        assert_eq!(refused["exit"], json!(1), "{refused}");
-        assert!(
-            refused["stderr"]
-                .as_str()
-                .is_some_and(|stderr| stderr.contains("surface.send_text disabled")),
-            "{refused}"
-        );
-        let refused = send_keys(&mut rig, &team, &["C-c"], paneflow_api::Gates::CLOSED);
-        assert!(
-            refused["stderr"]
-                .as_str()
-                .is_some_and(|stderr| stderr.contains("surface.send_keystroke disabled")),
-            "{refused}"
-        );
-        wait_for_queued(&mut rig, "c", "");
-
-        assert_eq!(
-            send_keys(&mut rig, &team, &["x", "Enter"], scripting_open()),
-            ok
-        );
-        wait_for_queued(&mut rig, "c", "x\r");
-        for keys in [
-            &["-l", "typed-by-send-keys"][..],
-            &["Enter"],
-            &["C-m"],
-            &["echo", "Space", "hi", "C-c"],
-            &["-l", "Enter"],
-        ] {
-            assert_eq!(
-                send_keys(&mut rig, &team, keys, scripting_open()),
-                ok,
-                "{keys:?}"
-            );
-        }
-        wait_for_queued(&mut rig, "c", "x\rtyped-by-send-keys\r\recho hi\u{3}Enter");
-    }
-
-    #[gpui::test]
-    #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-    fn pin_send_keys_to_an_agent_teammate_submits_each_prompt_before_the_next(
-        cx: &mut TestAppContext,
-    ) {
-        let mut rig = Rig::mount(cx);
-        let team = team_with_one_teammate(&mut rig);
-        let teammate = rig.surface_id("c");
-        rig.act(|app, _, _| {
-            let mut agent = crate::ai_types::AgentSession::new(
-                crate::agent_launcher::TerminalAgent::ClaudeCode,
-                crate::ai_types::AgentState::WaitingForInput,
-            );
-            agent.surface_id = Some(teammate);
-            app.workspaces[0].agent_sessions.insert(1, agent);
-        });
-
-        let sent = send_keys(
-            &mut rig,
-            &team,
-            &["first prompt", "Enter", "second prompt", "Enter", "Escape"],
-            scripting_open(),
-        );
-        assert_eq!(sent, json!({"stdout": "", "stderr": "", "exit": 0}));
-        wait_for_queued(&mut rig, "c", "first prompt\rsecond prompt\r\u{1b}");
-    }
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_an_ipc_worktree_split_without_a_cwd_uses_the_workspace_repository_and_reports_its_tab(
-    cx: &mut TestAppContext,
-) {
-    let root = tempfile::tempdir().expect("a repository root");
-    let repo = root.path().join("repo");
-    paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
-    let mut rig = Rig::mount(cx);
-    let ws = rig.workspace("alpha");
-    rig.act(|app, _, _| app.workspaces[ws].cwd = repo.display().to_string());
-    let anchor = rig.surface_id("a");
-
-    let reply = rig.ipc(
-        "surface.split",
-        json!({"surface_id": anchor, "direction": "vertical",
-               "worktree": {"branch": "feat/pin", "copy_env": false}}),
-    );
-
-    let result = &reply["result"];
-    assert_eq!(result["split"], json!(false), "{reply}");
-    assert_eq!(result["new_tab"], json!(true), "{reply}");
-    let (tab_id, worktree) = rig.act(|app, _, _| {
-        let tab = &app.workspaces[ws].tabs()[1];
-        (tab.id, tab.worktree.clone())
-    });
-    assert_eq!(result["tab_id"], json!(tab_id), "{reply}");
-    let worktree = worktree.expect("the new tab is bound to the worktree");
-    assert!(
-        worktree.join("README.md").is_file(),
-        "{}",
-        worktree.display()
-    );
-    assert_eq!(
-        paneflow_git::fixture::run(&worktree, &["branch", "--show-current"]).trim(),
-        "feat/pin"
-    );
 }
 
 #[gpui::test]
@@ -569,19 +269,6 @@ fn pin_a_new_workspace_from_a_folder_is_an_empty_shell_and_is_shown(cx: &mut Tes
     assert_eq!(model_shown, 1);
     rig.act(|app, _, cx| app.open_workspace_folders(std::slice::from_ref(&path), cx));
     assert_eq!(rig.workspaces().len(), 2);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_new_workspace_by_ipc_spawns_one_pane_and_stays_unselected(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.requests();
-    let reply = rig.ipc("workspace.create", json!({"name": "gamma"}));
-    assert_eq!(reply["result"]["title"], json!("gamma"), "{reply}");
-    assert_eq!(rig.workspaces(), ["*alpha", "gamma"]);
-    assert_eq!(rig.tabs(1), ["*=b"]);
-    assert_eq!(rig.requests(), ["create b"]);
 }
 
 #[gpui::test]
@@ -823,24 +510,6 @@ fn pin_closing_a_workspace_stops_its_sessions_and_shows_the_next_one(cx: &mut Te
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_closing_a_workspace_by_ipc_stops_its_sessions_and_refuses_the_last_one(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.workspace("beta");
-    rig.requests();
-    let reply = rig.ipc("workspace.close", json!({"index": 0}));
-    assert_eq!(reply["result"]["closed"], json!(0), "{reply}");
-    assert_eq!(rig.workspaces(), ["*beta"]);
-    assert_eq!(rig.requests(), ["stop a"]);
-    let refused = rig.ipc("workspace.close", json!({"index": 0}));
-    assert!(refused.get("error").is_some(), "{refused}");
-    assert_eq!(rig.workspaces(), ["*beta"]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
@@ -921,33 +590,6 @@ fn pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one(
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_an_ipc_split_anchored_on_a_background_surface_splits_its_pane(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.emit("a", PaneEvent::NewTab);
-    assert_eq!(rig.shape(0, 0), "a+b*");
-    rig.requests();
-    let background = rig.surface_id("a");
-    let reply = rig.ipc(
-        "surface.split",
-        json!({"surface_id": background, "direction": "vertical"}),
-    );
-    assert_eq!(reply["result"]["split"], json!(true), "{reply}");
-    assert_eq!(rig.shape(0, 0), "V(0.500 a+b*, 0.500 c)");
-    assert_eq!(rig.requests(), ["create c"]);
-    let missing = rig.ipc(
-        "surface.split",
-        json!({"surface_id": 987_654_321u64, "direction": "vertical"}),
-    );
-    assert_eq!(
-        missing["error"]["message"],
-        json!("Surface not found"),
-        "{missing}"
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
@@ -998,12 +640,7 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
     );
     rig.act(|app, _, cx| app.reset_tab_name(0, 1, cx));
     assert_eq!(names(&mut rig), (None, None));
-    let surface = rig.surface_id("a");
-    let reply = rig.ipc(
-        "surface.rename",
-        json!({"surface_id": surface, "name": "custom"}),
-    );
-    assert!(reply.get("result").is_some(), "{reply}");
+    rig.rename_surface_from_the_server("a", Some("custom"));
     let custom = rig.state().workspaces[0].tabs[0]
         .layout
         .as_ref()
@@ -1141,26 +778,6 @@ fn set_program_title(rig: &mut Rig<'_>, name: &str, title: &str) {
     });
 }
 
-fn listed_tab_titles(rig: &mut Rig<'_>, names: &[&str]) -> Vec<String> {
-    let reply = rig.ipc("surface.list", json!({}));
-    let surfaces = reply["result"]["surfaces"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .clone();
-    names
-        .iter()
-        .map(|name| {
-            let id = rig.surface_id(name);
-            surfaces
-                .iter()
-                .find(|surface| surface["surface_id"] == id)
-                .and_then(|surface| surface["tab_title"].as_str())
-                .unwrap_or_else(|| panic!("{name} is listed with its tab: {reply}"))
-                .to_string()
-        })
-        .collect()
-}
-
 fn row_text(rig: &mut Rig<'_>) -> (String, String) {
     rig.act(|app, _, cx| {
         let text = app.tab_text(app.workspaces[0].active_tab(), cx);
@@ -1192,10 +809,6 @@ fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut Test
 
     focus_pane(&mut rig, "a");
     assert_eq!(
-        listed_tab_titles(&mut rig, &["a", "b"]),
-        ["Exploration du résumé", "Exploration du résumé"]
-    );
-    assert_eq!(
         row_text(&mut rig),
         (
             "Exploration du résumé".to_string(),
@@ -1208,10 +821,6 @@ fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut Test
     );
 
     focus_pane(&mut rig, "b");
-    assert_eq!(
-        listed_tab_titles(&mut rig, &["a", "b"]),
-        ["dev Administrator", "dev Administrator"]
-    );
     assert_eq!(
         row_text(&mut rig),
         (
@@ -1232,10 +841,7 @@ fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut Test
         app.commit_rename(cx);
     });
     focus_pane(&mut rig, "a");
-    assert_eq!(
-        listed_tab_titles(&mut rig, &["a", "b"]),
-        ["review", "review"]
-    );
+    assert_eq!(row_text(&mut rig).0, "review");
     assert_eq!(window_title(&mut rig).as_deref(), Some("review - Paneflow"));
     assert_eq!(
         rig.state().workspaces[0].tabs[0].name.as_deref(),
@@ -1243,29 +849,20 @@ fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut Test
     );
 
     rig.act(|app, _, cx| app.reset_tab_name(0, 0, cx));
-    assert_eq!(
-        listed_tab_titles(&mut rig, &["a", "b"]),
-        ["Exploration du résumé", "Exploration du résumé"]
-    );
+    assert_eq!(row_text(&mut rig).0, "Exploration du résumé");
     assert_eq!(rig.state().workspaces[0].tabs[0].name, None);
 
-    let a = rig.surface_id("a");
     for (pane_name, row) in [
         (r"C:\Program Files\PowerShell\7\pwsh.exe", "PowerShell"),
         ("Administrator: cmd.exe - build", "build Administrator"),
         ("notes - draft", "notes - draft"),
     ] {
-        let reply = rig.ipc(
-            "surface.rename",
-            json!({"surface_id": a, "name": pane_name}),
-        );
-        assert!(reply.get("result").is_some(), "{reply}");
+        rig.rename_surface_from_the_server("a", Some(pane_name));
         assert_eq!(
             row_text(&mut rig),
             (row.to_string(), pane_name.to_string()),
             "{pane_name}"
         );
-        assert_eq!(listed_tab_titles(&mut rig, &["a"]), [row]);
     }
 }
 
@@ -1281,7 +878,7 @@ fn pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab(
     set_program_title(&mut rig, "a", "first pane");
     set_program_title(&mut rig, "b", "second pane");
     focus_pane(&mut rig, "b");
-    assert_eq!(listed_tab_titles(&mut rig, &["a"]), ["second pane"]);
+    assert_eq!([row_text(&mut rig).0], ["second pane"]);
     let unfocused =
         rig.act(|app, _, cx| crate::tab_text::of(app.workspaces[0].active_tab(), None, cx).shown);
     assert_eq!(
@@ -1290,7 +887,7 @@ fn pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab(
     );
 
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    assert_eq!(listed_tab_titles(&mut rig, &["a"]), ["first pane"]);
+    assert_eq!([row_text(&mut rig).0], ["first pane"]);
     assert_eq!(
         window_title(&mut rig).as_deref(),
         Some("first pane - Paneflow")
@@ -1332,7 +929,7 @@ fn pin_no_prompt_hook_stop_or_osc_title_names_a_tab(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(
-        listed_tab_titles(&mut rig, &["a"]),
+        [row_text(&mut rig).0],
         ["Exploration du résumé"],
         "the first prompt does not title the tab"
     );

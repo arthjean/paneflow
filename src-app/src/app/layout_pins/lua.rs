@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -10,7 +8,6 @@ use super::forget_the_previous_pin;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::FakeHost;
-use crate::app::ipc_handler::{IpcReply, promote_response};
 use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
@@ -340,40 +337,6 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
     let _ = std::fs::remove_file(paneflow_home::init_lua_path_in(&home));
 }
 
-fn ipc(
-    app: &Entity<PaneFlowApp>,
-    cx: &mut VisualTestContext,
-    method: &str,
-    params: Value,
-) -> Value {
-    let reply = cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.handle_ipc(
-                method,
-                &params,
-                None,
-                &paneflow_api::Principal::Window,
-                paneflow_api::Gates::CLOSED,
-                cx,
-            )
-        })
-    });
-    let slot: Rc<RefCell<Option<Value>>> = Rc::default();
-    match reply {
-        IpcReply::Ready(value) => *slot.borrow_mut() = Some(value),
-        IpcReply::Deferred(job) => *slot.borrow_mut() = Some(job()),
-        IpcReply::Async(task) => {
-            let sink = slot.clone();
-            cx.update(|_, cx| cx.spawn(async move |_| *sink.borrow_mut() = Some(task.await)))
-                .detach();
-        }
-    }
-    let answered = slot.clone();
-    wait_for(method, cx, move || answered.borrow().is_some());
-    let answer = slot.borrow_mut().take().unwrap_or(Value::Null);
-    promote_response(answer, Value::from(1))
-}
-
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppContext) {
@@ -385,8 +348,8 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
         })
     };
 
-    let listed = ipc(&app, cx, "client.list_actions", json!({}));
-    let actions = listed["result"]["actions"]
+    let listed = super::perform(cx, "list_actions", json!({})).expect("list_actions answers");
+    let actions = listed["actions"]
         .as_array()
         .unwrap_or_else(|| panic!("{listed}"))
         .clone();
@@ -407,32 +370,17 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
     );
 
     let before = tabs(&app, cx);
-    let reply = ipc(
-        &app,
-        cx,
-        "client.dispatch_action",
-        json!({"name": "new_tab"}),
-    );
+    let dispatched = super::perform(cx, "dispatch_action", json!({"name": "new_tab"}));
     assert_eq!(
-        reply["result"],
-        json!({"dispatched": true, "name": "new_tab"})
+        dispatched,
+        Ok(json!({"dispatched": true, "name": "new_tab"}))
     );
     cx.run_until_parked();
     assert_eq!(tabs(&app, cx), before + 1, "the built-in action ran");
 
-    let refused = ipc(
-        &app,
-        cx,
-        "client.dispatch_action",
-        json!({"name": "no_such_action"}),
-    );
-    assert_eq!(refused["error"]["code"], -32602, "{refused}");
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("no_such_action")),
-        "{refused}"
-    );
+    let refused = super::perform(cx, "dispatch_action", json!({"name": "no_such_action"}))
+        .expect_err("an unknown action is refused");
+    assert!(refused.contains("no_such_action"), "{refused}");
 }
 
 #[gpui::test]

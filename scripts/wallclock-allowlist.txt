@@ -45,7 +45,6 @@ crates/paneflow-textdiff/src/tracker.rs range_changed_over_a_thousand_blocks_sta
 crates/paneflow-textdiff/src/tracker.rs refreshing_a_hundred_line_block_in_a_large_document_stays_under_five_milliseconds 1
 src-app/src/app/diff_dock/code/view/mod.rs returning_focus_makes_the_caret_visible_immediately 1
 src-app/src/app/ipc_handler/mod.rs a_closed_request_channel_ends_the_loop_instead_of_spinning 1
-src-app/src/app/ipc_handler/split.rs a_stuck_probe_times_out_instead_of_blocking 1
 src-app/src/app/session.rs a_fifo_session_or_pending_save_is_refused_at_once 1
 src-app/src/app/workspace_ops/git_watch.rs a_git_event_burst_refreshes_once_it_goes_quiet 1
 src-app/src/app/write_approvals.rs a_host_snapshot_names_each_request_its_source_and_its_target_pane 1

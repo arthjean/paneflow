@@ -326,19 +326,6 @@ pub(super) fn handle_terminal_command(
                     .map_err(|error| error.to_string()),
             );
         }
-        RuntimeMessage::SearchRows {
-            query,
-            max_rows,
-            generation,
-            reply,
-        } => {
-            let superseded = || inner.search_generation.load(Ordering::Acquire) != generation;
-            let _ = reply.send(
-                terminal
-                    .search_rows(&query, max_rows, &superseded)
-                    .map_err(|error| error.to_string()),
-            );
-        }
         RuntimeMessage::SelectionText(reply) => {
             let _ = reply.send(terminal.selection_text());
         }
