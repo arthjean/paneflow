@@ -50,6 +50,7 @@ pub const HANDSHAKE_REJECTED: &str = "data handshake rejected";
 pub const RECONNECT_REQUIRED: &str = "data reconnect required";
 pub const SURFACE_CLOSED: &str = "surface closed";
 pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
+const LINGER_BYTES: usize = 4 * 1024 * 1024;
 pub const PROVIDER_CANCELED: &str = "data provider canceled";
 pub const PROVIDER_UNAVAILABLE: &str = "data provider unavailable";
 pub const PROVIDER_FAILED: &str = "data provider failed";
@@ -337,6 +338,7 @@ pub struct DataLimits {
     pub pong_timeout: Duration,
     pub write_deadline: Duration,
     pub read_slice: Duration,
+    pub close_linger: Duration,
 }
 
 impl Default for DataLimits {
@@ -347,6 +349,7 @@ impl Default for DataLimits {
             pong_timeout: Duration::from_secs(60),
             write_deadline: Duration::from_secs(60),
             read_slice: Duration::from_secs(1),
+            close_linger: Duration::from_secs(2),
         }
     }
 }
@@ -392,6 +395,10 @@ impl Heard {
         self.last_heard_ms.store(elapsed, Ordering::Release);
     }
 
+    fn ended_by_client(&self) -> bool {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) == Some(CLOSE_STREAM_ENDED)
+    }
+
     fn silent_for(&self) -> Duration {
         let heard = self.last_heard_ms.load(Ordering::Acquire);
         self.started
@@ -400,16 +407,43 @@ impl Heard {
     }
 }
 
-fn read_after_welcome(mut reader: MessageReader, heard: &Heard, slice: Duration) {
+fn message_bytes(message: &Message) -> usize {
+    match message {
+        Message::Text(text) => text.len(),
+        Message::Binary(bytes) | Message::Ping(bytes) | Message::Pong(bytes) => bytes.len(),
+        Message::Close(reason) => reason.as_ref().map_or(0, |(_, text)| text.len()),
+    }
+}
+
+fn read_after_welcome(
+    mut reader: MessageReader,
+    heard: &Heard,
+    slice: Duration,
+    close_linger: Duration,
+) {
+    let mut drain: Option<(Instant, usize)> = None;
     loop {
-        match reader.read(MAX_STREAM_MESSAGE, Instant::now() + slice) {
+        if drain.is_none() && heard.gone.load(Ordering::Acquire) {
+            drain = Some((Instant::now() + close_linger, 0));
+        }
+        let next = Instant::now() + slice;
+        let deadline = drain.map_or(next, |(until, _)| until.min(next));
+        match reader.read(MAX_STREAM_MESSAGE, deadline) {
             Ok(MessageRead::Message(Message::Close(reason))) => {
                 heard.note();
                 *heard.closed.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(reason.map_or(1005, |(code, _)| code));
                 break;
             }
-            Ok(MessageRead::Message(_)) => heard.note(),
+            Ok(MessageRead::Message(message)) => {
+                heard.note();
+                if let Some((until, drained)) = drain.as_mut() {
+                    *drained = drained.saturating_add(message_bytes(&message));
+                    if *drained >= LINGER_BYTES || Instant::now() >= *until {
+                        break;
+                    }
+                }
+            }
             Ok(MessageRead::Idle) => {
                 if heard.gone.load(Ordering::Acquire) {
                     break;
@@ -464,19 +498,27 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
     });
     let reader_heard = Arc::clone(&heard);
     let slice = limits.read_slice;
+    let close_linger = limits.close_linger;
     let read = std::thread::Builder::new()
         .name("paneflow-data-read".into())
-        .spawn(move || read_after_welcome(reader, &reader_heard, slice));
-    let ended = pump(&mut *source, &mut writer, &heard, &limits);
+        .spawn(move || read_after_welcome(reader, &reader_heard, slice, close_linger));
+    let pumped = pump(&mut *source, &mut writer, &heard, &limits);
     heard.gone.store(true, Ordering::Release);
-    if !ended {
+    if pumped == Pumped::Lost {
         peer.break_off();
     }
     if let Ok(read) = read {
         let _ = read.join();
     }
     peer.break_off();
-    source.disconnected(ended);
+    source.disconnected(pumped == Pumped::Ended || heard.ended_by_client());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pumped {
+    Ended,
+    Lost,
+    Unwritable,
 }
 
 fn pump(
@@ -484,25 +526,26 @@ fn pump(
     writer: &mut MessageWriter,
     heard: &Heard,
     limits: &DataLimits,
-) -> bool {
+) -> Pumped {
     let mut buffer = Vec::with_capacity(MAX_STREAM_MESSAGE);
     let mut next_ping = Instant::now() + limits.ping_interval;
+    let ended = |ended: bool| if ended { Pumped::Ended } else { Pumped::Lost };
     loop {
         if let Some(code) = *heard.closed.lock().unwrap_or_else(PoisonError::into_inner) {
             let _ = writer.close(code_echo(code), "", limits.write_deadline);
-            return code == CLOSE_STREAM_ENDED;
+            return ended(code == CLOSE_STREAM_ENDED);
         }
         if heard.gone.load(Ordering::Acquire) {
-            return false;
+            return Pumped::Lost;
         }
         if heard.silent_for() > limits.ping_interval + limits.pong_timeout {
             let _ = writer.close(CLOSE_GOING_AWAY, KEEPALIVE_TIMEOUT, limits.write_deadline);
-            return false;
+            return Pumped::Lost;
         }
         let now = Instant::now();
         if now >= next_ping {
             if writer.ping(b"paneflow", limits.write_deadline).is_err() {
-                return false;
+                return Pumped::Unwritable;
             }
             next_ping = now + limits.ping_interval;
         }
@@ -516,14 +559,14 @@ fn pump(
                     .binary(&buffer[..count], limits.write_deadline)
                     .is_err()
                 {
-                    return false;
+                    return Pumped::Unwritable;
                 }
                 source.delivered(count as u64);
             }
             Pull::Bytes(_) | Pull::Idle => {}
             Pull::Close(code, reason) => {
                 let _ = writer.close(code, reason, limits.write_deadline);
-                return code != CLOSE_GOING_AWAY;
+                return ended(code != CLOSE_GOING_AWAY);
             }
         }
     }

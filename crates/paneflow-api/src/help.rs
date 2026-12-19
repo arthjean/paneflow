@@ -193,6 +193,10 @@ pub fn llms_txt(help: &Value) -> String {
         ("hello size", &control["hello_bytes"]),
         ("hello deadline (s)", &control["hello_deadline_s"]),
         ("message size", &control["max_message_bytes"]),
+        (
+            "requests pending per connection",
+            &control["max_pending_requests"],
+        ),
         ("event backlog", &control["event_backlog_bytes"]),
         ("ping interval (s)", &control["ping_interval_s"]),
         ("pong timeout (s)", &control["pong_timeout_s"]),

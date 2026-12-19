@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::Endpoint;
 use crate::client::{Control, Opened};
+use crate::control::MAX_PENDING_PER_CONNECTION;
 use crate::transport::Peer;
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
@@ -150,9 +151,16 @@ type Reply = Result<Value, LinkError>;
 
 struct Connection {
     revision: u32,
+    admits: usize,
     writer: Arc<Mutex<MessageWriter>>,
     peer: Peer,
     generation: u64,
+}
+
+struct Admitted {
+    writer: Arc<Mutex<MessageWriter>>,
+    id: String,
+    answered: Receiver<Reply>,
 }
 
 #[derive(Default)]
@@ -160,7 +168,7 @@ struct State {
     connection: Option<Connection>,
     client_id: String,
     token: String,
-    pending: HashMap<String, SyncSender<Reply>>,
+    pending: HashMap<String, Option<SyncSender<Reply>>>,
     follows: Vec<(String, Value)>,
     closed: bool,
     generation: u64,
@@ -318,12 +326,17 @@ impl Link {
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or_default();
+        let admits = control.welcome["limits"]["max_pending_requests"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|admits| *admits > 0)
+            .unwrap_or(MAX_PENDING_PER_CONNECTION);
         let (reader, writer, peer) = control.into_socket().into_parts();
         let writer = Arc::new(Mutex::new(writer));
         let generation = self.publish_connection(
             Arc::clone(&writer),
             peer,
-            revision,
+            (revision, admits),
             client_id,
             token,
             resumed,
@@ -342,7 +355,7 @@ impl Link {
         &self,
         writer: Arc<Mutex<MessageWriter>>,
         peer: Peer,
-        revision: u32,
+        (revision, admits): (u32, usize),
         client_id: String,
         token: String,
         resumed: bool,
@@ -355,6 +368,7 @@ impl Link {
             writer,
             peer,
             revision,
+            admits,
             generation: state.generation,
         });
         self.emit(LinkEvent::Connected { client_id, resumed });
@@ -398,7 +412,8 @@ impl Link {
                     return;
                 };
                 let waiter = lock(&self.inner.state).pending.remove(id);
-                if let Some(waiter) = waiter {
+                self.inner.changed.notify_all();
+                if let Some(Some(waiter)) = waiter {
                     let reply = match message.get("error") {
                         Some(error) if !error.is_null() => Err(LinkError::of_response(error)),
                         _ => Ok(message.get("payload").cloned().unwrap_or(Value::Null)),
@@ -427,7 +442,7 @@ impl Link {
             if let Some(connection) = state.connection.take() {
                 connection.peer.break_off();
             }
-            for (_, waiter) in state.pending.drain() {
+            for waiter in state.pending.drain().filter_map(|(_, waiter)| waiter) {
                 let _ = waiter.try_send(Err(LinkError::transport(
                     DISCONNECTED,
                     "the control connection to the Paneflow server dropped",
@@ -437,8 +452,8 @@ impl Link {
         let closed = state.closed;
         if !self.inner.reconnect {
             state.closed = true;
-            self.inner.changed.notify_all();
         }
+        self.inner.changed.notify_all();
         drop(state);
         if !closed {
             self.emit(LinkEvent::Disconnected);
@@ -486,11 +501,7 @@ impl Link {
         }
     }
 
-    fn wait_connection(
-        &self,
-        required: u32,
-        deadline: Instant,
-    ) -> Result<Arc<Mutex<MessageWriter>>, LinkError> {
+    fn admit(&self, method: &str, required: u32, deadline: Instant) -> Result<Admitted, LinkError> {
         let mut state = lock(&self.inner.state);
         loop {
             if state.closed {
@@ -503,14 +514,33 @@ impl Link {
                         format!("this call requires API revision {required}"),
                     ));
                 }
-                return Ok(Arc::clone(&connection.writer));
+                if state.pending.len() < connection.admits {
+                    let writer = Arc::clone(&connection.writer);
+                    let id = format!("l{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+                    let (answer, answered) = sync_channel(1);
+                    state.pending.insert(id.clone(), Some(answer));
+                    return Ok(Admitted {
+                        writer,
+                        id,
+                        answered,
+                    });
+                }
             }
             let now = Instant::now();
             if now >= deadline {
-                return Err(LinkError::transport(
-                    DISCONNECTED,
-                    "the control connection to the Paneflow server is down",
-                ));
+                return Err(match &state.connection {
+                    Some(connection) => LinkError::transport(
+                        TIMED_OUT,
+                        format!(
+                            "{method} found no room among the {} requests the Paneflow server admits at once before its deadline",
+                            connection.admits
+                        ),
+                    ),
+                    None => LinkError::transport(
+                        DISCONNECTED,
+                        "the control connection to the Paneflow server is down",
+                    ),
+                });
             }
             state = self
                 .inner
@@ -552,21 +582,25 @@ impl Link {
         required: u32,
     ) -> Reply {
         let deadline = Instant::now() + timeout;
-        let writer = self.wait_connection(required, deadline)?;
-        let id = format!("l{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
-        let (answer, answered) = sync_channel(1);
-        lock(&self.inner.state).pending.insert(id.clone(), answer);
+        let Admitted {
+            writer,
+            id,
+            answered,
+        } = self.admit(method, required, deadline)?;
         let request = json!({"type": "request", "id": id, "method": method, "payload": payload});
         let sent = lock(&writer).text(&request.to_string(), WRITE_DEADLINE);
         if let Err(error) = sent {
             lock(&self.inner.state).pending.remove(&id);
+            self.inner.changed.notify_all();
             return Err(LinkError::transport(
                 DISCONNECTED,
                 format!("{method} could not be sent: {error}"),
             ));
         }
         let waited = answered.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        lock(&self.inner.state).pending.remove(&id);
+        if let Some(waiter) = lock(&self.inner.state).pending.get_mut(&id) {
+            *waiter = None;
+        }
         match waited {
             Ok(reply) => reply,
             Err(_) => Err(LinkError::transport(
@@ -614,7 +648,7 @@ impl Link {
             let _ = lock(&connection.writer).close(1000, "", Duration::from_millis(500));
             connection.peer.break_off();
         }
-        for (_, waiter) in state.pending.drain() {
+        for waiter in state.pending.drain().filter_map(|(_, waiter)| waiter) {
             let _ = waiter.try_send(Err(LinkError::transport(
                 DISCONNECTED,
                 "the link is closed",
@@ -680,7 +714,7 @@ mod tests {
         link.publish_connection(
             connection.writer,
             connection.peer,
-            connection.revision,
+            (connection.revision, connection.admits),
             client_id.clone(),
             String::new(),
             true,

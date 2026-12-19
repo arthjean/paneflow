@@ -53,6 +53,8 @@ pub struct ControlLimits {
     pub max_pending_total: usize,
 }
 
+pub const MAX_PENDING_PER_CONNECTION: usize = 64;
+
 impl Default for ControlLimits {
     fn default() -> Self {
         Self {
@@ -70,7 +72,7 @@ impl Default for ControlLimits {
             pool_threads: std::thread::available_parallelism()
                 .map_or(4, usize::from)
                 .max(2),
-            max_pending_per_connection: 64,
+            max_pending_per_connection: MAX_PENDING_PER_CONNECTION,
             max_pending_total: 256,
         }
     }
@@ -837,7 +839,10 @@ impl<S: Service> Api<S> {
             "api_revision": revision,
             "api_server_revision": history.newest(),
             "api_min_revision": history.min(),
-            "limits": {"max_message_bytes": limits.max_message_bytes},
+            "limits": {
+                "max_message_bytes": limits.max_message_bytes,
+                "max_pending_requests": limits.max_pending_per_connection,
+            },
             "client": {
                 "id": opened.id,
                 "reconnect_token": opened.token,

@@ -868,6 +868,7 @@ fn protocol_value() -> Value {
             "hello_bytes": control.hello_bytes,
             "hello_deadline_s": control.hello_deadline.as_secs(),
             "max_message_bytes": control.max_message_bytes,
+            "max_pending_requests": control.max_pending_per_connection,
             "event_backlog_bytes": control.event_backlog_bytes,
             "ping_interval_s": control.ping_interval.as_secs(),
             "pong_timeout_s": control.pong_timeout.as_secs(),

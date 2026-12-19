@@ -11,6 +11,8 @@ const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
 const CONTROL_RECONNECT_BACKOFF: Duration = Duration::from_millis(500);
 const CONTROL_REQUEST_SLOTS: usize = 64;
+const ABANDONED_STREAM_DEADLINE: Duration = Duration::from_secs(5);
+const ABANDONED_STREAM_RETRY: Duration = Duration::from_millis(50);
 
 struct ReconnectBackoff {
     first: Duration,
@@ -612,17 +614,20 @@ pub(super) fn run_attached_runtime(
     let mut terminal = match restored {
         Ok(terminal) => terminal,
         Err(error) => {
+            stream.close(CLOSE_STREAM_DONE);
             let _ = startup_tx.send(Err(error));
             return;
         }
     };
     let mut publish_gate = PublishGate::new();
     if let Err(error) = publish_gate.publish_now(&inner, &mut terminal) {
+        stream.close(CLOSE_STREAM_DONE);
         let _ = startup_tx.send(Err(error));
         return;
     }
     record_host_size(&inner, &mut terminal);
     if startup_tx.send(Ok(())).is_err() {
+        stream.close(CLOSE_STREAM_DONE);
         return;
     }
 
@@ -1197,6 +1202,29 @@ fn finish_after_close(
     finish_host_link(link, mailbox, end);
 }
 
+fn end_resumable_stream(attachment: &HostAttachment, token: data_stream::Token, count: u64) {
+    let give_up = Instant::now() + ABANDONED_STREAM_DEADLINE;
+    loop {
+        match DataStream::resume(
+            attachment.route.endpoint(),
+            data_stream::TERMINAL_SUBPROTOCOL,
+            token,
+            count,
+            ABANDONED_STREAM_DEADLINE,
+        ) {
+            Ok(stream) => {
+                stream.close(CLOSE_STREAM_DONE);
+                return;
+            }
+            Err(paneflow_wire::data::OpenError::Rejected(
+                paneflow_wire::data::Reject::AlreadyConnected,
+                _,
+            )) if Instant::now() < give_up => std::thread::sleep(ABANDONED_STREAM_RETRY),
+            Err(_) => return,
+        }
+    }
+}
+
 fn reopen_host_stream(
     attachment: &HostAttachment,
     mailbox: &RuntimeMailbox,
@@ -1207,6 +1235,9 @@ fn reopen_host_stream(
     let mut resume = resume;
     loop {
         if link.stopped() {
+            if let Some((token, count, _)) = resume {
+                end_resumable_stream(attachment, token, count);
+            }
             return None;
         }
         if let Some((token, count, scanner)) = resume.take() {
@@ -1221,9 +1252,7 @@ fn reopen_host_stream(
                 Err(paneflow_wire::data::OpenError::Rejected(..)) => {}
                 Err(_) => {
                     resume = Some((token, count, scanner));
-                    if !backoff.wait(link) {
-                        return None;
-                    }
+                    backoff.wait(link);
                 }
             }
             continue;
@@ -1258,23 +1287,31 @@ fn reopen_host_stream(
         drop(client);
         match attachment.route.open_stream(&attachment.session) {
             Ok(opened) => {
+                let HostStream {
+                    snapshot,
+                    stream,
+                    pending,
+                } = opened;
                 if !send_control_until(
                     mailbox,
                     link,
-                    RuntimeMessage::RestoreCheckpoint {
-                        snapshot: opened.snapshot,
-                    },
+                    RuntimeMessage::RestoreCheckpoint { snapshot },
                 ) {
+                    stream.close(CLOSE_STREAM_DONE);
                     return None;
                 }
-                let mut scanner = InbandScanner::new(opened.stream.nonce());
-                match forward_stream_bytes(&mut scanner, &opened.pending, mailbox, link) {
-                    Forwarded::Streaming => return Some((opened.stream, scanner)),
+                let mut scanner = InbandScanner::new(stream.nonce());
+                match forward_stream_bytes(&mut scanner, &pending, mailbox, link) {
+                    Forwarded::Streaming => return Some((stream, scanner)),
                     Forwarded::Exited => {
+                        stream.close(CLOSE_STREAM_DONE);
                         finish_after_close(attachment, link, mailbox);
                         return None;
                     }
-                    Forwarded::SinkClosed => return None,
+                    Forwarded::SinkClosed => {
+                        stream.close(CLOSE_STREAM_DONE);
+                        return None;
+                    }
                 }
             }
             Err(data_stream::StreamOpenError::SessionGone(_)) => {
@@ -1317,7 +1354,10 @@ fn follow_host_stream(
             finish_after_close(&attachment, &link, &mailbox);
             return;
         }
-        Forwarded::SinkClosed => return,
+        Forwarded::SinkClosed => {
+            stream.close(CLOSE_STREAM_DONE);
+            return;
+        }
     }
     loop {
         if link.stopped() {
@@ -2867,6 +2907,198 @@ paneflow.bind('z','spin')
         );
 
         mirror.shutdown();
+        drop(mirror);
+        host.stop(&session, Some(generation)).expect("stop");
+        server.stop().expect("server stop");
+    }
+
+    #[test]
+    fn a_follower_whose_view_is_gone_before_it_forwards_ends_its_stream_for_good() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::data::{OpenError, Reject};
+
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let hello = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", Vec::<String>::new());
+        let created = client
+            .create(&CreateSession {
+                session: None,
+                workspace: None,
+                cwd: Some(std::env::temp_dir().display().to_string()),
+                shell: Some(shell.to_string()),
+                args,
+                env: Default::default(),
+                cols: Some(80),
+                rows: Some(24),
+                title: None,
+                appearance: None,
+                cell: None,
+                sandbox: false,
+                sandbox_unix_scope: false,
+                resume: None,
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let generation = created.manifest.generation;
+        drop(client);
+
+        let (mirror, pending, _events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let (attachment, opened) = test_attachment(&endpoint, &hello, &created);
+        let token = opened.stream.token();
+        let received = opened.stream.received();
+        pending.mailbox.close();
+        follow_host_stream(
+            attachment,
+            opened.stream,
+            b"output the discarded view never shows".to_vec(),
+            pending.mailbox.clone(),
+            Arc::new(HostLinkShared::default()),
+            mirror.inner.clone(),
+            ReconnectBackoff::new(RuntimeTimings::default()),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let resumed = loop {
+            match DataStream::resume(
+                endpoint.as_path(),
+                data_stream::TERMINAL_SUBPROTOCOL,
+                token,
+                received,
+                Duration::from_secs(5),
+            ) {
+                Err(OpenError::Rejected(Reject::AlreadyConnected, _))
+                    if Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => break other,
+            }
+        };
+        let kept = match resumed {
+            Ok(stream) => {
+                stream.close(CLOSE_STREAM_DONE);
+                Some("the host kept the stream for a resume".to_string())
+            }
+            Err(OpenError::Rejected(Reject::Unknown, _)) => None,
+            Err(error) => Some(format!("{error:?}")),
+        };
+        assert_eq!(
+            kept, None,
+            "a stream whose view is gone ends for good instead of holding a resumable record against the window's stream quota"
+        );
+
+        drop(mirror);
+        host.stop(&session, Some(generation)).expect("stop");
+        server.stop().expect("server stop");
+    }
+
+    #[test]
+    fn a_follower_stopped_while_it_reopens_a_dropped_stream_ends_it_for_good() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::data::{OpenError, Reject};
+
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let hello = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
+        #[cfg(unix)]
+        let (shell, args) = ("/bin/sh", Vec::<String>::new());
+        let created = client
+            .create(&CreateSession {
+                session: None,
+                workspace: None,
+                cwd: Some(std::env::temp_dir().display().to_string()),
+                shell: Some(shell.to_string()),
+                args,
+                env: Default::default(),
+                cols: Some(80),
+                rows: Some(24),
+                title: None,
+                appearance: None,
+                cell: None,
+                sandbox: false,
+                sandbox_unix_scope: false,
+                resume: None,
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let generation = created.manifest.generation;
+        drop(client);
+
+        let (mirror, pending, _events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let (attachment, opened) = test_attachment(&endpoint, &hello, &created);
+        let token = opened.stream.token();
+        let received = opened.stream.received();
+        let scanner = InbandScanner::new(opened.stream.nonce());
+        opened.stream.drop_without_close();
+        let link = HostLinkShared::default();
+        link.stop.store(true, Ordering::Release);
+        let reopened = reopen_host_stream(
+            &attachment,
+            &pending.mailbox,
+            &link,
+            Some((token, received, scanner)),
+            &mut ReconnectBackoff::new(RuntimeTimings::default()),
+        );
+        assert!(reopened.is_none(), "a stopped follower reopens nothing");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let resumed = loop {
+            match DataStream::resume(
+                endpoint.as_path(),
+                data_stream::TERMINAL_SUBPROTOCOL,
+                token,
+                received,
+                Duration::from_secs(5),
+            ) {
+                Err(OpenError::Rejected(Reject::AlreadyConnected, _))
+                    if Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => break other,
+            }
+        };
+        let kept = match resumed {
+            Ok(stream) => {
+                stream.close(CLOSE_STREAM_DONE);
+                Some("the host kept the stream for a resume".to_string())
+            }
+            Err(OpenError::Rejected(Reject::Unknown, _)) => None,
+            Err(error) => Some(format!("{error:?}")),
+        };
+        assert_eq!(
+            kept, None,
+            "a follower that stops while its stream is dropped ends the stream for good instead of leaving it resumable for the resume window"
+        );
+
         drop(mirror);
         host.stop(&session, Some(generation)).expect("stop");
         server.stop().expect("server stop");

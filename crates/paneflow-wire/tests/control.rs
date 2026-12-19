@@ -1055,3 +1055,92 @@ fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
     );
     assert_eq!(second, LinkEvent::RevisionTooLow);
 }
+
+fn crowded_link(admitted: usize) -> (Server, paneflow_wire::link::Link) {
+    use paneflow_wire::link::{Link, LinkHello};
+    let server = serve_api(
+        ControlLimits {
+            pool_threads: admitted + 2,
+            max_pending_per_connection: admitted,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "crowded", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    (server, link)
+}
+
+#[test]
+fn the_welcome_advertises_how_many_requests_a_connection_may_leave_pending() {
+    let server = serve_api(
+        ControlLimits {
+            max_pending_per_connection: 7,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    assert_eq!(open(&server).welcome["limits"]["max_pending_requests"], 7);
+    assert_eq!(
+        open(&default_server()).welcome["limits"]["max_pending_requests"],
+        ControlLimits::default().max_pending_per_connection
+    );
+}
+
+#[test]
+fn a_link_holds_a_call_the_server_has_no_room_for_instead_of_having_it_refused() {
+    let admitted = 3;
+    let (server, link) = crowded_link(admitted);
+    let blocked: Vec<_> = (0..admitted)
+        .map(|_| {
+            let link = link.clone();
+            std::thread::spawn(move || link.call("block", json!({"gate": "full"}), TIMEOUT))
+        })
+        .collect();
+    wait_until("every admitted call runs", || {
+        server.probe.running() == admitted
+    });
+    let crowded = link
+        .call("echo", json!({"crowded": true}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(crowded.code, "timeout", "{crowded}");
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call("echo", json!({"waited": true}), TIMEOUT))
+    };
+    server.probe.open("full");
+    for call in blocked {
+        assert_eq!(call.join().unwrap().unwrap()["gate"], "full");
+    }
+    assert_eq!(waiting.join().unwrap().unwrap()["waited"], true);
+    link.close();
+}
+
+#[test]
+fn a_call_the_link_gave_up_on_keeps_its_server_slot_until_the_server_answers() {
+    let admitted = 2;
+    let (server, link) = crowded_link(admitted);
+    for _ in 0..admitted {
+        let abandoned = link
+            .call("block", json!({"gate": "late"}), Duration::from_millis(300))
+            .unwrap_err();
+        assert_eq!(abandoned.code, "timeout", "{abandoned}");
+    }
+    wait_until("the abandoned calls still run", || {
+        server.probe.running() == admitted
+    });
+    let crowded = link
+        .call("echo", json!({}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(crowded.code, "timeout", "{crowded}");
+    server.probe.open("late");
+    assert_eq!(
+        link.call("echo", json!({"freed": true}), TIMEOUT).unwrap()["freed"],
+        true
+    );
+    link.close();
+}
