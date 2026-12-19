@@ -161,7 +161,7 @@ pub fn llms_txt(help: &Value) -> String {
     out.push_str("## Protocol\n\n");
     let control = &protocol["control"];
     out.push_str(&format!(
-        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\"}}}}`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`.\n",
+        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\"}}}}`. A client may send a request before the previous one is answered. Requests to methods marked ordered apply one at a time per connection, in the order they arrive on it; ordered requests sent on two connections, or before and after a reconnect, keep no order between them. An ordered request that fails in its method still lets the next one run. A request refused for capacity (`refused`, \"too many pending requests\") never runs and is answered at once, so its answer can arrive before the answers to earlier ordered requests. Other requests may run concurrently and answer in any order, so match each response to its request by `id`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`.\n",
         text(&control["path"]),
         text(&control["subprotocol"]),
         text(&control["hello_bytes"]),
@@ -320,6 +320,11 @@ mod tests {
             "# Paneflow server 1.2.3",
             "## Protocol",
             "paneflow.control.v1",
+            "Requests to methods marked ordered apply one at a time per connection, in the order they arrive on it",
+            "ordered requests sent on two connections, or before and after a reconnect, keep no order between them",
+            "An ordered request that fails in its method still lets the next one run",
+            "never runs and is answered at once, so its answer can arrive before the answers to earlier ordered requests",
+            "match each response to its request by `id`",
             "/api/data",
             "/api/call",
             "## Limits",

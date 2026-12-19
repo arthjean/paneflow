@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use paneflow_host::HostClient;
 use paneflow_host::protocol::ClientHello;
+use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
 use serde_json::{Value, json};
 
@@ -788,31 +789,44 @@ fn back_to_back_requests_on_one_connection_apply_in_order_and_two_clients_conver
         "focus": false}]});
     let applied = call(&link, "layout.apply", split);
     let created = applied["ids"][placeholder.to_string()].as_u64().unwrap();
-    std::thread::scope(|scope| {
-        let focus = scope.spawn(|| {
-            link.call(
-                "layout.apply",
-                json!({"ops": [{"op": "focus_pane", "pane": created}]}),
-                PATIENCE,
-            )
-        });
-        let close = scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(5));
-            link.call(
-                "layout.apply",
-                json!({"ops": [{"op": "close_pane", "pane": created, "keep_undo": false}]}),
-                PATIENCE,
-            )
-        });
-        focus
-            .join()
-            .unwrap()
-            .expect("the focus ran before the close");
-        close
-            .join()
-            .unwrap()
-            .expect("the close ran after the focus");
-    });
+    let hello = LinkHello::new("app", "workspace-view-test", "0").message(None);
+    let Opened::Welcome(mut pipelined) =
+        Control::open(&server.endpoint(), &hello, PATIENCE).expect("the control upgrade answers")
+    else {
+        panic!("the control connection was not welcomed");
+    };
+    let focus = pipelined
+        .send_request(
+            "layout.apply",
+            json!({"ops": [{"op": "focus_pane", "pane": created}]}),
+        )
+        .expect("the focus is sent");
+    let close = pipelined
+        .send_request(
+            "layout.apply",
+            json!({"ops": [{"op": "close_pane", "pane": created, "keep_undo": false}]}),
+        )
+        .expect("the close is sent");
+    let focused = pipelined.response(&focus).expect("the focus is answered");
+    let closed = pipelined.response(&close).expect("the close is answered");
+    assert!(
+        focused.get("error").is_none(),
+        "the focus ran before the close: {focused}"
+    );
+    assert!(
+        closed.get("error").is_none(),
+        "the close ran after the focus: {closed}"
+    );
+    let applied_at = |answer: &Value| {
+        answer["payload"]["revisions"][workspace.to_string()]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no workspace revision in {answer}"))
+    };
+    assert!(
+        applied_at(&focused) < applied_at(&closed),
+        "the server applied them in send order: {focused} then {closed}"
+    );
+    pipelined.close();
     let after = view(&link, workspace);
     assert_eq!(
         after["tabs"][0]["panes"].as_array().map(Vec::len),
