@@ -84,6 +84,7 @@ fn admits_audience(principal: &Principal, audience: Audience) -> bool {
         Audience::NotPane => !principal.is_pane(),
         Audience::PaneOnly => principal.is_pane(),
         Audience::PaneflowOnly => matches!(principal, Principal::Window | Principal::Worker),
+        Audience::WindowOnly => matches!(principal, Principal::Window),
     }
 }
 

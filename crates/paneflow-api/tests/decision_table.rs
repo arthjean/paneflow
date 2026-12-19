@@ -2,7 +2,7 @@
 
 use paneflow_api::methods::prompt::{PromptAccess, PromptAsker, prompt_access};
 use paneflow_api::policy::{Policy, Section, Switches};
-use paneflow_api::{Principal, authorize};
+use paneflow_api::{Audience, Principal, authorize};
 use serde_json::json;
 
 const TABLE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/decision_table.txt");
@@ -43,7 +43,9 @@ pub fn rendered_table() -> String {
     let params = json!({"scope_session": "s-claimed"});
     let bare = json!({});
     for descriptor in catalog.iter() {
-        for principal in principals() {
+        let worker =
+            (descriptor.spec.audience == Audience::WindowOnly).then_some(Principal::Worker);
+        for principal in principals().into_iter().chain(worker) {
             let mut decisions: Vec<String> = policies()
                 .iter()
                 .map(|(_, policy)| authorize(&principal, descriptor, &params, policy).label())

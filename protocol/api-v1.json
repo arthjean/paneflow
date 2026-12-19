@@ -3884,7 +3884,7 @@
       "summary": "List the window's built-in actions: the names key bindings and client.dispatch_action accept."
     },
     {
-      "audience": "anyone",
+      "audience": "window_only",
       "examples": [
         {
           "params": {
@@ -3939,7 +3939,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Dispatch a built-in action in the window as the command palette does, and reply once it is dispatched."
+      "summary": "Dispatch a built-in action in the window that started the run. Only that window can act on its current focus or use its clipboard. To name a target explicitly, use methods such as surface.send_text or session.stop."
     },
     {
       "audience": "anyone",
