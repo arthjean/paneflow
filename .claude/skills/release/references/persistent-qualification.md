@@ -165,6 +165,7 @@ benchmarks/persistent.sh --quick                      # smoke protocol for CI an
 benchmarks/persistent.sh --worker-replacement <exe>   # W04 build replacement with the given worker binary
 benchmarks/persistent.sh --prior <result.json>        # rerun after a failure; the prior failures stay in the record
 benchmarks/persistent.sh --seed-failure               # proves nonzero exit and artifact retention
+PANEFLOW_BENCH_SEED_LEAK=1 benchmarks/persistent.sh --quick   # must fail NFR-05.memory_slope: each churned session keeps 48 KiB of launch environment
 benchmarks/persistent.sh --active                     # persistent_session_active suite instead of the baseline; implies --with-worker
 benchmarks/persistent.sh --no-followers               # sets PANEFLOW_BENCH_NO_FOLLOWERS=1 for the harness
 benchmarks/persistent.sh --set-baseline               # on a clean tree, copies a passing result to benchmarks/persistent.<platform>.json (persistent-active.json with --active)
@@ -289,7 +290,7 @@ decision carries its reason, lets the run exit 0, and never counts as a pass.
 | Decision | Workload | Rule |
 |---|---|---|
 | `NFR-04.runtime_release`, `NFR-04.reclaim_max_ms` | W05 | 0 live runtimes owned by completed sessions, reclaimed within 5 s of exit |
-| `NFR-05.memory_after_churn`, `NFR-05.threads`, `NFR-05.handles`, `NFR-05.memory_slope` | W05 | RSS <= warmed baseline + max(16 MiB, 10%); threads and handles <= baseline + 2; <= 1 MiB per batch over the last 5 batches |
+| `NFR-05.memory_after_churn`, `NFR-05.threads`, `NFR-05.handles`, `NFR-05.memory_slope` | W05 | RSS <= warmed baseline + max(16 MiB, 10%); threads and handles <= baseline + 2; <= 1 MiB per batch over the last 5 batches, each batch read once host threads are back to idle + 2 (at most 10 s) as the least of 5 RSS samples 50 ms apart |
 | `NFR-06.checkpoint_release` | W02 | 0 staged checkpoint bytes and 0 active captures after 120 attachments |
 | `NFR-08.idle_p95`, `NFR-08.idle_p99`, `NFR-08.loaded_p95` | W03 | 30 ms, 100 ms, 50 ms |
 | `NFR-08.throughput_ratio` | W03 | >= 90% of the matched baseline when one exists |
@@ -332,8 +333,10 @@ Each run writes `benchmarks/results/persistent-<stamp>-<sha>.json` with
 - `allocator`: no custom global allocator in the host or the fixture; native
   memory comes from OS counters.
   On Linux glibc the host caps malloc arenas at 2 unless `MALLOC_ARENA_MAX`
-  is set, and trims the heap when a session runtime retires, so the W05 and
-  W08 resident-memory decisions measure retained memory, not cached arenas.
+  is set, and trims the heap when a session runtime retires. On Windows the
+  host returns freed pages of its process heap with `HeapOptimizeResources`
+  at the same point. The W05 and W08 resident-memory decisions therefore
+  measure retained memory, not cached arenas or committed free heap.
 - `comparison`: the human-readable table printed at the end of the run.
 
 The run exits nonzero when any decision fails, when the source fingerprint

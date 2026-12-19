@@ -1064,7 +1064,27 @@ fn release_freed_heap() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(windows)]
+fn release_freed_heap() {
+    use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    use windows_sys::Win32::System::SystemServices::{
+        HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+    };
+    let request = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    unsafe {
+        HeapSetInformation(
+            std::ptr::null_mut(),
+            HeapOptimizeResources,
+            std::ptr::from_ref(&request).cast(),
+            std::mem::size_of::<HEAP_OPTIMIZE_RESOURCES_INFORMATION>(),
+        );
+    }
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
 fn release_freed_heap() {}
 
 fn stop_is_confirmed(report: &StopReport) -> bool {

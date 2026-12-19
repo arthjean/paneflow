@@ -98,6 +98,41 @@ fn allow_breakaway_like_the_desktop_does() {
 fn allow_breakaway_like_the_desktop_does() {}
 
 #[test]
+fn the_churn_slope_reads_the_retained_floor_and_still_flags_a_seeded_leak() {
+    let transient = 6 * 1024 * 1024;
+    let budget = workloads::NFR05_SLOPE_BYTES_PER_BATCH;
+    let slope = |growth_per_batch: f64| {
+        let tail: Vec<(f64, f64)> = (5..workloads::W05_BATCHES)
+            .map(|batch| {
+                let floor = 40_000_000 + (growth_per_batch * batch as f64) as u64;
+                let mut resident = vec![floor; workloads::W05_RESIDENT_SAMPLES];
+                resident[batch % workloads::W05_RESIDENT_SAMPLES] += transient;
+                if batch == workloads::W05_BATCHES - 1 {
+                    resident[0] += transient;
+                }
+                let retained = workloads::retained_floor(&resident).unwrap();
+                (batch as f64, retained as f64)
+            })
+            .collect();
+        workloads::tail_slope(&tail).unwrap()
+    };
+    let steady = slope(0.0);
+    assert!(
+        steady.abs() < 1.0,
+        "transients moved a steady floor: {steady}"
+    );
+    let seeded = (workloads::W05_SEEDED_LEAK_VARIABLES
+        * workloads::W05_SEEDED_LEAK_BYTES
+        * workloads::W05_BATCH_SIZE) as f64;
+    assert!(seeded > budget, "the seeded leak must exceed the budget");
+    let leaking = slope(seeded);
+    assert!(
+        leaking > budget,
+        "a leak of {seeded} bytes per batch read as {leaking}"
+    );
+}
+
+#[test]
 fn a_seeded_failure_fails_the_run_and_retains_its_artifact() {
     let mut decisions = vec![workloads::decide(
         "NFR-09.attach_p95",
