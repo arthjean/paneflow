@@ -487,29 +487,64 @@ fn a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577() {
 
 fn echoed(host: &SessionHost, session: &SessionId, label: &str, variable: &str) -> String {
     #[cfg(windows)]
-    let line = format!("echo {label}[%{variable}%]end\r\n");
+    let line = format!("echo {label}^[%{variable}%]end\r\n");
     #[cfg(unix)]
-    let line = format!("printf '{label}[%s]end\\n' \"${variable}\"\n");
+    let line = format!("printf '%s[%s]end\\n' {label} \"${variable}\"\n");
     host.input(session, None, line.into_bytes()).unwrap();
-    let prefix = format!("{label}[");
     let mut value = None;
-    assert!(wait_until(|| host.text(session).is_ok_and(|text| {
-        value = text
-            .text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(prefix.as_str()))
-            .filter_map(|rest| rest.strip_suffix("]end"))
-            .next_back()
-            .map(|found| {
-                if found.contains('%') {
-                    String::new()
-                } else {
-                    found.to_owned()
-                }
-            });
+    let mut screen = String::new();
+    let found = wait_until(|| {
+        screen = host
+            .text(session)
+            .map(|text| text.text)
+            .unwrap_or_else(|error| format!("{error:?}"));
+        value = echoed_value(&screen, label);
         value.is_some()
-    })));
+    });
+    assert!(
+        found,
+        "{label}[...]end never appeared in the pane: {screen}"
+    );
     value.unwrap()
+}
+
+fn echoed_value(screen: &str, label: &str) -> Option<String> {
+    let marker = format!("{label}[");
+    screen
+        .lines()
+        .filter_map(|line| line.rsplit_once(marker.as_str()))
+        .filter_map(|(_, rest)| rest.split_once("]end"))
+        .map(|(found, _)| {
+            if found.contains('%') {
+                String::new()
+            } else {
+                found.to_owned()
+            }
+        })
+        .next_back()
+}
+
+#[test]
+fn an_echoed_value_is_read_after_the_prompt_that_type_ahead_puts_before_it() {
+    let token = "-U-4ssPN-kV52xiHUVtZRh5zhNsLIWL1gG0YjXonSpA";
+    let typed_before_the_first_prompt =
+        format!("printf '%s[%s]end\\n' tok \"$OSC7577_TOKEN\"\n$ tok[{token}]end\n$");
+    let typed_after_the_first_prompt =
+        format!("$ printf '%s[%s]end\\n' tok \"$OSC7577_TOKEN\"\ntok[{token}]end\n$");
+    let unset_in_cmd = "echo tok^[%OSC7577_TOKEN%]end\ntok[%OSC7577_TOKEN%]end";
+    assert_eq!(
+        echoed_value(&typed_before_the_first_prompt, "tok").as_deref(),
+        Some(token)
+    );
+    assert_eq!(
+        echoed_value(&typed_after_the_first_prompt, "tok").as_deref(),
+        Some(token)
+    );
+    assert_eq!(echoed_value(unset_in_cmd, "tok").as_deref(), Some(""));
+    assert_eq!(
+        echoed_value("$ printf '%s[%s]end\\n' tok \"$X\"\n", "tok"),
+        None
+    );
 }
 
 fn write_accept_elevated(home: &Path, accept: bool) {
