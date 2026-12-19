@@ -118,6 +118,35 @@ pub fn spawn_count() -> u64 {
     SPAWNS.load(Ordering::Relaxed)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static SPAWNED_PROGRAMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn count_spawn(_: &Command) {
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn count_spawn(command: &Command) {
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    let stem = std::path::Path::new(command.get_program())
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    SPAWNED_PROGRAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(stem);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawned_programs() -> Vec<String> {
+    SPAWNED_PROGRAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 pub fn run_with_timeout(
     cmd: Command,
     deadline: Duration,
@@ -272,7 +301,7 @@ fn run_supervised_with_stdin(
 
     configure_process_tree(&mut cmd);
     let cleanup = spawn_cleanup_worker()?;
-    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    count_spawn(&cmd);
     let child = cmd.spawn().map_err(ProcError::Spawn)?;
     let start = Instant::now();
     let mut process = RunningProcess::new(child, cleanup)?;
@@ -824,7 +853,7 @@ fn spawn_detached_into(
     reaper: Option<&mpsc::Sender<Child>>,
     command: &mut Command,
 ) -> io::Result<()> {
-    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    count_spawn(command);
     let child = command.spawn()?;
     hand_to_reaper(reaper, child);
     Ok(())
@@ -913,7 +942,7 @@ pub fn spawn_line_session(mut cmd: Command, line_cap: usize) -> Result<LineSessi
 
     configure_process_tree(&mut cmd);
     let cleanup = spawn_cleanup_worker()?;
-    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    count_spawn(&cmd);
     let child = cmd.spawn().map_err(ProcError::Spawn)?;
     let mut process = RunningProcess::new(child, cleanup)?;
     let child = process.child_mut()?;
@@ -1109,7 +1138,7 @@ pub fn spawn_stdio_session(mut cmd: Command) -> Result<StdioSession, ProcError> 
 
     configure_process_tree(&mut cmd);
     let cleanup = spawn_cleanup_worker()?;
-    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    count_spawn(&cmd);
     let child = cmd.spawn().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             ProcError::NotFound(error)
@@ -1200,6 +1229,26 @@ impl StdioSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_spawn_on_any_thread_logs_its_lowercase_program_stem() {
+        let probe =
+            || Command::new(std::path::Path::new("bin").join("Paneflow-Spawn-Log-Probe.EXE"));
+        let logged = || {
+            spawned_programs()
+                .iter()
+                .filter(|stem| *stem == "paneflow-spawn-log-probe")
+                .count()
+        };
+        let before = logged();
+        let process = spawn_count();
+        thread::spawn(move || run_with_timeout(probe(), Duration::from_secs(10), 1024).is_err())
+            .join()
+            .expect("the foreign thread ends");
+        assert!(run_with_timeout(probe(), Duration::from_secs(10), 1024).is_err());
+        assert_eq!(logged() - before, 2);
+        assert!(spawn_count() - process >= 2);
+    }
 
     #[cfg(unix)]
     fn sh(script: &str) -> Command {

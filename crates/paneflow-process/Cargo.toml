@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 description = "Bounded external-process execution (wall-clock deadline + stdout cap) shared across Paneflow crates"
 
+[features]
+test-support = []
+
 [dependencies]
 log.workspace = true
 
