@@ -758,6 +758,74 @@ fn an_ordered_request_runs_normally_after_one_that_failed() {
     assert_eq!(*server.probe.log.lock().unwrap(), vec!["after"]);
 }
 
+#[test]
+fn a_panic_in_an_ordered_request_answers_internal_and_every_later_request_in_arrival_order() {
+    let server = ordered_server(2);
+    let mut control = open(&server);
+    let panicked = control
+        .send_request("ordered.panic", json!({"gate": "panic"}))
+        .unwrap();
+    let second = control
+        .send_request("ordered.append", json!({"value": "b"}))
+        .unwrap();
+    let third = control
+        .send_request("ordered.append", json!({"value": "c"}))
+        .unwrap();
+    wait_until("the panicking request starts", || {
+        server.probe.ordered_started.load(Ordering::SeqCst) == 1
+    });
+    let queued = control.call("echo", json!({"queued": true})).unwrap();
+    assert_eq!(queued["payload"]["queued"], true);
+    server.probe.open("panic");
+    let mut answered = Vec::new();
+    for _ in 0..3 {
+        match control.next_message() {
+            Received::Json(message) => answered.push(message),
+            other => panic!("an ordered request got no answer after the panic: {other:?}"),
+        }
+    }
+    let ids: Vec<&str> = answered
+        .iter()
+        .map(|message| message["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [&panicked, &second, &third]);
+    assert_eq!(
+        answered[0]["error"],
+        json!({"code": "internal", "message": "the server failed while answering this request", "status": 500})
+    );
+    assert_eq!(answered[1]["payload"]["value"], "b");
+    assert_eq!(answered[2]["payload"]["value"], "c");
+    let later = control
+        .call("ordered.append", json!({"value": "d"}))
+        .unwrap();
+    assert_eq!(later["payload"]["value"], "d");
+    assert_eq!(*server.probe.log.lock().unwrap(), vec!["b", "c", "d"]);
+    assert_eq!(server.probe.ordered_most_running.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_panic_in_an_unordered_request_answers_internal_and_keeps_the_pool_worker() {
+    let server = ordered_server(1);
+    let mut control = open(&server);
+    let panicked = control.call("panic", json!({})).unwrap();
+    assert_eq!(panicked["error"]["code"], "internal");
+    let blocked = control
+        .send_request("block", json!({"gate": "worker"}))
+        .unwrap();
+    wait_until("the pool worker runs the next request", || {
+        server.probe.running() == 1
+    });
+    let meanwhile = control
+        .call("ordered.append", json!({"value": "meanwhile"}))
+        .unwrap();
+    assert_eq!(meanwhile["payload"]["value"], "meanwhile");
+    server.probe.open("worker");
+    assert_eq!(
+        control.response(&blocked).unwrap()["payload"]["gate"],
+        "worker"
+    );
+}
+
 fn drop_and_wait(server: &Server, control: Control) {
     let id = control.client_id().to_string();
     control.into_socket().drop_without_close();

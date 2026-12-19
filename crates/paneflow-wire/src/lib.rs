@@ -23,6 +23,6 @@ pub use transport::{Duplex, Peer};
 extern crate self as paneflow_wire;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_in_result)]
+#[allow(clippy::unwrap_in_result, clippy::panic)]
 #[path = "../tests/common/mod.rs"]
 mod common;

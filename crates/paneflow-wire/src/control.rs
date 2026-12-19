@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -650,6 +651,25 @@ impl<S: Service> Api<S> {
     }
 
     fn answer(
+        &self,
+        client_id: &str,
+        principal: &S::Principal,
+        revision: u32,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
+        catch_unwind(AssertUnwindSafe(|| {
+            self.dispatch(client_id, principal, revision, method, payload)
+        }))
+        .unwrap_or_else(|_| {
+            Err(ApiError::new(
+                ErrorCode::Internal,
+                "the server failed while answering this request",
+            ))
+        })
+    }
+
+    fn dispatch(
         &self,
         client_id: &str,
         principal: &S::Principal,

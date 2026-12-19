@@ -210,6 +210,7 @@ pub fn llms_txt(help: &Value) -> String {
         out.push_str(&format!("- {name}: {}\n", text(value)));
     }
     out.push_str("\nA request past the pending limits is refused with `refused` and data `{reason: busy}` before it runs; send it again after a pause.\n");
+    out.push_str("If a method panics while handling a request, the server answers with `internal` (status 500). The connection stays open, and later ordered requests still run in arrival order.\n");
     out.push_str("\n## Methods\n\n");
     for method in help["methods"].as_array().into_iter().flatten() {
         out.push_str(&format!(
@@ -330,6 +331,7 @@ mod tests {
             "## Limits",
             "- message size: 1048576",
             "`{reason: busy}` before it runs",
+            "answers with `internal` (status 500)",
             "### surface.read",
             "`lines`",
             "`total_lines`",
