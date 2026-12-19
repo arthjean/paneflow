@@ -5,7 +5,7 @@ use paneflow_api::authorize::{
     refusal_data, scope_refusal_message, source_mismatch_message, unverified_message,
 };
 use paneflow_api::methods::config::InvokeContext;
-use paneflow_api::methods::layout::{ERR_LAYOUT_REFUSED, NOT_ATTACHED};
+use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
 use paneflow_api::{Decision, Descriptor, Gates, Principal, Refusal};
 use serde_json::Value;
@@ -47,19 +47,6 @@ fn switches_for(policy: &paneflow_api::Policy, principal: &Principal, gates: Gat
 pub(crate) fn refusal_error(method: &str, principal: &Principal, refusal: Refusal) -> ServeError {
     let data = Some(refusal_data(principal, refusal));
     match refusal {
-        Refusal::PrincipalRefused
-            if *principal == Principal::External
-                && matches!(method, "layout.launch" | "layout.sweep") =>
-        {
-            ServeError {
-                code: ERR_LAYOUT_REFUSED,
-                message: format!("{method} needs a connection attached with layout.attach"),
-                data: Some(serde_json::json!({
-                    "reason": NOT_ATTACHED,
-                    "principal": principal.kind(),
-                })),
-            }
-        }
         Refusal::PrincipalRefused => {
             let (code, message, _) = principal.refusal(method);
             ServeError {

@@ -159,6 +159,13 @@ fn timed_out() -> io::Error {
     )
 }
 
+fn unread_in_time() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the paneflow endpoint did not read in time",
+    )
+}
+
 fn broken_off() -> io::Error {
     io::Error::new(
         io::ErrorKind::BrokenPipe,
@@ -284,18 +291,21 @@ impl RecvHalf {
         if remaining.is_zero() {
             return Err(timed_out());
         }
-        let outcome = self.recv_raw(buffer, remaining.max(SHORTEST_WAIT));
-        match &outcome {
-            Ok(0) => self.shared.break_off(),
-            Err(error) if !is_timeout(error) && error.kind() != io::ErrorKind::Interrupted => {
+        match self.recv_raw(buffer, remaining.max(SHORTEST_WAIT)) {
+            Ok(0) => {
+                self.shared.break_off();
+                Ok(0)
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(timed_out()),
+            Err(error) if !is_timeout(&error) && error.kind() != io::ErrorKind::Interrupted => {
                 if self.shared.broken.load(Ordering::Acquire) {
                     return Ok(0);
                 }
                 self.shared.break_off();
+                Err(error)
             }
-            _ => {}
+            outcome => outcome,
         }
-        outcome
     }
 
     fn recv_raw(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
@@ -330,6 +340,13 @@ impl SendHalf {
             return Err(broken_off());
         }
         self.send_raw(payload, timeout.max(SHORTEST_WAIT))
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    unread_in_time()
+                } else {
+                    error
+                }
+            })
     }
 
     fn send_raw(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {

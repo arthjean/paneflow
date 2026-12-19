@@ -377,18 +377,13 @@ mod tests {
         }
     }
 
-    fn decided(method: &str, kind: &str, answer: &Result<Value, LaneError>) -> String {
+    fn decided(answer: &Result<Value, LaneError>) -> String {
         let reason = answer
             .as_ref()
             .err()
             .and_then(|error| error.data.as_ref())
             .and_then(|data| data["reason"].as_str());
         match reason {
-            Some(paneflow_api::methods::layout::NOT_ATTACHED)
-                if kind == "external" && matches!(method, "layout.launch" | "layout.sweep") =>
-            {
-                "refused:principal_refused".to_string()
-            }
             Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
             _ => "allowed".to_string(),
         }
@@ -556,7 +551,7 @@ mod tests {
                     fields[column]
                 };
                 assert_eq!(
-                    decided(method, kind, &answer),
+                    decided(&answer),
                     expected,
                     "{method} as {kind} under {body}: {answer:?}"
                 );

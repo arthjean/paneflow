@@ -883,7 +883,7 @@ paneflow.layout.lease_ids = function(params) end
 ---@field forgotten string[]
 ---@field stopped string[]
 
----Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. The attached layout client calls it after it restores; the worker runs the host requests. Fails with -32070 and data {reason}: not_attached or host_unreachable.
+---Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable.
 ---@param params paneflow.layout.sweep.params?
 ---@return paneflow.layout.sweep.result? result
 ---@return string? message

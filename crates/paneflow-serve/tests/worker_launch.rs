@@ -14,7 +14,7 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
-use paneflow_api::methods::layout::{HOST_UNREACHABLE, LAUNCH_FAILED, NOT_ATTACHED};
+use paneflow_api::methods::layout::{HOST_UNREACHABLE, LAUNCH_FAILED};
 use paneflow_config::schema::{
     LayoutNode, SESSION_SCHEMA_VERSION, SessionId, SessionState, SurfaceDefinition, TabLayoutIds,
     TabSession, WorkspaceSession,
@@ -372,8 +372,11 @@ fn an_attached_window_creates_no_session_and_launches_through_the_worker() {
             "layout.launch",
             json!({"surface_id": start + 1, "session": session}),
         )
-        .expect_err("only the attached client launches");
-    assert_eq!(foreign["data"]["reason"], NOT_ATTACHED);
+        .expect_err("only the Paneflow window launches");
+    assert_eq!(
+        foreign["data"],
+        json!({"reason": "principal_refused", "principal": "external"})
+    );
 
     let launched = window.ok(
         "layout.launch",

@@ -105,6 +105,31 @@ fn a_pending_read_allows_writing_and_cancellation() {
 }
 
 #[test]
+fn a_local_peer_that_never_reads_or_answers_times_out_on_every_platform() {
+    let endpoint = endpoint();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let holder = Arc::clone(&held);
+    listen(&endpoint.path, move |stream| {
+        holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(stream);
+    });
+    let patience = Duration::from_millis(200);
+    let unanswered = match Control::open(endpoint.path.as_path(), &hello(1, 1, None), patience) {
+        Ok(_) => panic!("a peer that never answers cannot open a control link"),
+        Err(error) => error,
+    };
+    assert_eq!(unanswered.kind(), io::ErrorKind::TimedOut, "{unanswered}");
+
+    let (_recv, mut send) = Duplex::connect(&endpoint.path, TIMEOUT).unwrap().split();
+    let unread = send
+        .send_all(&vec![0u8; 64 * 1024 * 1024], patience)
+        .expect_err("a peer that never reads cannot take 64 MiB");
+    assert_eq!(unread.kind(), io::ErrorKind::TimedOut, "{unread}");
+}
+
+#[test]
 fn an_authority_cannot_add_headers_or_include_credentials() {
     for bad in ["", "host\r\nX: injected", "user@host", "host/path"] {
         assert!(Endpoint::remote::<TestStream>(bad, |_| unreachable!()).is_err());
