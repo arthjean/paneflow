@@ -1197,6 +1197,10 @@ impl StdioSession {
     }
 }
 
+#[cfg(all(test, windows))]
+#[path = "../../test_support/child.rs"]
+mod child_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,47 +1247,98 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn descendant_marker_command(
-        marker: &std::path::Path,
-        marker_delay_ms: u32,
-        parent_lingers: bool,
-    ) -> Command {
-        let started = marker.with_extension("started");
-        let stdout = marker.with_extension("stdout");
-        let stderr = marker.with_extension("stderr");
-        let mut script = String::from(
-            "Start-Process -FilePath powershell.exe -WindowStyle Hidden \
-             -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command',\
-             'Set-Content -LiteralPath $env:PANEFLOW_PROCESS_TEST_STARTED -Value $PID; \
-             Start-Sleep -Milliseconds ([int]$env:PANEFLOW_PROCESS_TEST_DELAY); \
-             Set-Content -LiteralPath \
-             $env:PANEFLOW_PROCESS_TEST_MARKER -Value alive') \
-             -RedirectStandardOutput $env:PANEFLOW_PROCESS_TEST_STDOUT \
-             -RedirectStandardError $env:PANEFLOW_PROCESS_TEST_STDERR",
-        );
-        if parent_lingers {
-            script.push_str("; Start-Sleep -Seconds 30");
-        }
+    const JOB_ASSIGNED: u8 = 1;
 
-        let mut command = Command::new("powershell.exe");
+    #[cfg(windows)]
+    fn job_fixture_command(test: &str, marker: &std::path::Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-            .arg(script)
-            .env("PANEFLOW_PROCESS_TEST_MARKER", marker)
-            .env("PANEFLOW_PROCESS_TEST_STARTED", started)
-            .env("PANEFLOW_PROCESS_TEST_DELAY", marker_delay_ms.to_string())
-            .env("PANEFLOW_PROCESS_TEST_STDOUT", stdout)
-            .env("PANEFLOW_PROCESS_TEST_STDERR", stderr);
+            .args(["--ignored", "--exact", test])
+            .env("PANEFLOW_PROCESS_TEST_MARKER", marker);
         command
     }
 
     #[cfg(windows)]
-    fn process_is_listed(pid: u32) -> bool {
-        let listed = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
+    fn run_job_fixture(
+        marker: &std::path::Path,
+        parent_lingers: bool,
+        deadline: Duration,
+    ) -> Result<BoundedOutput, ProcError> {
+        let mut command = job_fixture_command(child_test::name(job_fixture_parent), marker);
+        command.env(
+            "PANEFLOW_PROCESS_TEST_LINGER",
+            if parent_lingers { "1" } else { "0" },
+        );
+        run_supervised_with_stdin(
+            command,
+            deadline,
+            1 << 20,
+            None,
+            StdoutCapture::Bounded,
+            None,
+            Some(vec![JOB_ASSIGNED]),
+        )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the Windows job lifetime tests"]
+    fn job_fixture_parent() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+
+        let mut signal = [0];
+        std::io::stdin().read_exact(&mut signal).unwrap();
+        assert_eq!(signal, [JOB_ASSIGNED]);
+        for handle in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            assert_ne!(
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) },
+                0,
+                "{}",
+                io::Error::last_os_error()
+            );
+        }
+
+        let marker =
+            std::path::PathBuf::from(std::env::var_os("PANEFLOW_PROCESS_TEST_MARKER").unwrap());
+        let mut descendant = job_fixture_command(child_test::name(job_fixture_descendant), &marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap();
-        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+        assert!(wait_for_marker(
+            &marker.with_extension("started"),
+            Duration::from_secs(5)
+        ));
+        if std::env::var("PANEFLOW_PROCESS_TEST_LINGER").as_deref() == Ok("1") {
+            assert!(descendant.wait().unwrap().success());
+        }
+        drop(descendant);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the Windows job lifetime tests"]
+    fn job_fixture_descendant() {
+        let marker =
+            std::path::PathBuf::from(std::env::var_os("PANEFLOW_PROCESS_TEST_MARKER").unwrap());
+        let starting = marker.with_extension("starting");
+        std::fs::write(&starting, std::process::id().to_string()).unwrap();
+        std::fs::rename(starting, marker.with_extension("started")).unwrap();
+        let outcome: &[u8] =
+            if wait_for_marker(&marker.with_extension("release"), Duration::from_secs(10)) {
+                b"released"
+            } else {
+                b"fallback"
+            };
+        let finishing = marker.with_extension("finishing");
+        std::fs::write(&finishing, outcome).unwrap();
+        std::fs::rename(finishing, marker).unwrap();
     }
 
     #[cfg(windows)]
@@ -1311,9 +1366,10 @@ mod tests {
     #[cfg(windows)]
     fn remove_marker_artifacts(marker: &std::path::Path) {
         let _ = std::fs::remove_file(marker);
+        let _ = std::fs::remove_file(marker.with_extension("starting"));
         let _ = std::fs::remove_file(marker.with_extension("started"));
-        let _ = std::fs::remove_file(marker.with_extension("stdout"));
-        let _ = std::fs::remove_file(marker.with_extension("stderr"));
+        let _ = std::fs::remove_file(marker.with_extension("release"));
+        let _ = std::fs::remove_file(marker.with_extension("finishing"));
     }
 
     #[test]
@@ -1389,17 +1445,20 @@ mod tests {
         let marker = unique_marker("success");
         remove_marker_artifacts(&marker);
 
-        let output = run_with_timeout(
-            descendant_marker_command(&marker, 1_000, false),
-            Duration::from_secs(5),
-            1 << 20,
-        )
-        .expect("parent should exit successfully before its detached descendant");
+        let output = run_job_fixture(&marker, false, Duration::from_secs(5))
+            .expect("parent should exit successfully before its detached descendant");
         assert!(output.status.success());
+        assert!(marker.with_extension("started").exists());
+        assert!(
+            !marker.exists(),
+            "the descendant must still be waiting for release"
+        );
+        std::fs::write(marker.with_extension("release"), b"release").unwrap();
         assert!(
             wait_for_marker(&marker, Duration::from_secs(5)),
             "closing a successful run's Job Object must not kill its descendant"
         );
+        assert_eq!(std::fs::read(&marker).unwrap(), b"released");
 
         remove_marker_artifacts(&marker);
     }
@@ -1410,29 +1469,29 @@ mod tests {
         let marker = unique_marker("timeout");
         remove_marker_artifacts(&marker);
 
-        let result = run_with_timeout(
-            descendant_marker_command(&marker, 4_000, true),
-            Duration::from_secs(3),
-            1 << 20,
-        );
-        assert!(matches!(result, Err(ProcError::Timeout)));
-        assert!(
-            marker.with_extension("started").exists(),
-            "the descendant must start before the timeout exercises Job Object termination"
-        );
-        let descendant: u32 = std::fs::read_to_string(marker.with_extension("started"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while process_is_listed(descendant) {
-            assert!(
-                Instant::now() < deadline,
-                "the descendant {descendant} never ended"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
+        thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                let started = marker.with_extension("started");
+                assert!(
+                    wait_for_marker(&started, Duration::from_secs(5)),
+                    "the descendant must start before the timeout exercises Job Object termination"
+                );
+                let descendant = std::fs::read_to_string(started).unwrap().parse().unwrap();
+                let process = WatchedProcess::open(descendant)
+                    .expect("the descendant must be observable before Job Object termination");
+                assert!(
+                    !process.exits_within(Duration::ZERO),
+                    "the descendant must still be running"
+                );
+                assert!(
+                    process.exits_within(Duration::from_secs(60)),
+                    "the descendant {descendant} never ended"
+                );
+            });
+            let result = run_job_fixture(&marker, true, Duration::from_secs(3));
+            assert!(matches!(result, Err(ProcError::Timeout)));
+            observer.join().unwrap();
+        });
         assert!(
             !marker.exists(),
             "a descendant in the timed-out Job Object must not survive to write the marker"
