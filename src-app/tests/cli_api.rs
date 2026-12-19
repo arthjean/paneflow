@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use serde_json::Value;
+use paneflow_host::work_counters::{PROCESS_IDENTITY_KEY, PROCESS_LISTINGS, process_identity};
+use serde_json::{Value, json};
 
 #[path = "support/server.rs"]
 mod support;
@@ -55,11 +57,43 @@ fn server_status_reads_the_running_process_without_starting_one() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let mut api = read(&["api", "call", "server.status"]);
+    PROCESS_LISTINGS.increment();
     let mut cli = read(&["server", "status"]);
     assert_eq!(cli["pid"], std::process::id());
     assert_eq!(cli["build_id"], server.worker().worker().identity.build_id);
     assert!(cli["uptime_ms"].take().as_u64().unwrap() >= api["uptime_ms"].take().as_u64().unwrap());
+    let api_counters = api["counters"].take();
+    let cli_counters = cli["counters"].take();
     assert_eq!(cli, api);
+
+    let host_counters = server.host.work_counters();
+    let worker_counters = server.worker().worker().work_counters();
+    let expected_keys: BTreeSet<_> = host_counters
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(worker_counters.as_object().unwrap().keys())
+        .collect();
+    for counters in [&api_counters, &cli_counters] {
+        assert_eq!(counters[PROCESS_IDENTITY_KEY], json!(process_identity()));
+        let keys: BTreeSet<_> = counters.as_object().unwrap().keys().collect();
+        assert_eq!(expected_keys, keys);
+    }
+    for key in expected_keys {
+        if key == PROCESS_IDENTITY_KEY {
+            continue;
+        }
+        let before = api_counters[key].as_u64().unwrap();
+        let after = cli_counters[key].as_u64().unwrap();
+        assert!(
+            after >= before,
+            "{key} went backwards from {before} to {after}"
+        );
+    }
+    assert!(
+        cli_counters["process_listings"].as_u64().unwrap()
+            > api_counters["process_listings"].as_u64().unwrap()
+    );
     server.stop();
 }
 
