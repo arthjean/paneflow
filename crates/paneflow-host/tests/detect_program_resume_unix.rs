@@ -328,6 +328,70 @@ fn lose_and_restore(
 }
 
 #[test]
+fn a_grok_that_a_launcher_execs_in_place_is_detected_under_the_launchers_pid() {
+    let mut bench = Bench::new("grok");
+    let folder = bench.work.join("launched");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = bench.create_bash(&folder);
+    let shell = bench
+        .summary(&session)
+        .manifest
+        .process
+        .map(|process| process.pid);
+    let grok = bench.tools.join("grok");
+    bench.type_line(
+        &session,
+        &format!("bash -c 'read -r _; exec {} --model x'", grok.display()),
+    );
+    let launcher = bench
+        .summary_until(
+            &session,
+            "a scan reading the launcher before its exec",
+            |summary| {
+                summary
+                    .manifest
+                    .facts
+                    .foreground
+                    .as_ref()
+                    .is_some_and(|foreground| {
+                        Some(foreground.pid) != shell && foreground.argv0.as_deref() == Some("bash")
+                    })
+            },
+        )
+        .manifest
+        .facts
+        .foreground
+        .unwrap()
+        .pid;
+
+    bench.type_line(&session, "exec");
+    let (argv, pid) = bench.started(&folder);
+    assert_eq!(pid, launcher, "the launcher execs in place");
+    assert_eq!(argv[1..], ["--model", "x"]);
+    bench.type_line(&session, "typed after the exec");
+
+    let records = bench.detected_on_disk(&session, pid);
+    assert_eq!(
+        records.len(),
+        1,
+        "only the program the launcher became is recorded: {records:?}"
+    );
+    let record = &records[0];
+    assert_eq!(record.source, RecordSource::Detected);
+    assert_eq!(record.argv[1..], ["--model", "x"]);
+    assert_eq!(
+        record.facts.parents,
+        Fact::Known(vec![ParentKind::Shell]),
+        "{record:?}"
+    );
+    let id = record.id;
+
+    let (chosen, resumed) = lose_and_restore(&mut bench, &session, &folder, pid, &["--continue"]);
+    assert_eq!(chosen, id);
+    kill_process(resumed);
+}
+
+#[test]
 fn a_grok_started_through_the_paneflow_shim_is_recorded_as_grok_and_comes_back_with_continue() {
     assert_a_shimmed_program_is_detected_and_restored("grok", &["--model", "x"], &["--continue"]);
 }

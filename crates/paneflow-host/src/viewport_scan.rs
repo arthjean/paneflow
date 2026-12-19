@@ -33,7 +33,22 @@ pub struct ViewportTracker {
     observation_settles_at: Option<Instant>,
     facts_read_at: Option<Instant>,
     facts_reads_owed: u8,
-    detected_commands: Vec<(u32, u64)>,
+    detected_commands: DetectedCommands,
+}
+
+#[derive(Debug, Default)]
+struct DetectedCommands(Vec<ForegroundCommand>);
+
+impl DetectedCommands {
+    fn fresh(&mut self, commands: &[ForegroundCommand]) -> Vec<ForegroundCommand> {
+        let fresh = commands
+            .iter()
+            .filter(|command| !self.0.contains(command))
+            .cloned()
+            .collect();
+        self.0 = commands.to_vec();
+        fresh
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,21 +117,7 @@ impl ViewportTracker {
     }
 
     pub fn commands_to_detect(&mut self) -> Vec<ForegroundCommand> {
-        let commands = self.foreground.commands();
-        let fresh = commands
-            .iter()
-            .filter(|command| {
-                !self
-                    .detected_commands
-                    .contains(&(command.pid, command.started_at))
-            })
-            .cloned()
-            .collect();
-        self.detected_commands = commands
-            .iter()
-            .map(|command| (command.pid, command.started_at))
-            .collect();
-        fresh
+        self.detected_commands.fresh(self.foreground.commands())
     }
 
     pub fn observation_settle_due(&self, now: Instant) -> bool {
@@ -439,6 +440,48 @@ mod tests {
             },
             None,
         )
+    }
+
+    fn command(pid: u32, started_at: u64, argv: &[&str]) -> ForegroundCommand {
+        ForegroundCommand {
+            pid,
+            started_at,
+            argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_command_is_examined_once_while_it_keeps_its_argv() {
+        let mut detected = DetectedCommands::default();
+        let grok = command(4242, 7, &["grok", "--model", "x"]);
+        assert_eq!(
+            detected.fresh(std::slice::from_ref(&grok)),
+            std::slice::from_ref(&grok)
+        );
+        assert!(detected.fresh(std::slice::from_ref(&grok)).is_empty());
+        assert!(detected.fresh(&[]).is_empty());
+        assert_eq!(
+            detected.fresh(std::slice::from_ref(&grok)),
+            [grok],
+            "a command that left the job and came back is examined again"
+        );
+    }
+
+    #[test]
+    fn a_command_that_execs_in_place_is_examined_again_under_its_new_argv() {
+        let mut detected = DetectedCommands::default();
+        let launcher = command(4242, 7, &["bash", "-c", "read -r _; exec grok"]);
+        let shell = command(4000, 3, &["bash"]);
+        assert_eq!(
+            detected.fresh(&[shell.clone(), launcher.clone()]),
+            [shell.clone(), launcher]
+        );
+        let grok = command(4242, 7, &["grok"]);
+        assert_eq!(
+            detected.fresh(&[shell, grok.clone()]),
+            [grok],
+            "same pid and start time, new argv"
+        );
     }
 
     #[test]
