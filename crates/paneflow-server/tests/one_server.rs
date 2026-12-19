@@ -1327,32 +1327,50 @@ fn the_versioned_server_keeps_its_helpers_after_the_package_is_replaced() {
             "paneflow-shim.exe argv-dump \"%PANEFLOW_BIN_DIR%\"\r\n",
         )
         .unwrap();
-        ("cmd.exe", vec!["/d", "/c", "probe.cmd"])
+        ("cmd.exe", vec!["/d", "/c", ".\\probe.cmd"])
     };
     #[cfg(unix)]
     let command = (
         "/bin/sh",
         vec!["-c", "exec paneflow-shim argv-dump \"$PANEFLOW_BIN_DIR\""],
     );
-    client
+    let session = client
         .create(&paneflow_host::CreateSession {
             shell: Some(command.0.into()),
             args: command.1.into_iter().map(String::from).collect(),
             cwd: Some(work.path().display().to_string()),
             ..Default::default()
         })
-        .unwrap();
-    let dump = work.path().join("argv.dump");
+        .unwrap()
+        .manifest
+        .session;
+    let pid = work.path().join("argv.pid");
     let deadline = Instant::now() + PATIENCE;
-    while !dump.exists() && Instant::now() < deadline {
+    while !pid.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the probe wrote no argv dump: {:?}",
+            client.text(&session).map(|screen| screen.text)
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let argv = std::fs::read_to_string(dump).unwrap();
+    let argv = std::fs::read_to_string(work.path().join("argv.dump")).unwrap();
     assert_eq!(
         Path::new(argv.split('\0').nth(2).unwrap())
             .canonicalize()
             .unwrap(),
         helpers
+    );
+    let pid: u32 = std::fs::read_to_string(pid).unwrap().parse().unwrap();
+    let facts = paneflow_host::owner_facts::read(pid, Default::default());
+    let shim = facts
+        .executable
+        .known()
+        .unwrap_or_else(|| panic!("the shim's image is unreadable: {argv:?}"));
+    assert_eq!(
+        Path::new(shim).canonicalize().unwrap(),
+        helpers.join(file_name("paneflow-shim")),
+        "argv {argv:?}"
     );
     stop_server(server);
 }
