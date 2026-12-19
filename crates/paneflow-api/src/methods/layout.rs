@@ -15,6 +15,9 @@ pub const NOT_ATTACHED: &str = "not_attached";
 pub const LAUNCH_FAILED: &str = "launch_failed";
 pub const HOST_UNREACHABLE: &str = "host_unreachable";
 pub const LEASE_SIZE: u64 = 1_024;
+pub const ERR_UNSAVED_CHANGES: i64 = -32005;
+pub const UNSAVED: &str = "unsaved";
+pub const NO_CONNECTION: &str = "no_connection";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -228,6 +231,31 @@ pub struct Launched {
     pub notices: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnsavedTab {
+    #[schemars(description = "The tab's stable id")]
+    pub tab_id: u64,
+    #[schemars(description = "The names of the files the window holds unsaved in this tab")]
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldUnsavedParams {
+    #[schemars(
+        description = "Every tab whose files the window holds unsaved; it replaces what the connection reported before, and an empty list releases every tab"
+    )]
+    pub tabs: Vec<UnsavedTab>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeldUnsaved {
+    #[schemars(description = "How many tabs the connection now holds")]
+    pub held: usize,
+}
+
 method! {
     ViewMethod {
         name: "layout.view",
@@ -276,7 +304,7 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         gate: Gate::OrchestrationWhenSpawning,
@@ -331,5 +359,21 @@ method! {
         params: SweepParams,
         result: Swept,
         examples: [({"live": true, "keep": []} => {"forgotten": ["0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6"], "stopped": []})],
+    }
+}
+
+method! {
+    HoldUnsaved {
+        name: "layout.hold_unsaved",
+        summary: "Report the tabs whose files this window holds unsaved, replacing what this connection reported before; the report ends when the connection closes, drops or resumes, and a window that reconnects reports again. A caller without a connection of its own, such as a Lua script, fails refused with data {reason: no_connection}. While a connection holds a tab, a request from any other caller that would remove it, such as workspace.close or a layout.apply that closes or empties it, fails conflict with data {reason: unsaved, tab_ids, files}, and nothing changes. workspace.restore_layout keeps the tab, so it is never refused, and a session file rewritten outside the server is read again only once it keeps every held tab. With no window connected nothing is held, and a close proceeds.",
+        owner: WORKER,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::PaneflowOnly,
+        reply: Reply::Ready,
+        ordered: true,
+        params: HoldUnsavedParams,
+        result: HeldUnsaved,
+        examples: [({"tabs": [{"tab_id": 2, "files": ["main.rs"]}]} => {"held": 1})],
     }
 }

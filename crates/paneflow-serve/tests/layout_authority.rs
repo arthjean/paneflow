@@ -623,3 +623,41 @@ fn the_worker_keeps_only_the_tab_names_a_human_gave_when_it_reads_an_older_sessi
     );
     worker.stop();
 }
+
+#[test]
+fn a_session_file_rewritten_behind_the_worker_is_read_again_only_once_it_keeps_every_held_tab() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(home.path(), &session_file("alpha", 3));
+    let worker = support::open(home.path()).unwrap();
+    let window = support::LaneClient::window(&worker);
+    window.ok("layout.attach", json!({"client": "window"}));
+    assert_eq!(
+        window.ok(
+            "layout.hold_unsaved",
+            json!({"tabs": [{"tab_id": 11, "files": ["draft.txt"]}]})
+        ),
+        json!({"held": 1})
+    );
+    let mut rewritten = session_file("rewritten", 1);
+    rewritten.workspaces[0].tabs[0].layout_ids = Some(TabLayoutIds {
+        tab: 31,
+        panes: vec![32],
+        surfaces: vec![vec![33]],
+    });
+    write_session(home.path(), &rewritten);
+
+    let attached = window.ok("layout.attach", json!({"client": "window"}));
+    let workspace = &attached["view"]["state"]["workspaces"][0];
+    assert_eq!(workspace["title"], "alpha", "{workspace}");
+    assert_eq!(workspace["tabs"][0]["id"], 11, "the held tab stays");
+
+    assert_eq!(
+        window.ok("layout.hold_unsaved", json!({"tabs": []})),
+        json!({"held": 0})
+    );
+    let attached = window.ok("layout.attach", json!({"client": "window"}));
+    let workspace = &attached["view"]["state"]["workspaces"][0];
+    assert_eq!(workspace["title"], "rewritten", "{workspace}");
+    assert_eq!(workspace["tabs"][0]["id"], 31);
+    worker.stop();
+}

@@ -27,8 +27,16 @@ pub(crate) const VIEW_EVENTS: [&str; 6] = [
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Request {
-    Apply { token: u64, ops: Vec<Value> },
-    View { workspace: u64 },
+    Apply {
+        token: u64,
+        ops: Vec<Value>,
+    },
+    HoldUnsaved {
+        tabs: Vec<paneflow_api::methods::layout::UnsavedTab>,
+    },
+    View {
+        workspace: u64,
+    },
     List,
     Hosts,
 }
@@ -61,6 +69,9 @@ pub(crate) enum Incoming {
         not_found: bool,
         reason: String,
         message: String,
+    },
+    UnsavedAnswered {
+        refused: Option<String>,
     },
     Viewed(Box<WorkspaceView>),
     ViewGone {
@@ -451,6 +462,20 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                         not_found: is_not_found(&error),
                         reason: error.reason().unwrap_or(&error.code).to_string(),
                         message: error.message,
+                    },
+                }
+            }
+            Request::HoldUnsaved { tabs } => {
+                match call(link, "layout.hold_unsaved", json!({"tabs": tabs})) {
+                    Ok(_) => Incoming::UnsavedAnswered { refused: None },
+                    Err(error) if error.is_transport() => {
+                        let _ = inbox.send(Incoming::UnsavedAnswered {
+                            refused: Some(error.message),
+                        });
+                        return true;
+                    }
+                    Err(error) => Incoming::UnsavedAnswered {
+                        refused: Some(error.message),
                     },
                 }
             }

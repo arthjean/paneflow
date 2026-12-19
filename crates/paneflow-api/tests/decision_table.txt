@@ -327,6 +327,10 @@ layout.sweep worker window allowed:instance allowed:instance allowed:instance no
 layout.sweep worker pane refused:principal_refused refused:principal_refused refused:principal_refused none
 layout.sweep worker external refused:principal_refused refused:principal_refused refused:principal_refused none
 layout.sweep worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+layout.hold_unsaved worker window allowed:instance allowed:instance allowed:instance none
+layout.hold_unsaved worker pane refused:principal_refused refused:principal_refused refused:principal_refused none
+layout.hold_unsaved worker external refused:principal_refused refused:principal_refused refused:principal_refused none
+layout.hold_unsaved worker unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 grant.request worker window refused:principal_refused refused:principal_refused refused:principal_refused none
 grant.request worker pane allowed:instance allowed:instance allowed:instance none
 grant.request worker external refused:principal_refused refused:principal_refused refused:principal_refused none

@@ -41,6 +41,13 @@ enum Reread {
 }
 
 #[derive(Debug, Default)]
+struct UnsavedHold {
+    wanted: BTreeMap<u64, Vec<String>>,
+    sent: BTreeMap<u64, Vec<String>>,
+    in_flight: bool,
+}
+
+#[derive(Debug, Default)]
 struct Divider {
     in_flight: Option<u64>,
     queued: Option<(Value, Option<u64>)>,
@@ -59,6 +66,7 @@ pub(crate) struct LayoutSync {
     list_reading: bool,
     closing_tabs: BTreeSet<u64>,
     divider: Divider,
+    unsaved: UnsavedHold,
     requests: u64,
     status_reread: bool,
     render_due: bool,
@@ -81,6 +89,7 @@ impl Default for LayoutSync {
             list_reading: false,
             closing_tabs: BTreeSet::new(),
             divider: Divider::default(),
+            unsaved: UnsavedHold::default(),
             requests: 0,
             status_reread: false,
             render_due: false,
@@ -116,6 +125,8 @@ impl LayoutSync {
             && self.reading.is_empty()
             && !self.list_wanted
             && !self.list_reading
+            && !self.unsaved.in_flight
+            && self.unsaved.sent == self.unsaved.wanted
     }
 
     pub(crate) fn attach_link(&mut self, link: LayoutLink) {
@@ -206,6 +217,43 @@ impl LayoutSync {
             token,
             ops: vec![encoded],
         });
+    }
+
+    pub(crate) fn hold_unsaved(&mut self, tabs: BTreeMap<u64, Vec<String>>) {
+        self.unsaved.wanted = tabs;
+        self.flush_unsaved();
+    }
+
+    fn flush_unsaved(&mut self) {
+        if self.phase != Phase::Live
+            || self.unsaved.in_flight
+            || self.unsaved.sent == self.unsaved.wanted
+        {
+            return;
+        }
+        let tabs = self
+            .unsaved
+            .wanted
+            .iter()
+            .map(|(tab, files)| paneflow_api::methods::layout::UnsavedTab {
+                tab_id: *tab,
+                files: files.clone(),
+            })
+            .collect();
+        if self.push(Request::HoldUnsaved { tabs }) {
+            self.unsaved.in_flight = true;
+            self.unsaved.sent = self.unsaved.wanted.clone();
+        }
+    }
+
+    fn unsaved_resumed(&mut self) {
+        self.unsaved.sent.clear();
+        self.flush_unsaved();
+    }
+
+    fn unsaved_answered(&mut self) {
+        self.unsaved.in_flight = false;
+        self.flush_unsaved();
     }
 
     fn settle(&mut self, token: u64) -> Option<Pending> {
@@ -350,6 +398,7 @@ impl LayoutSync {
         if self.phase != Phase::Live {
             return;
         }
+        self.flush_unsaved();
         let waiting_for_ids = self
             .pending
             .values()
@@ -452,6 +501,9 @@ pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
             "This pane holds the most tabs it can".to_string()
         }
         ("undo_close", _) => "No closed pane to restore".to_string(),
+        (_, paneflow_api::methods::layout::UNSAVED) => {
+            "Another Paneflow window has unsaved files here".to_string()
+        }
         ("close_tab", _) => "The tab could not be closed".to_string(),
         _ => return None,
     };
@@ -519,6 +571,7 @@ impl PaneFlowApp {
         for incoming in received {
             self.handle_layout_incoming(incoming, cx);
         }
+        self.sync_unsaved_hold(cx);
         if self.remote_hosts.process(&self.app_wake) {
             cx.notify();
         }
@@ -548,6 +601,7 @@ impl PaneFlowApp {
             Incoming::Resumed => {
                 self.layout.sync.push(Request::Hosts);
                 self.layout.sync.phase = Phase::Live;
+                self.layout.sync.unsaved_resumed();
                 self.layout.sync.list_wanted = true;
                 self.layout.sync.status_reread = true;
                 self.reread_surface_states(cx);
@@ -587,6 +641,12 @@ impl PaneFlowApp {
                 if pending.closing_tab.is_some() {
                     self.render_layout_views(cx);
                 }
+            }
+            Incoming::UnsavedAnswered { refused } => {
+                if let Some(message) = refused {
+                    log::debug!("layout: the server did not hold the unsaved tabs: {message}");
+                }
+                self.layout.sync.unsaved_answered();
             }
             Incoming::Viewed(view) => {
                 if self.layout.sync.absorb_view(*view) {
@@ -636,6 +696,8 @@ impl PaneFlowApp {
         sync.pending.clear();
         sync.closing_tabs.clear();
         sync.divider = Divider::default();
+        sync.unsaved.in_flight = false;
+        sync.unsaved.sent.clear();
         sync.wanted.clear();
         sync.reading.clear();
         sync.list_wanted = false;

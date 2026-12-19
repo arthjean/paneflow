@@ -131,6 +131,10 @@ impl Client {
             .map_err(|error| error.to_string())
     }
 
+    pub fn drop_without_close(mut self) {
+        self.0.socket().peer().break_off();
+    }
+
     pub fn frame(&mut self, timeout: Duration) -> std::io::Result<Value> {
         self.0.set_timeout(timeout);
         self.0

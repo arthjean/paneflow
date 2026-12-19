@@ -722,6 +722,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     ));
                 }
                 let outcome = worker.layout.apply_batch(
+                    call.connection,
                     ops.into_iter()
                         .map(|op| serde_json::Value::Object(op.0))
                         .collect(),
@@ -804,6 +805,13 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<layout::Sweep>(|worker, call| {
             let window = call.authority.principal == paneflow_api::Principal::Window;
             to_value(worker.layout.sweep(call.connection, window, call.params)?)
+        })
+        .ready::<layout::HoldUnsaved>(|worker, call| {
+            to_value(
+                worker
+                    .layout
+                    .hold_unsaved(call.connection, call.params.tabs)?,
+            )
         })
         .ready::<layout::Adopt>(|worker, call| {
             let (adopted, events) =

@@ -663,7 +663,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Close the workspace at an index; the last workspace cannot be closed."
+      "summary": "Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes."
     },
     {
       "audience": "anyone",
@@ -9271,7 +9271,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",
@@ -9657,6 +9657,98 @@
       "scope_note": null,
       "stream": false,
       "summary": "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. The attached layout client calls it after it restores; the worker runs the host requests. Fails with -32070 and data {reason}: not_attached or host_unreachable."
+    },
+    {
+      "audience": "paneflow_only",
+      "examples": [
+        {
+          "params": {
+            "tabs": [
+              {
+                "files": [
+                  "main.rs"
+                ],
+                "tab_id": 2
+              }
+            ]
+          },
+          "result": {
+            "held": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "layout.hold_unsaved",
+      "ordered": true,
+      "owner": "worker",
+      "params": {
+        "$defs": {
+          "UnsavedTab": {
+            "additionalProperties": false,
+            "properties": {
+              "files": {
+                "description": "The names of the files the window holds unsaved in this tab",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tab_id": {
+                "description": "The tab's stable id",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tab_id",
+              "files"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "tabs": {
+            "description": "Every tab whose files the window holds unsaved; it replaces what the connection reported before, and an empty list releases every tab",
+            "items": {
+              "$ref": "#/$defs/UnsavedTab"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tabs"
+        ],
+        "title": "HoldUnsavedParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "description": "How many tabs the connection now holds",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "title": "HeldUnsaved",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Report the tabs whose files this window holds unsaved, replacing what this connection reported before; the report ends when the connection closes, drops or resumes, and a window that reconnects reports again. A caller without a connection of its own, such as a Lua script, fails refused with data {reason: no_connection}. While a connection holds a tab, a request from any other caller that would remove it, such as workspace.close or a layout.apply that closes or empties it, fails conflict with data {reason: unsaved, tab_ids, files}, and nothing changes. workspace.restore_layout keeps the tab, so it is never refused, and a session file rewritten outside the server is read again only once it keeps every held tab. With no window connected nothing is held, and a close proceeds."
     },
     {
       "audience": "pane_only",

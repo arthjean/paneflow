@@ -351,6 +351,7 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<layout::Adopt>(),
         Descriptor::of::<layout::Launch>(),
         Descriptor::of::<layout::Sweep>(),
+        Descriptor::of::<layout::HoldUnsaved>(),
         Descriptor::of::<grant::Request>(),
         Descriptor::of::<grant::List>(),
         Descriptor::of::<grant::Revoke>(),

@@ -377,6 +377,7 @@ impl PaneFlowApp {
         }
         let count = rescued.len();
         self.diff_dock.diff_tabs.extend(rescued);
+        self.sync_unsaved_hold(cx);
         self.diff_dock.picker = false;
         self.diff_dock.picked = true;
         self.show_toast(

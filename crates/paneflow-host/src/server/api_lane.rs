@@ -755,6 +755,9 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_OWNERSHIP_UNRESOLVED => Some("ownership_unresolved"),
         ERR_SHUTTING_DOWN => Some("shutting_down"),
         ERR_OUTPUT_EVICTED => Some("output_evicted"),
+        paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => {
+            Some(paneflow_api::methods::layout::UNSAVED)
+        }
         _ => None,
     };
     let code = match legacy {
@@ -771,7 +774,8 @@ fn api_error(envelope: &Value) -> ApiError {
         | ERR_OWNERSHIP_UNRESOLVED
         | ERR_SHUTTING_DOWN
         | ERR_BUSY
-        | ERR_OUTPUT_EVICTED => ErrorCode::Conflict,
+        | ERR_OUTPUT_EVICTED
+        | paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => ErrorCode::Conflict,
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
         crate::worker_lane::ERR_STREAM_ON_CONTROL => ErrorCode::NotSupported,
         crate::worker_lane::ERR_NOT_FOUND => ErrorCode::NotFound,
@@ -1904,10 +1908,16 @@ impl Service for HostApi {
 
     fn client_dropped(&self, client_id: &str) {
         self.update_claims(client_id, "lost");
+        if let Some(lane) = self.host.worker_lane() {
+            lane.client_interrupted(client_id);
+        }
     }
 
     fn client_resumed(&self, client_id: &str) {
         self.update_claims(client_id, "restore");
+        if let Some(lane) = self.host.worker_lane() {
+            lane.client_interrupted(client_id);
+        }
     }
 
     fn client_ended(&self, client_id: &str) {
@@ -1950,6 +1960,25 @@ mod tests {
             Some(reason) if AUTHORIZATION_REASONS.contains(&reason) => format!("refused:{reason}"),
             _ => "allowed".to_string(),
         }
+    }
+
+    #[test]
+    fn a_close_refused_for_unsaved_files_reaches_the_client_as_a_conflict_naming_them() {
+        let refused = worker_error(crate::worker_lane::LaneError {
+            code: paneflow_api::methods::layout::ERR_UNSAVED_CHANGES,
+            message: "Unsaved changes in 1 file would be lost: main.rs".into(),
+            data: Some(serde_json::json!({
+                "reason": paneflow_api::methods::layout::UNSAVED,
+                "tab_ids": [2],
+                "files": ["main.rs"],
+            })),
+        });
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert_eq!(
+            refused.data,
+            Some(serde_json::json!({"reason": "unsaved", "tab_ids": [2], "files": ["main.rs"]}))
+        );
+        assert!(refused.message.contains("main.rs"), "{}", refused.message);
     }
 
     #[test]

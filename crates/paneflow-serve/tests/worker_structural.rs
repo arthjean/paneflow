@@ -511,3 +511,232 @@ fn workspace_up_with_no_window_records_only_the_worktrees_paneflow_owns() {
     );
     worker.stop();
 }
+
+struct LaneCaller {
+    lane: std::sync::Arc<dyn paneflow_host::worker_lane::WorkerLane>,
+    client_id: &'static str,
+    principal: paneflow_api::Principal,
+}
+
+impl LaneCaller {
+    fn call(&self, method: &str, params: Value) -> Result<Value, Value> {
+        self.lane
+            .call(
+                &paneflow_host::worker_lane::LaneCaller {
+                    client_id: self.client_id,
+                    principal: &self.principal,
+                    peer: None,
+                },
+                method,
+                params,
+            )
+            .map_err(|e| json!({"code": e.code, "message": e.message, "data": e.data}))
+    }
+
+    fn ok(&self, method: &str, params: Value) -> Value {
+        self.call(method, params)
+            .unwrap_or_else(|error| panic!("{method} failed: {error}"))
+    }
+}
+
+fn workspace_tab(view: &Value, title: &str) -> (u64, u64) {
+    let ws = view["view"]["state"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ws| ws["title"] == title)
+        .unwrap_or_else(|| panic!("{title} is in the view"));
+    let tab = &ws["tabs"][0];
+    (
+        tab["id"].as_u64().unwrap(),
+        tab["root"]["id"].as_u64().unwrap(),
+    )
+}
+
+fn titles(caller: &LaneCaller) -> Vec<String> {
+    caller.ok("layout.view", json!({}))["view"]["state"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ws| ws["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_tab_a_window_holds_unsaved_outlives_every_other_caller_until_that_window_lets_it_go() {
+    let home = tempfile::tempdir().unwrap();
+    let server = common::open_starting_terminals(home.path());
+    let lane = server.lane();
+    let caller = |client_id, principal| LaneCaller {
+        lane: lane.clone(),
+        client_id,
+        principal,
+    };
+    let cli = caller("cli", paneflow_api::Principal::External);
+    let window = caller("window-a", paneflow_api::Principal::Window);
+    let other_window = caller("window-b", paneflow_api::Principal::Window);
+    let pane = caller(
+        "pane",
+        paneflow_api::Principal::Pane {
+            session: "s-caller".into(),
+            workspace: None,
+        },
+    );
+    for name in ["alpha", "beta", "gamma"] {
+        cli.ok("workspace.create", json!({"name": name}));
+    }
+    let view = cli.ok("layout.view", json!({}));
+    let (alpha_tab, _) = workspace_tab(&view, "alpha");
+    let (beta_tab, beta_pane) = workspace_tab(&view, "beta");
+    let (gamma_tab, _) = workspace_tab(&view, "gamma");
+    let hold = json!({"tabs": [
+        {"tab_id": alpha_tab, "files": ["notes.md"]},
+        {"tab_id": beta_tab, "files": ["main.rs", "lib.rs"]},
+        {"tab_id": gamma_tab, "files": ["draft.txt"]},
+    ]});
+    assert!(
+        pane.call("layout.hold_unsaved", hold.clone()).is_err(),
+        "only a Paneflow window reports unsaved files"
+    );
+    assert_eq!(window.ok("layout.hold_unsaved", hold), json!({"held": 3}));
+
+    let refused = cli
+        .call("workspace.close", json!({"index": 1}))
+        .expect_err("closing beta would lose its unsaved files");
+    assert_eq!(
+        refused["code"],
+        paneflow_api::methods::layout::ERR_UNSAVED_CHANGES
+    );
+    assert_eq!(
+        refused["data"],
+        json!({"reason": "unsaved", "tab_ids": [beta_tab], "files": ["lib.rs", "main.rs"]})
+    );
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("lib.rs, main.rs"),
+        "{refused}"
+    );
+    let close_tab = json!({"ops": [{"op": "close_tab", "tab": beta_tab, "keep_sessions": false}]});
+    let refused = other_window
+        .call("layout.apply", close_tab.clone())
+        .expect_err("another window cannot close the tab either");
+    assert_eq!(refused["data"]["reason"], "unsaved");
+    let refused = cli
+        .call(
+            "layout.apply",
+            json!({"ops": [{"op": "close_pane", "pane": beta_pane, "keep_undo": false}]}),
+        )
+        .expect_err("closing the last pane would empty the tab");
+    assert_eq!(refused["data"]["tab_ids"], json!([beta_tab]));
+    assert_eq!(titles(&cli), ["alpha", "beta", "gamma"], "nothing closed");
+
+    cli.ok("workspace.select", json!({"index": 1}));
+    let restored = cli.ok(
+        "workspace.restore_layout",
+        json!({"layout": {"type": "split", "direction": "vertical", "children": [
+            {"type": "pane", "surfaces": [{}]},
+            {"type": "pane", "surfaces": [{}]}
+        ]}}),
+    );
+    assert_eq!(
+        restored["panes"], 2,
+        "restoring keeps the held tab: {restored}"
+    );
+    let view = cli.ok("layout.view", json!({}));
+    let beta_after = &view["view"]["state"]["workspaces"][1];
+    assert_eq!(beta_after["title"], "beta");
+    assert_eq!(beta_after["tabs"][0]["id"], beta_tab, "{beta_after}");
+    assert_eq!(
+        beta_after["tabs"][0]["root"]["kind"], "split",
+        "{beta_after}"
+    );
+
+    window.ok("layout.apply", close_tab);
+    assert_eq!(
+        titles(&cli),
+        ["alpha", "gamma"],
+        "the window closes its own tab after asking its user"
+    );
+    lane.client_ended("window-a");
+    assert_eq!(
+        cli.ok("workspace.close", json!({"index": 1})),
+        json!({"closed": 1}),
+        "the hold ends with the window's connection"
+    );
+    assert_eq!(titles(&cli), ["alpha"]);
+    server.stop();
+}
+
+fn held_titles(control: &mut HostControl) -> Vec<String> {
+    control.request("layout.view", json!({})).unwrap()["view"]["state"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ws| ws["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_hold_ends_as_soon_as_its_window_connection_drops_without_closing() {
+    let home = tempfile::tempdir().unwrap();
+    let server = common::open_starting_terminals(home.path());
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut cli = HostControl::connect(&endpoint, "hold-drop-cli").unwrap();
+    for name in ["alpha", "beta", "gamma"] {
+        cli.request("workspace.create", json!({"name": name}))
+            .unwrap();
+    }
+    let view = cli.request("layout.view", json!({})).unwrap();
+    let (beta_tab, _) = workspace_tab(&view, "beta");
+    let (gamma_tab, _) = workspace_tab(&view, "gamma");
+    let mut window = HostControl::window(&endpoint, "paneflow-desktop-hold-test").unwrap();
+    assert_eq!(
+        window
+            .request(
+                "layout.hold_unsaved",
+                json!({"tabs": [
+                    {"tab_id": beta_tab, "files": ["main.rs"]},
+                    {"tab_id": gamma_tab, "files": ["draft.txt"]},
+                ]}),
+            )
+            .unwrap(),
+        json!({"held": 2})
+    );
+    let refused = cli
+        .call("workspace.close", json!({"index": 1}), REPLY_WAIT)
+        .expect_err("the window holds beta");
+    assert_eq!(refused["data"]["reason"], "unsaved", "{refused}");
+
+    window.drop_without_close();
+    let mut relaunched = HostControl::window(&endpoint, "paneflow-desktop-hold-test").unwrap();
+    let close_beta = json!({"ops": [{"op": "close_tab", "tab": beta_tab, "keep_sessions": false}]});
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match relaunched.call("layout.apply", close_beta.clone(), REPLY_WAIT) {
+            Ok(_) => break,
+            Err(error) => {
+                assert_eq!(error["data"]["reason"], "unsaved", "{error}");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the dropped window's hold still refuses its relaunch: {error}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    assert!(!held_titles(&mut cli).contains(&"beta".to_string()));
+    let gamma = held_titles(&mut cli)
+        .iter()
+        .position(|title| title == "gamma")
+        .expect("gamma");
+    assert_eq!(
+        cli.request("workspace.close", json!({"index": gamma}))
+            .unwrap(),
+        json!({"closed": 1}),
+        "a script closes the dropped window's other tab at once"
+    );
+    drop(relaunched);
+    server.stop();
+}

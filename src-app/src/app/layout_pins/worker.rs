@@ -12,7 +12,7 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 22;
+pub(super) const PINS: usize = 23;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -141,6 +141,19 @@ fn call(home: &Path, method: &str, params: Value) -> Value {
     .expect("the server answers")
     .call(method, params)
     .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
+}
+
+fn call_as_script(
+    home: &Path,
+    method: &str,
+    params: Value,
+) -> Result<Value, paneflow_host::HostClientError> {
+    HostClient::connect(
+        &paneflow_home::host_endpoint_path(home),
+        &ClientHello::control("layout-pin-script"),
+    )
+    .expect("the server answers")
+    .call(method, params)
 }
 
 fn server_view(home: &Path) -> Snapshot {
@@ -1468,6 +1481,138 @@ fn pin_an_update_restarts_only_the_window_even_when_quit_stops_everything(cx: &m
             .unwrap()
             .trim(),
         "alive"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::close_policy::CloseTarget;
+    use crate::app::diff_dock::DiffDockTab;
+    use gpui::EntityInputHandler as _;
+
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    call(&home, "workspace.create", json!({"name": "beta"}));
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    let beta = server_view(&home)
+        .state
+        .workspaces
+        .iter()
+        .position(|ws| ws.title == "beta")
+        .expect("beta");
+    rig.act(|app, _, cx| app.select_workspace_through_model(beta, cx));
+    pump(&mut rig, "beta being shown", |app| {
+        settled(app) && app.shown_workspace_idx() == Some(beta)
+    });
+    let draft = home.join("draft.txt");
+    std::fs::write(&draft, "draft\n").expect("the draft is written");
+    let (view, tab) = rig.act(|app, _, cx| {
+        app.sync_diff_dock_session(cx);
+        let view = app.new_code_view(draft.clone(), None, false, cx);
+        app.diff_dock
+            .diff_tabs
+            .push(DiffDockTab::File(view.clone()));
+        (view, app.active_session_id().expect("beta's tab"))
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while rig.cx.update(|_, cx| view.read(cx).document().is_none()) {
+        assert!(Instant::now() < deadline, "the draft never loaded");
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.act(|_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "edited ", window, cx);
+        });
+    });
+    assert!(rig.cx.update(|_, cx| view.read(cx).is_dirty()));
+    pump(
+        &mut rig,
+        "the window settling with its unsaved draft",
+        settled,
+    );
+
+    let refused = call_as_script(&home, "workspace.close", json!({"index": beta}))
+        .expect_err("closing beta from a script would lose the unsaved draft");
+    let paneflow_host::HostClientError::Rpc {
+        message,
+        data: Some(data),
+        ..
+    } = refused
+    else {
+        panic!("the refusal carries its data: {refused:?}");
+    };
+    assert_eq!(data["reason"], "unsaved", "{data}");
+    assert_eq!(data["files"], json!(["draft.txt"]), "{data}");
+    assert!(message.contains("draft.txt"), "{message}");
+    assert_converged(&mut rig, &home);
+    assert!(
+        rig.workspaces().iter().any(|title| title.ends_with("beta")),
+        "beta stays open"
+    );
+    let kept = rig.cx.update(|_, cx| {
+        let app = rig.app.read(cx);
+        (app.unsaved_views_of_tab(tab, cx), view.read(cx).is_dirty())
+    });
+    assert_eq!(
+        kept,
+        (vec![view.clone()], true),
+        "the draft stays in beta, unsaved"
+    );
+
+    let probe = json!({"ops": [
+        {"op": "close_tab", "tab": data["tab_ids"][0], "keep_sessions": false},
+        {"op": "close_tab", "tab": 999_999_999u64, "keep_sessions": false},
+    ]});
+    let held = || match call_as_script(&home, "layout.apply", probe.clone()) {
+        Err(paneflow_host::HostClientError::Rpc { data, .. }) => {
+            data.is_some_and(|data| data["reason"] == "unsaved")
+        }
+        other => panic!("the probe must fail without closing beta: {other:?}"),
+    };
+    assert!(held(), "the server holds beta for the window");
+    let endpoint = crate::control_link::current_endpoint().expect("the window's server");
+    crate::control_link::link(&endpoint)
+        .expect("the window's link")
+        .drop_connection_for_test();
+    let deadline = Instant::now() + PATIENCE;
+    while held() {
+        assert!(
+            Instant::now() < deadline,
+            "the window's connection dropped, yet its hold stayed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while !held() {
+        assert!(
+            Instant::now() < deadline,
+            "the window reconnected but never reported its unsaved draft again"
+        );
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    rig.act(|app, window, cx| {
+        app.request_close_checked(
+            CloseTarget::Workspace(beta),
+            vec![view.clone()],
+            Some(window),
+            cx,
+        );
+    });
+    pump(&mut rig, "beta closing from the window", |app| {
+        settled(app) && app.workspaces.iter().all(|ws| ws.title != "beta")
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        rig.workspaces(),
+        ["*alpha"],
+        "the window closes beta after its user discards"
     );
     finish(&mut rig, server);
 }

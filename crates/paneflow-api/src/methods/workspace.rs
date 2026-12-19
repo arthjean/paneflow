@@ -219,7 +219,7 @@ method! {
 method! {
     Close {
         name: "workspace.close",
-        summary: "Close the workspace at an index; the last workspace cannot be closed.",
+        summary: "Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         gate: Gate::Open,

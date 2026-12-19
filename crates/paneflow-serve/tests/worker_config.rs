@@ -603,3 +603,40 @@ fn an_init_lua_action_that_splits_is_served_inside_the_worker_with_no_window() {
     assert!(text.contains(&format!("\"id\":{second}")), "{text}");
     worker.stop();
 }
+
+#[test]
+fn a_script_the_window_runs_is_refused_holding_unsaved_tabs_because_it_has_no_connection() {
+    let home = tempfile::tempdir().unwrap();
+    write_init(
+        home.path(),
+        "paneflow.action{ name = 'hold', title = 'Hold', run = function()\n\
+           local held, message, code = paneflow.layout.hold_unsaved({ tabs = { { tab_id = 1, files = { 'a.rs' } } } })\n\
+           return { held = held, message = message, code = code }\n\
+         end }",
+    );
+    let worker = support::open(home.path()).unwrap();
+    let status = loaded(home.path());
+    assert_eq!(status["ok"], true, "{status}");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let invoked = HostControl::window(&endpoint, "paneflow-window-config")
+        .unwrap()
+        .request(
+            "action.invoke",
+            json!({"name": "hold", "ctx": {"origin": "key"}}),
+        )
+        .unwrap();
+    let result = &invoked["result"];
+    assert!(result["held"].is_null(), "{invoked}");
+    assert_eq!(
+        result["code"],
+        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED,
+        "{invoked}"
+    );
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("this caller has none")),
+        "{invoked}"
+    );
+    worker.stop();
+}

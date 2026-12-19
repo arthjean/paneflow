@@ -331,6 +331,18 @@ impl WorkerLane for ControlLane {
             .map_err(lane_error)
     }
 
+    fn client_interrupted(&self, client_id: &str) {
+        let interrupted = self
+            .clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(client_id)
+            .copied();
+        if let (Some(connection), Some(worker)) = (interrupted, self.worker.upgrade()) {
+            worker.layout.release_unsaved(connection);
+        }
+    }
+
     fn client_ended(&self, client_id: &str) {
         let ended = self
             .clients

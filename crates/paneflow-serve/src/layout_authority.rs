@@ -1,12 +1,13 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use paneflow_api::methods::layout::{
-    Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, HOST_UNREACHABLE, LAUNCH_FAILED,
-    LaunchParams, Launched, LayoutSnapshot, Lease, NOT_ATTACHED, SweepParams, Swept, View,
+    Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
+    HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
+    NOT_ATTACHED, SweepParams, Swept, UNSAVED, UnsavedTab, View,
 };
 use paneflow_config::schema::{SessionId, SessionState};
 use paneflow_layout::{
@@ -58,6 +59,7 @@ struct Core {
     written_revision: Option<u64>,
     clients: BTreeMap<ConnectionId, String>,
     attached: BTreeMap<ConnectionId, String>,
+    unsaved: BTreeMap<ConnectionId, BTreeMap<u64, Vec<String>>>,
     leases: HashMap<String, Vec<IdBlock>>,
     reload_before_next: bool,
     live_sweep_due: bool,
@@ -181,6 +183,65 @@ fn op_refused(kind: &str, error: OpError, cause: Option<String>) -> ServeError {
         message,
         data: Some(json!({"reason": error.reason(), "op": kind, "cause": cause})),
     }
+}
+
+fn tab_ids(state: &paneflow_layout::State) -> HashSet<u64> {
+    state
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.tabs.iter())
+        .map(|tab| tab.id.0)
+        .collect()
+}
+
+fn keeps_unsaved(
+    core: &Core,
+    requester: ConnectionId,
+    before: &paneflow_layout::State,
+    after: &paneflow_layout::State,
+) -> Result<(), ServeError> {
+    if core.unsaved.keys().all(|holder| *holder == requester) {
+        return Ok(());
+    }
+    let existed = tab_ids(before);
+    let remaining = tab_ids(after);
+    let mut tabs = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for (holder, held) in &core.unsaved {
+        if *holder == requester {
+            continue;
+        }
+        for (tab, names) in held {
+            if existed.contains(tab) && !remaining.contains(tab) {
+                tabs.insert(*tab);
+                files.extend(names.iter().cloned());
+            }
+        }
+    }
+    if tabs.is_empty() {
+        return Ok(());
+    }
+    let files: Vec<String> = files.into_iter().collect();
+    let noun = if files.len() == 1 { "file" } else { "files" };
+    Err(ServeError {
+        code: ERR_UNSAVED_CHANGES,
+        message: format!(
+            "Unsaved changes in {} {noun} would be lost: {}; save or discard them in Paneflow first",
+            files.len(),
+            files.join(", ")
+        ),
+        data: Some(json!({"reason": UNSAVED, "tab_ids": tabs, "files": files})),
+    })
+}
+
+fn drops_held_tab(core: &Core, model: &Model) -> bool {
+    keeps_unsaved(
+        core,
+        ConnectionId::INTERNAL,
+        core.model.state(),
+        model.state(),
+    )
+    .is_err()
 }
 
 fn op_kind(op: &Value) -> String {
@@ -429,6 +490,7 @@ impl LayoutAuthority {
                 written_revision: None,
                 clients: BTreeMap::new(),
                 attached: BTreeMap::new(),
+                unsaved: BTreeMap::new(),
                 leases: HashMap::new(),
                 reload_before_next: false,
                 live_sweep_due,
@@ -505,12 +567,42 @@ impl LayoutAuthority {
     pub fn disconnect(&self, connection: ConnectionId) {
         let mut core = self.lock();
         core.attached.remove(&connection);
+        core.unsaved.remove(&connection);
         if let Some(name) = core.clients.remove(&connection)
             && !core.clients.values().any(|held| *held == name)
             && name.starts_with("connection-")
         {
             core.leases.remove(&name);
         }
+    }
+
+    pub fn hold_unsaved(
+        &self,
+        connection: ConnectionId,
+        tabs: Vec<UnsavedTab>,
+    ) -> Result<HeldUnsaved, ServeError> {
+        if connection == ConnectionId::INTERNAL {
+            return Err(refused(
+                NO_CONNECTION,
+                "layout.hold_unsaved holds tabs for the connection that reports them; this caller has none",
+            ));
+        }
+        let mut held: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for tab in tabs.into_iter().filter(|tab| !tab.files.is_empty()) {
+            held.entry(tab.tab_id).or_default().extend(tab.files);
+        }
+        let count = held.len();
+        let mut core = self.lock();
+        if held.is_empty() {
+            core.unsaved.remove(&connection);
+        } else {
+            core.unsaved.insert(connection, held);
+        }
+        Ok(HeldUnsaved { held: count })
+    }
+
+    pub fn release_unsaved(&self, connection: ConnectionId) {
+        self.lock().unsaved.remove(&connection);
     }
 
     fn client_key(core: &mut Core, connection: ConnectionId) -> String {
@@ -555,8 +647,14 @@ impl LayoutAuthority {
         if !core.reload_before_next {
             return;
         }
-        core.reload_before_next = false;
         let (mut model, loaded) = model_from_file(&self.path);
+        if drops_held_tab(core, &model) {
+            log::debug!(
+                "paneflow-serve: reading the layout an earlier window wrote waits for the unsaved files it would drop"
+            );
+            return;
+        }
+        core.reload_before_next = false;
         let floor = core.model.next_id();
         model.ids().claim(floor.saturating_sub(1));
         let revision = core.model.revision().max(model.revision()) + 1;
@@ -584,8 +682,15 @@ impl LayoutAuthority {
         if stamp == core.file_stamp {
             return;
         }
-        core.file_stamp = stamp;
         let (model, loaded) = model_from_file(&self.path);
+        if drops_held_tab(core, &model) {
+            log::info!(
+                "paneflow-serve: {} changed outside the worker; it is read again once no window holds unsaved files in a tab it drops",
+                self.path.display()
+            );
+            return;
+        }
+        core.file_stamp = stamp;
         let floor = core.model.next_id();
         model.ids().claim(floor.saturating_sub(1));
         core.aside_pending = matches!(loaded, Loaded::Unreadable(_));
@@ -668,6 +773,10 @@ impl LayoutAuthority {
                 Ok(tried) => tried,
                 Err(error) => break Err(error),
             };
+            if let Err(error) = keeps_unsaved(&core, connection, core.model.state(), trial.state())
+            {
+                break Err(error);
+            }
             if !spawns.is_empty() {
                 let gated = !may_spawn
                     && spawns.iter().any(|surface| {
@@ -1232,6 +1341,7 @@ impl LayoutAuthority {
                 Vec::new(),
             ));
         }
+        keeps_unsaved(&core, connection, core.model.state(), &snapshot.state)?;
         core.reload_before_next = false;
         let before = core.model.state().clone();
         let previous = session_sessions(&core.model);
@@ -1353,6 +1463,7 @@ impl LayoutAuthority {
 
     pub fn apply_batch(
         &self,
+        connection: ConnectionId,
         ops: Vec<Value>,
         now_ms: u64,
         may_spawn: bool,
@@ -1397,6 +1508,7 @@ impl LayoutAuthority {
                 .map_err(|error| {
                     op_refused(&kind, error, refusal_cause(trial.state(), &op, error))
                 })?;
+            keeps_unsaved(&core, connection, core.model.state(), trial.state())?;
             spawns.extend(spawned_surfaces(&applied.effects));
             applied_ops.push(applied);
         }

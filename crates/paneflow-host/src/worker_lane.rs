@@ -96,5 +96,7 @@ pub trait WorkerLane: Send + Sync {
         params: Value,
     ) -> Result<Value, LaneError>;
 
+    fn client_interrupted(&self, client_id: &str);
+
     fn client_ended(&self, client_id: &str);
 }

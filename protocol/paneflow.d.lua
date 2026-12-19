@@ -801,7 +801,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid.
+---Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -822,6 +822,19 @@ paneflow.layout.apply = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.layout.attach = function(params) end
+
+---@class paneflow.layout.hold_unsaved.params
+---@field tabs table[] Every tab whose files the window holds unsaved; it replaces what the connection reported before, and an empty list releases every tab
+
+---@class paneflow.layout.hold_unsaved.result
+---@field held integer
+
+---Report the tabs whose files this window holds unsaved, replacing what this connection reported before; the report ends when the connection closes, drops or resumes, and a window that reconnects reports again. A caller without a connection of its own, such as a Lua script, fails refused with data {reason: no_connection}. While a connection holds a tab, a request from any other caller that would remove it, such as workspace.close or a layout.apply that closes or empties it, fails conflict with data {reason: unsaved, tab_ids, files}, and nothing changes. workspace.restore_layout keeps the tab, so it is never refused, and a session file rewritten outside the server is read again only once it keeps every held tab. With no window connected nothing is held, and a close proceeds.
+---@param params paneflow.layout.hold_unsaved.params
+---@return paneflow.layout.hold_unsaved.result? result
+---@return string? message
+---@return integer? code
+paneflow.layout.hold_unsaved = function(params) end
 
 ---@class paneflow.layout.launch.params
 ---@field appearance? any The colors the terminal answers color queries with: {foreground, background, cursor, palette of 256 [r, g, b], dark}
@@ -1607,7 +1620,7 @@ paneflow.workspace.attach_all = function(params) end
 ---@class paneflow.workspace.close.result
 ---@field closed integer
 
----Close the workspace at an index; the last workspace cannot be closed.
+---Close the workspace at an index; the last workspace cannot be closed. Fails conflict with data {reason: unsaved, tab_ids, files} when a Paneflow window holds unsaved files in one of its tabs, and nothing closes.
 ---@param params paneflow.workspace.close.params
 ---@return paneflow.workspace.close.result? result
 ---@return string? message

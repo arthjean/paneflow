@@ -241,6 +241,10 @@ impl PaneFlowApp {
             this.handle_code_view_event(&view, event, cx);
         })
         .detach();
+        cx.observe(&view, |this, _, cx| this.sync_unsaved_hold(cx))
+            .detach();
+        cx.observe_release(&view, |this, _, cx| this.sync_unsaved_hold(cx))
+            .detach();
         view
     }
 

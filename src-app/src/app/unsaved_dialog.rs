@@ -85,6 +85,27 @@ impl PaneFlowApp {
             .collect()
     }
 
+    pub(crate) fn sync_unsaved_hold(&mut self, cx: &gpui::App) {
+        let held = self
+            .diff_dock
+            .owner
+            .into_iter()
+            .chain(self.diff_dock.parked.keys().copied())
+            .filter_map(|app_tab| {
+                let tab = self.layout.tab_id(app_tab)?.0;
+                if tab >= crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR {
+                    return None;
+                }
+                let files: Vec<String> = file_rows(&self.unsaved_views_of_tab(app_tab, cx), cx)
+                    .into_iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect();
+                (!files.is_empty()).then_some((tab, files))
+            })
+            .collect();
+        self.layout.sync.hold_unsaved(held);
+    }
+
     pub(crate) fn ask_about_unsaved(
         &mut self,
         files: Vec<Entity<CodeView>>,
