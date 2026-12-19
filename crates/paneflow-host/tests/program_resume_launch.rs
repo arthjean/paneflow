@@ -463,6 +463,65 @@ fn the_first_typed_input_after_a_resume_settles_its_attempt() {
 }
 
 #[test]
+fn only_the_window_typing_settles_an_attempt_and_a_program_send_through_it_never_does() {
+    let mut bench = Bench::new();
+    let session = bench.create("/bin/bash", &[]);
+    let record = bench.report_from_the_pane(&session, &EXACT_ARGV);
+    bench.lose_and_resume(&session, record);
+    let (_, pid) = bench.dump();
+    bench.summary_until(&session, "the started report", |summary| {
+        summary
+            .resume_attempt
+            .as_ref()
+            .map(|attempt| attempt.outcome)
+            == Some(AttemptOutcome::Started)
+    });
+    let manifest = manifest_path(bench.home.path(), &session);
+    let settled_on_disk = || {
+        read_manifest(&manifest)
+            .ok()?
+            .program_resume
+            .records()
+            .iter()
+            .find(|record| record.owner.pid == pid)
+            .map(|record| record.settled())
+    };
+    wait_for("the resumed record reaching the disk unsettled", || {
+        (settled_on_disk() == Some(false)).then_some(())
+    });
+
+    let mut window = bench.client();
+    let generation = window.inspect(&session).unwrap().manifest.generation;
+    let sent = window
+        .input_from(
+            &session,
+            generation,
+            b"\n",
+            paneflow_host::InputOrigin::Program,
+        )
+        .unwrap();
+    assert_eq!(sent, 1);
+    let after_program = window.inspect(&session).unwrap();
+    assert_eq!(
+        after_program.resume_attempt.unwrap().outcome,
+        AttemptOutcome::Started,
+        "a program send through the window is not the user typing"
+    );
+    assert_eq!(settled_on_disk(), Some(false));
+
+    let typed = window.input(&session, generation, b"\n").unwrap();
+    assert_eq!(typed, 1);
+    wait_for(
+        "the window's typed line settling the record on disk",
+        || (settled_on_disk() == Some(true)).then_some(()),
+    );
+    assert_eq!(
+        bench.summary(&session).resume_attempt.unwrap().outcome,
+        AttemptOutcome::Settled
+    );
+}
+
+#[test]
 fn a_resumed_owner_that_reports_again_settles_the_attempt_under_its_new_pid() {
     let mut bench = Bench::new();
     let session = bench.create("/bin/bash", &[]);

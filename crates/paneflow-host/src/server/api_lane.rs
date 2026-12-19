@@ -1019,7 +1019,8 @@ impl HostApi {
             &aliases,
             permissions,
             (&Value::Null, method, params),
-            false,
+            crate::protocol::InputOrigin::of_principal(&caller.principal)
+                == crate::protocol::InputOrigin::Typed,
             &caller.client,
         )
         .map_err(|envelope| {
@@ -1120,11 +1121,7 @@ impl HostApi {
                     .encode_client_key(&session, Some(generation), input, params.option_as_meta)
                     .map_err(failed)?;
                 if !bytes.is_empty() {
-                    let origin = if *principal == Principal::Window {
-                        crate::protocol::InputOrigin::Typed
-                    } else {
-                        crate::protocol::InputOrigin::Program
-                    };
+                    let origin = crate::protocol::InputOrigin::of_principal(principal);
                     host.input_from(&session, Some(generation), bytes, origin)
                         .map_err(failed)?;
                 }
@@ -1647,11 +1644,7 @@ impl Service for HostApi {
                 .ok_or_else(missing)?;
             crate::control::authorize_write_scope(host, &scope, permissions, &session)
                 .map_err(|error| api_error(&super::control_error_to_envelope(&id, error)))?;
-            let origin = if matches!(principal, Principal::Window) {
-                crate::protocol::InputOrigin::Typed
-            } else {
-                crate::protocol::InputOrigin::Program
-            };
+            let origin = crate::protocol::InputOrigin::of_principal(principal);
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
             if let crate::surface_event::Event::Pointer { grid, .. } = &mut event {
