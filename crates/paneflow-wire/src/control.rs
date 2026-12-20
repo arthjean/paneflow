@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ pub const BACKLOG_EXCEEDED: &str = "event backlog exceeded";
 pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
 pub const PROTOCOL_ERROR: &str = "protocol error";
 pub const EVENT_DROPPED: &str = "event_dropped";
+pub const REASON_BUSY: &str = "busy";
 
 const FIELD_BYTES: usize = 256;
 const TOKEN_BYTES: usize = 32;
@@ -53,6 +55,8 @@ pub struct ControlLimits {
     pub max_pending_total: usize,
 }
 
+pub const MAX_PENDING_PER_CONNECTION: usize = 64;
+
 impl Default for ControlLimits {
     fn default() -> Self {
         Self {
@@ -70,7 +74,7 @@ impl Default for ControlLimits {
             pool_threads: std::thread::available_parallelism()
                 .map_or(4, usize::from)
                 .max(2),
-            max_pending_per_connection: 64,
+            max_pending_per_connection: MAX_PENDING_PER_CONNECTION,
             max_pending_total: 256,
         }
     }
@@ -654,6 +658,25 @@ impl<S: Service> Api<S> {
         method: &str,
         payload: Value,
     ) -> Result<Value, ApiError> {
+        catch_unwind(AssertUnwindSafe(|| {
+            self.dispatch(client_id, principal, revision, method, payload)
+        }))
+        .unwrap_or_else(|_| {
+            Err(ApiError::new(
+                ErrorCode::Internal,
+                "the server failed while answering this request",
+            ))
+        })
+    }
+
+    fn dispatch(
+        &self,
+        client_id: &str,
+        principal: &S::Principal,
+        revision: u32,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
         let history = self.hub.history();
         let since = history.request_since(method, &payload);
         if since > revision {
@@ -837,7 +860,10 @@ impl<S: Service> Api<S> {
             "api_revision": revision,
             "api_server_revision": history.newest(),
             "api_min_revision": history.min(),
-            "limits": {"max_message_bytes": limits.max_message_bytes},
+            "limits": {
+                "max_message_bytes": limits.max_message_bytes,
+                "max_pending_requests": limits.max_pending_per_connection,
+            },
             "client": {
                 "id": opened.id,
                 "reconnect_token": opened.token,
@@ -1174,7 +1200,8 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Resu
         .to_string();
     let seq = connection.outbox.last_seq();
     let Some(call) = connection.reserve(id)? else {
-        let error = ApiError::new(ErrorCode::Refused, "too many pending requests");
+        let error = ApiError::new(ErrorCode::Refused, "too many pending requests")
+            .with_data(Some(json!({"reason": REASON_BUSY})));
         connection
             .outbox
             .push(Outgoing::Text(error_response(id, seq, &error)));

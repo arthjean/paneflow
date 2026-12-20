@@ -758,6 +758,74 @@ fn an_ordered_request_runs_normally_after_one_that_failed() {
     assert_eq!(*server.probe.log.lock().unwrap(), vec!["after"]);
 }
 
+#[test]
+fn a_panic_in_an_ordered_request_answers_internal_and_every_later_request_in_arrival_order() {
+    let server = ordered_server(2);
+    let mut control = open(&server);
+    let panicked = control
+        .send_request("ordered.panic", json!({"gate": "panic"}))
+        .unwrap();
+    let second = control
+        .send_request("ordered.append", json!({"value": "b"}))
+        .unwrap();
+    let third = control
+        .send_request("ordered.append", json!({"value": "c"}))
+        .unwrap();
+    wait_until("the panicking request starts", || {
+        server.probe.ordered_started.load(Ordering::SeqCst) == 1
+    });
+    let queued = control.call("echo", json!({"queued": true})).unwrap();
+    assert_eq!(queued["payload"]["queued"], true);
+    server.probe.open("panic");
+    let mut answered = Vec::new();
+    for _ in 0..3 {
+        match control.next_message() {
+            Received::Json(message) => answered.push(message),
+            other => panic!("an ordered request got no answer after the panic: {other:?}"),
+        }
+    }
+    let ids: Vec<&str> = answered
+        .iter()
+        .map(|message| message["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [&panicked, &second, &third]);
+    assert_eq!(
+        answered[0]["error"],
+        json!({"code": "internal", "message": "the server failed while answering this request", "status": 500})
+    );
+    assert_eq!(answered[1]["payload"]["value"], "b");
+    assert_eq!(answered[2]["payload"]["value"], "c");
+    let later = control
+        .call("ordered.append", json!({"value": "d"}))
+        .unwrap();
+    assert_eq!(later["payload"]["value"], "d");
+    assert_eq!(*server.probe.log.lock().unwrap(), vec!["b", "c", "d"]);
+    assert_eq!(server.probe.ordered_most_running.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_panic_in_an_unordered_request_answers_internal_and_keeps_the_pool_worker() {
+    let server = ordered_server(1);
+    let mut control = open(&server);
+    let panicked = control.call("panic", json!({})).unwrap();
+    assert_eq!(panicked["error"]["code"], "internal");
+    let blocked = control
+        .send_request("block", json!({"gate": "worker"}))
+        .unwrap();
+    wait_until("the pool worker runs the next request", || {
+        server.probe.running() == 1
+    });
+    let meanwhile = control
+        .call("ordered.append", json!({"value": "meanwhile"}))
+        .unwrap();
+    assert_eq!(meanwhile["payload"]["value"], "meanwhile");
+    server.probe.open("worker");
+    assert_eq!(
+        control.response(&blocked).unwrap()["payload"]["gate"],
+        "worker"
+    );
+}
+
 fn drop_and_wait(server: &Server, control: Control) {
     let id = control.client_id().to_string();
     control.into_socket().drop_without_close();
@@ -1054,4 +1122,167 @@ fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
         "{first:?} then {second:?}"
     );
     assert_eq!(second, LinkEvent::RevisionTooLow);
+}
+
+fn crowded_link(admitted: usize) -> (Server, paneflow_wire::link::Link) {
+    use paneflow_wire::link::{Link, LinkHello};
+    let server = serve_api(
+        ControlLimits {
+            pool_threads: admitted + 2,
+            max_pending_per_connection: admitted,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "crowded", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    (server, link)
+}
+
+#[test]
+fn the_welcome_advertises_how_many_requests_a_connection_may_leave_pending() {
+    let server = serve_api(
+        ControlLimits {
+            max_pending_per_connection: 7,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    assert_eq!(open(&server).welcome["limits"]["max_pending_requests"], 7);
+    assert_eq!(
+        open(&default_server()).welcome["limits"]["max_pending_requests"],
+        ControlLimits::default().max_pending_per_connection
+    );
+}
+
+#[test]
+fn a_link_holds_a_call_the_server_has_no_room_for_instead_of_having_it_refused() {
+    let admitted = 3;
+    let (server, link) = crowded_link(admitted);
+    let blocked: Vec<_> = (0..admitted)
+        .map(|_| {
+            let link = link.clone();
+            std::thread::spawn(move || link.call("block", json!({"gate": "full"}), TIMEOUT))
+        })
+        .collect();
+    wait_until("every admitted call runs", || {
+        server.probe.running() == admitted
+    });
+    let crowded = link
+        .call("echo", json!({"crowded": true}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(crowded.code, "timeout", "{crowded}");
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call("echo", json!({"waited": true}), TIMEOUT))
+    };
+    server.probe.open("full");
+    for call in blocked {
+        assert_eq!(call.join().unwrap().unwrap()["gate"], "full");
+    }
+    assert_eq!(waiting.join().unwrap().unwrap()["waited"], true);
+    link.close();
+}
+
+#[test]
+fn a_call_the_link_gave_up_on_keeps_its_server_slot_until_the_server_answers() {
+    let admitted = 2;
+    let (server, link) = crowded_link(admitted);
+    for _ in 0..admitted {
+        let abandoned = link
+            .call("block", json!({"gate": "late"}), Duration::from_millis(300))
+            .unwrap_err();
+        assert_eq!(abandoned.code, "timeout", "{abandoned}");
+    }
+    wait_until("the abandoned calls still run", || {
+        server.probe.running() == admitted
+    });
+    let crowded = link
+        .call("echo", json!({}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(crowded.code, "timeout", "{crowded}");
+    server.probe.open("late");
+    assert_eq!(
+        link.call("echo", json!({"freed": true}), TIMEOUT).unwrap()["freed"],
+        true
+    );
+    link.close();
+}
+
+fn total_capacity_taken() -> (Server, Control, String) {
+    let server = serve_api(
+        ControlLimits {
+            max_pending_total: 1,
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut holder = open(&server);
+    let held = holder
+        .send_request("block", json!({"gate": "total"}))
+        .unwrap();
+    wait_until("the only slot is taken", || server.probe.running() == 1);
+    (server, holder, held)
+}
+
+#[test]
+fn a_refusal_for_capacity_names_the_busy_reason() {
+    let (server, mut holder, held) = total_capacity_taken();
+    let refused = open(&server).call("echo", json!({})).unwrap();
+    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "busy", "{refused}");
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+}
+
+#[test]
+fn a_link_sends_a_call_refused_for_capacity_again_until_the_server_has_room() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let (server, mut holder, held) = total_capacity_taken();
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "refused", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || link.call("echo", json!({"retried": true}), TIMEOUT))
+    };
+    wait_until("the refused call is sent again", || {
+        link.requests_sent() >= 2
+    });
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    assert_eq!(waiting.join().unwrap().unwrap()["retried"], true);
+    link.close();
+}
+
+#[test]
+fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let (server, mut holder, held) = total_capacity_taken();
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "refused", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let refused = link
+        .call("echo", json!({}), Duration::from_millis(300))
+        .unwrap_err();
+    assert_eq!(refused.code, "refused", "{refused}");
+    assert_eq!(refused.reason(), Some("busy"), "{refused}");
+    assert!(refused.is_capacity_refusal(), "{refused}");
+    assert!(
+        link.requests_sent() >= 2,
+        "the link never sent the call again"
+    );
+    server.probe.open("total");
+    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    link.close();
 }

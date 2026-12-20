@@ -44,6 +44,25 @@ fn a_failing_call_answers_the_error_status_with_code_message_and_status() {
 }
 
 #[test]
+fn a_call_whose_method_panics_answers_500_internal_and_ends_its_client() {
+    let server = default_server();
+    let response = call_once(
+        server.path(),
+        &json!({"api_revision": 1, "method": "panic", "payload": {}}),
+        TIMEOUT,
+    )
+    .unwrap();
+    assert_eq!(response.status, 500);
+    assert_eq!(
+        response.json().unwrap(),
+        json!({"error": {"code": "internal", "message": "the server failed while answering this request", "status": 500}})
+    );
+    let ended = server.probe.ended.lock().unwrap();
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].starts_with("call:"), "{ended:?}");
+}
+
+#[test]
 fn a_body_over_one_mib_answers_413() {
     let server = default_server();
     let body = format!(

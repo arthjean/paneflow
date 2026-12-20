@@ -146,6 +146,61 @@ pub(super) struct Follower {
 }
 
 const DESKTOP_READY_DEADLINE: Duration = Duration::from_secs(30);
+const SERVER_STOP_DEADLINE: Duration = Duration::from_secs(10);
+
+pub(super) struct StartedServer {
+    home: PathBuf,
+    host: paneflow_host::ProcessIdentity,
+    ledger: Arc<FixtureLedger>,
+}
+
+impl StartedServer {
+    pub(super) fn adopt(home: &Path, adoption: &bootstrap::HostAdoption) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            host: paneflow_host::ProcessIdentity::capture(adoption.identity.pid),
+            ledger: FixtureLedger::new(),
+        }
+    }
+
+    pub(super) fn ledger(&self) -> Arc<FixtureLedger> {
+        Arc::clone(&self.ledger)
+    }
+
+    fn shut_down(&self) {
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(&self.home);
+        if let Ok(mut client) =
+            HostClient::connect(&endpoint, &ClientHello::local("harness-cleanup"))
+        {
+            let _ = client.call("host.shutdown", json!({"force": true}));
+        }
+        let deadline = Instant::now() + SERVER_STOP_DEADLINE;
+        while self.host.is_provably_live() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for StartedServer {
+    fn drop(&mut self) {
+        if self.host.is_provably_live() {
+            self.shut_down();
+        }
+        let fixtures: Vec<_> = self
+            .ledger
+            .owned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(_, process)| *process)
+            .collect();
+        for process in fixtures.into_iter().chain([self.host]) {
+            if process.is_provably_live() {
+                let _ = super::kill_signal_delivered(process.pid);
+            }
+        }
+    }
+}
 
 const QUIET_DESKTOP_CONFIG: &[u8] =
     br#"{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}"#;

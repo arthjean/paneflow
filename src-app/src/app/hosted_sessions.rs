@@ -368,6 +368,12 @@ impl PaneFlowApp {
             .collect()
     }
 
+    pub(crate) fn launch_unclaimed_restores(&mut self, cx: &mut Context<Self>) {
+        for terminal in self.attached_terminals(cx) {
+            terminal.update(cx, |view, cx| view.launch_unclaimed_restore(cx));
+        }
+    }
+
     pub(crate) fn live_owned_sessions(&self) -> impl Iterator<Item = &OwnedSession> {
         self.owned_sessions.rows.iter()
     }
@@ -383,7 +389,7 @@ impl PaneFlowApp {
         self.resume_batch = Some(ResumeBatch {
             pending: terminals
                 .iter()
-                .map(|terminal| terminal.read(cx).surface_id())
+                .map(|terminal| terminal.read(cx).terminal.session_id.clone())
                 .collect(),
             requested: terminals.len(),
             resumed: 0,
@@ -396,12 +402,12 @@ impl PaneFlowApp {
         terminal: &Entity<TerminalView>,
         cx: &mut Context<Self>,
     ) {
-        let surface = terminal.read(cx).surface_id();
+        let session = terminal.read(cx).terminal.session_id.clone();
         let resumed = terminal.read(cx).terminal.host_link.accepts_input();
         let Some(batch) = self.resume_batch.as_mut() else {
             return;
         };
-        if let Some(position) = batch.pending.iter().position(|id| *id == surface) {
+        if let Some(position) = batch.pending.iter().position(|id| *id == session) {
             batch.pending.remove(position);
             if resumed {
                 batch.resumed += 1;
@@ -423,7 +429,7 @@ pub(crate) fn resume_batch_failure_notice(resumed: usize, requested: usize) -> O
 }
 
 pub(crate) struct ResumeBatch {
-    pending: VecDeque<u64>,
+    pending: VecDeque<SessionId>,
     requested: usize,
     resumed: usize,
 }

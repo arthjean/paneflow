@@ -10,6 +10,8 @@ pub(crate) enum Startup {
     Desktop,
     #[cfg(test)]
     Conformance,
+    #[cfg(test)]
+    ConformanceWithServer,
 }
 
 impl Startup {
@@ -116,7 +118,9 @@ impl PaneFlowApp {
                     session.workspaces.len()
                 );
                 let (workspaces, active_idx, active_space) =
-                    Self::restore_workspaces(&session, &cached_config, cx);
+                    crate::layout_ids::awaiting_server_layout(|| {
+                        Self::restore_workspaces(&session, &cached_config, cx)
+                    });
                 if workspaces.is_empty() {
                     log::info!(
                         "session restore: no restorable workspace; opening the welcome screen"
@@ -634,8 +638,6 @@ impl PaneFlowApp {
             let restored_paths =
                 crate::app::recents::restored_session_paths(&app.workspaces, app.active_idx);
             app.record_recent_workspaces(&restored_paths, cx);
-            let restored_terminals = app.attached_terminals(cx);
-            app.track_resume_batch(restored_terminals, cx);
         }
 
         let _ = file_revision;
@@ -657,6 +659,15 @@ impl PaneFlowApp {
             if let Some(info) = session_corruption {
                 app.emit_session_corrupted(&info);
             }
+        }
+        #[cfg(test)]
+        if startup == Startup::ConformanceWithServer {
+            app.start_layout_client(cx);
+        }
+        app.launch_unclaimed_restores(cx);
+        if session_restored {
+            let shown_terminals = app.attached_terminals(cx);
+            app.track_resume_batch(shown_terminals, cx);
         }
 
         crate::ui_primitives::set_reduce_motion(app.cached_config.reduce_motion_enabled(), cx);

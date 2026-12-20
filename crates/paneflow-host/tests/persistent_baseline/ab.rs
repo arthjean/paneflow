@@ -116,10 +116,11 @@ fn perf_ab_active_samples() {
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "perf-ab")
         .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("perf-ab");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let echo = workloads::EchoProbe::start(&mut client, &endpoint, &ledger);
     let plan = active::ActivePlan {
         streams: AB_SESSIONS,

@@ -218,6 +218,12 @@ impl Service for TestService {
                 Ok(json!({"value": text("value")}))
             }
             "ordered.fail" => Err(ApiError::new(ErrorCode::BadRequest, "ordered failure")),
+            "ordered.panic" => {
+                self.probe.ordered_started.fetch_add(1, Ordering::SeqCst);
+                self.probe.pass(&text("gate"));
+                panic!("the ordered method panicked on purpose")
+            }
+            "panic" => panic!("the method panicked on purpose"),
             "demo.rename" => Ok(json!({"name": text("name"), "seen": call.payload})),
             "demo.newer" => Ok(json!({"ok": true})),
             "demo.notify" => {

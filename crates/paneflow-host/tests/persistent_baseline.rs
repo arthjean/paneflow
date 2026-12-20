@@ -222,6 +222,7 @@ fn persistent_session_baseline() {
     let adoption =
         bootstrap::ensure_host_running(home.path(), &host_executable(), "persistent-bench")
             .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("persistent-bench");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_pid = adoption.identity.pid;
@@ -231,7 +232,7 @@ fn persistent_session_baseline() {
     let worker_pid = separate_worker_pid(worker.as_ref());
     let runner_pid = std::process::id();
     let protocol = workloads::protocol();
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let mut decisions: Vec<Decision> = Vec::new();
 
     let mut scenarios = Vec::new();
@@ -473,11 +474,12 @@ fn persistent_session_active() {
     let adoption =
         bootstrap::ensure_host_running(home.path(), &host_executable(), "persistent-bench")
             .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("persistent-bench");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
     let desktop_enabled = std::env::var_os("PANEFLOW_BENCH_DESKTOP").is_some();
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let echo = workloads::EchoProbe::start(&mut client, &endpoint, &ledger);
     let started = Instant::now();
     let mut scenarios = Vec::new();
@@ -578,6 +580,62 @@ fn persistent_session_active() {
 }
 
 #[test]
+fn a_harness_run_that_fails_stops_the_server_and_fixtures_it_started() {
+    allow_breakaway_like_the_desktop_does();
+    let home = tempfile::tempdir().unwrap();
+    seed_home(home.path());
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let started = std::sync::Mutex::new(Vec::new());
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let adoption =
+            bootstrap::ensure_host_running(home.path(), &host_executable(), "harness-failure")
+                .expect("the detached host starts");
+        let owned_server = StartedServer::adopt(home.path(), &adoption);
+        let ledger = owned_server.ledger();
+        let mut client =
+            HostClient::connect(&endpoint, &ClientHello::local("harness-failure")).unwrap();
+        let created = client
+            .create(&workloads::fixture(&["idle"]))
+            .expect("the fixture session starts");
+        ledger.record(&mut client, &created.manifest.session);
+        let mut started = started.lock().unwrap();
+        started.push(paneflow_host::ProcessIdentity::capture(
+            adoption.identity.pid,
+        ));
+        started.extend(
+            ledger
+                .owned
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, process)| *process),
+        );
+        drop(started);
+        panic!("the harness fails while its server and fixture run");
+    }));
+    assert!(failed.is_err());
+    let started = started.into_inner().unwrap();
+    assert_eq!(started.len(), 2, "the server and its fixture were recorded");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while started
+        .iter()
+        .any(paneflow_host::ProcessIdentity::is_provably_live)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let survivors: Vec<u32> = started
+        .iter()
+        .filter(|process| process.is_provably_live())
+        .map(|process| process.pid)
+        .collect();
+    assert!(
+        survivors.is_empty(),
+        "the failed run left processes it started alive: {survivors:?}"
+    );
+}
+
+#[test]
 fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_average() {
     allow_breakaway_like_the_desktop_does();
     let home = tempfile::tempdir().unwrap();
@@ -585,8 +643,9 @@ fn an_active_scenario_whose_session_dies_fails_with_its_name_and_publishes_no_av
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "active-death")
         .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let mut client = HostClient::connect(&endpoint, &ClientHello::local("active-death")).unwrap();
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let processes = active::ActiveProcesses {
         host_pid: adoption.identity.pid,
         desktop_home: None,
@@ -681,6 +740,7 @@ fn a_server_serving_the_worker_endpoint_is_measured_through_server_status_withou
     let adoption =
         bootstrap::ensure_host_running(home.path(), &host_executable(), "in-server-worker")
             .expect("the detached host starts");
+    let _owned_server = StartedServer::adopt(home.path(), &adoption);
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::local("in-server-worker")).unwrap();
     let worker = WorkerProcess::start(home.path(), adoption.identity.pid)
@@ -933,10 +993,11 @@ fn desktop_headless_spike() {
     let adoption =
         bootstrap::ensure_host_running(home.path(), &host_executable(), "headless-spike")
             .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("headless-spike");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let open = |client: &mut HostClient, mode: &[&str]| -> Vec<SessionId> {
         (0..4)
             .map(|_| {
@@ -1078,10 +1139,11 @@ fn desktop_tab_badges_cpu() {
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "tab-badges")
         .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("tab-badges");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let sessions: Vec<SessionId> = (0..TAB_BADGE_TABS)
         .map(|_| {
             let created = client
@@ -1184,12 +1246,13 @@ fn live_gate_scenarios(
                 executable.display()
             )
         })?;
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("perf-gates");
     let mut client = HostClient::connect(&endpoint, &hello)
         .map_err(|error| format!("server connection failed: {error}"))?;
     let host_pid = adoption.identity.pid;
     let host_identity = paneflow_host::ProcessIdentity::capture(host_pid);
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     measurements["server_idle"] = gate_runs::server_idle(&mut client, &ledger, host_pid, values);
     measurements["server_active"] =
         gate_runs::server_active(&mut client, &ledger, host_pid, values);
@@ -1360,6 +1423,7 @@ fn persistent_session_endurance() {
     let adoption =
         bootstrap::ensure_host_running(home.path(), &host_executable(), "persistent-bench")
             .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let hello = ClientHello::local("persistent-bench");
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
     let mut idle_control =
@@ -1370,7 +1434,7 @@ fn persistent_session_endurance() {
     let topology = topology_label(worker.as_ref());
     let worker_executable = std::env::var_os("PANEFLOW_BENCH_CONTROLLER");
     let replacement = std::env::var_os("PANEFLOW_BENCH_CONTROLLER_REPLACEMENT");
-    let ledger = FixtureLedger::new();
+    let ledger = owned_server.ledger();
     let mut decisions: Vec<Decision> = Vec::new();
 
     let mut idle_sessions = Vec::with_capacity(ENDURANCE_RETAINED_IDLE);
@@ -1749,11 +1813,13 @@ fn kill_signal_delivered(pid: u32) -> bool {
     let status = if cfg!(windows) {
         Command::new("taskkill")
             .args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
     } else {
         Command::new("kill").args(["-9", &pid.to_string()]).status()
     };
-    status.unwrap().success()
+    status.is_ok_and(|status| status.success())
 }
 
 fn kill_hard(pid: u32) {
@@ -1776,6 +1842,7 @@ fn an_acknowledged_durable_hook_survives_a_host_kill() {
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "hook-kill")
         .expect("the detached host starts");
+    let owned_server = StartedServer::adopt(home.path(), &adoption);
     let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
     let mut client = HostClient::connect(&endpoint, &ClientHello::local("hook-kill")).unwrap();
     let session = client
@@ -1790,6 +1857,7 @@ fn an_acknowledged_durable_hook_survives_a_host_kill() {
         .expect("the fixture session starts")
         .manifest
         .session;
+    owned_server.ledger().record(&mut client, &session);
     let mut hook =
         HostClient::connect(&endpoint, &ClientHello::control("hook-kill-ai-hook")).unwrap();
     let ack = hook
