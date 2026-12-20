@@ -15,8 +15,9 @@ use paneflow_host::{HostClient, SessionGeneration, SessionId};
 use paneflow_terminal_ghostty as ghostty;
 use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::data::{
-    CLOSE_RECONNECT, CLOSE_SURFACE_CLOSED, DataStream, Handshake, MAX_STREAM_MESSAGE, OpenError,
-    REJECT, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket, WELCOME,
+    CLOSE_RECONNECT, CLOSE_STREAM_ENDED, CLOSE_SURFACE_CLOSED, DataStream, Handshake,
+    MAX_STREAM_MESSAGE, OpenError, REJECT, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
+    WELCOME,
 };
 use paneflow_wire::ws::{Message, MessageRead};
 use serde_json::{Value, json};
@@ -777,6 +778,37 @@ fn a_dropped_stream_resumes_with_a_new_token_and_the_same_nonce() {
         reader.pump_until_closed(),
         Some((CLOSE_SURFACE_CLOSED, "surface closed".to_string()))
     );
+}
+
+#[test]
+fn an_explicitly_closed_stream_cannot_resume() {
+    let mut harness = harness();
+    let (session, _) = harness.create(&["emit"]);
+    harness.wait_text(&session, "fixture emit");
+    let stream = harness.open(&session).stream.take().expect("open");
+    let token = stream.token();
+    let count = stream.received();
+    stream.close(CLOSE_STREAM_ENDED);
+
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the server kept the stream connected");
+        match DataStream::resume(
+            &harness.endpoint,
+            TERMINAL_SUBPROTOCOL,
+            token,
+            count,
+            remaining,
+        ) {
+            Err(OpenError::Rejected(Reject::Unknown, _)) => break,
+            Err(OpenError::Rejected(Reject::AlreadyConnected, _)) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("expected the closed token to be unknown: {error}"),
+            Ok(_) => panic!("the explicitly closed stream resumed"),
+        }
+    }
 }
 
 #[test]

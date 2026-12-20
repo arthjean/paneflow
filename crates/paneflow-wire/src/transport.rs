@@ -145,6 +145,14 @@ pub struct RecvHalf {
 
 pub struct SendHalf {
     shared: Arc<Shared>,
+    state: SendState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendState {
+    Open,
+    DrainOnFailure,
+    Failed,
 }
 
 pub struct Duplex {
@@ -210,7 +218,10 @@ impl Duplex {
                 shared: Arc::clone(&shared),
                 pending,
             },
-            send: SendHalf { shared },
+            send: SendHalf {
+                shared,
+                state: SendState::Open,
+            },
         }
     }
 
@@ -335,14 +346,22 @@ impl SendHalf {
         Peer(Arc::clone(&self.shared))
     }
 
+    pub(crate) fn keep_reader_after_failed_send(&mut self) {
+        if self.state == SendState::Open {
+            self.state = SendState::DrainOnFailure;
+        }
+    }
+
     pub fn send_all(&mut self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        if self.shared.broken.load(Ordering::Acquire) {
+        if self.state == SendState::Failed || self.shared.broken.load(Ordering::Acquire) {
             return Err(broken_off());
         }
         let Err(failure) = self.send_raw(payload, timeout.max(SHORTEST_WAIT)) else {
             return Ok(());
         };
-        if !(failure.nothing_sent && is_timeout(&failure.error)) {
+        if self.state == SendState::DrainOnFailure {
+            self.state = SendState::Failed;
+        } else if !(failure.nothing_sent && is_timeout(&failure.error)) {
             self.shared.break_off();
         }
         Err(if failure.error.kind() == io::ErrorKind::WouldBlock {

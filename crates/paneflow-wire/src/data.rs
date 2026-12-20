@@ -502,6 +502,7 @@ pub fn serve(provider: &dyn DataProvider, upgrade: Upgrade, limits: DataLimits) 
     let read = std::thread::Builder::new()
         .name("paneflow-data-read".into())
         .spawn(move || read_after_welcome(reader, &reader_heard, slice, close_linger));
+    writer.frames().keep_reader_after_failed_send();
     let pumped = pump(&mut *source, &mut writer, &heard, &limits);
     heard.gone.store(true, Ordering::Release);
     if pumped == Pumped::Lost {
@@ -529,18 +530,22 @@ fn pump(
 ) -> Pumped {
     let mut buffer = Vec::with_capacity(MAX_STREAM_MESSAGE);
     let mut next_ping = Instant::now() + limits.ping_interval;
-    let ended = |ended: bool| if ended { Pumped::Ended } else { Pumped::Lost };
+    let closed = |sent: io::Result<()>, ended| match (sent, ended) {
+        (_, true) => Pumped::Ended,
+        (Ok(()), false) => Pumped::Lost,
+        (Err(_), false) => Pumped::Unwritable,
+    };
     loop {
         if let Some(code) = *heard.closed.lock().unwrap_or_else(PoisonError::into_inner) {
-            let _ = writer.close(code_echo(code), "", limits.write_deadline);
-            return ended(code == CLOSE_STREAM_ENDED);
+            let sent = writer.close(code_echo(code), "", limits.write_deadline);
+            return closed(sent, code == CLOSE_STREAM_ENDED);
         }
         if heard.gone.load(Ordering::Acquire) {
             return Pumped::Lost;
         }
         if heard.silent_for() > limits.ping_interval + limits.pong_timeout {
-            let _ = writer.close(CLOSE_GOING_AWAY, KEEPALIVE_TIMEOUT, limits.write_deadline);
-            return Pumped::Lost;
+            let sent = writer.close(CLOSE_GOING_AWAY, KEEPALIVE_TIMEOUT, limits.write_deadline);
+            return closed(sent, false);
         }
         let now = Instant::now();
         if now >= next_ping {
@@ -565,8 +570,8 @@ fn pump(
             }
             Pull::Bytes(_) | Pull::Idle => {}
             Pull::Close(code, reason) => {
-                let _ = writer.close(code, reason, limits.write_deadline);
-                return ended(code != CLOSE_GOING_AWAY);
+                let sent = writer.close(code, reason, limits.write_deadline);
+                return closed(sent, code != CLOSE_GOING_AWAY);
             }
         }
     }

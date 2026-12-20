@@ -163,6 +163,10 @@ impl FrameWriter {
         self.send.peer()
     }
 
+    pub(crate) fn keep_reader_after_failed_send(&mut self) {
+        self.send.keep_reader_after_failed_send();
+    }
+
     pub fn write(&mut self, mut frame: Frame, timeout: Duration) -> io::Result<()> {
         if self.masks {
             frame.header_mut().mask = Some(random_mask());

@@ -627,13 +627,12 @@ impl StreamSource for Source {
 
     fn disconnected(&mut self, ended: bool) {
         let finished = ended && self.closing.is_none_or(|code| code != CLOSE_RECONNECT);
-        {
+        if finished {
+            self.book.forget(&self.record);
+        } else {
             let mut state = self.record.state();
             state.connected = false;
             state.dropped_at = Some(Instant::now());
-        }
-        if finished {
-            self.book.forget(&self.record);
         }
         self.host.control_shared().terminal_changed(
             &self.host,
