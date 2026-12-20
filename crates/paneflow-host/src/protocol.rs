@@ -228,6 +228,14 @@ pub enum InputOrigin {
 }
 
 impl InputOrigin {
+    pub fn of_principal(principal: &paneflow_api::Principal) -> Self {
+        if *principal == paneflow_api::Principal::Window {
+            Self::Typed
+        } else {
+            Self::Program
+        }
+    }
+
     pub fn of_session_input(attaches: bool, params: &Value) -> Self {
         let declared_program =
             params.get("origin").and_then(Value::as_str) == Some(INPUT_ORIGIN_PROGRAM);
@@ -263,6 +271,30 @@ mod tests {
             InputOrigin::of_session_input(false, &json!({"origin": "typed"})),
             InputOrigin::Program
         );
+    }
+
+    #[test]
+    fn only_the_window_principal_types_and_every_other_caller_sends_program_input() {
+        use paneflow_api::Principal;
+        assert_eq!(
+            InputOrigin::of_principal(&Principal::Window),
+            InputOrigin::Typed
+        );
+        for principal in [
+            Principal::Worker,
+            Principal::External,
+            Principal::Pane {
+                session: "s".into(),
+                workspace: None,
+            },
+            Principal::Unverified { reason: "r".into() },
+        ] {
+            assert_eq!(
+                InputOrigin::of_principal(&principal),
+                InputOrigin::Program,
+                "{principal:?}"
+            );
+        }
     }
 
     #[test]

@@ -1760,6 +1760,20 @@ mod tests {
     }
 
     #[test]
+    fn a_detected_owner_seen_under_a_new_argv_keeps_one_record_with_that_argv() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["mise", "exec", "--", "grok"]));
+        assert!(detect(&mut store, 4242, &["grok", "--model", "x"]));
+        assert_eq!(store.records().len(), 1);
+        assert_eq!(store.records()[0].argv, ["grok", "--model", "x"]);
+        assert!(
+            !detect(&mut store, 4242, &["grok", "--model", "x"]),
+            "the same argv again changes nothing"
+        );
+        assert_eq!(store.records().len(), 1);
+    }
+
+    #[test]
     fn a_report_from_a_detected_owner_replaces_its_detected_record() {
         let mut store = RecordStore::new();
         assert!(detect(&mut store, 4242, &["grok"]));

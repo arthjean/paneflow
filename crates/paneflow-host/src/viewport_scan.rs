@@ -7,7 +7,7 @@ use paneflow_terminal_ghostty::ProgramStatusReport;
 
 use crate::host::{ScanTarget, SessionHost};
 use crate::manifest::HostedSessionRuntime;
-use crate::pane_facts::{ForegroundProcess, PaneFacts, ProcessRef};
+use crate::pane_facts::{ForegroundProcess, PaneFacts};
 use crate::process::ProcessIdentity;
 use crate::program_status::{DeclaredStatus, ReportCounts};
 use crate::runtime::ViewportScan;
@@ -33,7 +33,22 @@ pub struct ViewportTracker {
     observation_settles_at: Option<Instant>,
     facts_read_at: Option<Instant>,
     facts_reads_owed: u8,
-    detected_commands: Vec<(u32, u64)>,
+    detected_commands: DetectedCommands,
+}
+
+#[derive(Debug, Default)]
+struct DetectedCommands(Vec<ForegroundCommand>);
+
+impl DetectedCommands {
+    fn fresh(&mut self, commands: &[ForegroundCommand]) -> Vec<ForegroundCommand> {
+        let fresh = commands
+            .iter()
+            .filter(|command| !self.0.contains(command))
+            .cloned()
+            .collect();
+        self.0 = commands.to_vec();
+        fresh
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,21 +117,7 @@ impl ViewportTracker {
     }
 
     pub fn commands_to_detect(&mut self) -> Vec<ForegroundCommand> {
-        let commands = self.foreground.commands();
-        let fresh = commands
-            .iter()
-            .filter(|command| {
-                !self
-                    .detected_commands
-                    .contains(&(command.pid, command.started_at))
-            })
-            .cloned()
-            .collect();
-        self.detected_commands = commands
-            .iter()
-            .map(|command| (command.pid, command.started_at))
-            .collect();
-        fresh
+        self.detected_commands.fresh(self.foreground.commands())
     }
 
     pub fn observation_settle_due(&self, now: Instant) -> bool {
@@ -149,22 +150,6 @@ impl ViewportTracker {
 
     pub fn record_scanned_terminal(&mut self, resets: u64) {
         self.scanned_resets = resets;
-    }
-
-    pub fn describe_foreground(&self, owner: Option<&ProcessRef>) -> Option<ForegroundProcess> {
-        let owner = owner?;
-        let held = self
-            .facts
-            .foreground
-            .as_ref()
-            .filter(|held| held.pid == owner.pid && held.name == owner.name);
-        Some(match held {
-            Some(held) => ForegroundProcess {
-                cwd: crate::owner_facts::cwd(owner.pid),
-                ..held.clone()
-            },
-            None => ForegroundProcess::read(owner),
-        })
     }
 
     pub fn record_facts(&mut self, facts: &PaneFacts) -> bool {
@@ -375,7 +360,7 @@ fn publish_scan(
     let edges = tracker.observe(ScreenView::of(&scan), observation);
     let facts = PaneFacts {
         title_owner: scan.title_owner.clone(),
-        foreground: tracker.describe_foreground(scan.foreground.as_ref()),
+        foreground: scan.foreground.as_ref().map(ForegroundProcess::read),
         program_records: scan.program_records.clone(),
     };
     let facts_moved = tracker.record_facts(&facts);
@@ -418,6 +403,7 @@ fn publish_scan(
 mod tests {
     use super::*;
 
+    use crate::pane_facts::ProcessRef;
     use paneflow_terminal_ghostty::ProgramStatusState;
 
     const FACTS_REFRESH: Duration = crate::HostTimings::DEFAULT.facts_refresh;
@@ -454,6 +440,48 @@ mod tests {
             },
             None,
         )
+    }
+
+    fn command(pid: u32, started_at: u64, argv: &[&str]) -> ForegroundCommand {
+        ForegroundCommand {
+            pid,
+            started_at,
+            argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_command_is_examined_once_while_it_keeps_its_argv() {
+        let mut detected = DetectedCommands::default();
+        let grok = command(4242, 7, &["grok", "--model", "x"]);
+        assert_eq!(
+            detected.fresh(std::slice::from_ref(&grok)),
+            std::slice::from_ref(&grok)
+        );
+        assert!(detected.fresh(std::slice::from_ref(&grok)).is_empty());
+        assert!(detected.fresh(&[]).is_empty());
+        assert_eq!(
+            detected.fresh(std::slice::from_ref(&grok)),
+            [grok],
+            "a command that left the job and came back is examined again"
+        );
+    }
+
+    #[test]
+    fn a_command_that_execs_in_place_is_examined_again_under_its_new_argv() {
+        let mut detected = DetectedCommands::default();
+        let launcher = command(4242, 7, &["bash", "-c", "read -r _; exec grok"]);
+        let shell = command(4000, 3, &["bash"]);
+        assert_eq!(
+            detected.fresh(&[shell.clone(), launcher.clone()]),
+            [shell.clone(), launcher]
+        );
+        let grok = command(4242, 7, &["grok"]);
+        assert_eq!(
+            detected.fresh(&[shell, grok.clone()]),
+            [grok],
+            "same pid and start time, new argv"
+        );
     }
 
     #[test]
@@ -656,27 +684,22 @@ mod tests {
 
     #[test]
     fn the_current_process_is_described_with_its_argv0_and_its_cwd() {
-        let tracker = ViewportTracker::default();
         let owner = ProcessRef {
             pid: std::process::id(),
             name: "harness".to_string(),
         };
 
-        let described = tracker
-            .describe_foreground(Some(&owner))
-            .expect("a foreground");
+        let described = ForegroundProcess::read(&owner);
 
         assert_eq!(described.pid, owner.pid);
         assert_eq!(described.name, "harness");
         assert!(described.argv0.is_some());
         let cwd = std::env::current_dir().expect("cwd");
         assert_eq!(described.cwd.map(std::path::PathBuf::from), Some(cwd));
-        assert_eq!(tracker.describe_foreground(None), None);
     }
 
     #[test]
     fn a_process_whose_argv_cannot_be_read_is_published_with_its_name_alone() {
-        let tracker = ViewportTracker::default();
         let mut exited = std::process::Command::new(std::env::current_exe().expect("harness"))
             .args(["--exact", "no_such_test", "--list"])
             .stdout(std::process::Stdio::null())
@@ -689,9 +712,7 @@ mod tests {
             name: "system".to_string(),
         };
 
-        let described = tracker
-            .describe_foreground(Some(&owner))
-            .expect("a foreground");
+        let described = ForegroundProcess::read(&owner);
 
         assert_eq!(described.name, "system");
         assert_eq!(described.argv0, None);
