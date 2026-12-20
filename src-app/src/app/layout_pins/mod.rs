@@ -207,22 +207,31 @@ impl<'a> Rig<'a> {
         Self::mount_with(cx, FakeHost::default())
     }
 
+    pub(super) fn mount_rendered(cx: &'a mut TestAppContext) -> Self {
+        forget_the_previous_pin();
+        Self::mount_window(cx, FakeHost::default(), true)
+    }
+
     fn mount_with(cx: &'a mut TestAppContext, host: FakeHost) -> Self {
+        Self::mount_window(cx, host, false)
+    }
+
+    fn mount_window(cx: &'a mut TestAppContext, host: FakeHost, render: bool) -> Self {
         assert_isolated_home();
         cx.executor().allow_parking();
         cx.update(|cx| {
             cx.set_global(DisplayOnlyTerminals);
             cx.set_global(host.clone());
         });
-        let cx = cx.add_empty_window();
-        let app = cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx));
-        cx.update(|_, cx| {
-            crate::app::window::observe_closed_windows(
-                app.downgrade(),
-                PaneFlowApp::detached_window_closed,
+        let (app, cx) = if render {
+            cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx))
+        } else {
+            let cx = cx.add_empty_window();
+            (
+                cx.new(|cx| PaneFlowApp::start(Startup::Conformance, cx)),
                 cx,
-            );
-        });
+            )
+        };
         cx.run_until_parked();
         let mut rig = Self {
             cx,
@@ -379,9 +388,7 @@ impl<'a> Rig<'a> {
         let app = self.app.clone();
         self.cx.update(|window, cx| {
             let pending = app.update(cx, |app, _| app.pending_pane_focus.take());
-            if let Some(pane) = pending
-                && !PaneFlowApp::focus_pane_window(pane.clone(), cx)
-            {
+            if let Some(pane) = pending {
                 pane.read(cx).focus_handle(cx).focus(window, cx);
             }
         });

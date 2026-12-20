@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Entity};
+use gpui::Entity;
 
 use crate::pane::Pane;
 
@@ -98,33 +98,17 @@ impl LayoutTree {
         }
     }
 
-    pub(super) fn docked_min_main_axis_px(
-        &self,
-        axis: SplitDirection,
-        divider_px: f32,
-        cx: &App,
-    ) -> f32 {
+    pub(super) fn min_main_axis_px(&self, axis: SplitDirection, divider_px: f32) -> f32 {
         match self {
-            Self::Leaf(pane) => {
-                if pane.read(cx).is_detached() {
-                    0.0
-                } else {
-                    MIN_PANE_SIZE
-                }
-            }
+            Self::Leaf(_) => MIN_PANE_SIZE,
             Self::Container {
                 direction,
                 children,
                 ..
             } => {
-                let mut count = 0usize;
                 let mut minimum = 0.0_f32;
                 for child in children {
-                    let child_minimum = child.node.docked_min_main_axis_px(axis, divider_px, cx);
-                    if child_minimum == 0.0 {
-                        continue;
-                    }
-                    count += 1;
+                    let child_minimum = child.node.min_main_axis_px(axis, divider_px);
                     if *direction == axis {
                         minimum += child_minimum;
                     } else {
@@ -132,7 +116,7 @@ impl LayoutTree {
                     }
                 }
                 if *direction == axis {
-                    minimum += divider_px * count.saturating_sub(1) as f32;
+                    minimum += divider_px * children.len().saturating_sub(1) as f32;
                 }
                 minimum
             }
@@ -257,8 +241,7 @@ mod tests {
         };
 
         let expected = 3.0 * MIN_PANE_SIZE + 2.0 * DIVIDER_PX;
-        let minimum = cx
-            .update(|_, cx| tree.docked_min_main_axis_px(SplitDirection::Vertical, DIVIDER_PX, cx));
+        let minimum = tree.min_main_axis_px(SplitDirection::Vertical, DIVIDER_PX);
         assert!((minimum - expected).abs() < f32::EPSILON);
     }
 
@@ -273,31 +256,11 @@ mod tests {
             LayoutTree::Leaf(a),
             LayoutTree::Leaf(b),
         );
-        let tree = LayoutTree::new_split(
-            SplitDirection::Vertical,
-            stacked,
-            LayoutTree::Leaf(c.clone()),
-        );
-        let minimum = |axis, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| tree.docked_min_main_axis_px(axis, DIVIDER_PX, cx))
-        };
+        let tree = LayoutTree::new_split(SplitDirection::Vertical, stacked, LayoutTree::Leaf(c));
+        let minimum = |axis| tree.min_main_axis_px(axis, DIVIDER_PX);
 
         let expected = 2.0 * MIN_PANE_SIZE + DIVIDER_PX;
-        assert!((minimum(SplitDirection::Vertical, cx) - expected).abs() < f32::EPSILON);
-        assert!((minimum(SplitDirection::Horizontal, cx) - expected).abs() < f32::EPSILON);
-
-        cx.update(|window, cx| {
-            let handle = window.window_handle();
-            c.update(cx, |pane, _| {
-                pane.detached = Some(crate::app::detached_panes::DetachedPanePlacement {
-                    window: handle,
-                    bounds: gpui::Bounds::default(),
-                });
-            });
-        });
-        assert!(
-            (minimum(SplitDirection::Vertical, cx) - MIN_PANE_SIZE).abs() < f32::EPSILON,
-            "a detached pane takes no room in its docked split"
-        );
+        assert!((minimum(SplitDirection::Vertical) - expected).abs() < f32::EPSILON);
+        assert!((minimum(SplitDirection::Horizontal) - expected).abs() < f32::EPSILON);
     }
 }

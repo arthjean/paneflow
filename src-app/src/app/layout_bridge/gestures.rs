@@ -24,9 +24,7 @@ pub(crate) fn terminal_definition() -> SurfaceDefinition {
 
 impl PaneFlowApp {
     pub(crate) fn settle_layout_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.pending_pane_focus.take()
-            && !Self::focus_pane_window(pane.clone(), cx)
-        {
+        if let Some(pane) = self.pending_pane_focus.take() {
             pane.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
@@ -46,15 +44,8 @@ impl PaneFlowApp {
         let Some((ws, tab)) = state.find_placed_pane(id) else {
             return false;
         };
-        let model_focus = state.workspaces[ws].tabs[tab].focused;
-        if model_focus == Some(id) {
+        if state.workspaces[ws].tabs[tab].focused == Some(id) {
             self.layout.focus_sent = None;
-            return false;
-        }
-        if model_focus
-            .and_then(|pane| self.layout.pane(pane))
-            .is_some_and(|pane| Self::pane_window_is_active(&pane, cx))
-        {
             return false;
         }
         let linked = self.layout.sync.is_live();

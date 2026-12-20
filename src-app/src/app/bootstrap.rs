@@ -109,14 +109,6 @@ impl PaneFlowApp {
             .as_ref()
             .and_then(|session| session.layout_revision)
             .unwrap_or(0);
-        let pending_detached_panes = crate::app::detached_panes::persistence::pending_placements(
-            crate::window_state::loaded_detached(),
-            saved_session
-                .as_ref()
-                .map(|session| session.detached_panes.clone())
-                .unwrap_or_default(),
-        );
-
         let (workspaces, active_idx, active_space, session_restored) = match saved_session {
             Some(session) => {
                 log::info!(
@@ -348,7 +340,6 @@ impl PaneFlowApp {
 
         crate::startup_trace::mark("app_fields_prepared");
         let mut app = Self {
-            pending_detached_panes,
             workspaces,
             active_idx,
             active_space,

@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, Entity, Pixels, point, px, size};
+use gpui::{Bounds, Entity, Pixels, point, px, size};
 
 use crate::pane::Pane;
 
@@ -59,10 +59,9 @@ impl LayoutTree {
         &self,
         bounds: Bounds<Pixels>,
         divider_px: f32,
-        cx: &App,
     ) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
         let mut frames = Vec::new();
-        self.collect_frames(bounds, divider_px, cx, &mut frames);
+        self.collect_frames(bounds, divider_px, &mut frames);
         frames
     }
 
@@ -70,12 +69,8 @@ impl LayoutTree {
         &self,
         bounds: Bounds<Pixels>,
         divider_px: f32,
-        cx: &App,
         frames: &mut Vec<(Entity<Pane>, Bounds<Pixels>)>,
     ) {
-        if !self.has_docked_panes(cx) {
-            return;
-        }
         match self {
             LayoutTree::Leaf(pane) => frames.push((pane.clone(), bounds)),
             LayoutTree::Container {
@@ -83,18 +78,14 @@ impl LayoutTree {
                 children,
                 ..
             } => {
-                let docked: Vec<_> = children
-                    .iter()
-                    .filter(|child| child.node.has_docked_panes(cx))
-                    .collect();
-                let ratios: Vec<f32> = docked.iter().map(|child| child.ratio.get()).collect();
+                let ratios: Vec<f32> = children.iter().map(|child| child.ratio.get()).collect();
                 let main = match direction {
                     SplitDirection::Vertical => bounds.size.width.as_f32(),
                     SplitDirection::Horizontal => bounds.size.height.as_f32(),
                 };
                 let sizes = flex_sizes(main, &ratios, divider_px, MIN_PANE_SIZE);
                 let mut offset = 0.0;
-                for (child, extent) in docked.iter().zip(sizes) {
+                for (child, extent) in children.iter().zip(sizes) {
                     let frame = match direction {
                         SplitDirection::Vertical => Bounds {
                             origin: point(bounds.origin.x + px(offset), bounds.origin.y),
@@ -105,7 +96,7 @@ impl LayoutTree {
                             size: size(bounds.size.width, px(extent)),
                         },
                     };
-                    child.node.collect_frames(frame, divider_px, cx, frames);
+                    child.node.collect_frames(frame, divider_px, frames);
                     offset += extent + divider_px;
                 }
             }

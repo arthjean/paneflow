@@ -326,7 +326,7 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
         window.window_handle().window_id(),
         window.is_window_active(),
     );
-    observe_closed_windows(view.downgrade(), PaneFlowApp::detached_window_closed, cx);
+    watch_closed_agent_windows(cx);
 
     view.update(cx, |app, cx| {
         app.sync_active_theme_from_window(window, cx);
@@ -341,70 +341,45 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
         if let Some(ws) = app.active_workspace() {
             ws.focus_first(window, cx);
         }
-        cx.on_next_frame(window, |app, window, cx| {
-            app.restore_detached_panes(window, cx);
-            app.prompt_session_recovery(window, cx);
-        });
+        cx.on_next_frame(window, PaneFlowApp::prompt_session_recovery);
     });
     startup_trace::mark("app_mounted");
     view
 }
 
-pub(crate) fn observe_closed_windows<T: 'static>(
-    owner: gpui::WeakEntity<T>,
-    on_closed: fn(&mut T, gpui::WindowId, &mut Context<T>),
-    cx: &mut App,
-) {
-    cx.on_window_closed(move |cx, id| {
-        crate::agents::notifications::remove_window(id);
-        let _ = owner.update(cx, |owner, cx| on_closed(owner, id, cx));
-    })
-    .detach();
+fn watch_closed_agent_windows(cx: &mut App) {
+    cx.on_window_closed(|_, id| crate::agents::notifications::remove_window(id))
+        .detach();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct ClosedWindows(Vec<gpui::WindowId>);
+    struct StandIn;
 
-    impl ClosedWindows {
-        fn record(&mut self, id: gpui::WindowId, _: &mut Context<Self>) {
-            self.0.push(id);
-        }
-    }
-
-    struct DetachedStandIn;
-
-    impl Render for DetachedStandIn {
+    impl Render for StandIn {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             gpui::div()
         }
     }
 
     #[gpui::test]
-    fn a_native_close_reaches_the_owner_and_the_notification_registry_once_pending_tasks_run(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let owner = cx.new(|_| ClosedWindows(Vec::new()));
-        cx.update(|cx| observe_closed_windows(owner.downgrade(), ClosedWindows::record, cx));
-        let detached = cx.add_window(|_, _| DetachedStandIn);
-        let id = detached.window_id();
+    fn a_window_close_removes_it_from_the_notification_registry(cx: &mut gpui::TestAppContext) {
+        cx.update(watch_closed_agent_windows);
+        let closing = cx.add_window(|_, _| StandIn);
+        let id = closing.window_id();
         crate::agents::notifications::set_window_active(id, true);
 
         cx.update(|cx| {
             cx.spawn(async move |cx| {
-                cx.update(|cx| detached.update(cx, |_, window, _| window.remove_window()))
+                cx.update(|cx| closing.update(cx, |_, window, _| window.remove_window()))
             })
             .detach();
         });
-        assert!(
-            owner.read_with(cx, |owner, _| owner.0.is_empty()),
-            "a native close is scheduled on a task, so nothing has run yet"
-        );
+        assert!(crate::agents::notifications::is_window_active(id));
 
         cx.run_until_parked();
-        assert_eq!(owner.read_with(cx, |owner, _| owner.0.clone()), vec![id]);
         assert!(!crate::agents::notifications::is_window_active(id));
         assert!(cx.update(|cx| cx.windows().iter().all(|window| window.window_id() != id)));
     }

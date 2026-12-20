@@ -1,11 +1,11 @@
 use gpui::TestAppContext;
-use paneflow_config::schema::{DetachedPaneLocation, DetachedPaneSession};
+use serde_json::json;
 
 use super::Rig;
+use crate::SplitVertically;
 use crate::pane::PaneEvent;
-use crate::{ClosePane, CloseTab, NewTab, SplitVertically, ToggleZoom};
 
-pub(super) const PINS: usize = 9;
+pub(super) const PINS: usize = 4;
 
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -29,11 +29,6 @@ fn detach(rig: &mut Rig<'_>, name: &str) {
     rig.act(|app, window, cx| app.toggle_detached_pane(pane, window, cx));
 }
 
-fn is_detached(rig: &mut Rig<'_>, name: &str) -> bool {
-    let pane = rig.pane(name);
-    rig.cx.update(|_, cx| pane.read(cx).is_detached())
-}
-
 fn model_pane_id(rig: &mut Rig<'_>, name: &str) -> u64 {
     let pane = rig.pane(name);
     rig.cx.update(|_, cx| {
@@ -42,29 +37,6 @@ fn model_pane_id(rig: &mut Rig<'_>, name: &str) -> u64 {
             .layout_pane_id(&pane)
             .expect("the pane is in the model")
             .0
-    })
-}
-
-fn raise_the_main_window(rig: &mut Rig<'_>) {
-    rig.cx.update(|window, _| window.activate_window());
-    rig.cx.run_until_parked();
-}
-
-fn the_main_window_is_active(rig: &mut Rig<'_>) -> bool {
-    rig.cx
-        .update(|window, cx| cx.active_window() == Some(window.window_handle()))
-}
-
-fn model_placed(rig: &mut Rig<'_>, name: &str) -> bool {
-    let id = paneflow_layout::PaneId(model_pane_id(rig, name));
-    rig.cx.update(|_, cx| {
-        rig.app
-            .read(cx)
-            .layout
-            .model()
-            .state()
-            .find_placed_pane(id)
-            .is_some()
     })
 }
 
@@ -132,141 +104,6 @@ fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext)
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_detached_pane_is_saved_and_restored_by_its_pane_id(cx: &mut TestAppContext) {
-    let (state, names, b) = {
-        let mut rig = Rig::mount(cx);
-        two_panes_and_a_stacked_surface(&mut rig);
-        detach(&mut rig, "b");
-        assert!(is_detached(&mut rig, "b"));
-        assert!(model_placed(&mut rig, "b"));
-        let b = model_pane_id(&mut rig, "b");
-        let state = rig.state();
-        assert_eq!(state.detached_panes.len(), 1);
-        assert_eq!(state.detached_panes[0].pane, Some(b));
-        (state, rig.names(), b)
-    };
-    let mut rig = Rig::mount_restored(cx, &state, names);
-    rig.act(|app, window, cx| app.restore_detached_panes(window, cx));
-    assert_eq!(model_pane_id(&mut rig, "b"), b);
-    assert!(is_detached(&mut rig, "b"));
-    assert!(!is_detached(&mut rig, "a"));
-    assert_eq!(rig.state().detached_panes[0].pane, Some(b));
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_positional_placement_converts_to_its_pane_and_a_dangling_one_is_dropped(
-    cx: &mut TestAppContext,
-) {
-    let (mut state, names) = {
-        let mut rig = Rig::mount(cx);
-        two_panes_and_a_stacked_surface(&mut rig);
-        (rig.state(), rig.names())
-    };
-    let placement = |leaf: usize| DetachedPaneSession {
-        location: DetachedPaneLocation {
-            workspace: 0,
-            tab: 0,
-            leaf,
-        },
-        layout_leaf_count: Some(2),
-        pane: None,
-        x: 40.0,
-        y: 40.0,
-        width: 640.0,
-        height: 480.0,
-    };
-    state.detached_panes = vec![placement(1), placement(7)];
-    let mut rig = Rig::mount_restored(cx, &state, names);
-    rig.act(|app, window, cx| app.restore_detached_panes(window, cx));
-    assert!(is_detached(&mut rig, "b"), "the positional entry names b");
-    assert!(!is_detached(&mut rig, "a"));
-    let b = model_pane_id(&mut rig, "b");
-    let saved = rig.state().detached_panes;
-    assert_eq!(saved.len(), 1, "the dangling entry is dropped");
-    assert_eq!(saved[0].pane, Some(b), "the entry is now keyed by pane id");
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_closing_a_detached_window_shows_the_pane_again_and_removing_it_closes_the_window(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    two_panes_and_a_stacked_surface(&mut rig);
-    detach(&mut rig, "b");
-    let windows = rig.cx.update(|_, cx| cx.windows().len());
-    let shape = rig.model_shape();
-    let pane = rig.pane("b");
-    let window = rig
-        .cx
-        .update(|_, cx| pane.read(cx).detached.expect("b is detached").window);
-    rig.cx.update(|_, cx| {
-        window
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("the detached window is open");
-    });
-    rig.cx.run_until_parked();
-    assert!(!is_detached(&mut rig, "b"));
-    assert!(model_placed(&mut rig, "b"));
-    assert_eq!(rig.model_shape(), shape, "no structural op is applied");
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows - 1);
-    assert_eq!(rig.requests(), Vec::<String>::new());
-
-    detach(&mut rig, "a");
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
-    let pane = rig.pane("a");
-    rig.act(|app, _, cx| {
-        app.perform_close(
-            crate::app::close_policy::CloseTarget::Pane(pane),
-            crate::app::close_policy::CloseIntent::Stop,
-            None,
-            cx,
-        );
-    });
-    rig.cx.run_until_parked();
-    assert_eq!(
-        rig.cx.update(|_, cx| cx.windows().len()),
-        windows - 1,
-        "the window of a pane that left the model closes"
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_detaching_a_pane_cancels_divider_drags_and_clears_zoom(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    two_panes_and_a_stacked_surface(&mut rig);
-    let revision = rig.revision();
-    let split = rig.drag_divider(&[], 0.2, 0.8);
-    assert_eq!(rig.revision(), revision);
-    detach(&mut rig, "a");
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
-    rig.release_divider(split);
-    assert_eq!(rig.model_shape(), "V(0.500 a, 0.500 b+c*)");
-    detach(&mut rig, "a");
-    rig.focus("b");
-    rig.act(|app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx));
-    let zoomed = rig.cx.update(|_, cx| {
-        rig.app
-            .read(cx)
-            .active_workspace()
-            .is_some_and(|ws| ws.active_tab().is_zoomed())
-    });
-    assert!(zoomed);
-    detach(&mut rig, "b");
-    let zoomed = rig.cx.update(|_, cx| {
-        rig.app
-            .read(cx)
-            .active_workspace()
-            .is_some_and(|ws| ws.active_tab().is_zoomed())
-    });
-    assert!(!zoomed, "detaching the zoomed pane clears zoom");
-    assert!(model_placed(&mut rig, "b"));
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_session_without_ids_takes_the_surface_id_its_host_recorded(cx: &mut TestAppContext) {
     let (mut state, names, a, b) = {
         let mut rig = Rig::mount(cx);
@@ -310,120 +147,69 @@ fn pin_a_session_without_ids_takes_the_surface_id_its_host_recorded(cx: &mut Tes
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_the_window_state_restores_a_placement_and_a_dock_and_drops_an_unknown_pane(
-    cx: &mut TestAppContext,
-) {
-    let (state, names, b, tab) = {
+fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut TestAppContext) {
+    let (state, names, pane, tab) = {
         let mut rig = Rig::mount(cx);
         two_panes_and_a_stacked_surface(&mut rig);
-        detach(&mut rig, "b");
-        let b = model_pane_id(&mut rig, "b");
-        rig.act(|app, _, cx| app.save_session(cx));
-        let recorded =
-            crate::window_state::recorded_layout().expect("the window recorded its layout");
-        assert_eq!(recorded.detached.len(), 1);
-        assert_eq!(recorded.detached[0].pane, b);
+        let pane = model_pane_id(&mut rig, "b");
         let state = crate::app::session::shared_session_state(rig.state());
-        assert!(
-            state.detached_panes.is_empty(),
-            "session.json no longer holds placements"
-        );
-        assert!(
-            state
-                .workspaces
-                .iter()
-                .flat_map(|ws| ws.tabs.iter())
-                .all(|tab| tab.dock.is_none())
-        );
         let tab = state.workspaces[0].tabs[0]
             .layout_ids
             .as_ref()
             .expect("the tab has ids")
             .tab;
-        (state, rig.names(), b, tab)
+        (state, rig.names(), pane, tab)
     };
-    let placed = |pane| crate::window_state::PersistedDetached {
-        pane,
-        x: 40.,
-        y: 50.,
-        width: 640.,
-        height: 480.,
-    };
-    crate::window_state::seed_loaded_layout(Some(crate::window_state::WindowLayoutState {
-        docks: vec![crate::window_state::PersistedDock {
-            tab,
-            dock: paneflow_config::schema::DockSession {
-                open: false,
-                tabs: Vec::new(),
-                active: 0,
-                tree: true,
-            },
-        }],
-        detached: vec![placed(987_654), placed(b)],
-    }));
+    let path = paneflow_home::window_state_path().expect("an isolated window-state file");
+    let old = json!({
+        "width": 1400,
+        "height": 950,
+        "sidebar_width": 300,
+        "docks": [{"tab": tab, "dock": {"open": false, "tree": true}}],
+        "detached_panes": [
+            {"pane": pane, "x": 40, "y": 50, "width": 640, "height": 480},
+            {"pane": 987654, "x": 0, "y": 0, "width": 200, "height": 100}
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).expect("legacy window state");
+    cx.update(|cx| {
+        crate::window_state::initial_bounds(cx);
+    });
+    std::fs::remove_file(path).expect("remove the isolated state fixture");
+    let windows_before = cx.update(|cx| cx.windows().len());
     let mut rig = Rig::mount_restored(cx, &state, names);
-    rig.act(|app, window, cx| app.restore_detached_panes(window, cx));
     crate::window_state::seed_loaded_layout(None);
-    assert!(is_detached(&mut rig, "b"));
-    assert!(!is_detached(&mut rig, "a"));
-    assert_eq!(model_pane_id(&mut rig, "b"), b);
+    assert_eq!(
+        rig.cx.update(|_, cx| cx.windows().len()),
+        windows_before + 1
+    );
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
+    assert_eq!(model_pane_id(&mut rig, "b"), pane);
+    rig.focus("b");
+    assert_eq!(rig.focused().as_deref(), Some("c"));
     assert!(
         rig.cx
             .update(|_, cx| rig.app.read(cx).workspaces[0].tabs()[0].files_sidebar_open),
-        "the dock of the tab came back from window-state.json"
+        "the dock is restored from window-state.json"
     );
-    assert!(rig.toasts().is_empty(), "{:?}", rig.toasts());
+    assert!(rig.state().detached_panes.is_empty());
 }
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_selecting_or_closing_a_tab_focuses_the_main_window_and_leaves_a_detached_window_alone(
-    cx: &mut TestAppContext,
-) {
+fn pin_detach_without_a_server_keeps_the_pane_placed(cx: &mut TestAppContext) {
     let mut rig = Rig::mount(cx);
     let ws = rig.workspace("alpha");
     rig.focus("a");
     split_v(&mut rig);
-    rig.focus("a");
-    detach(&mut rig, "a");
-    raise_the_main_window(&mut rig);
-    rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
-    assert_eq!(rig.tabs(ws).len(), 2);
-    rig.act(|app, window, cx| app.select_workspace_tab(ws, 0, window, cx));
-    assert_eq!(rig.focused().as_deref(), Some("b"));
+    let before = rig.shape(ws, 0);
+    let windows = rig.cx.update(|_, cx| cx.windows().len());
+    detach(&mut rig, "b");
+    assert_eq!(rig.shape(ws, 0), before);
+    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
     assert!(
-        the_main_window_is_active(&mut rig),
-        "the window of the detached pane must not take the keyboard"
-    );
-    rig.act(|app, window, cx| app.select_workspace_tab(ws, 1, window, cx));
-    rig.act(|app, window, cx| app.handle_close_tab(&CloseTab, window, cx));
-    assert_eq!(rig.tabs(ws).len(), 1);
-    assert_eq!(rig.focused().as_deref(), Some("b"));
-    assert!(
-        the_main_window_is_active(&mut rig),
-        "closing the other tab must not raise the window of the detached pane"
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_closing_a_pane_beside_a_detached_one_focuses_a_pane_of_the_main_window(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    let ws = rig.workspace("alpha");
-    rig.focus("a");
-    split_v(&mut rig);
-    split_v(&mut rig);
-    assert_eq!(rig.shape(ws, 0), "V(0.500 a, 0.250 b, 0.250 c)");
-    rig.focus("a");
-    detach(&mut rig, "a");
-    raise_the_main_window(&mut rig);
-    rig.focus("b");
-    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    assert_eq!(rig.focused().as_deref(), Some("c"));
-    assert!(
-        the_main_window_is_active(&mut rig),
-        "the window of the detached pane must not take the keyboard"
+        rig.toasts()
+            .iter()
+            .any(|message| message.contains("server"))
     );
 }

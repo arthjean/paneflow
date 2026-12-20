@@ -71,6 +71,7 @@ pub(crate) fn render(
     };
     let heading = div()
         .id("detached-panes-toggle")
+        .debug_selector(|| "detached-panes-toggle".into())
         .accessible_control(gpui::accesskit::Role::Button, label.clone())
         .aria_expanded(expanded)
         .keyboard_stop(px(4.))
@@ -127,6 +128,7 @@ pub(crate) fn render(
                                 place(app, Action::Place(pane), window, cx);
                             }),
                         )
+                        .debug_selector(move || format!("detached-pane-{}-place", pane.0))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
                     )
                 })
@@ -145,12 +147,17 @@ pub(crate) fn render(
         shelf = shelf
             .when(!can_place, |shelf| {
                 let new_tab = act.clone();
-                shelf.child(secondary_button(
-                    "detached-panes-new-tab",
-                    "New tab",
-                    ui,
-                    cx.listener(move |app, _, window, cx| new_tab(app, Action::NewTab, window, cx)),
-                ))
+                shelf.child(
+                    secondary_button(
+                        "detached-panes-new-tab",
+                        "New tab",
+                        ui,
+                        cx.listener(move |app, _, window, cx| {
+                            new_tab(app, Action::NewTab, window, cx)
+                        }),
+                    )
+                    .debug_selector(|| "detached-panes-new-tab".into()),
+                )
             })
             .child(
                 div()

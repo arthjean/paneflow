@@ -867,9 +867,9 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("focus_down"),
     },
     Command {
-        label: "Detach pane into a window",
+        label: "Detach pane",
         icon: Some("icons/palette/link-square-02.svg"),
-        keywords: "float window return",
+        keywords: "workspace remove",
         needs: Needs::Workspace,
         section: Section::Panes,
         kind: Kind::Action("toggle_detached_pane"),

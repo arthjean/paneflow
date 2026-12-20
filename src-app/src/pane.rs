@@ -401,9 +401,6 @@ const _: () = assert!(
 );
 const TAB_BAR_DIVIDER_WIDTH: f32 = 1.0;
 const TAB_BAR_DIVIDER_MARGIN: f32 = 6.0;
-const DETACHED_TAB_BUTTON_SIZE: f32 = 32.0;
-const DETACHED_NEW_TAB_MARGIN: f32 = 7.0;
-const DETACHED_REATTACH_MARGIN: f32 = 3.0;
 pub(crate) const UNIFIED_TAB_CLOSE_GLYPH_SIZE: f32 = 12.0;
 const OVERLAY_RADIUS: f32 = 8.0;
 const DROP_OVERLAY_BLUE: u32 = 0x007aff;
@@ -1195,7 +1192,6 @@ impl HeaderHoverMotion {
 }
 
 pub struct Pane {
-    pub(crate) detached: Option<crate::app::detached_panes::DetachedPanePlacement>,
     pub(crate) restored_layout_id: Option<u64>,
     surfaces: Vec<PaneSurface>,
     active_surface: usize,
@@ -1263,7 +1259,6 @@ impl Pane {
         let active_surface = active_surface.min(surfaces.len().saturating_sub(1));
         Self {
             surfaces,
-            detached: None,
             restored_layout_id: None,
             active_surface,
             attention: false,
@@ -1303,10 +1298,6 @@ impl Pane {
         &self.surfaces[self.active_surface]
     }
 
-    pub(crate) fn is_detached(&self) -> bool {
-        self.detached.is_some()
-    }
-
     pub(crate) fn window_title(&self, cx: &App) -> String {
         Self::surface_full_title(self.surface(), cx)
     }
@@ -1323,10 +1314,6 @@ impl Pane {
 
     pub fn active_surface_idx(&self) -> usize {
         self.active_surface
-    }
-
-    pub(crate) fn reveal_active_surface(&self) {
-        self.tab_scroll.scroll_to_item(self.active_surface);
     }
 
     pub fn can_add_surface(&self) -> bool {
@@ -1456,9 +1443,6 @@ impl Pane {
     }
 
     pub(crate) fn title_band_slot(&self) -> Option<crate::window_chrome::title_band::HeaderSlot> {
-        if self.is_detached() {
-            return None;
-        }
         let outer = match self.card_frame {
             crate::layout::CardFrame::Card
             | crate::layout::CardFrame::Flush(_)
@@ -1468,9 +1452,6 @@ impl Pane {
     }
 
     fn card_shape(&self) -> CardShape {
-        if self.is_detached() {
-            return CardShape::Squircle(px(10.));
-        }
         CardShape::from(self.card_frame)
     }
 
@@ -2045,11 +2026,6 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let presets = self.new_tab_menu.as_ref()?;
-        let (button_width, button_height, button_inset) = if self.is_detached() {
-            (32., 32., 7.)
-        } else {
-            (ACTION_BUTTON_WIDTH, ACTION_BUTTON_HEIGHT, 0.)
-        };
         let digits = NEW_TAB_DIGIT_MNEMONICS
             .iter()
             .copied()
@@ -2083,8 +2059,8 @@ impl Pane {
                 SharedString::from(format!("pane-{pane_id}-new-tab-menu-reveal")),
                 div()
                     .absolute()
-                    .top(px(button_height + 8.))
-                    .left(px(button_inset + button_width))
+                    .top(px(ACTION_BUTTON_HEIGHT + 8.))
+                    .left(px(ACTION_BUTTON_WIDTH))
                     .child(
                         div()
                             .absolute()
@@ -2117,7 +2093,6 @@ impl Pane {
         let content_group = SharedString::from(format!("pane-content-{pane_id}"));
         let chip_radius = self.card_shape().tab_chip_radius();
         let band_slot = self.title_band_slot().filter(|_| unified);
-        let detached = self.is_detached();
         let (pad_left, pad_right) = if !unified {
             (SECTION_PX, SECTION_PX)
         } else if let Some(slot) = band_slot {
@@ -2135,47 +2110,28 @@ impl Pane {
                     2. + slot.trailing
                 };
             (unified_tab_bar_inset() + slot.leading, trailing)
-        } else if detached {
-            (0., 2.)
         } else {
             (unified_tab_bar_inset(), 2.)
         };
         let fit = if unified && self.tab_bar_width.get() > 0. {
-            let reattach_width = if detached {
-                DETACHED_TAB_BUTTON_SIZE + DETACHED_REATTACH_MARGIN + TAB_BAR_GAP
-            } else {
-                0.
-            };
             let new_tab_width = if !self.can_add_surface() {
                 0.
-            } else if detached {
-                DETACHED_TAB_BUTTON_SIZE + 2. * DETACHED_NEW_TAB_MARGIN + TAB_BAR_GAP
             } else {
                 ACTION_BUTTON_WIDTH + TAB_BAR_GAP
             };
             let identity_width = self.tab_bar_identity_width.get();
-            let header_base_width = if detached {
-                0.
-            } else if identity_width > 0. {
+            let header_base_width = if identity_width > 0. {
                 TAB_BAR_GAP + identity_width + SECTION_PX
             } else {
                 TAB_BAR_GAP + SECTION_PX
             };
-            let actions_width = if detached {
-                0.
-            } else {
-                TAB_BAR_DIVIDER_WIDTH
-                    + 2. * TAB_BAR_DIVIDER_MARGIN
-                    + TAB_BAR_GAP
-                    + HEADER_GAP
-                    + self.tab_bar_actions_width.get()
-            };
+            let actions_width = TAB_BAR_DIVIDER_WIDTH
+                + 2. * TAB_BAR_DIVIDER_MARGIN
+                + TAB_BAR_GAP
+                + HEADER_GAP
+                + self.tab_bar_actions_width.get();
             fit_tab_bar(
-                self.tab_bar_width.get()
-                    - pad_left
-                    - pad_right
-                    - reattach_width
-                    - header_base_width,
+                self.tab_bar_width.get() - pad_left - pad_right - header_base_width,
                 new_tab_width,
                 actions_width,
             )
@@ -2447,33 +2403,6 @@ impl Pane {
             .child(width_probe(self.tab_bar_width.clone()))
             .child(right_edge_probe(self.tab_bar_right.clone()));
 
-        if unified && self.is_detached() {
-            bar = bar.child(
-                crate::ui_primitives::icon_button_frame(
-                    div()
-                        .id(SharedString::from(format!("pane-{pane_id}-tab-reattach")))
-                        .mr(px(DETACHED_REATTACH_MARGIN))
-                        .cursor(gpui::CursorStyle::Arrow),
-                    gpui::size(px(DETACHED_TAB_BUTTON_SIZE), px(DETACHED_TAB_BUTTON_SIZE)),
-                    button_hover,
-                    false,
-                )
-                .delayed_tooltip(crate::ui_primitives::text_tooltip("Return to workspace"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.toggle_detached(window, cx);
-                    cx.stop_propagation();
-                }))
-                .child(
-                    gpui::svg()
-                        .path("icons/dock-pane.svg")
-                        .size(px(20.))
-                        .flex_none()
-                        .text_color(ui.text_muted_color),
-                ),
-            );
-        }
-
         bar = bar.child(
             div()
                 .relative()
@@ -2495,18 +2424,10 @@ impl Pane {
                 .id(SharedString::from(format!("pane-{pane_id}-tab-new")))
                 .flex_none()
                 .size(px(TAB_BAR_HEIGHT))
-                .when(unified && self.is_detached(), |button| {
-                    button
-                        .size(px(DETACHED_TAB_BUTTON_SIZE))
-                        .mx(px(DETACHED_NEW_TAB_MARGIN))
-                })
-                .when(!self.is_detached(), |button| {
-                    button
-                        .w(px(ACTION_BUTTON_WIDTH))
-                        .h(px(ACTION_BUTTON_HEIGHT))
-                        .when(self.dimmed(), |element| {
-                            hide_until_hover(element, &content_group)
-                        })
+                .w(px(ACTION_BUTTON_WIDTH))
+                .h(px(ACTION_BUTTON_HEIGHT))
+                .when(self.dimmed(), |element| {
+                    hide_until_hover(element, &content_group)
                 })
                 .flex()
                 .items_center()
@@ -2547,11 +2468,7 @@ impl Pane {
                 .child(
                     gpui::svg()
                         .path("icons/plus.svg")
-                        .size(px(if unified && self.is_detached() {
-                            20.
-                        } else {
-                            ACTION_ICON_SIZE
-                        }))
+                        .size(px(ACTION_ICON_SIZE))
                         .flex_none()
                         .text_color(ui.text_muted_color),
                 );
@@ -2564,25 +2481,23 @@ impl Pane {
             );
         }
 
-        if !self.is_detached() {
-            bar = bar
-                .children(fit.actions.then(|| {
-                    div()
-                        .flex_none()
-                        .w(px(TAB_BAR_DIVIDER_WIDTH))
-                        .h(px(16.))
-                        .mx(px(TAB_BAR_DIVIDER_MARGIN))
-                        .when(self.dimmed(), |element| {
-                            hide_until_hover(element, &content_group)
-                        })
-                        .bg(ui.divider_color)
-                }))
-                .child(div().h_full().flex_none().child(self.render_header(
-                    fit.actions,
-                    &content_group,
-                    cx,
-                )));
-        }
+        bar = bar
+            .children(fit.actions.then(|| {
+                div()
+                    .flex_none()
+                    .w(px(TAB_BAR_DIVIDER_WIDTH))
+                    .h(px(16.))
+                    .mx(px(TAB_BAR_DIVIDER_MARGIN))
+                    .when(self.dimmed(), |element| {
+                        hide_until_hover(element, &content_group)
+                    })
+                    .bg(ui.divider_color)
+            }))
+            .child(div().h_full().flex_none().child(self.render_header(
+                fit.actions,
+                &content_group,
+                cx,
+            )));
         Some(bar.into_any_element())
     }
 
@@ -2597,25 +2512,14 @@ impl Pane {
 
         let detach = div().id("pane-detach-control").child(self.action_button(
             "pane-btn-detach",
-            if self.is_detached() {
-                "Return to workspace"
-            } else {
-                "Detach pane into a window"
-            },
-            if self.is_detached() {
-                "icons/dock-pane.svg"
-            } else {
-                "icons/detach-pane.svg"
-            },
+            "Detach Pane",
+            "icons/detach-pane.svg",
             cx.listener(|this, _, window, cx| {
                 this.toggle_detached(window, cx);
                 cx.stop_propagation();
             }),
             cx,
         ));
-        if self.is_detached() {
-            return end_section.child(detach);
-        }
 
         let action_cluster = div()
             .flex()
@@ -2850,9 +2754,7 @@ impl Render for Pane {
                     this.apply_drag_edge(e.bounds, e.event.position, cx);
                 },
             ))
-            .when(!self.is_detached(), |root| {
-                root.children(self.render_tab_bar(Some(card_background), cx))
-            })
+            .children(self.render_tab_bar(Some(card_background), cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(dim_layer)
             .child(overlay);

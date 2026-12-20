@@ -632,12 +632,11 @@ pub(crate) fn sync_terminal_visibility(
             let tab_shown = shown == Some(ws_idx) && tab_idx == active_tab;
             for pane_entity in tab.collect_panes() {
                 let pane = pane_entity.read(cx);
-                let pane_shown = pane.detached.is_some()
-                    || (tab_shown
-                        && tab
-                            .root
-                            .as_ref()
-                            .is_some_and(|root| root.contains_leaf(&pane_entity)));
+                let pane_shown = tab_shown
+                    && tab
+                        .root
+                        .as_ref()
+                        .is_some_and(|root| root.contains_leaf(&pane_entity));
                 let active = pane.active_surface_idx();
                 for (idx, surface) in pane.surfaces().iter().enumerate() {
                     if let Some(terminal) = surface.as_terminal()

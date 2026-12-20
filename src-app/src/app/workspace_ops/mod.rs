@@ -8,7 +8,7 @@ pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) use tab::sync_terminal_visibility;
 
-use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
+use gpui::{AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Window};
 use paneflow_config::schema::TerminalSurfaceProfile;
 
 use crate::app::close_policy::CloseTarget;
@@ -173,9 +173,7 @@ impl PaneFlowApp {
             WorkspaceFocusTarget::Pane { pane } => {
                 self.reveal_pane_through_model(idx, &pane, cx);
                 pane.update(cx, |_p, cx| cx.notify());
-                if !Self::focus_pane_window(pane.clone(), cx) {
-                    pane.read(cx).focus_handle(cx).focus(window, cx);
-                }
+                pane.read(cx).focus_handle(cx).focus(window, cx);
             }
         }
 

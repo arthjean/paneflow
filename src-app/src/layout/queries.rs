@@ -57,15 +57,10 @@ impl LayoutTree {
             .find_map(|child| child.node.split_ratios(key))
     }
 
-    pub(crate) fn has_docked_panes(&self, cx: &App) -> bool {
-        self.any_leaf(&mut |pane| !pane.read(cx).is_detached())
-    }
-
     pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<Pane>> {
         match self {
             LayoutTree::Leaf(pane) => {
-                if !pane.read(cx).is_detached() && pane.read(cx).focus_handle(cx).is_focused(window)
-                {
+                if pane.read(cx).focus_handle(cx).is_focused(window) {
                     Some(pane.clone())
                 } else {
                     None
@@ -86,9 +81,6 @@ impl LayoutTree {
         let mut count = 0usize;
         let mut focused = None;
         self.for_each_leaf(&mut |pane| {
-            if pane.read(cx).is_detached() {
-                return;
-            }
             if focused.is_none() && pane.read(cx).focus_handle(cx).is_focused(window) {
                 focused = Some(count);
             }
@@ -98,18 +90,12 @@ impl LayoutTree {
             DimPolicy::Keep => {}
             DimPolicy::ClearAll => {
                 self.for_each_leaf(&mut |pane| {
-                    if pane.read(cx).is_detached() {
-                        return;
-                    }
                     pane.update(cx, |pane, cx| pane.set_split_focus(SplitFocus::Alone, cx));
                 });
             }
             DimPolicy::DimAllExcept(idx) => {
                 let mut index = 0usize;
                 self.for_each_leaf(&mut |pane| {
-                    if pane.read(cx).is_detached() {
-                        return;
-                    }
                     let focus = if index == idx {
                         SplitFocus::Focused
                     } else {
@@ -122,31 +108,18 @@ impl LayoutTree {
         }
     }
 
-    pub(crate) fn docked_leaf_edges(
-        &self,
-        edges: Edges<bool>,
-        cx: &App,
-        visit: &mut impl FnMut(&Entity<Pane>, Edges<bool>),
-    ) {
+    fn leaf_edges(&self, edges: Edges<bool>, visit: &mut impl FnMut(&Entity<Pane>, Edges<bool>)) {
         match self {
-            LayoutTree::Leaf(pane) => {
-                if !pane.read(cx).is_detached() {
-                    visit(pane, edges);
-                }
-            }
+            LayoutTree::Leaf(pane) => visit(pane, edges),
             LayoutTree::Container {
                 direction,
                 children,
                 ..
             } => {
-                let docked: Vec<_> = children
-                    .iter()
-                    .filter(|child| child.node.has_docked_panes(cx))
-                    .collect();
-                let last = docked.len().saturating_sub(1);
-                for (index, child) in docked.into_iter().enumerate() {
+                let last = children.len().saturating_sub(1);
+                for (index, child) in children.iter().enumerate() {
                     let edges = child_edges(edges, *direction, index == 0, index == last);
-                    child.node.docked_leaf_edges(edges, cx, visit);
+                    child.node.leaf_edges(edges, visit);
                 }
             }
         }
@@ -169,7 +142,7 @@ impl LayoutTree {
             right: true,
             ..outer
         };
-        self.docked_leaf_edges(grid, cx, &mut |pane, edges| {
+        self.leaf_edges(grid, &mut |pane, edges| {
             let edges = match split_preview {
                 Some((target, direction)) if target == pane => {
                     preview_frame =

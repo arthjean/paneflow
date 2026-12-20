@@ -534,7 +534,7 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_detached_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAppContext) {
+fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAppContext) {
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
     let (app, cx) = mount(cx);
@@ -543,39 +543,21 @@ fn pin_detached_terminal_search_routes_font_and_settings_shortcuts(cx: &mut Test
     pump_until(&app, cx, "the keymap", |app, _| {
         app.lua_config_reachable() && app.shortcut_for_action("open_settings").is_some()
     });
-    let (terminal, detached) = cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            let terminal = app.focused_terminal(cx).unwrap();
-            let pane = app.active_workspace().unwrap().collect_panes()[0].clone();
-            app.toggle_detached_pane(pane.clone(), window, cx);
-            (terminal, pane.read(cx).detached.unwrap().window)
-        })
-    });
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        detached
-            .update(cx, |_, window, cx| {
-                window.dispatch_action(Box::new(crate::ToggleSearch), cx)
-            })
-            .unwrap()
-    });
+    let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
     cx.run_until_parked();
     assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
     let press = |key: &str, cx: &mut VisualTestContext| {
         let stroke = crate::keybindings::parse_keystroke(key).unwrap();
-        cx.update(|_, cx| {
-            detached
-                .update(cx, |_, window, cx| window.dispatch_keystroke(stroke, cx))
-                .unwrap()
-        })
+        cx.update(|window, cx| window.dispatch_keystroke(stroke, cx))
     };
     let expected = crate::terminal::element::global_font_size() + 1.;
     assert!(press("secondary-=", cx));
-    pump_until(&app, cx, "the detached font", |_, cx| {
+    pump_until(&app, cx, "the terminal font", |_, cx| {
         terminal.read(cx).terminal.font_size_override.is_some()
     });
     assert!(press("secondary-,", cx));
-    pump_until(&app, cx, "the owner's settings", |app, _| {
+    pump_until(&app, cx, "the window settings", |app, _| {
         app.settings_section.is_some()
     });
     assert_eq!(

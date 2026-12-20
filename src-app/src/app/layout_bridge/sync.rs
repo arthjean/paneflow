@@ -160,20 +160,7 @@ impl LayoutSync {
     }
 
     pub(crate) fn submit(&mut self, op: &Op, workspace: Option<u64>) -> Option<u64> {
-        self.submit_with(op, None, workspace)
-    }
-
-    pub(crate) fn submit_with(
-        &mut self,
-        op: &Op,
-        then: Option<&Op>,
-        workspace: Option<u64>,
-    ) -> Option<u64> {
-        let encoded = match std::iter::once(op)
-            .chain(then)
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<Value>, _>>()
-        {
+        let encoded = match serde_json::to_value(op) {
             Ok(encoded) => encoded,
             Err(error) => {
                 log::warn!("paneflow: a layout op did not encode: {error}");
@@ -200,7 +187,7 @@ impl LayoutSync {
         }
         self.push(Request::Apply {
             token,
-            ops: encoded,
+            ops: vec![encoded],
         });
         Some(token)
     }
@@ -528,6 +515,7 @@ pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
             "Another Paneflow window has unsaved files here".to_string()
         }
         ("close_tab", _) => "The tab could not be closed".to_string(),
+        ("detach_pane", _) => "The pane could not be detached".to_string(),
         _ => return None,
     };
     Some(message)
@@ -861,10 +849,8 @@ impl PaneFlowApp {
         self.project_layout(cx);
         self.layout.prune();
         let focused_after = model_focus(self.layout.model.state());
-        if focused_after != focused_before
-            && let Some(pane) = focused_after.and_then(|(_, pane)| self.layout.pane(pane))
-        {
-            self.pending_pane_focus = Some(pane);
+        if focused_after != focused_before {
+            self.pending_pane_focus = focused_after.and_then(|(_, pane)| self.layout.pane(pane));
         }
         cx.notify();
     }

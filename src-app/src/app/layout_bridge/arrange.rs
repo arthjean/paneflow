@@ -93,27 +93,6 @@ impl PaneFlowApp {
         }
     }
 
-    pub(crate) fn exit_pane_zoom_through_model(
-        &mut self,
-        pane: &Entity<Pane>,
-        cx: &mut Context<Self>,
-    ) {
-        self.adopt_layout(cx);
-        let Some(id) = self.layout.pane_id(pane) else {
-            return;
-        };
-        let state = self.layout.model.state();
-        let Some((ws, idx)) = state.find_placed_pane(id) else {
-            return;
-        };
-        let tab = &state.workspaces[ws].tabs[idx];
-        if tab.zoomed.is_none() {
-            return;
-        }
-        let tab = tab.id;
-        let _ = self.apply_layout_op(Op::SetZoom { tab, pane: None }, cx);
-    }
-
     pub(crate) fn reveal_pane_through_model(
         &mut self,
         ws_idx: usize,

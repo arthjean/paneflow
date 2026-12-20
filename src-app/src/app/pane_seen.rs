@@ -12,28 +12,15 @@ impl PaneFlowApp {
         main_window_active: bool,
         cx: &App,
     ) -> Vec<Entity<TerminalView>> {
-        let shown = if main_window_active && self.settings_section.is_none() {
-            self.shown_workspace_idx()
-        } else {
-            None
-        };
-        let mut viewed = Vec::new();
-        for (idx, workspace) in self.workspaces.iter().enumerate() {
-            let active_tab = workspace.active_tab();
-            for pane in workspace.collect_panes() {
-                let state = pane.read(cx);
-                let on_screen = match state.detached {
-                    Some(placement) => {
-                        crate::agents::notifications::is_window_active(placement.window.window_id())
-                    }
-                    None => Some(idx) == shown && active_tab.contains_pane(&pane),
-                };
-                if on_screen && let Some(terminal) = state.active_terminal_opt() {
-                    viewed.push(terminal.clone());
-                }
-            }
+        if !main_window_active || self.settings_section.is_some() {
+            return Vec::new();
         }
-        viewed
+        self.active_workspace()
+            .and_then(|ws| ws.active_tab().root.as_ref())
+            .into_iter()
+            .flat_map(|root| root.collect_leaves())
+            .filter_map(|pane| pane.read(cx).active_terminal_opt().cloned())
+            .collect()
     }
 
     pub(crate) fn mark_viewed_records_seen(

@@ -340,16 +340,7 @@ impl PaneFlowApp {
                 let handle = self
                     .lua_config
                     .window
-                    .filter(|handle| handle.window_id().as_u64() == id)
-                    .or_else(|| {
-                        self.workspaces
-                            .iter()
-                            .flat_map(|workspace| workspace.collect_panes())
-                            .filter_map(|pane| {
-                                pane.read(cx).detached.map(|placement| placement.window)
-                            })
-                            .find(|window| window.window_id().as_u64() == id)
-                    });
+                    .filter(|handle| handle.window_id().as_u64() == id);
                 if let Some(handle) = handle {
                     cx.defer(move |cx| {
                         let _ =

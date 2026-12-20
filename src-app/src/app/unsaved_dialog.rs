@@ -28,6 +28,7 @@ impl UnsavedContinuation {
     fn question(&self) -> &'static str {
         match self {
             Self::Close(CloseTarget::Workspace(_)) => "Save changes before closing this workspace?",
+            Self::Close(CloseTarget::DetachPane(_)) => "Save changes before detaching this pane?",
             Self::Close(_) => "Save changes before closing this tab?",
             Self::CloseSelection(_) => "Save changes before closing the selection?",
             Self::Quit => "Save changes before quitting?",

@@ -144,13 +144,12 @@ impl PaneFlowApp {
         &self,
         state: &PaneRearrange,
         divider_px: f32,
-        cx: &App,
     ) -> Option<Vec<(Entity<Pane>, Bounds<Pixels>)>> {
         let tree = match &state.predicted {
             Some(tree) => tree,
             None => self.rearrangeable_root()?,
         };
-        Some(tree.pane_frames(state.grid, divider_px, cx))
+        Some(tree.pane_frames(state.grid, divider_px))
     }
 
     fn shown_rearrange_frames(
@@ -158,13 +157,12 @@ impl PaneFlowApp {
         state: &PaneRearrange,
         divider_px: f32,
         now: Instant,
-        cx: &App,
     ) -> Vec<(Entity<Pane>, Bounds<Pixels>)> {
         let t = motion_progress(
             now.saturating_duration_since(state.started),
             crate::ui_primitives::reduce_motion(),
         );
-        self.rearrange_frames(state, divider_px, cx)
+        self.rearrange_frames(state, divider_px)
             .map(|frames| shown(&frames, &state.from, t))
             .unwrap_or_default()
     }
@@ -181,7 +179,7 @@ impl PaneFlowApp {
         let now = Instant::now();
         let Some(real) = self
             .rearrangeable_root()
-            .map(|root| root.pane_frames(grid, divider_px, cx))
+            .map(|root| root.pane_frames(grid, divider_px))
         else {
             self.pane_rearrange = None;
             return;
@@ -200,7 +198,7 @@ impl PaneFlowApp {
                 let pressed = dragged.read(cx).header_pressed_at().unwrap_or(pointer);
                 let from = previous
                     .map(|settling| {
-                        ids_of(&self.shown_rearrange_frames(&settling, divider_px, now, cx))
+                        ids_of(&self.shown_rearrange_frames(&settling, divider_px, now))
                             .into_iter()
                             .collect()
                     })
@@ -222,7 +220,7 @@ impl PaneFlowApp {
         state.grid = grid;
         let target = drop_target(&ids_of(&real), state.dragged.entity_id(), pointer);
         if target != state.target {
-            let from = ids_of(&self.shown_rearrange_frames(&state, divider_px, now, cx))
+            let from = ids_of(&self.shown_rearrange_frames(&state, divider_px, now))
                 .into_iter()
                 .collect();
             let predicted = target.and_then(|(target, edge)| {
@@ -267,7 +265,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let now = Instant::now();
-        let shown = self.shown_rearrange_frames(&state, density.divider_px(), now, cx);
+        let shown = self.shown_rearrange_frames(&state, density.divider_px(), now);
         let dragged = state.dragged.entity_id();
         let mut from: HashMap<EntityId, Bounds<Pixels>> = ids_of(&shown).into_iter().collect();
         if let Some(slot) = from.get(&dragged).copied() {
@@ -316,7 +314,7 @@ impl PaneFlowApp {
         if t < 1. {
             window.request_animation_frame();
         }
-        let frames = self.shown_rearrange_frames(&state, density.divider_px(), now, cx);
+        let frames = self.shown_rearrange_frames(&state, density.divider_px(), now);
         match &state.predicted {
             Some(tree) => tree.sync_card_frames(density, grid_edges, None, cx),
             None => self

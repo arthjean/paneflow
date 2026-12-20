@@ -17,6 +17,7 @@ pub(crate) enum CloseIntent {
 pub(crate) enum CloseTarget {
     Pane(Entity<Pane>),
     FocusedPane(Entity<Pane>),
+    DetachPane(Entity<Pane>),
     Surface {
         pane: Entity<Pane>,
         terminal: Entity<TerminalView>,
@@ -37,6 +38,12 @@ pub(crate) fn close_target_tabs(
     target: &CloseTarget,
 ) -> Vec<u64> {
     match target {
+        CloseTarget::DetachPane(pane) => workspaces
+            .iter()
+            .find_map(|ws| ws.tab_for_pane(pane))
+            .filter(|tab| tab.pane_count() == 1)
+            .map(|tab| vec![tab.id])
+            .unwrap_or_default(),
         CloseTarget::Tab { ws_idx, tab_idx } => workspaces
             .get(*ws_idx)
             .and_then(|ws| ws.tabs().get(*tab_idx))
@@ -63,6 +70,7 @@ impl PaneFlowApp {
         cx: &gpui::App,
     ) -> Vec<Entity<TerminalView>> {
         match target {
+            CloseTarget::DetachPane(_) => Vec::new(),
             CloseTarget::Pane(pane) | CloseTarget::FocusedPane(pane) => pane_terminals(pane, cx),
             CloseTarget::Surface { terminal, .. } => vec![terminal.clone()],
             CloseTarget::Tab { ws_idx, tab_idx } => self
@@ -129,6 +137,7 @@ impl PaneFlowApp {
             self.stop_terminals(terminals, cx);
         }
         match target {
+            CloseTarget::DetachPane(pane) => self.detach_placed_pane(&pane, cx),
             CloseTarget::Pane(pane) => self.remove_pane_from_layout(pane, cx),
             CloseTarget::FocusedPane(pane) => {
                 if let Some(window) = window {

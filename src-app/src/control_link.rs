@@ -430,7 +430,9 @@ mod tests {
         });
         cx.run_until_parked();
         let mut hello = LinkHello::new(APP_KIND, "test", "1");
-        hello.history = paneflow_api::history::History::new(2, 2, vec![]).expect("fixture history");
+        let newer = hello.history.newest() + 1;
+        hello.history =
+            paneflow_api::history::History::new(newer, newer, vec![]).expect("fixture history");
         assert!(Link::open(&server.endpoint, hello, answer_event).is_err());
         cx.run_until_parked();
         assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));

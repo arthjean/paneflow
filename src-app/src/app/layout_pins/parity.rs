@@ -89,19 +89,6 @@ fn outline(state: &SessionState) -> Vec<String> {
             lines.push(format!("  {} = {layout}", tab.title));
         }
     }
-    for placement in &state.detached_panes {
-        let location = placement.location;
-        lines.push(format!(
-            "detached {}/{}/{} at {}x{} {}x{}",
-            location.workspace,
-            location.tab,
-            location.leaf,
-            placement.x,
-            placement.y,
-            placement.width,
-            placement.height
-        ));
-    }
     lines
 }
 
@@ -127,7 +114,6 @@ fn pin_a_session_saved_by_the_previous_release_restores_unchanged(cx: &mut TestA
     );
     assert_eq!(panes, 20);
     let mut rig = Rig::mount_restored(cx, &original, Vec::new());
-    rig.act(|app, window, cx| app.restore_detached_panes(window, cx));
     let restored = rig.state();
     assert_eq!(outline(&restored), outline(&original));
     let zoomed = rig.cx.update(|_, cx| {
@@ -142,11 +128,7 @@ fn pin_a_session_saved_by_the_previous_release_restores_unchanged(cx: &mut TestA
         !zoomed,
         "no tab was zoomed in the file and none is after restore"
     );
-    assert_eq!(restored.detached_panes.len(), 1);
-    assert!(
-        restored.detached_panes[0].pane.is_some(),
-        "the placement is keyed by pane id"
-    );
+    assert!(restored.detached_panes.is_empty());
     assert!(restored.next_layout_id.is_some());
     assert!(
         restored

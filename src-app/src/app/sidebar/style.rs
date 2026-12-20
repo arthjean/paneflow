@@ -18,7 +18,6 @@ pub(crate) const SIDEBAR_FOLDER_SLOT_WIDTH: f32 = 20.0;
 pub(super) const SIDEBAR_FOLDER_DISCLOSURE: bool = false;
 pub(super) use crate::app::constants::rail_row_radius;
 pub(super) const SIDEBAR_ROW_CAPSULE_RADIUS: gpui::Pixels = px(SIDEBAR_ROW_MIN_HEIGHT / 2.);
-pub(super) const SIDEBAR_ACTION_BUTTON_SIZE: f32 = 22.0;
 pub(super) const SIDEBAR_HEADER_BUTTON_WIDTH: f32 = crate::app::constants::HEADER_BUTTON_WIDTH;
 pub(super) const SIDEBAR_HEADER_BUTTON_HEIGHT: f32 = crate::app::constants::HEADER_BUTTON_HEIGHT;
 pub(super) const SIDEBAR_LANE_GLYPH_SIZE: f32 = 11.0;
@@ -412,42 +411,6 @@ pub(super) fn sidebar_header_button(
         ),
         crate::app::constants::icon_button_background(),
         lit,
-    )
-}
-
-pub(super) fn sidebar_action_button(
-    id: SharedString,
-    icon: &'static str,
-    icon_size: f32,
-    label: SharedString,
-    ui: crate::theme::ColorPalette,
-) -> gpui::Stateful<gpui::Div> {
-    let active_bg = crate::app::constants::sidebar_tab_active_background();
-    let group = SharedString::from(format!("{id}-hover"));
-    squircle_skin(
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(SIDEBAR_ACTION_BUTTON_SIZE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(ui.text_muted_color),
-        group.clone(),
-        px(6.),
-        None,
-        Some(active_bg),
-    )
-    .role(Role::Button)
-    .aria_label(label.clone())
-    .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
-    .child(
-        svg()
-            .size(px(icon_size))
-            .flex_none()
-            .path(icon)
-            .text_color(ui.text_muted_color)
-            .group_hover(group, move |style| style.text_color(ui.text_color)),
     )
 }
 

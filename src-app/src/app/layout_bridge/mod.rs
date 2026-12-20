@@ -141,12 +141,8 @@ impl LayoutBridge {
     }
 
     pub(crate) fn submit(&mut self, op: &Op) -> Applied {
-        self.submit_with(op, None)
-    }
-
-    pub(crate) fn submit_with(&mut self, op: &Op, then: Option<&Op>) -> Applied {
         let workspace = op_workspace(self.model.state(), op);
-        self.sync.submit_with(op, then, workspace);
+        self.sync.submit(op, workspace);
         self.pending_applied()
     }
 
@@ -603,13 +599,6 @@ impl PaneFlowApp {
         outcome.err().unwrap_or(OpError::NotFound)
     }
 
-    fn predicted_main_window_focus(&self, op: &Op, cx: &Context<Self>) -> Option<PaneId> {
-        let mut trial = self.layout.model.clone();
-        let now_ms = self.layout.ms_at(Instant::now());
-        let applied = trial.apply(op.clone(), now_ms).ok()?;
-        self.main_window_focus_instead_of(op, applied.focus, trial.state(), cx)
-    }
-
     fn apply_layout_with(
         &mut self,
         label: &str,
@@ -625,12 +614,7 @@ impl PaneFlowApp {
             self.build_staged_surfaces_for(&mut wire, cx);
             let applied = match wire {
                 Op::SetRatios { .. } => self.layout.submit_ratios(&wire),
-                _ => {
-                    let then = self
-                        .predicted_main_window_focus(&wire, cx)
-                        .map(|pane| Op::FocusPane { pane });
-                    self.layout.submit_with(&wire, then.as_ref())
-                }
+                _ => self.layout.submit(&wire),
             };
             if matches!(wire, Op::CloseTab { .. }) {
                 self.render_layout_views(cx);
@@ -640,7 +624,7 @@ impl PaneFlowApp {
         let now_ms = self.layout.ms_at(Instant::now());
         let model = &mut self.layout.model;
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| apply(model, now_ms)));
-        let mut applied = match outcome {
+        let applied = match outcome {
             Ok(Ok(applied)) => {
                 self.layout.publish_applied(&applied);
                 applied
@@ -658,15 +642,6 @@ impl PaneFlowApp {
                 return Err(OpError::Invalid);
             }
         };
-        if let Some(op) = wire.as_ref()
-            && let Some(pane) =
-                self.main_window_focus_instead_of(op, applied.focus, self.layout.model.state(), cx)
-            && let Ok(refocused) = self.layout.model.apply(Op::FocusPane { pane }, now_ms)
-        {
-            self.layout.publish_applied(&refocused);
-            applied.revision = refocused.revision;
-            applied.focus = Some(pane);
-        }
         self.run_layout_effects(&applied, cx);
         self.build_staged_surfaces_the_model_spawns_no_session_for(cx);
         self.project_layout(cx);
@@ -729,10 +704,6 @@ impl PaneFlowApp {
 
     pub(crate) fn layout_pane_id(&self, pane: &Entity<Pane>) -> Option<PaneId> {
         self.layout.pane_id(pane)
-    }
-
-    pub(crate) fn layout_pane(&self, id: PaneId) -> Option<Entity<Pane>> {
-        self.layout.pane(id)
     }
 
     #[cfg(test)]

@@ -268,7 +268,7 @@ impl PaneFlowApp {
                 .as_ref()
                 .is_some_and(LayoutTree::divider_drag_active);
         let tab_id = tab.id;
-        let panes = full.pane_frames(grid, density.divider_px(), cx);
+        let panes = full.pane_frames(grid, density.divider_px());
         let slots = ids_of(&panes);
         let reduce_motion = crate::ui_primitives::reduce_motion();
         let now = Instant::now();

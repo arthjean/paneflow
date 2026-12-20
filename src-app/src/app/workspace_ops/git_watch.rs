@@ -140,33 +140,13 @@ async fn next_git_refresh(
 }
 
 impl PaneFlowApp {
-    fn shown_workspace_indices(&self, cx: &App) -> Vec<usize> {
-        let shown = self.shown_workspace_idx();
-        self.workspaces
-            .iter()
-            .enumerate()
-            .filter(|(idx, workspace)| {
-                Some(*idx) == shown
-                    || workspace
-                        .collect_panes()
-                        .iter()
-                        .any(|pane| pane.read(cx).detached.is_some())
-            })
-            .map(|(idx, _)| idx)
-            .collect()
-    }
-
-    fn due_git_poll_cwds(&mut self, now: std::time::Instant, cx: &App) -> Vec<String> {
+    fn due_git_poll_cwds(&mut self, now: std::time::Instant) -> Vec<String> {
         let live: std::collections::HashSet<String> = self.git_probe_cwds().into_iter().collect();
         self.git_probed_at.retain(|cwd, _| live.contains(cwd));
-        let mut shown: Vec<String> = Vec::new();
-        for idx in self.shown_workspace_indices(cx) {
-            for cwd in workspace_git_cwds(&self.workspaces[idx]) {
-                if !shown.contains(&cwd) {
-                    shown.push(cwd);
-                }
-            }
-        }
+        let shown = self
+            .active_workspace()
+            .map(workspace_git_cwds)
+            .unwrap_or_default();
         let hidden: Vec<String> = self
             .git_probe_cwds()
             .into_iter()
@@ -191,7 +171,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         self.enforce_worktree_limit(cx);
-        self.due_git_poll_cwds(now, cx)
+        self.due_git_poll_cwds(now)
     }
 
     pub(crate) fn probe_workspace_git_now(&mut self, ws_idx: usize, cx: &mut Context<Self>) {
@@ -220,20 +200,6 @@ impl PaneFlowApp {
             },
         )
         .detach();
-    }
-
-    pub(crate) fn probe_pane_workspace_git_now(
-        &mut self,
-        pane: &gpui::Entity<crate::pane::Pane>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(ws_idx) = self
-            .workspaces
-            .iter()
-            .position(|workspace| workspace.tab_index_containing_pane(pane).is_some())
-        {
-            self.probe_workspace_git_now(ws_idx, cx);
-        }
     }
 
     pub(crate) fn probe_workspace_git_if_shown_changed(

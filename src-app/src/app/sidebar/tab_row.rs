@@ -113,11 +113,6 @@ impl PaneFlowApp {
         let picked = shape.picked;
 
         let panes = tab.collect_panes();
-        let detached_panes: Vec<_> = panes
-            .iter()
-            .filter(|pane| pane.read(cx).is_detached())
-            .cloned()
-            .collect();
         let focused_pane = panes
             .first()
             .and_then(|pane| self.layout.focused_pane_of_tab_holding(pane));
@@ -236,32 +231,6 @@ impl PaneFlowApp {
                 titled
             } else {
                 sidebar_title_with_trailing(titled, branch, SIDEBAR_BRANCH_GAP)
-            })
-            .when(!detached_panes.is_empty(), |titled| {
-                titled.child(
-                    sidebar_action_button(
-                        SharedString::from(format!("tab-detached-{tab_id}")),
-                        "icons/detach-pane.svg",
-                        12.,
-                        "Show detached pane".into(),
-                        ui,
-                    )
-                    .my(px(
-                        (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_ACTION_BUTTON_SIZE) / 2.
-                    ))
-                    .on_activate(move |_, _, cx| {
-                        let current = detached_panes.iter().position(|pane| {
-                            pane.read(cx).detached.is_some_and(|placement| {
-                                crate::agents::notifications::is_window_active(
-                                    placement.window.window_id(),
-                                )
-                            })
-                        });
-                        let index = current.map_or(0, |index| (index + 1) % detached_panes.len());
-                        PaneFlowApp::focus_pane_window(detached_panes[index].clone(), cx);
-                        cx.stop_propagation();
-                    }),
-                )
             })
             .children(diffstat.map(|chip| div().flex_none().ml_auto().child(chip)));
 

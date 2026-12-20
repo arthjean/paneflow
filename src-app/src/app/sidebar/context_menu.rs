@@ -635,11 +635,8 @@ impl PaneFlowApp {
             ),
             None => MenuItem::disabled("Copy Relative Path"),
         };
-        let detach = if pane.is_detached() {
-            MenuItem::new("Return to Workspace", PaneMenuAction::ToggleDetached).icon(icon::DOCK)
-        } else {
-            MenuItem::new("Detach into Window", PaneMenuAction::ToggleDetached).icon(icon::DETACH)
-        };
+        let detach =
+            MenuItem::new("Detach Pane", PaneMenuAction::ToggleDetached).icon(icon::DETACH);
         Some(
             ActionMenu::new()
                 .item(copy_path.icon(icon::COPY).mnemonic('p'))

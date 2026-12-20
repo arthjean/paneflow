@@ -7,7 +7,6 @@ pub(crate) const COLLAPSE_ALL: &str = "icons/menu/collapse-all.svg";
 pub(crate) const COMPARE: &str = "icons/menu/compare.svg";
 pub(crate) const COPY: &str = "icons/menu/copy.svg";
 pub(crate) const DETACH: &str = "icons/menu/detach.svg";
-pub(crate) const DOCK: &str = "icons/menu/dock.svg";
 pub(crate) const DOCUMENTATION: &str = "icons/menu/documentation.svg";
 pub(crate) const EXPAND_ALL: &str = "icons/menu/expand-all.svg";
 pub(crate) const FILE_CODE: &str = "icons/menu/file-code.svg";
@@ -55,7 +54,6 @@ mod tests {
             super::COMPARE,
             super::COPY,
             super::DETACH,
-            super::DOCK,
             super::DOCUMENTATION,
             super::EXPAND_ALL,
             super::FILE_CODE,

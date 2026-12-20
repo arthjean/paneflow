@@ -339,7 +339,7 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
     ActionMeta {
         name: "toggle_detached_pane",
         factory: || Box::new(ToggleDetachedPane),
-        description: "Detach pane or return to workspace",
+        description: "Detach pane",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {

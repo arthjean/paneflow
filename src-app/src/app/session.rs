@@ -52,7 +52,7 @@ impl PaneFlowApp {
         paneflow_config::schema::SessionState {
             next_layout_id: Some(self.next_layout_id()),
             layout_revision: Some(self.layout_model_revision()),
-            detached_panes: self.serialize_detached_panes(cx),
+            detached_panes: Vec::new(),
             version: paneflow_config::schema::SESSION_SCHEMA_VERSION,
             active_workspace: self.active_idx,
             active_space: self.active_space.clone(),
@@ -137,20 +137,7 @@ impl PaneFlowApp {
                 }
             }
         }
-        let detached = self
-            .serialize_detached_panes(cx)
-            .into_iter()
-            .filter_map(|placed| {
-                Some(crate::window_state::PersistedDetached {
-                    pane: placed.pane?,
-                    x: placed.x,
-                    y: placed.y,
-                    width: placed.width,
-                    height: placed.height,
-                })
-            })
-            .collect();
-        crate::window_state::WindowLayoutState { docks, detached }
+        crate::window_state::WindowLayoutState { docks }
     }
 
     fn record_window_layout(&self, cx: &mut Context<Self>) {
@@ -1919,7 +1906,11 @@ mod tests {
             state.version,
             paneflow_config::schema::SESSION_SCHEMA_VERSION
         );
-        assert_eq!(state.detached_panes.len(), 1, "detached windows survive");
+        assert_eq!(
+            state.detached_panes.len(),
+            1,
+            "legacy coordinates stay readable"
+        );
         let ws = &state.workspaces[0];
         assert!(ws.id.is_some(), "the workspace gained a durable id");
         assert_eq!(ws.tabs[0].name.as_deref(), Some("agents"));
@@ -2309,7 +2300,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_save_restores_tabs_and_detached_window_placements() {
+    fn the_session_format_still_reads_legacy_detached_placements() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("session.json");
         let mut state = session_with_tabs(15);

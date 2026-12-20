@@ -37,8 +37,10 @@ impl Page {
         let Some(tab) = ws.tabs.get(ws.active_tab) else {
             return;
         };
-        let Some((_, terminal)) = self.focus.and_then(|surface| self.terminals.get(&surface))
-        else {
+        let Some(surface) = self.focus else {
+            return;
+        };
+        let Some((_, terminal)) = self.terminals.get(&surface) else {
             return;
         };
         if terminal.entity_id().as_u64() != target
@@ -57,6 +59,13 @@ impl Page {
                 tab: tab.id,
                 keep_sessions: true,
             }),
+            "toggle_detached_pane" if sync.can_detach(ws.id.0) => inventory::placement_target(ws)
+                .and_then(|pane| tab.root.as_ref()?.pane(pane))
+                .filter(|pane| {
+                    pane.active_surface()
+                        .is_some_and(|active| active.id == surface)
+                })
+                .map(|pane| Op::DetachPane { pane: pane.id }),
             "toggle_files_sidebar"
             | "toggle_diff_dock"
             | "toggle_diff_dock_maximize"
@@ -764,7 +773,7 @@ mod tests {
             "default_shell": shell,
             "shell_integration": false,
             "ipc": {"scripting": true, "orchestration": true},
-            "shortcuts": {"x": "close_pane", "y": "close_tab"}
+            "shortcuts": {"x": "close_pane", "y": "close_tab", "z": "toggle_detached_pane"}
         });
         std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
         let server = TestServer::start(home.path());
@@ -842,25 +851,29 @@ mod tests {
             });
             link.call("client.key", params, wait).unwrap();
         };
-        let receive_action = |host: &mut super::super::RemoteHost| {
-            let deadline = Instant::now() + wait;
-            loop {
-                if let Some(incoming) = host.sync.link.as_ref().unwrap().try_recv() {
-                    let action = matches!(incoming, super::super::Incoming::RemoteAction { .. });
-                    let _ = host.receive(incoming);
-                    if action {
-                        return;
+        let receive_until =
+            |host: &mut super::super::RemoteHost,
+             done: &dyn Fn(&super::super::RemoteHost, bool) -> bool| {
+                let deadline = Instant::now() + wait;
+                loop {
+                    if let Some(incoming) = host.sync.link.as_ref().unwrap().try_recv() {
+                        let action =
+                            matches!(incoming, super::super::Incoming::RemoteAction { .. });
+                        let _ = host.receive(incoming);
+                        host.sync.converge();
+                        if done(host, action) {
+                            return;
+                        }
                     }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(10));
                 }
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
+            };
         key(&a, "x");
         key(&a, "y");
         host.page = b;
-        receive_action(host);
-        receive_action(host);
+        receive_until(host, &|_, action| action);
+        receive_until(host, &|_, action| action);
         assert!(
             host.sync.is_drained(),
             "late shortcuts issued layout operations against B: {:?}",
@@ -868,11 +881,38 @@ mod tests {
         );
         key(&host.page, "y");
         host.page.workspace.as_mut().unwrap().0 -= 1;
-        receive_action(host);
+        receive_until(host, &|_, action| action);
         assert!(host.sync.is_drained(), "the displayed revision is stale");
+        let (revision, workspace) = host.page.workspace.as_mut().unwrap();
+        *revision += 1;
+        let pane = inventory::placement_target(workspace).unwrap();
+        let workspace = workspace.id.0;
+        key(&host.page, "z");
+        receive_until(host, &|_, action| action);
+        assert!(host.sync.is_drained(), "the detached inventory is unknown");
+
+        host.sync.watch_detached(workspace);
+        receive_until(host, &|host, _| host.sync.can_detach(workspace));
+        key(&host.page, "z");
+        receive_until(host, &|_, action| action);
+        assert!(
+            host.sync
+                .pending
+                .values()
+                .any(|op| { op.kind == "detach_pane" && op.workspace == Some(workspace) })
+        );
+        receive_until(host, &|host, _| {
+            host.sync.is_settled()
+                && host.sync.views[&workspace].tabs.is_empty()
+                && host
+                    .sync
+                    .detached_inventory(workspace)
+                    .is_some_and(|held| held.panes.len() == 1 && held.panes[0].pane_id == pane.0)
+        });
+
         host.page = a;
         key(&host.page, "x");
-        receive_action(host);
+        receive_until(host, &|_, action| action);
         assert_eq!(
             host.sync.pending.values().next().unwrap().workspace,
             Some(host.page.workspace.as_ref().unwrap().1.id.0)

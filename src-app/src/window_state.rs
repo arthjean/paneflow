@@ -30,19 +30,9 @@ pub(crate) struct PersistedDock {
     pub(crate) dock: paneflow_config::schema::DockSession,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PersistedDetached {
-    pub(crate) pane: u64,
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WindowLayoutState {
     pub(crate) docks: Vec<PersistedDock>,
-    pub(crate) detached: Vec<PersistedDetached>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,12 +57,6 @@ struct PersistedWindowState {
         deserialize_with = "lenient_entries"
     )]
     docks: Vec<PersistedDock>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_entries"
-    )]
-    detached_panes: Vec<PersistedDetached>,
 }
 
 fn lenient_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -115,24 +99,11 @@ impl PersistedWindowState {
             sidebar_width: sidebar_width.filter(|width| is_valid_section_height(*width)),
             files_tree_width: None,
             docks: Vec::new(),
-            detached_panes: Vec::new(),
         }
     }
 
     fn with_layout(mut self, layout: WindowLayoutState) -> Self {
         self.docks = layout.docks;
-        self.detached_panes = layout
-            .detached
-            .into_iter()
-            .filter(|placed| {
-                placed.x.is_finite()
-                    && placed.y.is_finite()
-                    && placed.width.is_finite()
-                    && placed.height.is_finite()
-                    && placed.width > 0.
-                    && placed.height > 0.
-            })
-            .collect();
         self
     }
 
@@ -192,7 +163,6 @@ pub(crate) fn initial_bounds(cx: &App) -> Bounds<Pixels> {
     *files_tree_width_guard() = loaded.as_ref().and_then(|state| state.files_tree_width());
     *loaded_layout_guard() = loaded.as_ref().map(|state| WindowLayoutState {
         docks: state.docks.clone(),
-        detached: state.detached_panes.clone(),
     });
     let visible_bounds = cx.primary_display().map(|display| display.visible_bounds());
     let display_size = visible_bounds.map(|bounds| bounds.size).unwrap_or_else(|| {
@@ -299,13 +269,6 @@ pub(crate) fn seed_loaded_layout(layout: Option<WindowLayoutState>) {
 #[cfg(test)]
 pub(crate) fn recorded_layout() -> Option<WindowLayoutState> {
     layout_state_guard().clone()
-}
-
-pub(crate) fn loaded_detached() -> Vec<PersistedDetached> {
-    loaded_layout_guard()
-        .as_ref()
-        .map(|layout| layout.detached.clone())
-        .unwrap_or_default()
 }
 
 fn layout_to_save(
@@ -658,18 +621,8 @@ mod tests {
         }
     }
 
-    fn placed(pane: u64) -> PersistedDetached {
-        PersistedDetached {
-            pane,
-            x: 10.,
-            y: 20.,
-            width: 800.,
-            height: 600.,
-        }
-    }
-
     #[test]
-    fn docks_and_detached_placements_round_trip_keyed_by_layout_id() {
+    fn docks_round_trip_keyed_by_layout_id() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("window-state.json");
         let layout = WindowLayoutState {
@@ -682,7 +635,6 @@ mod tests {
                     tree: true,
                 },
             }],
-            detached: vec![placed(11)],
         };
 
         write_state(
@@ -694,14 +646,13 @@ mod tests {
 
         let raw = read_json(&path);
         assert_eq!(raw["docks"][0]["tab"], 7);
-        assert_eq!(raw["detached_panes"][0]["pane"], 11);
+        assert!(raw.get("detached_panes").is_none());
         let loaded = load_from(&path).expect("loaded");
         assert_eq!(loaded.docks, layout.docks);
-        assert_eq!(loaded.detached_panes, layout.detached);
     }
 
     #[test]
-    fn an_unusable_dock_or_placement_entry_is_dropped_and_the_rest_loads() {
+    fn old_detached_window_coordinates_do_not_affect_main_window_state() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("window-state.json");
         std::fs::write(
@@ -716,21 +667,21 @@ mod tests {
 
         assert_eq!(loaded.docks.len(), 1);
         assert_eq!(loaded.docks[0].tab, 3);
-        assert_eq!(loaded.detached_panes.len(), 1);
-        assert_eq!(loaded.detached_panes[0].pane, 5);
+        write_state(&path, &loaded).expect("new window state");
+        assert!(read_json(&path).get("detached_panes").is_none());
         assert_eq!((loaded.size.width, loaded.size.height), (1400., 950.));
     }
 
     #[test]
-    fn a_save_before_the_window_recorded_its_layout_keeps_the_loaded_docks_and_placements() {
-        let loaded = WindowLayoutState {
-            docks: Vec::new(),
-            detached: vec![placed(4)],
+    fn a_save_before_the_window_records_its_layout_keeps_the_loaded_docks() {
+        let layout = |tab| WindowLayoutState {
+            docks: vec![PersistedDock {
+                tab,
+                dock: paneflow_config::schema::DockSession::default(),
+            }],
         };
-        let recorded = WindowLayoutState {
-            docks: Vec::new(),
-            detached: vec![placed(9)],
-        };
+        let loaded = layout(4);
+        let recorded = layout(9);
 
         assert_eq!(layout_to_save(None, Some(loaded.clone())), loaded);
         assert_eq!(
@@ -738,18 +689,6 @@ mod tests {
             recorded
         );
         assert_eq!(layout_to_save(None, None), WindowLayoutState::default());
-    }
-
-    #[test]
-    fn a_placement_with_unusable_bounds_is_not_written() {
-        let mut broken = placed(2);
-        broken.width = f32::NAN;
-        let state = PersistedWindowState::new(size(), AgentsSectionState::default(), None)
-            .with_layout(WindowLayoutState {
-                docks: Vec::new(),
-                detached: vec![placed(1), broken],
-            });
-        assert_eq!(state.detached_panes, vec![placed(1)]);
     }
 
     struct BoundsProbe;

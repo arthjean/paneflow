@@ -424,7 +424,6 @@ shown_workspace_needles = (
 click_only_handlers = {
     "ui_primitives.rs": (2, "on_activate registers the click it pairs with an accessibility press, and on_press takes only keyboard clicks there because on_pointer_press already answers the press"),
     "window_chrome/title_bar.rs": (1, "a double click on the empty title bar zooms the window"),
-    "app/detached_panes/window.rs": (1, "a double click on the detached window's title strip zooms it"),
     "app/diff_dock/mod.rs": (1, "the diff body hit-tests the pointer against the scrollbar, the revert gutter and the row under it"),
     "widgets/editor_scrollbar.rs": (1, "the scrollbar track only stops a click from reaching the editor below"),
     "app/diff_dock/file_chrome.rs": (1, "the breadcrumb chevron anchors its folder menu at the pointer"),
