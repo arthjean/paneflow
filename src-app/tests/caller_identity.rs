@@ -119,7 +119,7 @@ fn a_process_that_is_not_paneflow_attaching_as_the_window_stays_external_on_the_
         panic!("unexpected refusal: {refused}");
     };
     assert_eq!(data["principal"], "external", "{data}");
-    assert_eq!(data["reason"], "not_attached", "{data}");
+    assert_eq!(data["reason"], "principal_refused", "{data}");
 }
 
 #[test]

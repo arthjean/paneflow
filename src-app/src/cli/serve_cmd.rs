@@ -193,6 +193,32 @@ mod tests {
         worker.stop();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn status_reports_a_server_gone_behind_an_unanswered_connection_as_unreachable() {
+        let home = tempfile::tempdir().expect("home");
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        std::fs::create_dir_all(endpoint.parent().expect("an endpoint directory"))
+            .expect("the endpoint directory");
+        let listener = std::os::unix::net::UnixListener::bind(&endpoint).expect("a listener");
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let gone = endpoint.clone();
+        let holder = std::thread::spawn(move || {
+            let (held, _) = listener.accept().expect("the probe connects");
+            std::fs::remove_file(&gone).expect("the endpoint goes away");
+            drop(listener);
+            let _ = released.recv();
+            drop(held);
+        });
+
+        let (report, code) = status_report(home.path());
+        let _ = release.send(());
+        holder.join().expect("the holder ends");
+
+        assert_eq!(report["state"], "unreachable", "{report}");
+        assert_eq!(code, EXIT_OK);
+    }
+
     #[test]
     fn a_second_start_adopts_the_running_worker_and_status_prints_its_capabilities() {
         let home = tempfile::tempdir().expect("home");

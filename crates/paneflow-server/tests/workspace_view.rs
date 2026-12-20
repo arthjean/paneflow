@@ -1033,7 +1033,7 @@ fn the_app_forgets_a_lost_record_no_surface_holds_and_a_script_may_not() {
         "the record of the session outlives its server"
     );
     let refused = refusal(&script, "layout.sweep", json!({"live": false}));
-    assert_eq!(refused.reason(), Some("not_attached"), "{refused:?}");
+    assert_eq!(refused.reason(), Some("principal_refused"), "{refused:?}");
     assert!(session_row(&script, &session).is_some());
 
     let (app, _app_events) = open_link(&server, "app");

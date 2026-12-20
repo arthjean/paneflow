@@ -24,6 +24,23 @@ fn connect(home: &Path) -> HostControl {
     .expect("the worker answers")
 }
 
+fn attached_window(home: &Path) -> HostControl {
+    let mut window = HostControl::window(
+        &paneflow_home::host_endpoint_path(home),
+        "worker-sweep-window",
+    )
+    .expect("the worker answers the window");
+    assert_eq!(
+        window.request("system.whoami", json!({})).unwrap(),
+        json!({"principal": "window"}),
+        "the server vouches for a window link of this executable"
+    );
+    window
+        .request("layout.attach", json!({"client": "window"}))
+        .unwrap();
+    window
+}
+
 fn create(host: &mut HostClient) -> SessionId {
     host.create(&CreateSession {
         session: None,
@@ -145,10 +162,17 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    let unattached = cli
-        .request("layout.sweep", json!({"live": true}))
-        .expect_err("a sweep needs an attached client");
-    assert!(unattached.contains("layout.attach"), "{unattached}");
+    cli.request("layout.attach", json!({"client": "script"}))
+        .expect("a script may follow the layout");
+    let refused = cli
+        .call("layout.sweep", json!({"live": true}), SETTLE)
+        .expect_err("attaching does not let a script sweep");
+    assert_eq!(
+        refused["data"],
+        json!({"reason": "principal_refused", "principal": "external"}),
+        "{refused}"
+    );
+    assert!(live(&mut host, &orphan));
 
     let before = cli
         .request(
@@ -175,10 +199,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         worker.lane().terminal_address(bound.as_str()),
         Some((workspace_id, surface_id))
     );
-    let window = support::LaneClient::window(&worker);
-    window
-        .request("layout.attach", json!({"client": "window"}))
-        .unwrap();
+    let mut window = attached_window(home.path());
     let routine = window
         .request("layout.sweep", json!({"live": false}))
         .unwrap();
@@ -338,10 +359,7 @@ fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
         "the worker reads the rewritten layout: {view}"
     );
 
-    let window = support::LaneClient::window(&worker);
-    window
-        .request("layout.attach", json!({"client": "window"}))
-        .unwrap();
+    let mut window = attached_window(home.path());
     let swept = window
         .request("layout.sweep", json!({"live": true}))
         .unwrap();
