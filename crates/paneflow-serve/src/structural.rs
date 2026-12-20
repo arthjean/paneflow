@@ -402,7 +402,7 @@ fn caller_workspace(state: &State, principal: &paneflow_api::Principal) -> Optio
     let paneflow_api::Principal::Pane { session, .. } = principal else {
         return None;
     };
-    crate::agent_asks::place_of_session(state, session).map(|place| place.workspace)
+    crate::agent_asks::surface_of_session(state, session).map(|(_, workspace)| workspace)
 }
 
 fn spawn_outside_workspace(method: &str, authority: &crate::authority::Authority) -> ServeError {

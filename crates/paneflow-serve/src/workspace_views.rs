@@ -89,9 +89,17 @@ fn first_revision(now_ms: u64) -> u64 {
 }
 
 fn body_of(workspace: &Workspace) -> Value {
-    let mut body = serde_json::to_value(workspace).unwrap_or(Value::Null);
+    let mut body = Value::Object(visible_layout(workspace).0);
     strip_runtime_records(&mut body);
     body
+}
+
+fn visible_layout(workspace: &Workspace) -> ModelWorkspace {
+    let Ok(Value::Object(mut map)) = serde_json::to_value(workspace) else {
+        return ModelWorkspace::default();
+    };
+    map.remove("detached");
+    ModelWorkspace(map)
 }
 
 fn strip_runtime_records(value: &mut Value) {
@@ -201,14 +209,8 @@ impl ViewBook {
     }
 }
 
-fn workspace_surfaces(workspace: &Workspace) -> Vec<&paneflow_layout::Surface> {
-    workspace
-        .tabs
-        .iter()
-        .filter_map(|tab| tab.root.as_ref())
-        .flat_map(|root| root.panes())
-        .flat_map(|pane| pane.surfaces.iter())
-        .collect()
+fn workspace_surfaces(workspace: &Workspace) -> impl Iterator<Item = &paneflow_layout::Surface> {
+    workspace.panes().flat_map(|pane| pane.surfaces.iter())
 }
 
 pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
@@ -216,14 +218,12 @@ pub fn session_bindings(state: &State) -> HashMap<String, (u64, u64)> {
         .workspaces
         .iter()
         .flat_map(|workspace| {
-            workspace_surfaces(workspace)
-                .into_iter()
-                .filter_map(move |surface| {
-                    Some((
-                        surface.session()?.to_string(),
-                        (workspace.id.get(), surface.id.get()),
-                    ))
-                })
+            workspace_surfaces(workspace).filter_map(move |surface| {
+                Some((
+                    surface.session()?.to_string(),
+                    (workspace.id.get(), surface.id.get()),
+                ))
+            })
         })
         .collect()
 }
@@ -291,17 +291,13 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
                 .unwrap_or_default(),
         })
         .collect();
-    let layout = match serde_json::to_value(workspace) {
-        Ok(Value::Object(map)) => ModelWorkspace(map),
-        _ => ModelWorkspace::default(),
-    };
     WorkspaceView {
         revision,
         workspace_id: workspace.id.get(),
         title: workspace.title.clone(),
         active_tab_id: workspace.active_tab().map(|tab| tab.id.get()),
         tabs,
-        layout,
+        layout: visible_layout(workspace),
     }
 }
 

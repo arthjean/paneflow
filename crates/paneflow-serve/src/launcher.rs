@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paneflow_config::schema::{SessionId, WorkspaceId};
+use paneflow_config::schema::{SessionId, SurfaceDefinition, WorkspaceId};
 use paneflow_host::protocol::{ClientHello, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND};
 use paneflow_host::{CellSize, CreateSession, HostClient, SessionAppearance};
 use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
-use paneflow_layout::{State, SurfaceId, SurfaceKind};
+use paneflow_layout::{State, SurfaceId, SurfaceKind, Workspace};
 
 const HOST_CLIENT: &str = "paneflow-serve-launch";
 const NO_HELPERS: &str = "this process carries no helper binaries";
@@ -109,9 +109,7 @@ impl SessionLink for HostLink {
     }
 }
 
-pub fn surface_needs_orchestration(
-    definition: &paneflow_config::schema::SurfaceDefinition,
-) -> bool {
+pub fn surface_needs_orchestration(definition: &SurfaceDefinition) -> bool {
     let non_empty = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
     definition.env.as_ref().is_some_and(|env| !env.is_empty())
         || non_empty(&definition.command)
@@ -122,14 +120,25 @@ pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInpu
     let location = state.find_surface(surface)?;
     let ws = state.workspaces.get(location.workspace_index)?;
     let tab = ws.tabs.get(location.tab_index?)?;
-    let definition = &state.surface(surface)?.definition;
+    Some(inputs_for_surface(
+        ws,
+        tab.worktree.as_deref(),
+        &state.surface(surface)?.definition,
+    ))
+}
+
+pub(crate) fn inputs_for_surface(
+    workspace: &Workspace,
+    worktree: Option<&str>,
+    definition: &SurfaceDefinition,
+) -> LaunchInputs {
     let requested = definition
         .cwd
         .clone()
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
-    let workspace_cwd = (!ws.cwd.is_empty()).then(|| PathBuf::from(&ws.cwd));
-    let spawn = match tab.worktree.as_deref() {
+    let workspace_cwd = (!workspace.cwd.is_empty()).then(|| PathBuf::from(&workspace.cwd));
+    let spawn = match worktree {
         Some(worktree) => SpawnCwd::within(Some(Path::new(worktree)), requested),
         None => match requested {
             Some(cwd) => SpawnCwd {
@@ -143,13 +152,13 @@ pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInpu
             },
         },
     };
-    Some(LaunchInputs {
+    LaunchInputs {
         cwd: spawn.cwd,
         confine_to: spawn.confine_to,
         fallback: spawn.fallback,
         env: definition.env.clone(),
         ..LaunchInputs::default()
-    })
+    }
 }
 
 pub fn prepare(

@@ -93,33 +93,34 @@ pub fn asker_session(origin: &PromptOrigin, principal: &Principal) -> Option<Str
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Place {
-    pub surface: u64,
-    pub pane: u64,
-    pub tab: u64,
-    pub workspace: u64,
+struct Place {
+    surface: u64,
+    pane: u64,
+    tab: Option<u64>,
+    workspace: u64,
 }
 
-pub fn place_of_session(state: &State, session: &str) -> Option<Place> {
+fn place_of_session(state: &State, session: &str) -> Option<Place> {
     let session = SessionId::parse(session).ok()?;
     for workspace in &state.workspaces {
-        for tab in &workspace.tabs {
-            let Some(root) = &tab.root else {
-                continue;
-            };
-            for pane in root.panes() {
-                if let Some(surface) = pane
-                    .surfaces
-                    .iter()
-                    .find(|surface| surface.session() == Some(&session))
-                {
-                    return Some(Place {
-                        surface: surface.id.get(),
-                        pane: pane.id.get(),
-                        tab: tab.id.get(),
-                        workspace: workspace.id.get(),
-                    });
-                }
+        let placed = workspace.tabs.iter().flat_map(|tab| {
+            tab.root
+                .iter()
+                .flat_map(|root| root.panes())
+                .map(|pane| (Some(tab.id.get()), pane))
+        });
+        for (tab, pane) in placed.chain(workspace.detached.iter().map(|pane| (None, pane))) {
+            if let Some(surface) = pane
+                .surfaces
+                .iter()
+                .find(|surface| surface.session() == Some(&session))
+            {
+                return Some(Place {
+                    surface: surface.id.get(),
+                    pane: pane.id.get(),
+                    tab,
+                    workspace: workspace.id.get(),
+                });
             }
         }
     }
@@ -238,7 +239,7 @@ impl crate::server::Worker {
         if let Some(place) = place {
             context.surface_id = Some(place.surface);
             context.pane_id = Some(place.pane);
-            context.tab_id = Some(place.tab);
+            context.tab_id = place.tab;
             context.workspace_id = Some(place.workspace);
         }
         context.session = session.clone();

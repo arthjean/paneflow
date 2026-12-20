@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::support::Client as HostControl;
 use paneflow_config::schema::SessionId;
+use paneflow_host::process::ProcessVerdict;
 use paneflow_host::protocol::ClientHello;
-use paneflow_host::{CreateSession, HostClient};
+use paneflow_host::{CreateSession, HostClient, SessionHost};
 use serde_json::{Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -66,6 +67,34 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+fn expect_shell_output(
+    core: &SessionHost,
+    host: &mut HostClient,
+    session: &SessionId,
+    phase: &str,
+) {
+    let command = format!("printf '%s-%s\\n' 'pf-detach' '{phase}'\r");
+    assert_eq!(
+        core.input(session, None, command.as_bytes().to_vec())
+            .unwrap(),
+        command.len()
+    );
+    let marker = format!("pf-detach-{phase}");
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let text = host.text(session).unwrap();
+        assert!(text.live, "the shell left during {phase}");
+        if text.text.lines().any(|line| line.ends_with(&marker)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no output during {phase}: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_asked() {
     let home = tempfile::tempdir().unwrap();
@@ -94,24 +123,16 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         .expect("a headless pane");
     let surface_id = opened["surface_ids"][0].as_u64().unwrap();
     let view = cli.request("layout.view", json!({})).unwrap();
-    let bound: SessionId = serde_json::from_value(
-        view["view"]["state"]["workspaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|ws| ws["tabs"].as_array().unwrap().iter())
-            .map(|tab| tab["root"].to_string())
-            .find(|root| root.contains(&format!("\"id\":{surface_id}")))
-            .and_then(|root| {
-                let root: Value = serde_json::from_str(&root).unwrap();
-                root["surfaces"][0]["definition"]["session"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .map(Value::String)
-            .expect("the pane has a session"),
-    )
-    .unwrap();
+    let workspace = &view["view"]["state"]["workspaces"][0];
+    let workspace_id = workspace["id"].as_u64().unwrap();
+    let pane = &workspace["tabs"][0]["root"];
+    let pane_id = pane["id"].as_u64().unwrap();
+    let surface = &pane["surfaces"][0];
+    assert_eq!(surface["id"], surface_id);
+    let bound: SessionId =
+        serde_json::from_value(surface["definition"]["session"].clone()).unwrap();
+    let process = host.inspect(&bound).unwrap().manifest.process.unwrap();
+    expect_shell_output(&core, &mut host, &bound, "placed-before");
 
     let orphan = create(&mut host);
     let kept = create(&mut host);
@@ -129,7 +150,32 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         .expect_err("a sweep needs an attached client");
     assert!(unattached.contains("layout.attach"), "{unattached}");
 
-    let mut window = connect(home.path());
+    let before = cli
+        .request(
+            "client.bootstrap",
+            json!({"preferred_workspace_id": workspace_id}),
+        )
+        .unwrap();
+    assert_eq!(before["tickets"][0]["surface_id"], surface_id);
+    cli.request(
+        "layout.apply",
+        json!({"ops": [{"op": "detach_pane", "pane": pane_id}]}),
+    )
+    .unwrap();
+    let detached = cli
+        .request(
+            "client.bootstrap",
+            json!({"preferred_workspace_id": workspace_id}),
+        )
+        .unwrap();
+    assert_eq!(detached["view"]["tabs"], json!([]));
+    assert_eq!(detached["tickets"], json!([]));
+    assert!(detached["view"]["layout"].get("detached").is_none());
+    assert_eq!(
+        worker.lane().terminal_address(bound.as_str()),
+        Some((workspace_id, surface_id))
+    );
+    let window = support::LaneClient::window(&worker);
     window
         .request("layout.attach", json!({"client": "window"}))
         .unwrap();
@@ -157,18 +203,73 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     );
     assert!(
         live(&mut host, &bound),
-        "the surface's session keeps running"
+        "the detached surface's session keeps running"
+    );
+    assert_eq!(
+        host.inspect(&bound).unwrap().manifest.process,
+        Some(process)
     );
     assert!(
         live(&mut host, &kept),
         "a session the client keeps keeps running"
     );
+    expect_shell_output(&core, &mut host, &bound, "detached-after-sweep");
 
-    for session in [&bound, &kept] {
-        let generation = host.inspect(session).unwrap().manifest.generation;
-        let _ = host.stop(session, Some(generation));
+    let anchor = cwd.path().join("anchor.md");
+    std::fs::write(&anchor, "# Anchor\n").unwrap();
+    let placeholder = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
+    cli.request(
+        "layout.apply",
+        json!({"ops": [{"op": "open_tab", "workspace": workspace_id,
+            "tab": {"id": placeholder, "root": {"kind": "pane", "id": placeholder + 1, "active": 0,
+                "surfaces": [{"id": placeholder + 2, "definition": {"surface_type": "markdown", "path": anchor}}]}},
+            "fill_empty_active": true}]}),
+    )
+    .unwrap();
+    let view = cli.request("layout.view", json!({})).unwrap();
+    let target = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["id"];
+    cli.request(
+        "layout.apply",
+        json!({"op": {"op": "place_detached_pane", "pane": pane_id, "target": target,
+            "direction": "vertical", "edge": "after"}}),
+    )
+    .unwrap();
+    let placed = cli.request("layout.view", json!({})).unwrap();
+    let workspace = &placed["view"]["state"]["workspaces"][0];
+    let pane = &workspace["tabs"][0]["root"]["children"][1]["node"];
+    assert_eq!(pane["id"], pane_id);
+    assert_eq!(pane["surfaces"][0]["id"], surface_id);
+    assert_eq!(pane["surfaces"][0]["definition"]["session"], bound.as_str());
+    assert_eq!(workspace["detached"], json!([]));
+    assert_eq!(
+        host.inspect(&bound).unwrap().manifest.process,
+        Some(process)
+    );
+    expect_shell_output(&core, &mut host, &bound, "placed-again");
+
+    cli.request(
+        "layout.apply",
+        json!({"op": {"op": "detach_pane", "pane": pane_id}}),
+    )
+    .unwrap();
+    cli.request(
+        "layout.apply",
+        json!({"op": {"op": "close_detached_pane", "pane": pane_id}}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + SETTLE;
+    while live(&mut host, &bound) || process.verify() != ProcessVerdict::Gone {
+        assert!(
+            Instant::now() < deadline,
+            "the explicitly closed pane still runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
+
+    let generation = host.inspect(&kept).unwrap().manifest.generation;
+    host.stop(&kept, Some(generation)).unwrap();
     drop(host);
+    drop(window);
     worker.stop();
     core_server.stop().unwrap();
 }
@@ -237,7 +338,7 @@ fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
         "the worker reads the rewritten layout: {view}"
     );
 
-    let mut window = connect(home.path());
+    let window = support::LaneClient::window(&worker);
     window
         .request("layout.attach", json!({"client": "window"}))
         .unwrap();
@@ -253,6 +354,7 @@ fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
     let generation = host.inspect(&first).unwrap().manifest.generation;
     let _ = host.stop(&first, Some(generation));
     drop(host);
+    drop(window);
     worker.stop();
     core_server.stop().unwrap();
 }

@@ -433,16 +433,7 @@ fn model_from_file(path: &Path) -> (Model, Loaded) {
 }
 
 fn session_sessions(model: &Model) -> HashSet<SessionId> {
-    let state = model.state();
-    let mut sessions: HashSet<SessionId> = state
-        .workspaces
-        .iter()
-        .flat_map(|ws| ws.tabs.iter())
-        .filter_map(|tab| tab.root.as_ref())
-        .flat_map(paneflow_layout::Node::panes)
-        .flat_map(|pane| pane.surfaces.iter())
-        .filter_map(|surface| surface.session().cloned())
-        .collect();
+    let mut sessions = layout_sessions(model.state());
     sessions.extend(model.held_sessions());
     sessions
 }
@@ -1095,7 +1086,14 @@ impl LayoutAuthority {
             surface,
             session: session.clone(),
         });
-        self.lock().launching.remove(&session);
+        {
+            let mut core = self.lock();
+            core.launching.remove(&session);
+            if bound.is_err() {
+                core.host_work.push_back(HostWork::Stop(session));
+            }
+        }
+        self.wake.notify_all();
         let (applied, events) = bound?;
         Ok(Launched {
             revision: applied.revision,
@@ -1480,6 +1478,7 @@ impl LayoutAuthority {
         let mut trial = core.model.clone();
         let mut applied_ops = Vec::new();
         let mut spawns = Vec::new();
+        let mut detached_worktrees = HashMap::new();
         for mut raw in ops {
             let kind = op_kind(&raw);
             remap_placeholders(&mut raw, &assigned);
@@ -1502,6 +1501,19 @@ impl LayoutAuthority {
             let op: Op = serde_json::from_value(raw).map_err(|error| {
                 invalid_params(format!("the op {kind} is not a layout op: {error}"))
             })?;
+            if let Op::DetachPane { pane } = &op
+                && let Some((workspace, tab)) = trial.state().find_placed_pane(*pane)
+                && let Some(pane) = trial.state().pane(*pane)
+            {
+                let worktree = &trial.state().workspaces[workspace].tabs[tab].worktree;
+                for surface in pane
+                    .surfaces
+                    .iter()
+                    .filter(|surface| spawns.contains(&surface.id))
+                {
+                    detached_worktrees.insert(surface.id, worktree.clone());
+                }
+            }
             let ids = trial.ids();
             let applied = trial
                 .apply_with_ids(op.clone(), now_ms, &ids)
@@ -1538,21 +1550,29 @@ impl LayoutAuthority {
         let state = core.model.state().clone();
         drop(core);
         self.wake.notify_all();
+        let launches: Vec<_> = spawns
+            .into_iter()
+            .filter_map(|surface| {
+                let known = state
+                    .surface(surface)
+                    .filter(|known| known.session().is_none())?;
+                let inputs = crate::launcher::inputs_from_model(&state, surface).or_else(|| {
+                    let worktree = detached_worktrees.remove(&surface)?;
+                    let location = state.find_surface(surface)?;
+                    Some(crate::launcher::inputs_for_surface(
+                        &state.workspaces[location.workspace_index],
+                        worktree.as_deref(),
+                        &known.definition,
+                    ))
+                })?;
+                Some((surface, inputs))
+            })
+            .collect();
         let mut launch_error = None;
-        if !spawns.is_empty() {
+        if !launches.is_empty() {
             match self.starter.connect() {
                 Ok(mut link) => {
-                    for surface in spawns {
-                        let brought = state
-                            .surface(surface)
-                            .is_some_and(|known| known.session().is_some());
-                        if brought {
-                            continue;
-                        }
-                        let Some(inputs) = crate::launcher::inputs_from_model(&state, surface)
-                        else {
-                            continue;
-                        };
+                    for (surface, inputs) in launches {
                         match self.start_session(
                             link.as_mut(),
                             &state,
