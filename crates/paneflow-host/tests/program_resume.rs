@@ -10,6 +10,7 @@ use paneflow_host::{CreateSession, SessionGeneration, SessionHost, SessionId, Se
 use paneflow_program_resume::{CwdSource, Record};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
+const TOKEN_PROBE: &str = "printf '%s<%s>\\n' tok \"$OSC7577_TOKEN\"";
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_paneflow-session-fixture"))
@@ -159,22 +160,24 @@ impl Host {
     }
 
     fn pane_token(&self, session: &SessionId) -> String {
-        self.type_line(session, "printf 'tok<%s>\\n' \"$OSC7577_TOKEN\"");
+        self.type_line(session, TOKEN_PROBE);
         let deadline = Instant::now() + OUTCOME_DEADLINE;
         loop {
             let text = self.screen(session);
-            if let Some(token) = text
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("tok<"))
-                .filter_map(|rest| rest.strip_suffix('>'))
-                .next_back()
-            {
+            if let Some(token) = observed_token(&text) {
                 return token.to_string();
             }
-            assert!(Instant::now() < deadline, "no token line: {text}");
+            assert!(Instant::now() < deadline, "the token probe did not answer");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+fn observed_token(screen: &str) -> Option<&str> {
+    screen.lines().rev().find_map(|line| {
+        let (_, value) = line.trim_end().rsplit_once("tok<")?;
+        value.strip_suffix('>')
+    })
 }
 
 impl Drop for Host {
@@ -197,6 +200,17 @@ fn fixture_pid(screen: &str) -> u32 {
         .find_map(|line| line.split("pid=").nth(1))
         .and_then(|pid| pid.trim().parse().ok())
         .expect("the fixture names its pid")
+}
+
+#[test]
+fn the_token_probe_reads_the_result_after_the_shell_prompt() {
+    let command_echo = format!("$ {TOKEN_PROBE}\n");
+    assert_eq!(observed_token(&command_echo), None);
+    let screen = format!("{command_echo}$ tok<previous>\n$ tok<sample>\n$ ");
+    assert_eq!(observed_token(&screen), Some("sample"));
+    let empty = format!("{command_echo}$ tok<>\n$ ");
+    assert_eq!(observed_token(&empty), Some(""));
+    assert_eq!(observed_token("$ tok<unfinished"), None);
 }
 
 #[test]
@@ -616,18 +630,10 @@ fn a_served_host_hides_the_token_from_its_log_and_cli_and_its_records_survive_a_
     let session = summary.manifest.session.clone();
     let generation = summary.manifest.generation;
     client
-        .input(
-            &session,
-            generation,
-            b"printf 'tok<%s>\\n' \"$OSC7577_TOKEN\"\n",
-        )
+        .input(&session, generation, format!("{TOKEN_PROBE}\n").as_bytes())
         .unwrap();
     let token = served.screen_until(&mut client, &session, |text| {
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("tok<"))
-            .filter_map(|rest| rest.strip_suffix('>'))
-            .next_back()
-            .map(str::to_string)
+        observed_token(text).map(str::to_string)
     });
     assert_ne!(token, "inherited");
     assert_eq!(token.len(), 43);
