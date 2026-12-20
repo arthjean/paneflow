@@ -15,8 +15,7 @@ fn paneflow(home: &Path, args: &[&str]) -> Output {
     command
         .args(args)
         .env(paneflow_home::HOME_ENV, home)
-        .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE");
+        .env_remove("PANEFLOW_SOCKET_PATH");
     for key in paneflow_host::env::PANE_CONTEXT_ENV {
         command.env_remove(key);
     }
@@ -284,7 +283,6 @@ fn the_retired_socket_variable_points_to_paneflow_server() {
         .args(["api", "list"])
         .env(paneflow_home::HOME_ENV, home.path())
         .env("PANEFLOW_SOCKET_PATH", retired)
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE")
         .env_remove(paneflow_home::SERVER_ENV)
         .output()
         .expect("the paneflow CLI runs");
@@ -324,8 +322,7 @@ fn the_tmux_shim_is_answered_by_the_server() {
     command
         .args(["display-message", "-p", "#{pane_id}"])
         .env(paneflow_home::HOME_ENV, home.path())
-        .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE");
+        .env_remove("PANEFLOW_SOCKET_PATH");
     for key in paneflow_host::env::PANE_CONTEXT_ENV {
         command.env_remove(key);
     }

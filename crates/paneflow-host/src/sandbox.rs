@@ -17,6 +17,8 @@ pub struct SandboxPlan {
     pub pane_dir: PathBuf,
     pub session_data_dir: PathBuf,
     pub shared_endpoints: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub runtime_dir: PathBuf,
     pub cwd: PathBuf,
     pub helper: Result<PathBuf, String>,
     pub scope_pathname_unix: bool,
@@ -50,6 +52,8 @@ impl SandboxPlan {
             pane_dir: paneflow_home::pane_dir_in(home, session),
             session_data_dir: paneflow_home::host_session_data_dir_in(home, session),
             shared_endpoints: endpoints,
+            #[cfg(target_os = "linux")]
+            runtime_dir: paneflow_home::runtime_dir(),
             cwd: cwd.to_path_buf(),
             helper: host_executable(),
             scope_pathname_unix: false,
@@ -155,26 +159,6 @@ pub fn host_executable() -> Result<PathBuf, String> {
             current.display()
         )
     })
-}
-
-pub fn shared_endpoints_for(
-    home: &Path,
-    host_endpoint: &Path,
-    window: Option<&str>,
-) -> Vec<PathBuf> {
-    let mut endpoints = vec![host_endpoint.to_path_buf()];
-    endpoints.extend(paneflow_home::serve_endpoint_beside_host_endpoint(
-        host_endpoint,
-    ));
-    endpoints.push(paneflow_home::serve_endpoint_path(home));
-    endpoints.push(paneflow_home::ipc_endpoint_path(home));
-    if let Some(endpoint) =
-        paneflow_home::ipc_endpoint_in(&paneflow_home::EndpointEnv::from_process())
-    {
-        endpoints.push(endpoint.path);
-    }
-    endpoints.extend(window.map(PathBuf::from).filter(|path| path.is_absolute()));
-    endpoints
 }
 
 pub fn exec_main(args: Vec<std::ffi::OsString>) -> i32 {

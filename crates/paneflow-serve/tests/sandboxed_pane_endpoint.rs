@@ -76,11 +76,7 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         }
         Err(other) => panic!("unexpected launch error: {other}"),
     };
-    let endpoint = paneflow_home::pane_endpoint_path(
-        home.path(),
-        session.as_str(),
-        paneflow_home::PaneServer::Host,
-    );
+    let endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
     wait_until("the server never registered the sandboxed pane", || {
         endpoint.exists()
             && worker

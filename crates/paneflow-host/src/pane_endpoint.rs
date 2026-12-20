@@ -7,11 +7,12 @@ use std::thread::JoinHandle;
 
 use interprocess::local_socket::{Listener, Stream, prelude::*};
 use paneflow_api::Principal;
-use paneflow_home::PaneServer;
 
 use crate::server::ConnectionGuard;
 
 pub const CONNECTIONS_PER_PANE_ENDPOINT: usize = 16;
+
+const PANE_ENDPOINT_LABEL: &str = "host";
 
 pub type ServeStream = Arc<dyn Fn(Stream, Principal) + Send + Sync>;
 
@@ -38,27 +39,21 @@ pub struct PaneListener {
 }
 
 impl PaneListener {
-    pub fn open(
-        home: &Path,
-        server: PaneServer,
-        identity: PaneIdentity,
-        serve: ServeStream,
-    ) -> io::Result<Self> {
-        let endpoint = paneflow_home::pane_endpoint_path(home, &identity.session, server);
-        let listener = bind_pane_endpoint(home, &identity.session, &endpoint, server)?;
+    pub fn open(home: &Path, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
+        let endpoint = paneflow_home::pane_endpoint_path(home, &identity.session);
+        let listener = bind_pane_endpoint(home, &identity.session, &endpoint)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&shutdown);
         let principal = identity.principal();
         let retired = endpoint.clone();
         let thread = std::thread::Builder::new()
-            .name(format!("paneflow-pane-{}-accept", server.stem()))
+            .name("paneflow-pane-accept".into())
             .spawn(move || {
                 accept_pane_connections(&listener, &flag, &principal, &serve);
                 crate::server::retire_listener(listener, &retired);
             })?;
         log::debug!(
-            "paneflow: the {} endpoint of sandboxed pane {} listens on {}",
-            server.stem(),
+            "paneflow: the endpoint of sandboxed pane {} listens on {}",
             identity.session,
             endpoint.display()
         );
@@ -196,12 +191,7 @@ fn accept_pane_connections(
     }
 }
 
-fn bind_pane_endpoint(
-    home: &Path,
-    session: &str,
-    endpoint: &Path,
-    server: PaneServer,
-) -> io::Result<Listener> {
+fn bind_pane_endpoint(home: &Path, session: &str, endpoint: &Path) -> io::Result<Listener> {
     if !paneflow_home::is_pane_session_name(session) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -210,25 +200,14 @@ fn bind_pane_endpoint(
     }
     #[cfg(unix)]
     {
-        let dir = paneflow_home::pane_dir_in(home, session);
-        if server == PaneServer::Host {
-            paneflow_home::create_private_dir_all(&dir)?;
-        } else if !dir.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "{} does not exist; the host creates it while the pane lives",
-                    dir.display()
-                ),
-            ));
-        }
-        crate::server::bind_owner_only(endpoint, server.stem())
+        paneflow_home::create_private_dir_all(&paneflow_home::pane_dir_in(home, session))?;
+        crate::server::bind_owner_only(endpoint, PANE_ENDPOINT_LABEL)
     }
     #[cfg(windows)]
     {
         let _ = home;
         let sddl = pane_pipe_sddl(session).map_err(io::Error::other)?;
-        crate::server::bind_with_sddl(endpoint, server.stem(), &sddl)
+        crate::server::bind_with_sddl(endpoint, PANE_ENDPOINT_LABEL, &sddl)
     }
 }
 
@@ -262,7 +241,6 @@ impl PaneEndpoints {
     pub fn ensure(
         &self,
         home: &Path,
-        server: PaneServer,
         identity: PaneIdentity,
         serve: &ServeStream,
     ) -> io::Result<()> {
@@ -279,7 +257,7 @@ impl PaneEndpoints {
             drop(previous);
             open = self.lock();
         }
-        let listener = PaneListener::open(home, server, identity, Arc::clone(serve))?;
+        let listener = PaneListener::open(home, identity, Arc::clone(serve))?;
         open.insert(session, listener);
         Ok(())
     }
@@ -361,9 +339,9 @@ mod tests {
             workspace: Some("w".into()),
         };
         endpoints
-            .ensure(home.path(), PaneServer::Host, identity, &serve_whoami())
+            .ensure(home.path(), identity, &serve_whoami())
             .unwrap();
-        let path = paneflow_home::pane_endpoint_path(home.path(), "a-session", PaneServer::Host);
+        let path = paneflow_home::pane_endpoint_path(home.path(), "a-session");
         let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
         let mut line = String::new();
         std::io::BufReader::new(stream)
@@ -375,46 +353,11 @@ mod tests {
         assert!(!endpoints.is_open("a-session"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn only_the_host_creates_a_pane_directory() {
-        let home = tempfile::tempdir().unwrap();
-        let endpoints = PaneEndpoints::default();
-        let identity = PaneIdentity {
-            session: "gone".into(),
-            workspace: None,
-        };
-        let refused = endpoints.ensure(
-            home.path(),
-            PaneServer::Worker,
-            identity.clone(),
-            &serve_whoami(),
-        );
-        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert!(!paneflow_home::pane_dir_in(home.path(), "gone").exists());
-        endpoints
-            .ensure(
-                home.path(),
-                PaneServer::Host,
-                identity.clone(),
-                &serve_whoami(),
-            )
-            .unwrap();
-        let window = PaneEndpoints::default();
-        window
-            .ensure(home.path(), PaneServer::Window, identity, &serve_whoami())
-            .unwrap();
-        assert!(
-            paneflow_home::pane_endpoint_path(home.path(), "gone", PaneServer::Window).exists()
-        );
-    }
-
     #[test]
     fn a_session_name_that_is_not_one_token_opens_no_endpoint() {
         let home = tempfile::tempdir().unwrap();
         let refused = PaneEndpoints::default().ensure(
             home.path(),
-            PaneServer::Worker,
             PaneIdentity {
                 session: "../escape".into(),
                 workspace: None,

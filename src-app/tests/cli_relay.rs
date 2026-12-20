@@ -223,8 +223,7 @@ fn outside(home: &Path, args: &[&str]) -> Output {
     command
         .args(args)
         .env(paneflow_home::HOME_ENV, home)
-        .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_ALLOW_SOCKET_OVERRIDE");
+        .env_remove("PANEFLOW_SOCKET_PATH");
     for key in paneflow_host::env::PANE_CONTEXT_ENV {
         command.env_remove(key);
     }

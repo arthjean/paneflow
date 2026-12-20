@@ -47,11 +47,13 @@ pub fn is_forbidden_child_env_key(key: &str) -> bool {
     is_inherited_agent_session_env_key(key)
         || is_loader_influencing_env_key(key)
         || is_resume_env_key(key)
-        || is_retired_window_env_key(key)
+        || is_retired_endpoint_env_key(key)
 }
 
-pub fn is_retired_window_env_key(key: &str) -> bool {
-    key.eq_ignore_ascii_case(paneflow_home::SOCKET_PATH_ENV)
+pub fn is_retired_endpoint_env_key(key: &str) -> bool {
+    paneflow_home::RETIRED_ENDPOINT_ENV
+        .iter()
+        .any(|retired| key.eq_ignore_ascii_case(retired))
 }
 
 pub fn is_resume_env_key(key: &str) -> bool {
@@ -76,7 +78,8 @@ pub fn inherited_env_keys_to_strip() -> Vec<std::ffi::OsString> {
                 is_inherited_host_terminal_env_key(key)
                     || is_inherited_agent_session_env_key(key)
                     || is_resume_env_key(key)
-                    || is_retired_window_env_key(key)
+                    || is_retired_endpoint_env_key(key)
+                    || key.eq_ignore_ascii_case(paneflow_home::PANE_HOST_ENDPOINT_ENV)
             })
         })
         .collect()
@@ -143,6 +146,18 @@ mod tests {
         assert!(is_forbidden_child_env_key("paneflow_resume_launcher"));
         assert!(!is_forbidden_child_env_key("PANEFLOW_SESSION_ID"));
         assert!(!is_inherited_host_terminal_env_key("PANEFLOW_SESSION_ID"));
+    }
+
+    #[test]
+    fn every_retired_endpoint_variable_is_forbidden_to_a_child_and_absent_from_the_pane_context() {
+        for key in paneflow_home::RETIRED_ENDPOINT_ENV {
+            assert!(is_forbidden_child_env_key(key), "{key}");
+            assert!(is_forbidden_child_env_key(&key.to_lowercase()), "{key}");
+            assert!(!PANE_CONTEXT_ENV.contains(&key), "{key}");
+        }
+        assert!(!is_forbidden_child_env_key(
+            paneflow_home::PANE_HOST_ENDPOINT_ENV
+        ));
     }
 
     #[test]
