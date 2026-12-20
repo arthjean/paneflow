@@ -284,6 +284,13 @@ impl TabSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DetachedPaneInventoryEntry {
+    pub pane: u64,
+    pub surface_ids: Vec<u64>,
+    pub surfaces: Vec<SurfaceDefinition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<WorkspaceId>,
@@ -293,6 +300,8 @@ pub struct WorkspaceSession {
     pub cwd: String,
     #[serde(default)]
     pub tabs: Vec<TabSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<DetachedPaneInventoryEntry>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub active_tab: usize,
     #[serde(rename = "layout", default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +387,14 @@ fn durable_identities(
             );
         }
     }
+    for pane in state.workspaces.iter_mut().flat_map(|ws| &mut ws.detached) {
+        assign_pane_sessions(
+            &mut pane.surfaces,
+            assign_missing_sessions,
+            &mut seen_sessions,
+            &mut assigned,
+        );
+    }
     assigned
 }
 
@@ -389,22 +406,7 @@ fn assign_surface_sessions(
 ) {
     match node {
         LayoutNode::Pane { surfaces } => {
-            for surface in surfaces.iter_mut() {
-                if !surface.is_terminal() {
-                    surface.session = None;
-                    continue;
-                }
-                let fresh = match &surface.session {
-                    Some(existing) => !seen.insert(existing.clone()),
-                    None => assign_missing,
-                };
-                if fresh {
-                    let id = SessionId::new();
-                    seen.insert(id.clone());
-                    surface.session = Some(id);
-                    assigned.sessions += 1;
-                }
-            }
+            assign_pane_sessions(surfaces, assign_missing, seen, assigned)
         }
         LayoutNode::Split { children, .. } => {
             for child in children.iter_mut() {
@@ -414,9 +416,33 @@ fn assign_surface_sessions(
     }
 }
 
+fn assign_pane_sessions(
+    surfaces: &mut [SurfaceDefinition],
+    assign_missing: bool,
+    seen: &mut std::collections::HashSet<SessionId>,
+    assigned: &mut DurableIdentityAssignment,
+) {
+    for surface in surfaces {
+        if !surface.is_terminal() {
+            surface.session = None;
+            continue;
+        }
+        let fresh = match &surface.session {
+            Some(existing) => !seen.insert(existing.clone()),
+            None => assign_missing,
+        };
+        if fresh {
+            let id = SessionId::new();
+            seen.insert(id.clone());
+            surface.session = Some(id);
+            assigned.sessions += 1;
+        }
+    }
+}
+
 fn migrate_workspace_v1(ws: &mut WorkspaceSession) {
     let legacy_layout = ws.legacy_layout.take();
-    if !ws.tabs.is_empty() {
+    if !ws.tabs.is_empty() || !ws.detached.is_empty() {
         return;
     }
     let Some(mut root) = legacy_layout else {

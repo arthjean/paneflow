@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::support::Client as HostControl;
 use paneflow_api::methods::layout::LEASE_SIZE;
 use paneflow_config::schema::{
-    LayoutNode, SESSION_SCHEMA_VERSION, SessionState, SurfaceDefinition, TabLayoutIds, TabSession,
-    WorkspaceSession,
+    DetachedPaneLocation, DetachedPaneSession, LayoutNode, SESSION_SCHEMA_VERSION, SessionId,
+    SessionState, SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
 };
 use serde_json::{Value, json};
 
@@ -77,6 +77,7 @@ fn session_file(title: &str, revision: u64) -> SessionState {
                 }),
                 ..TabSession::default()
             }],
+            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),
@@ -182,6 +183,99 @@ fn the_worker_loads_the_session_file_and_serves_its_view_and_revision() {
     assert_eq!(view["view"]["state"]["workspaces"][0]["id"], 10);
     assert_eq!(surface_names(&view), ["a"]);
     worker.stop();
+}
+
+#[test]
+fn the_worker_migrates_a_legacy_detachment_and_restores_the_inventory_on_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let mut before = session_file("alpha", 7);
+    let id = paneflow_config::schema::WorkspaceId::new();
+    let session = SessionId::new();
+    let workspace = &mut before.workspaces[0];
+    workspace.id = Some(id.clone());
+    let tab = &mut workspace.tabs[0];
+    tab.layout_ids.as_mut().unwrap().surfaces[0].push(14);
+    let Some(LayoutNode::Pane { surfaces }) = &mut tab.layout else {
+        panic!("the fixture has one pane");
+    };
+    surfaces[0].focus = Some(false);
+    surfaces.push(SurfaceDefinition {
+        cwd: Some("/work/detached".into()),
+        session: Some(session.clone()),
+        ..terminal("second")
+    });
+    let mut beta = session_file("beta", 7).workspaces.remove(0);
+    beta.layout_id = Some(15);
+    beta.tabs[0].layout_ids = Some(TabLayoutIds {
+        tab: 16,
+        panes: vec![17],
+        surfaces: vec![vec![18]],
+    });
+    before.workspaces.push(beta);
+    let placement = DetachedPaneSession {
+        location: DetachedPaneLocation {
+            workspace: 0,
+            tab: 0,
+            leaf: 0,
+        },
+        layout_leaf_count: Some(1),
+        pane: None,
+        x: 100.0,
+        y: 120.0,
+        width: 800.0,
+        height: 600.0,
+    };
+    before.detached_panes = vec![
+        placement.clone(),
+        placement.clone(),
+        DetachedPaneSession {
+            location: DetachedPaneLocation {
+                workspace: 1,
+                ..placement.location
+            },
+            pane: Some(999),
+            ..placement
+        },
+    ];
+    write_session(home.path(), &before);
+
+    let first = support::open(home.path()).unwrap();
+    let mut client = Client::connect(&endpoint(home.path()));
+    client.ok("layout.apply", json!({"op": rename_op(18, "kept")}));
+    let initial = client.ok("layout.view", json!({}));
+    drop(client);
+    first.stop();
+
+    let saved = read_session(home.path()).unwrap();
+    assert_eq!(saved.layout_revision, Some(8));
+    assert!(saved.detached_panes.is_empty());
+    let alpha = &saved.workspaces[0];
+    assert_eq!(alpha.id.as_ref(), Some(&id));
+    assert!(alpha.tabs.is_empty());
+    assert_eq!(alpha.detached.len(), 1);
+    assert_eq!(alpha.detached[0].pane, 12);
+    assert_eq!(alpha.detached[0].surface_ids, [13, 14]);
+    assert_eq!(
+        alpha.detached[0].surfaces[1].session.as_ref(),
+        Some(&session)
+    );
+    assert_eq!(
+        alpha.detached[0].surfaces[1].cwd.as_deref(),
+        Some("/work/detached")
+    );
+    assert_eq!(saved.workspaces[1].tabs.len(), 1);
+    assert!(saved.workspaces[1].detached.is_empty());
+
+    let second = support::open(home.path()).unwrap();
+    let mut client = Client::connect(&endpoint(home.path()));
+    let restored = client.ok("layout.view", json!({}));
+    let restored = &restored["view"]["state"]["workspaces"];
+    let initial = &initial["view"]["state"]["workspaces"];
+    assert_eq!(restored, initial);
+    assert_eq!(restored[0]["detached"][0]["active"], 1);
+    assert_eq!(restored[0]["tabs"], json!([]));
+    drop(client);
+    second.stop();
 }
 
 #[test]

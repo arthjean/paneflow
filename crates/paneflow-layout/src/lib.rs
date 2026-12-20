@@ -20,7 +20,9 @@ pub use model::{
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
 };
-pub use session::{DetachedBounds, DetachedPlacement, Loaded, export, export_node, load};
+pub use session::{
+    DetachedBounds, DetachedPlacement, Loaded, export, export_node, load, load_for_server,
+};
 pub use undo::{
     CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, HeldSession,
     MAX_CLOSED_RECORDS, UndoHistory,

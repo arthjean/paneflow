@@ -86,6 +86,7 @@ impl PaneFlowApp {
                             tab_session
                         })
                         .collect(),
+                    detached: Vec::new(),
                     active_tab: ws.active_tab_idx(),
                     legacy_layout: None,
                     custom_buttons: ws.custom_buttons.clone(),
@@ -1765,6 +1766,7 @@ mod tests {
                     layout: Some(layout.clone()),
                     ..Default::default()
                 }],
+                detached: Vec::new(),
                 active_tab: 0,
                 legacy_layout: Some(layout),
                 custom_buttons: Vec::new(),
@@ -2694,6 +2696,7 @@ mod tests {
                     title: String::new(),
                     cwd: String::new(),
                     tabs: Vec::new(),
+                    detached: Vec::new(),
                     active_tab: 0,
                     legacy_layout: None,
                     custom_buttons: Vec::new(),
@@ -2821,6 +2824,7 @@ mod tests {
                 title: _,
                 cwd: _,
                 tabs,
+                detached,
                 active_tab: _,
                 legacy_layout: _,
                 custom_buttons: _,
@@ -2830,6 +2834,11 @@ mod tests {
                 muted: _,
                 space: _,
             } = workspace;
+            writers.push((
+                "workspace.detached",
+                Writer::SessionFile,
+                !detached.is_empty(),
+            ));
             for tab in tabs {
                 let paneflow_config::schema::TabSession {
                     name: _,
@@ -2854,6 +2863,11 @@ mod tests {
         let mut state = session_with_tabs(2);
         state.next_layout_id = Some(9);
         state.layout_revision = Some(4);
+        state.workspaces[0].detached = vec![paneflow_config::schema::DetachedPaneInventoryEntry {
+            pane: 5,
+            surface_ids: vec![6],
+            surfaces: vec![paneflow_config::schema::SurfaceDefinition::default()],
+        }];
         state.detached_panes = vec![paneflow_config::schema::DetachedPaneSession {
             pane: Some(3),
             location: paneflow_config::schema::DetachedPaneLocation {

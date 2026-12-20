@@ -7,6 +7,7 @@ fn make_workspace(title: &str, cwd: &str, tabs: Vec<TabSession>) -> WorkspaceSes
         title: title.to_string(),
         cwd: cwd.to_string(),
         tabs,
+        detached: Vec::new(),
         active_tab: 0,
         legacy_layout: None,
         custom_buttons: vec![],
@@ -507,6 +508,44 @@ fn test_repair_keeps_a_terminal_without_session_as_a_new_terminal() {
         sessions.iter().filter(|id| id.is_none()).count(),
         1,
         "a terminal saved without a session reopens as a new terminal"
+    );
+}
+
+#[test]
+fn repair_deduplicates_an_inventory_session_against_a_placed_terminal() {
+    let session = SessionId::new();
+    let terminal = SurfaceDefinition {
+        session: Some(session.clone()),
+        ..SurfaceDefinition::default()
+    };
+    let mut detached = make_workspace("detached", "/work/detached", Vec::new());
+    detached.detached = vec![DetachedPaneInventoryEntry {
+        pane: 10,
+        surface_ids: vec![11, 12],
+        surfaces: vec![terminal.clone(), SurfaceDefinition::default()],
+    }];
+    let placed = make_workspace(
+        "placed",
+        "/work/placed",
+        vec![TabSession::with_layout(LayoutNode::Pane {
+            surfaces: vec![terminal],
+        })],
+    );
+    let mut state: SessionState =
+        serde_json::from_str(r#"{"version":3,"active_workspace":0,"workspaces":[]}"#).unwrap();
+    state.workspaces = vec![detached, placed];
+
+    assert_eq!(repair_durable_identities(&mut state).sessions, 1);
+    let saved = serde_json::to_string(&state).unwrap();
+    let mut restored: SessionState = serde_json::from_str(&saved).unwrap();
+    assert!(repair_durable_identities(&mut restored).is_empty());
+    let surfaces = &restored.workspaces[0].detached[0].surfaces;
+    assert!(surfaces[0].session.is_some());
+    assert_ne!(surfaces[0].session.as_ref(), Some(&session));
+    assert!(surfaces[1].session.is_none());
+    assert_eq!(
+        terminal_sessions(restored.workspaces[1].tabs[0].layout.as_ref().unwrap()),
+        [Some(session)]
     );
 }
 

@@ -413,8 +413,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 fn model_from_file(path: &Path) -> (Model, Loaded) {
     match read_session_file(path) {
         Ok(Some(session)) => {
-            let loaded = paneflow_layout::load(&session);
-            let model = loaded.model;
+            let model = paneflow_layout::load_for_server(&session);
             let floor = model.next_id();
             model
                 .ids()

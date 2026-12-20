@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use paneflow_config::schema::{
-    DetachedPaneLocation, DetachedPaneSession, LayoutNode, MAX_DETACHED_PANE_WINDOWS, SessionState,
-    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
+    DetachedPaneInventoryEntry, DetachedPaneLocation, DetachedPaneSession, LayoutNode,
+    MAX_DETACHED_PANE_WINDOWS, SessionState, SurfaceDefinition, TabLayoutIds, TabSession,
+    WorkspaceSession,
 };
 
 use crate::ids::{IdSource, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
@@ -10,7 +11,7 @@ use crate::model::{
     Child, Direction, MAX_PANE_SURFACES, MAX_TABS_PER_WORKSPACE, Node, Pane, Split, State, Surface,
     Tab, TabExtras, Workspace, WorkspaceExtras,
 };
-use crate::{Model, UndoHistory};
+use crate::{Model, Op, UndoHistory};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetachedBounds {
@@ -36,6 +37,7 @@ pub struct Loaded {
 
 struct Claims {
     seen: HashSet<u64>,
+    ambiguous: HashSet<u64>,
     highest: u64,
     reassigned: usize,
 }
@@ -47,7 +49,8 @@ impl Claims {
                 self.highest = self.highest.max(id);
                 id
             }
-            Some(_) => {
+            Some(id) => {
+                self.ambiguous.insert(id);
                 self.reassigned += 1;
                 0
             }
@@ -59,6 +62,7 @@ impl Claims {
 pub fn load(session: &SessionState) -> Loaded {
     let mut claims = Claims {
         seen: HashSet::new(),
+        ambiguous: HashSet::new(),
         highest: 0,
         reassigned: 0,
     };
@@ -67,6 +71,20 @@ pub fn load(session: &SessionState) -> Loaded {
         .iter()
         .map(|ws| load_workspace(ws, &mut claims))
         .collect();
+    for (workspace, saved) in workspaces.iter_mut().zip(&session.workspaces) {
+        workspace.detached = saved
+            .detached
+            .iter()
+            .map(|pane| {
+                load_pane(
+                    &pane.surfaces,
+                    Some(pane.pane),
+                    Some(&pane.surface_ids),
+                    &mut claims,
+                )
+            })
+            .collect();
+    }
     let floor = session.next_layout_id.unwrap_or(0).max(claims.highest + 1);
     let counter = IdSource::starting_at(floor);
     for ws in &mut workspaces {
@@ -84,7 +102,7 @@ pub fn load(session: &SessionState) -> Loaded {
         active_space: session.active_space.clone(),
         workspaces,
     };
-    let (detached, dropped_detached) = load_detached(&session.detached_panes, &state);
+    let (detached, dropped_detached) = load_detached(&session.detached_panes, &state, &claims);
     let mut model = Model::from_parts(state, counter, UndoHistory::default());
     model.set_revision(session.layout_revision.unwrap_or(0));
     Loaded {
@@ -93,6 +111,28 @@ pub fn load(session: &SessionState) -> Loaded {
         reassigned: claims.reassigned,
         dropped_detached,
     }
+}
+
+pub fn load_for_server(session: &SessionState) -> Model {
+    let Loaded {
+        mut model,
+        detached,
+        ..
+    } = load(session);
+    let revision = model.revision();
+    model.set_revision(0);
+    for placement in detached {
+        if let Err(error) = model.apply(
+            Op::DetachPane {
+                pane: placement.pane,
+            },
+            0,
+        ) {
+            tracing::warn!(pane = %placement.pane, %error, "session load: cannot migrate detached pane");
+        }
+    }
+    model.set_revision(revision);
+    model
 }
 
 fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
@@ -109,7 +149,7 @@ fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
             "session load: workspace holds too many tabs, keeping the first ones"
         );
     }
-    if tabs.is_empty() {
+    if tabs.is_empty() && ws.detached.is_empty() {
         tabs.push(empty_tab(TabId(0)));
     }
     let active_tab = ws.active_tab.min(tabs.len().saturating_sub(1));
@@ -185,35 +225,12 @@ fn load_node(
         LayoutNode::Pane { surfaces } => {
             let index = *leaf;
             *leaf += 1;
-            let pane_id = PaneId(claims.claim(ids.and_then(|ids| ids.panes.get(index).copied())));
-            let stated = ids.and_then(|ids| ids.surfaces.get(index));
-            let shaped =
-                stated.filter(|stated| stated.len() == surfaces.len().min(MAX_PANE_SURFACES));
-            if stated.is_some() && shaped.is_none() {
-                claims.reassigned += 1;
-            }
-            let mut definitions: Vec<SurfaceDefinition> =
-                surfaces.iter().take(MAX_PANE_SURFACES).cloned().collect();
-            if definitions.is_empty() {
-                definitions.push(SurfaceDefinition::default());
-            }
-            let active = definitions
-                .iter()
-                .position(|surface| surface.focus == Some(true))
-                .unwrap_or(0);
-            let surfaces = definitions
-                .into_iter()
-                .enumerate()
-                .map(|(i, definition)| Surface {
-                    id: SurfaceId(claims.claim(shaped.and_then(|ids| ids.get(i).copied()))),
-                    definition,
-                })
-                .collect();
-            Node::Pane(Pane {
-                id: pane_id,
+            Node::Pane(load_pane(
                 surfaces,
-                active,
-            })
+                ids.and_then(|ids| ids.panes.get(index).copied()),
+                ids.and_then(|ids| ids.surfaces.get(index).map(Vec::as_slice)),
+                claims,
+            ))
         }
         LayoutNode::Split {
             direction,
@@ -238,6 +255,41 @@ fn load_node(
     }
 }
 
+fn load_pane(
+    surfaces: &[SurfaceDefinition],
+    pane: Option<u64>,
+    stated: Option<&[u64]>,
+    claims: &mut Claims,
+) -> Pane {
+    let pane = PaneId(claims.claim(pane));
+    let shaped = stated.filter(|stated| stated.len() == surfaces.len().min(MAX_PANE_SURFACES));
+    if stated.is_some() && shaped.is_none() {
+        claims.reassigned += 1;
+    }
+    let mut definitions: Vec<SurfaceDefinition> =
+        surfaces.iter().take(MAX_PANE_SURFACES).cloned().collect();
+    if definitions.is_empty() {
+        definitions.push(SurfaceDefinition::default());
+    }
+    let active = definitions
+        .iter()
+        .position(|surface| surface.focus == Some(true))
+        .unwrap_or(0);
+    let surfaces = definitions
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition)| Surface {
+            id: SurfaceId(claims.claim(shaped.and_then(|ids| ids.get(i).copied()))),
+            definition,
+        })
+        .collect();
+    Pane {
+        id: pane,
+        surfaces,
+        active,
+    }
+}
+
 fn fill_workspace(ws: &mut Workspace, counter: &IdSource) {
     if ws.id.0 == 0 {
         ws.id = WorkspaceId(counter.allocate());
@@ -251,20 +303,14 @@ fn fill_workspace(ws: &mut Workspace, counter: &IdSource) {
         }
         tab.focused = tab.root.as_ref().and_then(Node::first_pane).map(|p| p.id);
     }
+    for pane in &mut ws.detached {
+        fill_pane(pane, counter);
+    }
 }
 
 fn fill_node(node: &mut Node, counter: &IdSource) {
     match node {
-        Node::Pane(pane) => {
-            if pane.id.0 == 0 {
-                pane.id = PaneId(counter.allocate());
-            }
-            for surface in &mut pane.surfaces {
-                if surface.id.0 == 0 {
-                    surface.id = SurfaceId(counter.allocate());
-                }
-            }
-        }
+        Node::Pane(pane) => fill_pane(pane, counter),
         Node::Split(split) => {
             split.id = SplitId(counter.allocate());
             for child in &mut split.children {
@@ -274,7 +320,22 @@ fn fill_node(node: &mut Node, counter: &IdSource) {
     }
 }
 
-fn load_detached(saved: &[DetachedPaneSession], state: &State) -> (Vec<DetachedPlacement>, usize) {
+fn fill_pane(pane: &mut Pane, counter: &IdSource) {
+    if pane.id.0 == 0 {
+        pane.id = PaneId(counter.allocate());
+    }
+    for surface in &mut pane.surfaces {
+        if surface.id.0 == 0 {
+            surface.id = SurfaceId(counter.allocate());
+        }
+    }
+}
+
+fn load_detached(
+    saved: &[DetachedPaneSession],
+    state: &State,
+    claims: &Claims,
+) -> (Vec<DetachedPlacement>, usize) {
     let mut placements: Vec<DetachedPlacement> = Vec::new();
     let mut dropped = 0usize;
     for entry in saved.iter().take(MAX_DETACHED_PANE_WINDOWS) {
@@ -282,11 +343,14 @@ fn load_detached(saved: &[DetachedPaneSession], state: &State) -> (Vec<DetachedP
             dropped += 1;
             continue;
         }
-        let by_id = entry
-            .pane
-            .map(PaneId)
-            .filter(|pane| state.find_pane(*pane).is_some());
-        let pane = by_id.or_else(|| positional_pane(state, entry));
+        let pane = match entry.pane {
+            Some(id) if claims.seen.contains(&id) && !claims.ambiguous.contains(&id) => {
+                let pane = PaneId(id);
+                state.find_pane(pane).map(|_| pane)
+            }
+            Some(_) => None,
+            None => positional_pane(state, entry),
+        };
         match pane {
             Some(pane) if !placements.iter().any(|placed| placed.pane == pane) => {
                 placements.push(DetachedPlacement {
@@ -351,6 +415,15 @@ fn export_workspace(ws: &Workspace) -> WorkspaceSession {
         title: ws.title.clone(),
         cwd: ws.cwd.clone(),
         tabs: ws.tabs.iter().map(export_tab).collect(),
+        detached: ws
+            .detached
+            .iter()
+            .map(|pane| DetachedPaneInventoryEntry {
+                pane: pane.id.0,
+                surface_ids: pane.surfaces.iter().map(|surface| surface.id.0).collect(),
+                surfaces: export_surfaces(pane),
+            })
+            .collect(),
         active_tab: ws.active_tab,
         legacy_layout: ws.extras.legacy_layout.clone(),
         custom_buttons: ws.extras.custom_buttons.clone(),
@@ -388,15 +461,7 @@ fn export_tab(tab: &Tab) -> TabSession {
 pub fn export_node(node: &Node) -> LayoutNode {
     match node {
         Node::Pane(pane) => LayoutNode::Pane {
-            surfaces: pane
-                .surfaces
-                .iter()
-                .enumerate()
-                .map(|(index, surface)| SurfaceDefinition {
-                    focus: Some(index == pane.active),
-                    ..surface.definition.clone()
-                })
-                .collect(),
+            surfaces: export_surfaces(pane),
         },
         Node::Split(split) => LayoutNode::Split {
             direction: split.direction.as_layout_str().to_string(),
@@ -415,6 +480,17 @@ pub fn export_node(node: &Node) -> LayoutNode {
                 .collect(),
         },
     }
+}
+
+fn export_surfaces(pane: &Pane) -> Vec<SurfaceDefinition> {
+    pane.surfaces
+        .iter()
+        .enumerate()
+        .map(|(index, surface)| SurfaceDefinition {
+            focus: Some(index == pane.active),
+            ..surface.definition.clone()
+        })
+        .collect()
 }
 
 fn export_detached(state: &State, detached: &[DetachedPlacement]) -> Vec<DetachedPaneSession> {
@@ -471,6 +547,7 @@ mod tests {
                 }),
                 ..TabSession::default()
             }],
+            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),

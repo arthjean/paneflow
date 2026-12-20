@@ -298,6 +298,94 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
 }
 
 #[test]
+fn a_confirmed_restart_reopens_a_detached_terminal_without_a_tab_or_an_orphan() {
+    use paneflow_host::process::ProcessVerdict;
+
+    allow_breakaway_like_the_desktop_does();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let hello = ClientHello::local("detached-restart-test");
+    let control_hello = ClientHello::control(&hello.client);
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    std::fs::write(
+        home.join("paneflow.json"),
+        json!({"default_shell": shell, "shell_integration": false}).to_string(),
+    )
+    .unwrap();
+    let first = bootstrap::ensure_host_running_for(
+        home,
+        &host_executable(),
+        &hello.client,
+        bootstrap::HostLifetime::EndsWithCaller,
+    )
+    .unwrap();
+    let mut control = HostClient::connect(&endpoint, &control_hello).unwrap();
+    control
+        .call("workspace.up", json!({"panes": [{"cwd": home}]}))
+        .unwrap();
+    let before = control.call("layout.view", json!({})).unwrap();
+    let workspace = &before["view"]["state"]["workspaces"][0];
+    let pane = &workspace["tabs"][0]["root"];
+    let surface = &pane["surfaces"][0];
+    let session = serde_json::from_value(surface["definition"]["session"].clone()).unwrap();
+    let mut host = HostClient::connect(&endpoint, &hello).unwrap();
+    let original = host.inspect(&session).unwrap().manifest;
+    let original_process = original.process.unwrap();
+    let orphan: SessionSummary =
+        serde_json::from_value(host.call("session.create", shell_params()).unwrap()).unwrap();
+    assert!(orphan.live);
+    assert!(original_process.is_provably_live());
+    control
+        .call(
+            "layout.apply",
+            json!({"ops": [{"op": "detach_pane", "pane": pane["id"]}]}),
+        )
+        .unwrap();
+    drop(control);
+    drop(host);
+
+    let next = bootstrap::restart_host_with(home, &hello.client, || Ok(host_executable())).unwrap();
+    let old_process = original_process.verify();
+    let restored = HostClient::connect(&endpoint, &control_hello)
+        .and_then(|mut control| control.call("layout.view", json!({})));
+    let mut host = HostClient::connect(&endpoint, &hello).unwrap();
+    let sessions = host.list(None);
+    let manifest = host.inspect(&session).map(|summary| summary.manifest);
+    let stopping = host.call("host.shutdown", json!({"force": true, "save": true}));
+    drop(host);
+    assert_eq!(stopping.unwrap()["stopping"], true);
+    assert!(wait_unreachable(home, &endpoint, &hello));
+
+    assert_ne!(first.identity.host_instance, next.identity.host_instance);
+    assert_eq!(old_process, ProcessVerdict::Gone);
+    let restored = restored.unwrap();
+    let restored = &restored["view"]["state"]["workspaces"][0];
+    assert_eq!(restored["id"], workspace["id"]);
+    assert_eq!(restored["tabs"], json!([]));
+    let detached = restored["detached"].as_array().unwrap();
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0]["id"], pane["id"]);
+    assert_eq!(detached[0]["surfaces"][0]["id"], surface["id"]);
+    assert_eq!(
+        detached[0]["surfaces"][0]["definition"]["session"],
+        session.as_str()
+    );
+    let live_sessions: Vec<_> = sessions
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.live)
+        .map(|row| row.session)
+        .collect();
+    assert_eq!(live_sessions, [session]);
+    let manifest = manifest.unwrap();
+    assert_eq!(manifest.generation, original.generation.next());
+    assert_eq!(manifest.cwd, original.cwd);
+    assert_eq!(manifest.workspace, original.workspace);
+    assert_ne!(manifest.process.unwrap(), original_process);
+}
+
+#[test]
 fn an_endpoint_claimed_during_startup_survives_and_the_caller_sees_the_new_log_tail() {
     allow_breakaway_like_the_desktop_does();
     let home = tempfile::tempdir().unwrap();

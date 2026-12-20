@@ -112,6 +112,7 @@ fn session_file(cwd: &Path) -> SessionState {
                 }),
                 ..TabSession::default()
             }],
+            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),
