@@ -1370,8 +1370,8 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_departed_descendant_whose_pid_is_recycled_is_resolved_without_signaling_the_newcomer() {
-        let mut root = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30"])
+        let mut root = std::process::Command::new("sleep")
+            .arg("30")
             .spawn()
             .unwrap();
         let root_identity = ProcessIdentity::capture(root.id());
