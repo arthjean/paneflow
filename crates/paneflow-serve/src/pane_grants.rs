@@ -1,23 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use paneflow_api::grants::{
     GrantHolder, GrantOrigin, GrantScope, GrantSet, MAX_GRANTS, MAX_GRANTS_PER_HOLDER, PaneGrant,
     Right,
 };
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GrantFile {
-    revision: u64,
-    grants: Vec<PaneGrant>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    spawned_by: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    revoked_profiles: Vec<(GrantHolder, GrantOrigin)>,
-}
 
 #[derive(Debug, Default)]
 struct StoreState {
@@ -37,7 +24,6 @@ pub struct Change {
 
 #[derive(Debug)]
 pub struct PaneGrantStore {
-    path: Option<PathBuf>,
     state: Mutex<StoreState>,
 }
 
@@ -48,17 +34,6 @@ pub struct NewGrant {
     pub expires_at_ms: Option<u64>,
     pub delegated_from: Option<String>,
     pub origin: GrantOrigin,
-}
-
-fn read_file(path: &Path) -> Result<Option<GrantFile>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| format!("cannot parse {}: {error}", path.display()))
 }
 
 fn descendants(grants: &[PaneGrant], roots: BTreeSet<String>) -> BTreeSet<String> {
@@ -114,95 +89,45 @@ impl StoreState {
         }
     }
 
-    fn file(&self) -> GrantFile {
-        GrantFile {
+    fn commit(&mut self, revoked: Vec<String>) -> Change {
+        self.revision += 1;
+        Change {
             revision: self.revision,
-            grants: self.grants.clone(),
-            spawned_by: self.spawned_by.clone(),
-            revoked_profiles: self.revoked_profiles.clone(),
+            revoked,
+            set: self.set(),
         }
+    }
+
+    fn store(&mut self, grant: NewGrant, now_ms: u64) -> (PaneGrant, Change) {
+        self.issued += 1;
+        let created = PaneGrant {
+            id: format!("g-{}-{}", self.revision + 1, self.issued),
+            holder: grant.holder,
+            rights: paneflow_api::grants::normalized_rights(&grant.rights),
+            scope: grant.scope,
+            expires_at_ms: grant.expires_at_ms,
+            delegated_from: grant.delegated_from,
+            origin: grant.origin,
+            granted_at_ms: now_ms,
+        };
+        self.grants.push(created.clone());
+        let change = self.commit(Vec::new());
+        (created, change)
     }
 }
 
 impl PaneGrantStore {
-    pub fn open(home: &Path, now_ms: u64) -> Self {
-        let path = paneflow_home::serve_grants_path_in(home);
-        let mut state = StoreState::default();
-        match read_file(&path) {
-            Ok(Some(file)) => {
-                state.revision = file.revision;
-                state.grants = file.grants;
-                state.spawned_by = file.spawned_by;
-                state.revoked_profiles = file.revoked_profiles;
-            }
-            Ok(None) => {}
-            Err(cause) => {
-                log::warn!("paneflow-serve: starting with no grant: {cause}");
-            }
-        }
-        state.revision = state.revision.max(now_ms);
-        let expired = state
-            .grants
-            .iter()
-            .filter(|grant| !grant.is_live_at(now_ms))
-            .map(|grant| grant.id.clone())
-            .collect();
-        state.drop_with_delegations(expired);
-        let store = Self {
-            path: Some(path),
-            state: Mutex::new(state),
-        };
-        store.persist(&store.lock());
-        store
-    }
-
-    pub fn in_memory(home: &Path, now_ms: u64) -> Self {
-        let leftover = paneflow_home::serve_grants_path_in(home);
-        match std::fs::remove_file(&leftover) {
-            Ok(()) => log::info!(
-                "paneflow-serve: removed {}, a grant file no server reads",
-                leftover.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!(
-                "paneflow-serve: cannot remove {}: {error}",
-                leftover.display()
-            ),
-        }
-        let state = StoreState {
-            revision: now_ms,
-            ..StoreState::default()
-        };
+    pub fn new(now_ms: u64) -> Self {
         Self {
-            path: None,
-            state: Mutex::new(state),
+            state: Mutex::new(StoreState {
+                revision: now_ms,
+                ..StoreState::default()
+            }),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn persist(&self, state: &StoreState) {
-        let Some(path) = self.path.as_deref() else {
-            return;
-        };
-        let Ok(bytes) = serde_json::to_vec_pretty(&state.file()) else {
-            return;
-        };
-        if let Err(error) = paneflow_host::manifest::write_atomically(path, &bytes) {
-            log::warn!("paneflow-serve: cannot write {}: {error}", path.display());
-        }
-    }
-
-    fn commit(&self, state: &mut StoreState, revoked: Vec<String>) -> Change {
-        state.revision += 1;
-        self.persist(state);
-        Change {
-            revision: state.revision,
-            revoked,
-            set: state.set(),
-        }
     }
 
     pub fn set(&self) -> GrantSet {
@@ -226,29 +151,11 @@ impl PaneGrantStore {
         if !state.has_room_for(&grant.holder) {
             return None;
         }
-        Some(self.store(&mut state, grant, now_ms))
+        Some(state.store(grant, now_ms))
     }
 
     pub fn create(&self, grant: NewGrant, now_ms: u64) -> (PaneGrant, Change) {
-        let mut state = self.lock();
-        self.store(&mut state, grant, now_ms)
-    }
-
-    fn store(&self, state: &mut StoreState, grant: NewGrant, now_ms: u64) -> (PaneGrant, Change) {
-        state.issued += 1;
-        let created = PaneGrant {
-            id: format!("g-{}-{}", state.revision + 1, state.issued),
-            holder: grant.holder,
-            rights: paneflow_api::grants::normalized_rights(&grant.rights),
-            scope: grant.scope,
-            expires_at_ms: grant.expires_at_ms,
-            delegated_from: grant.delegated_from,
-            origin: grant.origin,
-            granted_at_ms: now_ms,
-        };
-        state.grants.push(created.clone());
-        let change = self.commit(state, Vec::new());
-        (created, change)
+        self.lock().store(grant, now_ms)
     }
 
     pub fn revoke(&self, id: &str) -> Option<Change> {
@@ -264,7 +171,7 @@ impl PaneGrantStore {
             .collect();
         state.revoked_profiles.extend(profile_grants);
         let revoked = state.drop_with_delegations(BTreeSet::from([id.to_string()]));
-        Some(self.commit(&mut state, revoked))
+        Some(state.commit(revoked))
     }
 
     pub fn reconcile(
@@ -290,7 +197,6 @@ impl PaneGrantStore {
             .filter(|child| generation_of(child).is_some())
             .cloned()
             .collect();
-        let spawns_before = state.spawned_by.len() + state.revoked_profiles.len();
         state
             .spawned_by
             .retain(|child, _| live_sessions.contains(child));
@@ -328,17 +234,10 @@ impl PaneGrantStore {
             });
             added = true;
         }
-        if revoked.is_empty()
-            && !added
-            && spawns_before == state.spawned_by.len() + state.revoked_profiles.len()
-        {
-            return None;
-        }
         if revoked.is_empty() && !added {
-            self.persist(&state);
             return None;
         }
-        Some(self.commit(&mut state, revoked))
+        Some(state.commit(revoked))
     }
 
     pub fn record_spawn(&self, parent: &str, child: &str) {
@@ -346,7 +245,6 @@ impl PaneGrantStore {
         state
             .spawned_by
             .insert(child.to_string(), parent.to_string());
-        self.persist(&state);
     }
 
     pub fn spawned_by(&self, child: &str) -> Option<String> {
@@ -388,8 +286,7 @@ mod tests {
 
     #[test]
     fn a_stored_grant_records_its_holder_rights_scope_expiry_and_parent() {
-        let home = tempfile::tempdir().expect("a home");
-        let store = PaneGrantStore::open(home.path(), 10);
+        let store = PaneGrantStore::new(10);
         let (parent, _) = store.create(new_grant("s-1", Some(500)), 10);
         let (child, change) = store.create(
             NewGrant {
@@ -411,9 +308,8 @@ mod tests {
     }
 
     #[test]
-    fn a_full_store_issues_no_grant_and_its_set_fits_one_host_frame() {
-        let home = tempfile::tempdir().expect("a home");
-        let store = PaneGrantStore::open(home.path(), 1_763_900_000_000);
+    fn a_full_store_issues_no_grant_and_its_set_fits_one_control_message() {
+        let store = PaneGrantStore::new(1_763_900_000_000);
         let sessions: Vec<String> = (0..MAX_GRANTS / MAX_GRANTS_PER_HOLDER + 1)
             .map(|_| paneflow_config::schema::SessionId::new().to_string())
             .collect();
@@ -445,55 +341,21 @@ mod tests {
         assert_eq!(store.set().grants.len(), MAX_GRANTS);
         let last = sessions.last().expect("a session");
         assert!(store.issue(wanted(last, None), 0).is_none());
-        let frame = serde_json::to_vec(&serde_json::json!({
-            "jsonrpc": "2.0",
+        let reply = serde_json::to_vec(&serde_json::json!({
             "id": u64::MAX,
-            "method": "host.grants.set",
-            "params": store.set(),
+            "result": store.set(),
         }))
-        .expect("a frame");
+        .expect("a reply");
         assert!(
-            frame.len() < paneflow_ipc_client::host_control::MAX_CONTROL_FRAME_BYTES,
+            reply.len() < paneflow_wire::ControlLimits::default().max_message_bytes,
             "{} bytes",
-            frame.len()
+            reply.len()
         );
-    }
-
-    #[test]
-    fn a_restart_restores_live_grants_and_drops_expired_ones_with_their_delegations() {
-        let home = tempfile::tempdir().expect("a home");
-        let store = PaneGrantStore::open(home.path(), 10);
-        let (lasting, _) = store.create(new_grant("s-1", None), 10);
-        let (short, _) = store.create(new_grant("s-2", Some(50)), 10);
-        store.create(
-            NewGrant {
-                delegated_from: Some(short.id.clone()),
-                ..new_grant("s-3", None)
-            },
-            10,
-        );
-        let revision = store.set().revision;
-        drop(store);
-        let reopened = PaneGrantStore::open(home.path(), 60);
-        let ids: Vec<String> = reopened.set().grants.into_iter().map(|g| g.id).collect();
-        assert_eq!(ids, vec![lasting.id]);
-        assert!(reopened.set().revision >= revision);
-    }
-
-    #[test]
-    fn an_unparseable_grant_file_starts_the_store_empty() {
-        let home = tempfile::tempdir().expect("a home");
-        let path = paneflow_home::serve_grants_path_in(home.path());
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("serve dir");
-        std::fs::write(&path, "{not json").expect("written");
-        let store = PaneGrantStore::open(home.path(), 10);
-        assert!(store.set().grants.is_empty());
     }
 
     #[test]
     fn reconciling_drops_grants_of_ended_or_restarted_holders() {
-        let home = tempfile::tempdir().expect("a home");
-        let store = PaneGrantStore::open(home.path(), 10);
+        let store = PaneGrantStore::new(10);
         store.create(new_grant("s-ended", None), 10);
         store.create(new_grant("s-restarted", None), 10);
         let (kept, _) = store.create(new_grant("s-live", None), 10);

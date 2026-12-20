@@ -135,25 +135,3 @@ method! {
         examples: [({"session": "223e4567-e89b-42d3-a456-426614174000", "rights": ["write"]} => {"granted": true, "id": "g-2", "expires_at_ms": 1_800_000_000_000_u64})],
     }
 }
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GrantsInstalled {
-    pub revision: u64,
-    pub installed: bool,
-}
-
-method! {
-    HostGrantsSet {
-        name: "host.grants.set",
-        summary: "Replace the grant set the host applies to callers in a pane.",
-        owner: Owner::Host,
-        fallback: NO_FALLBACK,
-        gate: Gate::Open,
-        audience: Audience::PaneflowOnly,
-        reply: Reply::Ready,
-        params: GrantSet,
-        result: GrantsInstalled,
-        examples: [({"revision": 4, "grants": []} => {"revision": 4, "installed": true})],
-    }
-}

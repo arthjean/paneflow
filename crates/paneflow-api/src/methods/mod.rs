@@ -317,7 +317,6 @@ pub fn host_protocol_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::ApprovalFollow>(),
         Descriptor::of::<session::ApprovalDecide>(),
         Descriptor::of::<session::AgentEvent>(),
-        Descriptor::of::<grant::HostGrantsSet>(),
     ]
 }
 
