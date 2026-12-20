@@ -1503,10 +1503,17 @@ mod tests {
         use crate::terminal::host_link::HostLinkEndKind;
         use paneflow_host::server::ServerHandle;
         use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::data::UNSEALED_NONCE;
 
         let _accounting = checkpoint_accounting_lock();
 
         let home = tempfile::tempdir().expect("host home");
+        std::fs::write(
+            home.path().join("before.txt"),
+            b"MIRROR_BEFORE\r\nREADY_SIGNAL",
+        )
+        .expect("before fixture");
+        std::fs::write(home.path().join("after.txt"), b"MIRROR_AFTER\r\n").expect("after fixture");
         let endpoint = attached_host_endpoint(home.path());
         let host = SessionHost::open(
             home.path(),
@@ -1522,19 +1529,19 @@ mod tests {
         let (shell, args, before_command) = (
             "cmd.exe",
             vec!["/Q".to_string(), "/D".to_string()],
-            "echo MIRROR_BE^FORE\r\n",
+            "type before.txt&set /p PF_PROBE=&type after.txt&set /p PF_PROBE=\r",
         );
         #[cfg(unix)]
         let (shell, args, before_command) = (
             "/bin/sh",
             Vec::<String>::new(),
-            "echo MIRROR_BE\"FORE\"\r\n",
+            "cat before.txt; read -r PF_PROBE; cat after.txt; read -r PF_PROBE\r",
         );
         let created = client
             .create(&CreateSession {
                 session: None,
                 workspace: None,
-                cwd: Some(std::env::temp_dir().display().to_string()),
+                cwd: Some(home.path().display().to_string()),
                 shell: Some(shell.to_string()),
                 args,
                 env: Default::default(),
@@ -1555,14 +1562,44 @@ mod tests {
         client
             .input(&session, generation, before_command.as_bytes())
             .expect("input before the checkpoint");
-        let drained = read_through(output, "MIRROR_BEFORE");
+        let drained = read_through(output, "READY_SIGNAL");
         assert!(
-            String::from_utf8_lossy(&drained).contains("MIRROR_BEFORE"),
-            "the host consumed the first command before the checkpoint"
+            String::from_utf8_lossy(&drained).contains("READY_SIGNAL"),
+            "the program reaches the input barrier before the checkpoint"
         );
 
         assert_eq!(client.identity().host_instance, *host.instance());
-        let later = client.terminal(&endpoint, &session).unwrap().into_output();
+        let journal = host.data_source(&session, Some(generation)).unwrap().2;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (later, offset) = loop {
+            let offset = journal.end_offset();
+            let attempt = client.terminal(&endpoint, &session).unwrap();
+            if journal.end_offset() == offset {
+                break (attempt, offset);
+            }
+            attempt.into_output().close();
+            assert!(
+                Instant::now() < deadline,
+                "the observer could not capture a checkpoint at a stable journal offset"
+            );
+        };
+        let checkpoint = data_stream::restore_snapshot(
+            &later.snapshot,
+            paneflow_host::CellSize {
+                width: 8,
+                height: 16,
+            },
+            1_000,
+            ghostty::TerminalAppearance::default(),
+        )
+        .expect("observer decodes its checkpoint")
+        .format(ghostty::FormatterOptions::plain_text())
+        .expect("observer checkpoint text");
+        assert!(
+            checkpoint.contains("MIRROR_BEFORE") && !checkpoint.contains("MIRROR_AFTER"),
+            "the observer checkpoint contains the first output: {checkpoint:?}"
+        );
+        let later = later.into_output();
         let size = TerminalWindowSize::new(80, 24, 8, 16);
         let (mirror, pending, mut events_rx) = GhosttySession::pending(size);
         let test_attachment = test_attachment(&endpoint, &hello, &created);
@@ -1584,12 +1621,12 @@ mod tests {
 
         let restored = mirror.screen_text().unwrap_or_default();
         assert!(
-            restored.contains("MIRROR_BEFORE"),
+            restored.matches("MIRROR_BEFORE").count() == 1 && !restored.contains("MIRROR_AFTER"),
             "the checkpoint restores the host screen: {restored:?}"
         );
 
         assert!(
-            mirror.write(b"echo MIRROR_AFTER\r\n".to_vec()).is_sent(),
+            mirror.write(b"proceed\r".to_vec()).is_sent(),
             "the mirror accepts input while attached"
         );
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -1602,18 +1639,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(
-            mirrored.contains("MIRROR_AFTER"),
-            "input reaches the host and its output streams back: {mirrored:?}"
+            mirrored.matches("MIRROR_BEFORE").count() == 1
+                && mirrored.matches("MIRROR_AFTER").count() == 1
+                && mirrored.find("MIRROR_BEFORE") < mirrored.find("MIRROR_AFTER"),
+            "the mirror displays both outputs once and in order: {mirrored:?}"
         );
         let streamed = read_through(later, "MIRROR_AFTER");
-        let streamed = String::from_utf8_lossy(&streamed).into_owned();
         assert!(
-            streamed.contains("MIRROR_AFTER"),
-            "the tail past the checkpoint carries the later bytes: {streamed:?}"
+            String::from_utf8_lossy(&streamed).contains("MIRROR_AFTER"),
+            "the tail past the checkpoint carries the later output: {:?}",
+            String::from_utf8_lossy(&streamed)
         );
+        let tail = journal
+            .read(offset, usize::MAX)
+            .expect("the fixture journal retains the checkpoint offset");
+        let mut published = Vec::new();
+        for piece in InbandScanner::new(UNSEALED_NONCE).feed(&tail.data) {
+            if let Piece::Bytes(bytes) = piece {
+                published.extend(bytes);
+            }
+        }
         assert!(
-            !streamed.contains("MIRROR_BEFORE"),
-            "bytes already in the checkpoint are never streamed again: {streamed:?}"
+            published.starts_with(&streamed),
+            "observer output must start at journal byte {offset}: expected {:?}, received {:?}",
+            String::from_utf8_lossy(&published),
+            String::from_utf8_lossy(&streamed)
         );
 
         client
