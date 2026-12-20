@@ -7,8 +7,8 @@ use paneflow_config::schema::{
 
 use crate::ids::{IdSource, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
 use crate::model::{
-    Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane, Split,
-    State, Surface, SurfaceKind, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane, Placement,
+    Split, State, Surface, SurfaceKind, Tab, TabExtras, Workspace, WorkspaceExtras,
 };
 use crate::session::{empty_tab, export_node};
 use crate::tree;
@@ -222,6 +222,15 @@ pub enum Op {
     DetachPane {
         pane: PaneId,
     },
+    PlaceDetachedPane {
+        pane: PaneId,
+        target: PaneId,
+        direction: Direction,
+        edge: Edge,
+    },
+    CloseDetachedPane {
+        pane: PaneId,
+    },
     RestoreLayout {
         tab: TabId,
         layout: NewNode,
@@ -325,6 +334,8 @@ impl Op {
             Self::ApplyPreset { .. } => "apply_preset",
             Self::SetZoom { .. } => "set_zoom",
             Self::DetachPane { .. } => "detach_pane",
+            Self::PlaceDetachedPane { .. } => "place_detached_pane",
+            Self::CloseDetachedPane { .. } => "close_detached_pane",
             Self::RestoreLayout { .. } => "restore_layout",
             Self::LaunchTemplate { .. } => "launch_template",
             Self::UndoClose { .. } => "undo_close",
@@ -481,6 +492,13 @@ pub(crate) fn run(s: &mut Scratch, op: Op) -> Result<(), OpError> {
         Op::ApplyPreset { tab, preset } => apply_preset(s, tab, preset),
         Op::SetZoom { tab, pane } => set_zoom(s, tab, pane),
         Op::DetachPane { pane } => detach_pane(s, pane),
+        Op::PlaceDetachedPane {
+            pane,
+            target,
+            direction,
+            edge,
+        } => place_detached_pane(s, pane, target, direction, edge),
+        Op::CloseDetachedPane { pane } => close_detached_pane(s, pane),
         Op::RestoreLayout { tab, layout } => restore_layout(s, tab, layout),
         Op::LaunchTemplate {
             workspace,
@@ -676,25 +694,42 @@ fn split(
     new: NewPane,
     focus: bool,
 ) -> Result<(), OpError> {
-    let tab = tab_of_pane(&mut s.state, target)?;
+    check_split_target(tab_of_pane(&mut s.state, target)?)?;
+    let pane = build_pane(s, new)?;
+    let new_id = pane.id;
+    let Scratch { state, counter, .. } = s;
+    let tab = tab_of_pane(state, target)?;
+    split_with_pane(tab, target, direction, edge, pane, counter)?;
+    if focus {
+        s.focus(Some(new_id));
+    }
+    Ok(())
+}
+
+fn check_split_target(tab: &Tab) -> Result<(), OpError> {
     if tab.zoomed.is_some() {
         return Err(OpError::Zoomed);
     }
     if tab.pane_count() >= MAX_PANES {
         return Err(OpError::PaneLimit);
     }
-    let pane = build_pane(s, new)?;
+    Ok(())
+}
+
+fn split_with_pane(
+    tab: &mut Tab,
+    target: PaneId,
+    direction: Direction,
+    edge: Edge,
+    pane: Pane,
+    counter: &IdSource,
+) -> Result<(), OpError> {
     let new_id = pane.id;
-    let Scratch { state, counter, .. } = s;
-    let tab = tab_of_pane(state, target)?;
     let root = tab.root.as_mut().ok_or(OpError::NotFound)?;
     root.split_at_pane(target, direction, pane, &mut next_split(counter))
         .map_err(|_| OpError::NotFound)?;
     if edge == Edge::Before {
         root.swap_panes(target, new_id);
-    }
-    if focus {
-        s.focus(Some(new_id));
     }
     Ok(())
 }
@@ -1621,6 +1656,39 @@ fn detach_pane(s: &mut Scratch, pane: PaneId) -> Result<(), OpError> {
             }
         }
     }
+    Ok(())
+}
+
+fn place_detached_pane(
+    s: &mut Scratch,
+    pane: PaneId,
+    target: PaneId,
+    direction: Direction,
+    edge: Edge,
+) -> Result<(), OpError> {
+    let source = s.state.find_pane(pane).ok_or(OpError::NotFound)?;
+    let Placement::Detached(index) = source.placement else {
+        return Err(OpError::Invalid);
+    };
+    let (workspace, tab) = placed(&s.state, target)?;
+    if workspace != source.workspace_index {
+        return Err(OpError::Invalid);
+    }
+    let ws = &mut s.state.workspaces[workspace];
+    check_split_target(&ws.tabs[tab])?;
+    let pane = ws.detached.remove(index);
+    split_with_pane(&mut ws.tabs[tab], target, direction, edge, pane, &s.counter)
+}
+
+fn close_detached_pane(s: &mut Scratch, pane: PaneId) -> Result<(), OpError> {
+    let location = s.state.find_pane(pane).ok_or(OpError::NotFound)?;
+    let Placement::Detached(index) = location.placement else {
+        return Err(OpError::NotFound);
+    };
+    let removed = s.state.workspaces[location.workspace_index]
+        .detached
+        .remove(index);
+    stop_all(s, surface_sessions(&removed));
     Ok(())
 }
 
