@@ -37,6 +37,7 @@ pub mod registry;
 pub mod script_backend;
 pub mod server;
 pub mod server_copy;
+pub mod snapshot_digest;
 pub mod state;
 pub mod structural;
 pub mod sweep;

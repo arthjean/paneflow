@@ -17,6 +17,12 @@ pub const W03_SINGLE_FLOOD_BYTES: u64 = 32 * 1024 * 1024;
 pub const W05_BATCHES: usize = 10;
 pub const W05_BATCH_SIZE: usize = 50;
 pub const W05_FLOOD_BYTES: u64 = 64 * 1024;
+pub const W05_IDLE_WINDOW: Duration = Duration::from_secs(1);
+pub const W05_SETTLE_LIMIT: Duration = Duration::from_secs(10);
+pub const W05_RESIDENT_SAMPLES: usize = 5;
+pub const W05_SAMPLE_GAP: Duration = Duration::from_millis(50);
+pub const W05_SEEDED_LEAK_VARIABLES: usize = 2;
+pub const W05_SEEDED_LEAK_BYTES: usize = 24 * 1024;
 
 pub const NFR08_IDLE_P95_MS: f64 = 30.0;
 pub const NFR08_IDLE_P99_MS: f64 = 100.0;
@@ -780,6 +786,81 @@ pub fn workload_throughput(
     })
 }
 
+pub struct SettledSample {
+    pub settled: bool,
+    pub settle_ms: f64,
+    pub resident: Vec<u64>,
+}
+
+fn seeded_leak_env() -> std::collections::BTreeMap<String, String> {
+    (0..W05_SEEDED_LEAK_VARIABLES)
+        .map(|index| {
+            (
+                format!("PANEFLOW_BENCH_SEEDED_LEAK_{index}"),
+                "x".repeat(W05_SEEDED_LEAK_BYTES),
+            )
+        })
+        .collect()
+}
+
+fn idle_threads(host_pid: u32) -> Option<u64> {
+    let until = Instant::now() + W05_IDLE_WINDOW;
+    let mut fewest: Option<u64> = None;
+    loop {
+        if let Some(threads) = super::process_counters(host_pid).0 {
+            fewest = Some(fewest.map_or(threads, |fewest| fewest.min(threads)));
+        }
+        if Instant::now() >= until {
+            return fewest;
+        }
+        std::thread::sleep(W05_SAMPLE_GAP);
+    }
+}
+
+fn settled_sample(host_pid: u32, idle_threads: Option<u64>) -> SettledSample {
+    let started = Instant::now();
+    let settled = loop {
+        let threads = super::process_counters(host_pid).0;
+        match threads.zip(idle_threads) {
+            Some((threads, idle)) if threads <= idle + NFR05_COUNTER_SLACK => break true,
+            None => break false,
+            Some(_) if started.elapsed() >= W05_SETTLE_LIMIT => break false,
+            Some(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let settle_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut resident = Vec::with_capacity(W05_RESIDENT_SAMPLES);
+    for index in 0..W05_RESIDENT_SAMPLES {
+        if index > 0 {
+            std::thread::sleep(W05_SAMPLE_GAP);
+        }
+        resident.extend(super::resident_bytes(host_pid));
+    }
+    SettledSample {
+        settled,
+        settle_ms,
+        resident,
+    }
+}
+
+pub fn retained_floor(resident: &[u64]) -> Option<u64> {
+    resident.iter().copied().min()
+}
+
+pub fn tail_slope(points: &[(f64, f64)]) -> Option<f64> {
+    (points.len() >= 2).then(|| {
+        let n = points.len() as f64;
+        let mean_x = points.iter().map(|(x, _)| x).sum::<f64>() / n;
+        let mean_y = points.iter().map(|(_, y)| y).sum::<f64>() / n;
+        let cov: f64 = points
+            .iter()
+            .map(|(x, y)| (x - mean_x) * (y - mean_y))
+            .sum();
+        let var: f64 = points.iter().map(|(x, _)| (x - mean_x).powi(2)).sum();
+        if var == 0.0 { 0.0 } else { cov / var }
+    })
+}
+
 pub fn workload_churn(
     client: &mut HostClient,
     endpoint: &Path,
@@ -789,15 +870,19 @@ pub fn workload_churn(
     decisions: &mut Vec<Decision>,
 ) -> Value {
     let flood = W05_FLOOD_BYTES.to_string();
+    let seeded_leak = std::env::var_os("PANEFLOW_BENCH_SEED_LEAK").is_some();
+    let mut churn = fixture(&["flood", &flood]);
+    if seeded_leak {
+        churn.env = seeded_leak_env();
+    }
+    let idle_threads = idle_threads(host_pid);
     let mut batches = Vec::new();
     let mut reclaim_ms = Vec::new();
     for batch in 0..W05_BATCHES {
         let batch_started = Instant::now();
         let mut sessions = Vec::with_capacity(W05_BATCH_SIZE);
         for _ in 0..W05_BATCH_SIZE {
-            let created = client
-                .create(&fixture(&["flood", &flood]))
-                .expect("churn fixture");
+            let created = client.create(&churn).expect("churn fixture");
             ledger.record(client, &created.manifest.session);
             sessions.push(created.manifest.session);
         }
@@ -884,14 +969,19 @@ pub fn workload_churn(
         if let Some(ms) = reclaimed {
             reclaim_ms.push(ms);
         }
+        let elapsed_ms = batch_started.elapsed().as_secs_f64() * 1000.0;
+        let sample = settled_sample(host_pid, idle_threads);
         let counters = super::process_counters(host_pid);
         batches.push(json!({
             "batch": batch,
             "sessions": W05_BATCH_SIZE,
-            "elapsed_ms": batch_started.elapsed().as_secs_f64() * 1000.0,
+            "elapsed_ms": elapsed_ms,
             "runtime_reclaimed_ms": reclaimed,
             "unreclaimed": unreclaimed,
-            "host_resident_bytes": super::resident_bytes(host_pid),
+            "settled": sample.settled,
+            "settle_ms": sample.settle_ms,
+            "resident_samples": sample.resident,
+            "host_resident_bytes": retained_floor(&sample.resident),
             "host_threads": counters.0,
             "host_handles": counters.1,
         }));
@@ -915,14 +1005,7 @@ pub fn workload_churn(
             ))
         })
         .collect();
-    let slope = (tail.len() >= 2).then(|| {
-        let n = tail.len() as f64;
-        let mean_x = tail.iter().map(|(x, _)| x).sum::<f64>() / n;
-        let mean_y = tail.iter().map(|(_, y)| y).sum::<f64>() / n;
-        let cov: f64 = tail.iter().map(|(x, y)| (x - mean_x) * (y - mean_y)).sum();
-        let var: f64 = tail.iter().map(|(x, _)| (x - mean_x).powi(2)).sum();
-        if var == 0.0 { 0.0 } else { cov / var }
-    });
+    let slope = tail_slope(&tail);
     let all_reclaimed = reclaim_ms.len() == W05_BATCHES;
     decisions.push(decide(
         "NFR-04.runtime_release",
@@ -955,7 +1038,7 @@ pub fn workload_churn(
     decisions.push(decide(
         "NFR-05.memory_slope",
         "W05",
-        "resident-memory slope over the last five batches, bytes per batch",
+        "settled resident-memory slope over the last five batches, bytes per batch",
         &format!("<= {NFR05_SLOPE_BYTES_PER_BATCH}"),
         slope,
         |v| v <= NFR05_SLOPE_BYTES_PER_BATCH,
@@ -991,6 +1074,9 @@ pub fn workload_churn(
         "acceptance_grade": protocol.acceptance_grade,
         "batches": batches,
         "quiescence_s": protocol.quiescence.as_secs_f64(),
+        "idle_threads": idle_threads,
+        "batch_sample": format!("once host threads are back to idle + {NFR05_COUNTER_SLACK} (at most {} s), the least of {W05_RESIDENT_SAMPLES} resident samples {} ms apart", W05_SETTLE_LIMIT.as_secs(), W05_SAMPLE_GAP.as_millis()),
+        "seeded_leak_bytes_per_session": seeded_leak.then_some(W05_SEEDED_LEAK_VARIABLES * W05_SEEDED_LEAK_BYTES),
         "final": {"host_resident_bytes": final_rss, "host_threads": final_counters.0, "host_handles": final_counters.1},
         "warmed_baseline": {"host_resident_bytes": warmed_rss, "host_threads": warmed_threads, "host_handles": warmed_handles},
         "slope_bytes_per_batch_last_5": slope,

@@ -11,6 +11,7 @@ use crate::event_log::EventLog;
 use crate::layout_authority::ConnectionId;
 use crate::protocol::{DEFAULT_ACTIVITY_LOG_LIMIT, WorkerIdentity};
 use crate::registry::{RegistryBuilder, ServeError, registry};
+use crate::snapshot_digest::SnapshotDigest;
 use crate::state::WorkerState;
 use crate::usage::Usage;
 use crate::usage::probe::{self, ProbeSlots};
@@ -33,7 +34,7 @@ pub struct Worker {
     pub(crate) shutdown_gate: Mutex<()>,
     pub(crate) shutdown_requested: Condvar,
     pub core_connected: AtomicBool,
-    pub broadcast_snapshot: Mutex<Option<Vec<Value>>>,
+    pub broadcast_snapshot: Mutex<Option<SnapshotDigest>>,
     pub usage: Mutex<Usage>,
     pub probe_slots: ProbeSlots,
     pub events: EventLog,
@@ -479,16 +480,16 @@ impl Worker {
     }
 
     pub fn broadcast_snapshot_if_changed(&self, sessions: Vec<Value>) -> bool {
-        let fingerprint = snapshot_fingerprint(&sessions);
+        let digest = SnapshotDigest::of(&sessions);
         {
             let mut held = self
                 .broadcast_snapshot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if held.as_ref() == Some(&fingerprint) {
+            if *held == Some(digest) {
                 return false;
             }
-            *held = Some(fingerprint);
+            *held = Some(digest);
         }
         self.bus
             .broadcast(&json!({"type": "snapshot", "sessions": sessions}));
@@ -589,19 +590,6 @@ pub fn in_server_refusal(pid: u32) -> String {
     format!(
         "the worker runs inside the Paneflow server (pid {pid}); `paneflow server stop` stops the server"
     )
-}
-
-pub fn snapshot_fingerprint(sessions: &[Value]) -> Vec<Value> {
-    sessions
-        .iter()
-        .map(|session| {
-            let mut session = session.clone();
-            if let Some(fields) = session.as_object_mut() {
-                fields.remove("updated_at_ms");
-            }
-            session
-        })
-        .collect()
 }
 
 pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {

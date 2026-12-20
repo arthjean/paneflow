@@ -13,14 +13,23 @@ static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
 
 thread_local! {
     static THREAD_ALLOCATED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static THREAD_LIVE_BYTES: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 fn count_on_this_thread(bytes: u64) {
     let _ = THREAD_ALLOCATED_BYTES.try_with(|allocated| allocated.set(allocated.get() + bytes));
 }
 
+fn move_live_on_this_thread(delta: i64) {
+    let _ = THREAD_LIVE_BYTES.try_with(|live| live.set(live.get() + delta));
+}
+
 pub(crate) fn allocated_bytes_on_this_thread() -> u64 {
     THREAD_ALLOCATED_BYTES.with(std::cell::Cell::get)
+}
+
+pub(crate) fn live_bytes_on_this_thread() -> i64 {
+    THREAD_LIVE_BYTES.with(std::cell::Cell::get)
 }
 
 unsafe impl GlobalAlloc for CountingAllocator {
@@ -29,6 +38,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
         ALLOCATION_CALLS.fetch_add(1, Ordering::Relaxed);
         LIVE_BYTES.fetch_add(layout.size() as i64, Ordering::Relaxed);
+        move_live_on_this_thread(layout.size() as i64);
         unsafe { System.alloc(layout) }
     }
 
@@ -37,11 +47,13 @@ unsafe impl GlobalAlloc for CountingAllocator {
         ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
         ALLOCATION_CALLS.fetch_add(1, Ordering::Relaxed);
         LIVE_BYTES.fetch_add(layout.size() as i64, Ordering::Relaxed);
+        move_live_on_this_thread(layout.size() as i64);
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         LIVE_BYTES.fetch_sub(layout.size() as i64, Ordering::Relaxed);
+        move_live_on_this_thread(-(layout.size() as i64));
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -53,6 +65,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         );
         ALLOCATION_CALLS.fetch_add(1, Ordering::Relaxed);
         LIVE_BYTES.fetch_add(new_size as i64 - layout.size() as i64, Ordering::Relaxed);
+        move_live_on_this_thread(new_size as i64 - layout.size() as i64);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }

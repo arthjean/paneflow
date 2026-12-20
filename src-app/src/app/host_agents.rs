@@ -79,7 +79,7 @@ pub(crate) struct HostAgentView {
     connected: bool,
     bootstrapped: bool,
     disconnect_reason: Option<String>,
-    applied_snapshot: Option<(Vec<Value>, Vec<String>)>,
+    applied_snapshot: Option<(paneflow_serve::snapshot_digest::SnapshotDigest, Vec<String>)>,
     pub(crate) declared_watch: crate::app::declared_status::DeclaredWatch,
     pub(crate) notification_limiter: crate::app::declared_status::NotificationLimiter,
     #[cfg(test)]
@@ -93,16 +93,18 @@ impl HostAgentView {
         capabilities: &[String],
         initial: bool,
     ) -> bool {
-        let fingerprint = (
-            paneflow_serve::server::snapshot_fingerprint(sessions),
-            capabilities.to_vec(),
-        );
+        let digest = paneflow_serve::snapshot_digest::SnapshotDigest::of(sessions);
         let redundant = !initial
             && self.connected
             && self.bootstrapped
-            && self.applied_snapshot.as_ref() == Some(&fingerprint);
+            && self
+                .applied_snapshot
+                .as_ref()
+                .is_some_and(|(held, held_capabilities)| {
+                    *held == digest && held_capabilities.as_slice() == capabilities
+                });
         if !redundant {
-            self.applied_snapshot = Some(fingerprint);
+            self.applied_snapshot = Some((digest, capabilities.to_vec()));
         }
         !redundant
     }
@@ -966,6 +968,43 @@ mod tests {
             "status": status,
             "updated_at_ms": updated_at_ms,
         })
+    }
+
+    fn ended_entry(index: usize) -> Value {
+        json!({
+            "session": format!("00000000-0000-4000-8000-{index:012x}"),
+            "workspace": "00000000-0000-4000-8000-000000000001",
+            "generation": 1,
+            "cwd": format!("/home/user/projects/churn-{index}"),
+            "lifecycle": {"state": "exited", "code": 0},
+            "live": false,
+            "name": null,
+            "title": format!("fixture flood {index}"),
+            "agent": null,
+            "status": "ended",
+            "final_output": {"offset": 65_536, "complete": true, "text_bytes": 2_048, "text_available": true},
+            "created_at_ms": 1_766_000_000_000_u64 + index as u64,
+            "updated_at_ms": 1_766_000_000_500_u64 + index as u64,
+        })
+    }
+
+    #[test]
+    fn accepting_a_snapshot_of_ended_sessions_keeps_no_copy_of_their_rows() {
+        const ENDED_SESSIONS: usize = 2_000;
+        const RETAINED_LIMIT: i64 = 16 * 1024;
+        let capabilities = vec!["agent.follow".to_string()];
+        let sessions: Vec<Value> = (0..ENDED_SESSIONS).map(ended_entry).collect();
+        let mut view = HostAgentView::default();
+
+        let before = crate::bench_harness::live_bytes_on_this_thread();
+        assert!(view.accept_snapshot(&sessions, &capabilities, true));
+        let retained = crate::bench_harness::live_bytes_on_this_thread() - before;
+
+        assert!(
+            retained < RETAINED_LIMIT,
+            "the view kept {retained} bytes after accepting {ENDED_SESSIONS} ended sessions"
+        );
+        assert!(view.applied_snapshot.is_some());
     }
 
     #[test]
