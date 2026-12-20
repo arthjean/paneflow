@@ -487,29 +487,64 @@ fn a_windows_pane_sees_its_token_now_that_conpty_carries_osc_7577() {
 
 fn echoed(host: &SessionHost, session: &SessionId, label: &str, variable: &str) -> String {
     #[cfg(windows)]
-    let line = format!("echo {label}[%{variable}%]end\r\n");
+    let line = format!("echo {label}^[%{variable}%]end\r\n");
     #[cfg(unix)]
-    let line = format!("printf '{label}[%s]end\\n' \"${variable}\"\n");
+    let line = format!("printf '%s[%s]end\\n' {label} \"${variable}\"\n");
     host.input(session, None, line.into_bytes()).unwrap();
-    let prefix = format!("{label}[");
     let mut value = None;
-    assert!(wait_until(|| host.text(session).is_ok_and(|text| {
-        value = text
-            .text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(prefix.as_str()))
-            .filter_map(|rest| rest.strip_suffix("]end"))
-            .next_back()
-            .map(|found| {
-                if found.contains('%') {
-                    String::new()
-                } else {
-                    found.to_owned()
-                }
-            });
+    let mut screen = String::new();
+    let found = wait_until(|| {
+        screen = host
+            .text(session)
+            .map(|text| text.text)
+            .unwrap_or_else(|error| format!("{error:?}"));
+        value = echoed_value(&screen, label);
         value.is_some()
-    })));
+    });
+    assert!(
+        found,
+        "{label}[...]end never appeared in the pane: {screen}"
+    );
     value.unwrap()
+}
+
+fn echoed_value(screen: &str, label: &str) -> Option<String> {
+    let marker = format!("{label}[");
+    screen
+        .lines()
+        .filter_map(|line| line.rsplit_once(marker.as_str()))
+        .filter_map(|(_, rest)| rest.split_once("]end"))
+        .map(|(found, _)| {
+            if found.contains('%') {
+                String::new()
+            } else {
+                found.to_owned()
+            }
+        })
+        .next_back()
+}
+
+#[test]
+fn an_echoed_value_is_read_after_the_prompt_that_type_ahead_puts_before_it() {
+    let token = "-U-4ssPN-kV52xiHUVtZRh5zhNsLIWL1gG0YjXonSpA";
+    let typed_before_the_first_prompt =
+        format!("printf '%s[%s]end\\n' tok \"$OSC7577_TOKEN\"\n$ tok[{token}]end\n$");
+    let typed_after_the_first_prompt =
+        format!("$ printf '%s[%s]end\\n' tok \"$OSC7577_TOKEN\"\ntok[{token}]end\n$");
+    let unset_in_cmd = "echo tok^[%OSC7577_TOKEN%]end\ntok[%OSC7577_TOKEN%]end";
+    assert_eq!(
+        echoed_value(&typed_before_the_first_prompt, "tok").as_deref(),
+        Some(token)
+    );
+    assert_eq!(
+        echoed_value(&typed_after_the_first_prompt, "tok").as_deref(),
+        Some(token)
+    );
+    assert_eq!(echoed_value(unset_in_cmd, "tok").as_deref(), Some(""));
+    assert_eq!(
+        echoed_value("$ printf '%s[%s]end\\n' tok \"$X\"\n", "tok"),
+        None
+    );
 }
 
 fn write_accept_elevated(home: &Path, accept: bool) {
@@ -647,22 +682,35 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
     #[cfg(windows)]
     let mut command = {
         let mut command = std::process::Command::new("cmd");
-        command.args(["/D", "/C", "pause"]);
+        command
+            .args(["/D", "/C", "pause"])
+            .stdout(std::process::Stdio::null());
         command
     };
     #[cfg(unix)]
     let mut command = {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("60");
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", "echo running; read -r line"])
+            .stdout(std::process::Stdio::piped());
         command
     };
     let mut child = command
         .env("PANEFLOW_INSPECT_SECRET", SECRET)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    #[cfg(unix)]
+    {
+        let mut running = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut running,
+        )
+        .unwrap();
+        assert_eq!(running, "running\n");
+    }
     let pid = child.id();
     #[cfg(windows)]
     let origin = crate::program_resume::PaneOrigin {
@@ -718,6 +766,57 @@ fn session_inspect_shows_the_owner_facts_and_no_other_environment_variable() {
     assert!(!summary.to_string().contains(SECRET));
     let _ = child.kill();
     let _ = child.wait();
+    host.stop(&session, None).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn share_one_cpu_with_the_programs_this_thread_starts() {
+    let cpu = usize::try_from(unsafe { libc::sched_getcpu() }).unwrap();
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::CPU_SET(cpu, &mut set) };
+    let pinned =
+        unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    assert_eq!(pinned, 0, "{}", std::io::Error::last_os_error());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn session_inspect_never_shows_a_program_caught_while_it_starts_without_its_path() {
+    const STARTS: usize = 128;
+    let home = tempfile::tempdir().unwrap();
+    let host = open_host(home.path());
+    let session = host.create(shell_request()).unwrap().manifest.session;
+    let origin = own_origin();
+    let path = std::env::var("PATH").unwrap();
+    for start in 0..STARTS {
+        if start == STARTS / 2 {
+            share_one_cpu_with_the_programs_this_thread_starts();
+        }
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let admitted = crate::program_resume::admit_pid(pid, &origin).unwrap();
+        inject(&host, &session, command_report(pid, &["nvim"]), admitted);
+        let summary = serde_json::to_value(host.inspect(&session).unwrap()).unwrap();
+        let shown = summary["program_resume"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["owner"]["pid"] == pid)
+            .map(|record| record["facts"]["path"].clone())
+            .unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            shown == serde_json::json!({ "known": path }) || shown == "unreadable",
+            "pid {pid} shows PATH as {shown}"
+        );
+    }
     host.stop(&session, None).unwrap();
 }
 
