@@ -368,6 +368,12 @@ impl<'a> Rig<'a> {
         idx
     }
 
+    pub(super) fn programs_spawned_during(&mut self, act: impl FnOnce(&mut Self)) -> Vec<String> {
+        let before = paneflow_process::spawned_programs().len();
+        act(self);
+        paneflow_process::spawned_programs().split_off(before)
+    }
+
     pub(super) fn act<R>(
         &mut self,
         f: impl FnOnce(&mut PaneFlowApp, &mut Window, &mut Context<PaneFlowApp>) -> R,

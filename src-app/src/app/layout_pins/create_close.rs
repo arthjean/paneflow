@@ -2,7 +2,7 @@ use gpui::TestAppContext;
 use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::json;
 
-use super::Rig;
+use super::{IPC_WAIT, Rig};
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::MAX_PANES;
 use crate::pane::PaneEvent;
@@ -11,7 +11,7 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
 
-pub(super) const PINS: usize = 34;
+pub(super) const PINS: usize = 36;
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
@@ -910,7 +910,6 @@ fn pin_no_prompt_hook_stop_or_osc_title_names_a_tab(cx: &mut TestAppContext) {
     let surface = rig.surface_id("a");
     let workspace_id = rig.act(|app, _, _| app.workspaces[0].id);
     let transcript = tempfile::NamedTempFile::new().expect("a transcript file");
-    let spawned_before = paneflow_process::spawn_count();
 
     rig.act(|app, _, cx| {
         app.apply_projected_agent_metadata(
@@ -934,33 +933,111 @@ fn pin_no_prompt_hook_stop_or_osc_title_names_a_tab(cx: &mut TestAppContext) {
         "the first prompt does not title the tab"
     );
 
-    rig.act(|app, _, cx| {
-        app.apply_projected_agent_metadata(
-            "ai.stop",
-            &json!({"tool": "claude", "transcript_path": transcript.path()}),
-            workspace_id,
-            surface,
-            cx,
+    let spawned = rig.programs_spawned_during(|rig| {
+        rig.act(|app, _, cx| {
+            app.apply_projected_agent_metadata(
+                "ai.stop",
+                &json!({"tool": "claude", "transcript_path": transcript.path()}),
+                workspace_id,
+                surface,
+                cx,
+            );
+        });
+
+        let terminal = rig.terminal("a");
+        rig.act(|_, _, cx| {
+            terminal.update(cx, |view, cx| {
+                view.terminal.title = "vim notes.md".to_string();
+                cx.emit(crate::terminal::TerminalEvent::TitleChanged);
+            });
+        });
+        assert_eq!(rig.state().workspaces[0].tabs[0].name, None);
+        assert_eq!(
+            rig.act(|app, _, _| app.workspaces[0].active_tab().name().map(str::to_string)),
+            None,
+            "an OSC title leaves the tab unnamed"
         );
     });
     assert_eq!(
-        paneflow_process::spawn_count(),
-        spawned_before,
+        other_than_git(spawned),
+        Vec::<String>::new(),
         "a stop spawns no summarizer"
     );
+}
 
-    let terminal = rig.terminal("a");
-    rig.act(|_, _, cx| {
-        terminal.update(cx, |view, cx| {
-            view.terminal.title = "vim notes.md".to_string();
-            cx.emit(crate::terminal::TerminalEvent::TitleChanged);
+fn other_than_git(spawned: Vec<String>) -> Vec<String> {
+    spawned.into_iter().filter(|stem| stem != "git").collect()
+}
+
+fn exit_zero() -> std::process::Command {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd.exe", "/C")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    let mut command = std::process::Command::new(shell);
+    command.args([flag, "exit 0"]);
+    command
+}
+
+fn run_exit_zero() {
+    let output = paneflow_process::run_with_timeout(exit_zero(), IPC_WAIT, 1024)
+        .expect("the trivial command runs");
+    assert!(output.status.success());
+}
+
+fn run_git_version() {
+    let output =
+        paneflow_git::fixture::output(paneflow_git::fixture::private_temp_root(), &["--version"]);
+    assert!(output.status.success());
+}
+
+fn programs_spawned_around_a_stop(
+    cx: &mut TestAppContext,
+    off_thread: impl FnOnce() + Send + 'static,
+) -> Vec<String> {
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let surface = rig.surface_id("a");
+    let workspace_id = rig.act(|app, _, _| app.workspaces[0].id);
+    rig.programs_spawned_during(|rig| {
+        rig.act(|app, _, cx| {
+            app.apply_projected_agent_metadata(
+                "ai.stop",
+                &json!({"tool": "claude"}),
+                workspace_id,
+                surface,
+                cx,
+            );
         });
-    });
-    assert_eq!(rig.state().workspaces[0].tabs[0].name, None);
+        smol::block_on(smol::unblock(off_thread));
+    })
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_summarizer_spawned_off_thread_by_a_stop_is_caught(cx: &mut TestAppContext) {
+    let spawned = programs_spawned_around_a_stop(cx, run_exit_zero);
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
     assert_eq!(
-        rig.act(|app, _, _| app.workspaces[0].active_tab().name().map(str::to_string)),
-        None,
-        "an OSC title leaves the tab unnamed"
+        other_than_git(spawned),
+        [shell],
+        "a summarizer the stop hands to the blocking pool is caught"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_git_probe_left_running_off_thread_is_not_counted_against_a_stop(cx: &mut TestAppContext) {
+    let spawned = programs_spawned_around_a_stop(cx, run_git_version);
+    assert!(
+        spawned.iter().any(|stem| stem == "git"),
+        "the off-thread git probe is logged: {spawned:?}"
+    );
+    assert_eq!(
+        other_than_git(spawned),
+        Vec::<String>::new(),
+        "a git probe on the blocking pool is not a summarizer"
     );
 }
 
