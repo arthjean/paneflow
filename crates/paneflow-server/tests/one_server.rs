@@ -103,7 +103,11 @@ fn control_within(home: &Path, patience: Duration) -> Box<Control> {
     let opened = loop {
         match Control::open(
             &endpoint,
-            &paneflow_wire::client::hello(1, 1, None),
+            &paneflow_wire::client::hello(
+                paneflow_api::history::API_REVISION,
+                paneflow_api::history::API_MIN_REVISION,
+                None,
+            ),
             patience,
         ) {
             Err(error)
@@ -465,7 +469,11 @@ fn control_outcome(response: &serde_json::Value) -> Result<(), String> {
 fn one_shot_outcome(home: &Path, method: &str) -> Result<(), String> {
     let response = paneflow_wire::client::call_once(
         &paneflow_home::host_endpoint_path(home),
-        &json!({"api_revision": 1, "method": method, "payload": {}}),
+        &json!({
+            "api_revision": paneflow_api::history::API_REVISION,
+            "method": method,
+            "payload": {}
+        }),
         Duration::from_secs(10),
     )
     .map_err(|error| format!("POST /api/call did not answer: {error}"))?;
@@ -525,6 +533,7 @@ fn every_host_and_worker_request_agrees_on_api_control_and_api_call() {
     }
 
     assert!(compared.len() >= 50, "{compared:?}");
+    assert!(compared.contains(&"workspace.detached"));
     stop_server(server);
 }
 

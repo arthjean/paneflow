@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
-use paneflow_api::methods::events::{EventIds, PublishedEvent};
+use paneflow_api::methods::events::{EventIds, PublishedEvent, WORKSPACE_DETACHED_CHANGED};
 use paneflow_api::methods::workspace::{
-    ModelWorkspace, ViewChild, ViewNode, ViewPane, ViewSurface, ViewTab, WorkspaceView,
+    DetachedInventory, ModelWorkspace, ViewChild, ViewNode, ViewPane, ViewSurface, ViewTab,
+    WorkspaceView,
 };
-use paneflow_layout::{Node, State, Workspace, WorkspaceId};
+use paneflow_layout::{Node, Pane, State, SurfaceKind, Workspace, WorkspaceId};
 use serde_json::{Map, Value, json};
 
 pub use paneflow_api::methods::events::{WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED};
@@ -17,7 +18,9 @@ struct Held {
 
 pub struct ViewBook {
     next: u64,
+    next_detached: u64,
     held: HashMap<WorkspaceId, Held>,
+    detached: HashMap<WorkspaceId, DetachedInventory>,
     listed: Option<Value>,
     resumes: HashMap<u64, Value>,
 }
@@ -27,13 +30,14 @@ pub const TERMINAL_RESUME_RECORD_CHANGED: &str = "terminal.resume_record_changed
 #[derive(Debug, Default, PartialEq)]
 pub struct Announced {
     pub views: Vec<(WorkspaceId, u64)>,
+    pub detached: Vec<(WorkspaceId, u64)>,
     pub list: bool,
     pub resumes: Vec<(WorkspaceId, u64, Option<String>, Value)>,
 }
 
 impl Announced {
     pub fn is_empty(&self) -> bool {
-        self.views.is_empty() && !self.list && self.resumes.is_empty()
+        self.views.is_empty() && self.detached.is_empty() && !self.list && self.resumes.is_empty()
     }
 
     pub fn events(&self) -> Vec<PublishedEvent> {
@@ -55,18 +59,23 @@ impl Announced {
                 }
             })
             .collect();
-        events.extend(
-            self.views
-                .iter()
-                .map(|(workspace, revision)| PublishedEvent {
-                    kind: WORKSPACE_VIEW_CHANGED.to_string(),
-                    ids: EventIds {
-                        workspace_id: Some(workspace.get()),
-                        ..EventIds::default()
-                    },
-                    data: revision_data(*revision),
-                }),
-        );
+        for (kind, revisions) in [
+            (WORKSPACE_VIEW_CHANGED, &self.views),
+            (WORKSPACE_DETACHED_CHANGED, &self.detached),
+        ] {
+            events.extend(
+                revisions
+                    .iter()
+                    .map(|(workspace, revision)| PublishedEvent {
+                        kind: kind.to_string(),
+                        ids: EventIds {
+                            workspace_id: Some(workspace.get()),
+                            ..EventIds::default()
+                        },
+                        data: revision_data(*revision),
+                    }),
+            );
+        }
         if self.list {
             events.push(PublishedEvent {
                 kind: WORKSPACES_CHANGED.to_string(),
@@ -145,7 +154,9 @@ impl ViewBook {
     pub fn starting_at(now_ms: u64) -> Self {
         Self {
             next: first_revision(now_ms),
+            next_detached: first_revision(now_ms),
             held: HashMap::new(),
+            detached: HashMap::new(),
             listed: None,
             resumes: HashMap::new(),
         }
@@ -153,6 +164,10 @@ impl ViewBook {
 
     pub fn revision(&self, workspace: WorkspaceId) -> Option<u64> {
         self.held.get(&workspace).map(|held| held.revision)
+    }
+
+    pub fn detached(&self, workspace: WorkspaceId) -> Option<&DetachedInventory> {
+        self.detached.get(&workspace)
     }
 
     pub fn refresh(&mut self, state: &State) -> Announced {
@@ -165,18 +180,42 @@ impl ViewBook {
                 .held
                 .get(&workspace.id)
                 .is_some_and(|held| held.body == body);
-            if unchanged {
-                continue;
+            if !unchanged {
+                let revision = self.next;
+                self.next = self.next.saturating_add(1);
+                let first = self
+                    .held
+                    .insert(workspace.id, Held { body, revision })
+                    .is_none();
+                if !first || self.listed.is_some() {
+                    announced.views.push((workspace.id, revision));
+                }
             }
-            let revision = self.next;
-            self.next = self.next.saturating_add(1);
-            let first = !self.held.contains_key(&workspace.id);
-            self.held.insert(workspace.id, Held { body, revision });
-            if !first || self.listed.is_some() {
-                announced.views.push((workspace.id, revision));
+            let panes: Vec<_> = workspace
+                .detached
+                .iter()
+                .map(|pane| view_pane(pane, true))
+                .collect();
+            let previous = self.detached.get(&workspace.id);
+            if previous.is_none_or(|inventory| inventory.panes != panes) {
+                let announce = self.listed.is_some() && (previous.is_some() || !panes.is_empty());
+                let revision = self.next_detached;
+                self.next_detached = self.next_detached.saturating_add(1);
+                self.detached.insert(
+                    workspace.id,
+                    DetachedInventory {
+                        workspace_id: workspace.id.get(),
+                        revision,
+                        panes,
+                    },
+                );
+                if announce {
+                    announced.detached.push((workspace.id, revision));
+                }
             }
         }
         self.held.retain(|id, _| present.contains(id));
+        self.detached.retain(|id, _| present.contains(id));
         let mut surfaces = std::collections::HashSet::new();
         let primed = self.listed.is_some();
         for workspace in &state.workspaces {
@@ -248,6 +287,29 @@ fn view_node(node: &Node) -> ViewNode {
     }
 }
 
+fn view_pane(pane: &Pane, detached: bool) -> ViewPane {
+    ViewPane {
+        pane_id: pane.id.get(),
+        active_surface_id: pane.active_surface().map(|surface| surface.id.get()),
+        detached,
+        surfaces: pane
+            .surfaces
+            .iter()
+            .map(|surface| ViewSurface {
+                surface_id: surface.id.get(),
+                kind: match surface.kind() {
+                    SurfaceKind::Terminal => "terminal",
+                    SurfaceKind::Markdown => "markdown",
+                }
+                .to_string(),
+                name: surface.definition.custom_name.clone(),
+                owner: None,
+                session: surface.session().map(ToString::to_string),
+            })
+            .collect(),
+    }
+}
+
 pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
     let tabs = workspace
         .tabs
@@ -264,28 +326,7 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
                 .map(|root| {
                     root.panes()
                         .into_iter()
-                        .map(|pane| ViewPane {
-                            pane_id: pane.id.get(),
-                            active_surface_id: pane
-                                .active_surface()
-                                .map(|surface| surface.id.get()),
-                            detached: false,
-                            surfaces: pane
-                                .surfaces
-                                .iter()
-                                .map(|surface| ViewSurface {
-                                    surface_id: surface.id.get(),
-                                    kind: match surface.kind() {
-                                        paneflow_layout::SurfaceKind::Terminal => "terminal",
-                                        paneflow_layout::SurfaceKind::Markdown => "markdown",
-                                    }
-                                    .to_string(),
-                                    name: surface.definition.custom_name.clone(),
-                                    owner: None,
-                                    session: surface.session().map(ToString::to_string),
-                                })
-                                .collect(),
-                        })
+                        .map(|pane| view_pane(pane, false))
                         .collect()
                 })
                 .unwrap_or_default(),

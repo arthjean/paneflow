@@ -86,13 +86,18 @@ impl Drop for Client {
 
 impl Client {
     pub fn connect(endpoint: &Path, name: &str) -> Result<Self, String> {
-        Self::open(endpoint, name, "cli")
+        Self::connect_revision(endpoint, name, paneflow_api::history::API_REVISION)
     }
+    pub fn connect_revision(endpoint: &Path, name: &str, revision: u32) -> Result<Self, String> {
+        Self::open(endpoint, name, "cli", revision)
+    }
+
     pub fn window(endpoint: &Path, name: &str) -> Result<Self, String> {
-        Self::open(endpoint, name, "app")
+        Self::open(endpoint, name, "app", paneflow_api::history::API_REVISION)
     }
-    fn open(endpoint: &Path, name: &str, kind: &str) -> Result<Self, String> {
-        let mut hello = paneflow_wire::client::hello(1, 1, None);
+    fn open(endpoint: &Path, name: &str, kind: &str, revision: u32) -> Result<Self, String> {
+        let mut hello =
+            paneflow_wire::client::hello(revision, paneflow_api::history::API_MIN_REVISION, None);
         hello["client"]["name"] = json!(name);
         hello["client"]["kind"] = json!(kind);
         match Control::open(endpoint, &hello, WAIT).map_err(|err| err.to_string())? {

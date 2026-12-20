@@ -1396,6 +1396,22 @@ impl LayoutAuthority {
         (view, events)
     }
 
+    pub fn detached_inventory(
+        &self,
+        workspace_id: u64,
+    ) -> (
+        Option<paneflow_api::methods::workspace::DetachedInventory>,
+        Vec<PublishedEvent>,
+    ) {
+        let mut core = self.lock();
+        self.reload_if_rewritten_unattached(&mut core);
+        let events = Self::settle_views(&mut core);
+        let inventory = core
+            .views
+            .detached(paneflow_layout::WorkspaceId(workspace_id));
+        (inventory.cloned(), events)
+    }
+
     pub fn session_bindings(&self) -> HashMap<String, (u64, u64)> {
         let core = self.lock();
         crate::workspace_views::session_bindings(core.model.state())

@@ -234,6 +234,7 @@ pub fn window_declarations() -> Vec<Descriptor> {
         Descriptor::of::<workspace::RestoreLayout>(),
         Descriptor::of::<workspace::Up>(),
         Descriptor::of::<workspace::View>(),
+        Descriptor::of::<workspace::Detached>(),
         Descriptor::of::<workspace::Attach>(),
         Descriptor::of::<workspace::AttachAll>(),
         Descriptor::of::<workspace::ClientBootstrap>(),

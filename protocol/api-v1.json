@@ -1334,7 +1334,7 @@
                 ]
               },
               "detached": {
-                "description": "Whether the pane shows in a window of its own",
+                "description": "Whether the pane belongs to the detached inventory",
                 "type": "boolean"
               },
               "pane_id": {
@@ -1518,6 +1518,159 @@
             "workspace_id": 1
           },
           "result": {
+            "panes": [],
+            "revision": 42,
+            "workspace_id": 1
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "none",
+      "gate_note": null,
+      "in_capabilities": false,
+      "name": "workspace.detached",
+      "ordered": false,
+      "owner": "worker",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace's stable id, as workspace.list gives it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceIdParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ViewPane": {
+            "additionalProperties": false,
+            "properties": {
+              "active_surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "detached": {
+                "description": "Whether the pane belongs to the detached inventory",
+                "type": "boolean"
+              },
+              "pane_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "surfaces": {
+                "items": {
+                  "$ref": "#/$defs/ViewSurface"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "pane_id",
+              "active_surface_id",
+              "detached",
+              "surfaces"
+            ],
+            "type": "object"
+          },
+          "ViewSurface": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "terminal or markdown",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the user gave the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "description": "The client that owns the surface's size, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The terminal session bound to the surface, or null",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "surface_id",
+              "kind",
+              "name",
+              "owner",
+              "session"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "panes": {
+            "items": {
+              "$ref": "#/$defs/ViewPane"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "The inventory revision, independent of the visible workspace view",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "revision",
+          "panes"
+        ],
+        "title": "DetachedInventory",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
             "event_scope": "workspace",
             "workspace_ids": [
               1
@@ -1588,7 +1741,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Send this client the structural events of one workspace until it closes: its tab, pane and surface events, then workspace_view_changed, and workspaces_changed. Attachments survive a resumed connection."
+      "summary": "Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection."
     },
     {
       "audience": "anyone",
@@ -1839,7 +1992,7 @@
                 ]
               },
               "detached": {
-                "description": "Whether the pane shows in a window of its own",
+                "description": "Whether the pane belongs to the detached inventory",
                 "type": "boolean"
               },
               "pane_id": {
@@ -9271,7 +9424,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",

@@ -304,7 +304,7 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         gate: Gate::OrchestrationWhenSpawning,

@@ -333,9 +333,33 @@ fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keep
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
     let worker = support::open(home.path()).unwrap();
-    let mut client = Client::connect(&endpoint(home.path()));
+    let address = endpoint(home.path());
+    let mut client = Client::connect(&address);
+    let mut observer = Client::connect(&address);
+    let mut legacy = HostControl::connect_revision(&address, "legacy-layout-test", 1).unwrap();
     let detach = |pane: u64| json!({"op": "detach_pane", "pane": pane});
     let before = client.ok("layout.view", json!({}));
+    let workspace_key = json!({"workspace_id": 10});
+    let legacy_view = legacy
+        .request("workspace.view", workspace_key.clone())
+        .unwrap();
+    assert_eq!(legacy_view["layout"]["tabs"][0]["root"]["detached"], false);
+    for (method, params) in [
+        ("workspace.detached", workspace_key.clone()),
+        ("layout.apply", json!({"ops": [detach(12)]})),
+        (
+            "layout.apply",
+            json!({"ops": [{"op": "close_detached_pane", "pane": 12}]}),
+        ),
+    ] {
+        assert_eq!(
+            legacy.call(method, params, REPLY_WAIT).unwrap_err()["code"],
+            "revision_too_low"
+        );
+    }
+    observer.ok("workspace.attach", workspace_key.clone());
+    let inventory_before = observer.ok("workspace.detached", workspace_key.clone());
+    assert_eq!(inventory_before["panes"], json!([]));
 
     let refused = client
         .call("layout.apply", json!({"ops": [detach(12), detach(999)]}))
@@ -351,6 +375,18 @@ fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keep
     assert_eq!(workspace["detached"][0]["id"], 12);
     assert_eq!(workspace["detached"][0]["surfaces"][0]["id"], 13);
     let revision = view["revision"].clone();
+    let inventory = client.ok("workspace.detached", workspace_key.clone());
+    assert_eq!(inventory["panes"][0]["pane_id"], 12);
+    assert_eq!(inventory["panes"][0]["surfaces"][0]["surface_id"], 13);
+    assert_eq!(inventory["panes"][0]["detached"], true);
+    assert_eq!(
+        observer.ok("workspace.detached", workspace_key.clone()),
+        inventory
+    );
+    assert!(inventory["revision"].as_u64() > inventory_before["revision"].as_u64());
+    let visible = observer.ok("workspace.view", workspace_key.clone());
+    assert_eq!(visible["tabs"], json!([]));
+    assert!(visible["layout"].get("detached").is_none());
 
     client.ok("layout.apply", json!({"ops": [detach(12)]}));
     let again = client.ok("layout.view", json!({}));
@@ -362,6 +398,37 @@ fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keep
             Some("pane.closed" | "surface.closed")
         )
     }));
+    let closed = client.ok(
+        "layout.apply",
+        json!({"ops": [{"op": "close_detached_pane", "pane": 12}]}),
+    );
+    assert_eq!(
+        observer.ok("workspace.view", workspace_key.clone()),
+        visible
+    );
+    let empty = observer.ok("workspace.detached", workspace_key.clone());
+    assert_eq!(client.ok("workspace.detached", workspace_key), empty);
+    assert_eq!(empty["panes"], json!([]));
+    assert!(empty["revision"].as_u64() > inventory["revision"].as_u64());
+    assert!(closed["events"].as_array().unwrap().iter().any(|event| {
+        event["type"] == "workspace_detached_changed"
+            && event["workspace_id"] == 10
+            && event["data"]["revision"] == empty["revision"]
+    }));
+    let deadline = Instant::now() + REPLY_WAIT;
+    loop {
+        let event = observer
+            .control
+            .frame(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if event["type"] == "workspace_detached_changed"
+            && event["data"]["revision"] == empty["revision"]
+        {
+            assert_eq!(event["workspace_id"], 10);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
     worker.stop();
 }
 

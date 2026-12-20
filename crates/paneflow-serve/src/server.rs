@@ -773,17 +773,12 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<workspace::View>(|worker, call| {
             let (view, events) = worker.layout.workspace_view(call.params.workspace_id);
             worker.append_layout_events(events);
-            match view {
-                Some(view) => to_value(view),
-                None => Err(ServeError {
-                    code: paneflow_host::worker_lane::ERR_NOT_FOUND,
-                    message: format!(
-                        "workspace {} is not in the server's layout",
-                        call.params.workspace_id
-                    ),
-                    data: Some(json!({"reason": "not_found"})),
-                }),
-            }
+            to_value(view.ok_or_else(|| workspace_not_found(call.params.workspace_id))?)
+        })
+        .ready::<workspace::Detached>(|worker, call| {
+            let (inventory, events) = worker.layout.detached_inventory(call.params.workspace_id);
+            worker.append_layout_events(events);
+            to_value(inventory.ok_or_else(|| workspace_not_found(call.params.workspace_id))?)
         })
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
@@ -825,6 +820,14 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .inline::<system::WhoAmI>(|worker, call| {
             Ok(worker.principal_of(call.connection).whoami_value())
         })
+}
+
+fn workspace_not_found(workspace_id: u64) -> ServeError {
+    ServeError {
+        code: paneflow_host::worker_lane::ERR_NOT_FOUND,
+        message: format!("workspace {workspace_id} is not in the server's layout"),
+        data: Some(json!({"reason": "not_found"})),
+    }
 }
 
 fn to_value(value: impl serde::Serialize) -> Result<Value, ServeError> {

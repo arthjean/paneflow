@@ -316,7 +316,7 @@ pub struct ViewSurface {
 pub struct ViewPane {
     pub pane_id: u64,
     pub active_surface_id: Option<u64>,
-    #[schemars(description = "Whether the pane shows in a window of its own")]
+    #[schemars(description = "Whether the pane belongs to the detached inventory")]
     pub detached: bool,
     pub surfaces: Vec<ViewSurface>,
 }
@@ -367,6 +367,15 @@ pub struct WorkspaceView {
     pub active_tab_id: Option<u64>,
     pub tabs: Vec<ViewTab>,
     pub layout: ModelWorkspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DetachedInventory {
+    pub workspace_id: u64,
+    #[schemars(description = "The inventory revision, independent of the visible workspace view")]
+    pub revision: u64,
+    pub panes: Vec<ViewPane>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -452,9 +461,24 @@ method! {
 }
 
 method! {
+    Detached {
+        name: "workspace.detached",
+        summary: "Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found.",
+        owner: crate::descriptor::Owner::Worker,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: WorkspaceIdParams,
+        result: DetachedInventory,
+        examples: [({"workspace_id": 1} => {"workspace_id": 1, "revision": 42, "panes": []})],
+    }
+}
+
+method! {
     Attach {
         name: "workspace.attach",
-        summary: "Send this client the structural events of one workspace until it closes: its tab, pane and surface events, then workspace_view_changed, and workspaces_changed. Attachments survive a resumed connection.",
+        summary: "Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection.",
         owner: crate::descriptor::Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Open,

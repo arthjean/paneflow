@@ -801,7 +801,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revision of each workspace they touched and the ids the server gave the elements they created. A refused op fails not_found when it names an id that no longer exists, and otherwise refused with data {reason}: zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted or invalid. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -1593,7 +1593,7 @@ paneflow.workspace = {}
 ---@field event_scope "workspace"|"all"
 ---@field workspace_ids? integer[]
 
----Send this client the structural events of one workspace until it closes: its tab, pane and surface events, then workspace_view_changed, and workspaces_changed. Attachments survive a resumed connection.
+---Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection.
 ---@param params paneflow.workspace.attach.params
 ---@return paneflow.workspace.attach.result? result
 ---@return string? message
@@ -1661,6 +1661,21 @@ paneflow.workspace.create = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.workspace.current = function(params) end
+
+---@class paneflow.workspace.detached.params
+---@field workspace_id integer The workspace's stable id, as workspace.list gives it
+
+---@class paneflow.workspace.detached.result
+---@field panes table[]
+---@field revision integer
+---@field workspace_id integer
+
+---Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found.
+---@param params paneflow.workspace.detached.params
+---@return paneflow.workspace.detached.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.detached = function(params) end
 
 ---@class paneflow.workspace.list.params
 

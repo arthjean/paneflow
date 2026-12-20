@@ -1,7 +1,8 @@
 use serde_json::Value;
 
-pub const API_REVISION: u32 = 1;
+pub const API_REVISION: u32 = 2;
 pub const API_MIN_REVISION: u32 = 1;
+const DETACHED_PANES_REVISION: u32 = 2;
 
 pub type Rewrite = fn(&str, Value) -> Value;
 
@@ -26,6 +27,40 @@ impl std::fmt::Debug for Revision {
 
 pub fn unchanged(_: &str, value: Value) -> Value {
     value
+}
+
+fn legacy_layout_result(method: &str, mut result: Value) -> Value {
+    let view = match method {
+        "workspace.view" => result.get_mut("layout"),
+        "client.bootstrap" => result.pointer_mut("/view/layout"),
+        "layout.view" | "layout.attach" => result.get_mut("view"),
+        _ => None,
+    };
+    if let Some(view) = view {
+        legacy_layout(view);
+    }
+    result
+}
+
+fn legacy_layout(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if fields.contains_key("tabs") && fields.contains_key("active_tab") {
+                fields.remove("detached");
+            }
+            if fields.contains_key("id")
+                && fields.contains_key("surfaces")
+                && fields.contains_key("active")
+            {
+                fields.insert("detached".to_string(), Value::Bool(false));
+            }
+            for child in fields.values_mut() {
+                legacy_layout(child);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(legacy_layout),
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +110,14 @@ impl History {
     pub fn shipped() -> Self {
         Self {
             min: API_MIN_REVISION,
-            base: API_REVISION,
-            revisions: Vec::new(),
+            base: 1,
+            revisions: vec![Revision {
+                number: DETACHED_PANES_REVISION,
+                added_methods: &["workspace.detached"],
+                up: unchanged,
+                down_result: legacy_layout_result,
+                down_event: unchanged,
+            }],
         }
     }
 
@@ -129,6 +170,24 @@ impl History {
             .iter()
             .find(|revision| revision.added_methods.contains(&method))
             .map_or(self.min, |revision| revision.number)
+    }
+
+    pub fn request_since(&self, method: &str, payload: &Value) -> u32 {
+        let is_detached_op = |value: &Value| {
+            matches!(
+                value["op"].as_str(),
+                Some("detach_pane" | "place_detached_pane" | "close_detached_pane")
+            )
+        };
+        if method == "layout.apply"
+            && (is_detached_op(&payload["op"])
+                || payload["ops"]
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(is_detached_op)))
+        {
+            return DETACHED_PANES_REVISION;
+        }
+        self.method_since(method)
     }
 
     fn above(&self, revision: u32) -> impl DoubleEndedIterator<Item = &Revision> {
@@ -218,11 +277,62 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_history_speaks_exactly_the_first_public_revision() {
+    fn the_shipped_history_keeps_revision_one_and_negotiates_detached_panes() {
         let history = History::shipped();
-        assert_eq!((history.min(), history.newest()), (1, 1));
-        assert_eq!(history.negotiate(0, 7), Ok(1));
+        assert_eq!((history.min(), history.newest()), (1, API_REVISION));
+        assert_eq!(history.negotiate(1, 1), Ok(1));
+        assert_eq!(history.negotiate(1, 7), Ok(2));
         assert_eq!(history.method_since("session.list"), 1);
+        assert_eq!(history.method_since("workspace.detached"), 2);
+        assert_eq!(
+            history.request_since("layout.apply", &json!({"ops": [{"op": "detach_pane"}]})),
+            2
+        );
+        assert_eq!(
+            history.request_since(
+                "layout.apply",
+                &json!({"op": {"op": "place_detached_pane"}})
+            ),
+            2
+        );
+        assert_eq!(
+            history.request_since("layout.apply", &json!({"ops": [{"op": "focus_pane"}]})),
+            1
+        );
+        assert_eq!(
+            history.request_since(
+                "layout.apply",
+                &json!({"ops": [{"op": "close_detached_pane"}]})
+            ),
+            2
+        );
+        let latest = json!({"view": {
+            "state": {"workspaces": [{
+                "tabs": [{"root": {"kind": "pane", "id": 3, "active": 0, "surfaces": []}}],
+                "active_tab": 0,
+                "detached": [{"id": 4}]
+            }]},
+            "undo": {"records": [
+                {"kind": "pane", "pane": {"id": 5, "active": 0, "surfaces": []}},
+                {"kind": "tab", "panes": [{"id": 6, "active": 0, "surfaces": []}]}
+            ]}
+        }});
+        let legacy = history.down_result(1, "layout.view", latest.clone());
+        let workspace = &legacy["view"]["state"]["workspaces"][0];
+        assert!(!workspace.as_object().unwrap().contains_key("detached"));
+        assert_eq!(workspace["tabs"][0]["root"]["detached"], false);
+        assert_eq!(
+            legacy["view"]["undo"]["records"][0]["pane"]["detached"],
+            false
+        );
+        assert_eq!(
+            legacy["view"]["undo"]["records"][1]["panes"][0]["detached"],
+            false
+        );
+        assert_eq!(
+            history.down_result(2, "layout.view", latest.clone()),
+            latest
+        );
     }
 
     #[test]

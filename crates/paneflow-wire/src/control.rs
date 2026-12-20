@@ -655,7 +655,7 @@ impl<S: Service> Api<S> {
         payload: Value,
     ) -> Result<Value, ApiError> {
         let history = self.hub.history();
-        let since = history.method_since(method);
+        let since = history.request_since(method, &payload);
         if since > revision {
             return Err(ApiError::new(
                 ErrorCode::RevisionTooLow,

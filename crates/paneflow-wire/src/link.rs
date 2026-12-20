@@ -527,21 +527,42 @@ impl Link {
         payload: Value,
         timeout: Duration,
     ) -> Result<Value, LinkError> {
-        let action = if method == METHOD_CLIENT_FOLLOW {
-            payload["method"].as_str().unwrap_or(method)
-        } else {
-            method
-        };
-        let history = &self.inner.hello.history;
-        let required = history
-            .method_since(method)
-            .max(history.method_since(action));
+        let required = self.required_revision(method, &payload);
         self.send_request(method, payload, timeout, required)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
                     self.emit(LinkEvent::RevisionTooLow);
                 }
             })
+    }
+
+    pub fn call_if_supported(
+        &self,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Option<Value>, LinkError> {
+        let required = self.required_revision(method, &payload);
+        match self.send_request(method, payload, timeout, required) {
+            Err(error)
+                if matches!(error.code.as_str(), "revision_too_low" | "method_not_found") =>
+            {
+                Ok(None)
+            }
+            answer => answer.map(Some),
+        }
+    }
+
+    fn required_revision(&self, method: &str, payload: &Value) -> u32 {
+        let action = if method == METHOD_CLIENT_FOLLOW {
+            payload["method"].as_str().unwrap_or(method)
+        } else {
+            method
+        };
+        let history = &self.inner.hello.history;
+        history
+            .request_since(method, payload)
+            .max(history.method_since(action))
     }
 
     fn send_request(
@@ -685,6 +706,12 @@ mod tests {
             String::new(),
             true,
         );
+        assert_eq!(
+            link.call_if_supported("demo.newer", Value::Null, OPEN_DEADLINE)
+                .expect("an optional method can be absent"),
+            None
+        );
+        assert_eq!(link.requests_sent(), 0);
         let refused = link
             .call("demo.newer", Value::Null, OPEN_DEADLINE)
             .expect_err("requires revision two");
@@ -699,6 +726,10 @@ mod tests {
         assert_eq!(
             events.recv_timeout(OPEN_DEADLINE).expect("second event"),
             LinkEvent::RevisionTooLow
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "only the explicit call requests an update"
         );
         link.close();
     }

@@ -238,6 +238,60 @@ fn an_op_from_a_client_with_no_window_starts_its_terminal_and_binds_the_session(
 }
 
 #[test]
+fn a_batch_that_opens_then_detaches_launches_in_the_original_worktree() {
+    let home = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let updated_cwd = worktree.path().join("updated");
+    std::fs::create_dir(&updated_cwd).unwrap();
+    prepare_home(home.path(), outside.path());
+    let starter = FakeStarter::default();
+    let worker = open_worker(home.path(), &starter);
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let mut cli = support::Client::connect(&endpoint, "detach-batch-test").unwrap();
+    let tab = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
+    let pane = tab + 1;
+    let surface = tab + 2;
+    let outcome = cli
+        .request(
+            "layout.apply",
+            json!({"ops": [
+                {"op": "open_tab", "workspace": 10, "fill_empty_active": false, "tab": {
+                    "id": tab, "worktree": worktree.path(), "root": {
+                        "kind": "pane", "id": pane, "active": 0, "surfaces": [{
+                            "id": surface, "definition": {"surface_type": "terminal", "cwd": outside.path()}
+                        }]
+                    }
+                }},
+                {"op": "detach_pane", "pane": pane},
+                {"op": "update_surface", "surface": surface, "definition": {"cwd": updated_cwd}}
+            ]}),
+        )
+        .unwrap();
+    let inventory = cli
+        .request("workspace.detached", json!({"workspace_id": 10}))
+        .unwrap();
+    let entry = &inventory["panes"][0];
+    assert_eq!(entry["pane_id"], outcome["ids"][pane.to_string()]);
+    assert_eq!(
+        entry["surfaces"][0]["surface_id"],
+        outcome["ids"][surface.to_string()]
+    );
+    let requests = starter.created();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(
+        std::fs::canonicalize(request.cwd.as_ref().unwrap()).unwrap(),
+        updated_cwd.canonicalize().unwrap()
+    );
+    assert_eq!(
+        entry["surfaces"][0]["session"],
+        request.session.as_ref().unwrap().as_str()
+    );
+    worker.stop();
+}
+
+#[test]
 fn a_new_surface_that_names_a_live_session_shows_it_without_starting_another() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
