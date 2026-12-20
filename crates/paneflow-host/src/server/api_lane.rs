@@ -613,14 +613,6 @@ fn authorize_perform(
     let Some(performed) = params["action"].as_str().and_then(performed_method) else {
         return Ok(());
     };
-    if performed == DISPATCH_ACTION && host.runs_sandboxed(principal) {
-        return Err(ApiError::new(
-            ErrorCode::Refused,
-            format!(
-                "{DISPATCH_ACTION} is not available to a sandboxed pane: the window cannot keep what it starts in the sandbox; use surface.split or workspace.up"
-            ),
-        ));
-    }
     let mut args = match params.get("args") {
         Some(args @ Value::Object(_)) => args.clone(),
         _ => serde_json::json!({}),
@@ -671,16 +663,6 @@ impl SessionHost {
             .connected_clients()
             .iter()
             .any(|connected| connected == client_id)
-    }
-
-    fn runs_sandboxed(&self, principal: &Principal) -> bool {
-        let Principal::Pane { session, .. } = principal else {
-            return false;
-        };
-        SessionId::parse(session)
-            .ok()
-            .and_then(|session| self.inspect(&session).ok())
-            .is_none_or(|summary| summary.manifest.launch.sandbox)
     }
 }
 
@@ -2067,7 +2049,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_the_server_cannot_prove_unsandboxed_never_dispatches_a_window_action() {
+    fn a_pane_never_dispatches_a_window_action_but_can_list_them() {
         let home = tempfile::tempdir().unwrap();
         let host = SessionHost::open(
             home.path(),
@@ -2086,8 +2068,11 @@ mod tests {
                 "dispatch_action",
                 serde_json::json!({"name": "toggle_zoom"}),
             )
-            .expect_err("a pane the host does not run is refused");
-        assert!(dispatched.contains("sandboxed pane"), "{dispatched}");
+            .expect_err("only the window can dispatch");
+        assert!(
+            dispatched.contains("does not answer a caller identified as pane"),
+            "{dispatched}"
+        );
         let listed = host
             .perform_on_client(&pane, "no-such-client", "list_actions", Value::Null)
             .expect_err("no such client");
@@ -2292,6 +2277,90 @@ mod tests {
             }
             let _ = self.host.request_shutdown(true);
         }
+    }
+
+    #[test]
+    fn client_perform_refuses_external_dispatch_before_queuing_a_window_event() {
+        use paneflow_wire::client::Received;
+
+        let listing = Listing::start();
+        let mut recorder = opened_control(
+            listing.server.as_ref().unwrap().endpoint(),
+            "cli",
+            &["dispatch_action"],
+        );
+        let id = recorder
+            .send_request(
+                "client.perform",
+                serde_json::json!({
+                    "client_id": recorder.client_id(),
+                    "action": "dispatch_action",
+                    "args": {"name": "fixture_action"},
+                }),
+            )
+            .unwrap();
+        let Received::Json(response) = recorder.next_message() else {
+            panic!("the recorder receives a refusal");
+        };
+        assert_eq!(response["type"], "response", "{response}");
+        assert_eq!(response["id"], id, "{response}");
+        assert_eq!(
+            response["error"]["data"]["reason"], "principal_refused",
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn client_perform_dispatches_from_the_window_that_started_the_run() {
+        let listing = Listing::start();
+        let api = listing_api(&listing.host, Origin::Local);
+        let mut recorder = opened_control(
+            listing.server.as_ref().unwrap().endpoint(),
+            "app",
+            &["dispatch_action"],
+        );
+        let client_id = recorder.client_id().to_string();
+        let caller = Caller {
+            principal: Principal::Window,
+            client: "window-dispatch-fixture".to_string(),
+            peer: None,
+            _control: None,
+        };
+        let args = serde_json::json!({"name": "fixture_action"});
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| {
+                api.call(Call {
+                    client_id: &client_id,
+                    principal: &caller,
+                    method: "client.perform",
+                    payload: serde_json::json!({
+                        "client_id": client_id,
+                        "action": "dispatch_action",
+                        "args": args,
+                    }),
+                    revision: 1,
+                })
+            });
+            let event = recorder.event().unwrap();
+            assert_eq!(event["payload"]["type"], "client.perform", "{event}");
+            let performed = &event["payload"]["payload"];
+            assert_eq!(performed["action"], "dispatch_action", "{event}");
+            assert_eq!(performed["args"], args, "{event}");
+            let reply = recorder
+                .call(
+                    "client.reply",
+                    serde_json::json!({
+                        "request_id": performed["request_id"],
+                        "result": {"recorded": true},
+                    }),
+                )
+                .unwrap();
+            assert_eq!(reply["payload"]["delivered"], true, "{reply}");
+            assert_eq!(
+                request.join().unwrap().unwrap(),
+                serde_json::json!({"recorded": true})
+            );
+        });
     }
 
     #[test]

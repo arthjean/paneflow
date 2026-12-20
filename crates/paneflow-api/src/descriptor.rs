@@ -65,6 +65,7 @@ pub enum Audience {
     NotPane,
     PaneOnly,
     PaneflowOnly,
+    WindowOnly,
 }
 
 impl Audience {
@@ -74,6 +75,7 @@ impl Audience {
             Self::NotPane => "not_pane",
             Self::PaneOnly => "pane_only",
             Self::PaneflowOnly => "paneflow_only",
+            Self::WindowOnly => "window_only",
         }
     }
 }

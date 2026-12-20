@@ -462,11 +462,11 @@ method! {
 method! {
     DispatchAction {
         name: "client.dispatch_action",
-        summary: "Dispatch a built-in action in the window as the command palette does, and reply once it is dispatched.",
+        summary: "Dispatch a built-in action in the window that started the run. Only that window can act on its current focus or use its clipboard. To name a target explicitly, use methods such as surface.send_text or session.stop.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
         gate: Gate::Open,
-        audience: Audience::Anyone,
+        audience: Audience::WindowOnly,
         reply: Reply::Async,
         ordered: true,
         params: DispatchParams,

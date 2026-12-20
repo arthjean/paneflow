@@ -112,9 +112,10 @@ client.list_actions window pane allowed:instance allowed:instance allowed:instan
 client.list_actions window external allowed:instance allowed:instance allowed:instance none
 client.list_actions window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
 client.dispatch_action window window allowed:instance allowed:instance allowed:instance none
-client.dispatch_action window pane allowed:instance allowed:instance allowed:instance none
-client.dispatch_action window external allowed:instance allowed:instance allowed:instance none
+client.dispatch_action window pane refused:principal_refused refused:principal_refused refused:principal_refused none
+client.dispatch_action window external refused:principal_refused refused:principal_refused refused:principal_refused none
 client.dispatch_action window unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+client.dispatch_action window worker refused:principal_refused refused:principal_refused refused:principal_refused none
 system.describe window window allowed:instance allowed:instance allowed:instance none
 system.describe window pane allowed:instance allowed:instance allowed:instance none
 system.describe window external allowed:instance allowed:instance allowed:instance none

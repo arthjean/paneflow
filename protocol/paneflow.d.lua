@@ -423,7 +423,7 @@ paneflow.client.bootstrap = function(params) end
 ---@field dispatched boolean
 ---@field name string
 
----Dispatch a built-in action in the window as the command palette does, and reply once it is dispatched.
+---Dispatch a built-in action in the window that started the run. Only that window can act on its current focus or use its clipboard. To name a target explicitly, use methods such as surface.send_text or session.stop.
 ---@param params paneflow.client.dispatch_action.params
 ---@return paneflow.client.dispatch_action.result? result
 ---@return string? message
