@@ -5,8 +5,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use paneflow_api::methods::events::WORKSPACE_DETACHED_CHANGED;
 use paneflow_api::methods::hosts::HostList;
-use paneflow_api::methods::workspace::{Bootstrap, WorkspaceList, WorkspaceRow, WorkspaceView};
+use paneflow_api::methods::workspace::{
+    Bootstrap, DetachedInventory, WorkspaceList, WorkspaceRow, WorkspaceView,
+};
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
 
@@ -16,9 +19,10 @@ use crate::control_link::StreamFrame;
 const RETRY: Duration = Duration::from_millis(500);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
 const IDLE_CHECK: Duration = Duration::from_millis(500);
-pub(crate) const VIEW_EVENTS: [&str; 6] = [
+pub(crate) const VIEW_EVENTS: [&str; 7] = [
     "hosts_changed",
     "workspace_view_changed",
+    WORKSPACE_DETACHED_CHANGED,
     "workspaces_changed",
     "surface_event",
     "agent_changed",
@@ -36,6 +40,10 @@ pub(crate) enum Request {
     },
     View {
         workspace: u64,
+    },
+    Detached {
+        workspace: u64,
+        token: u64,
     },
     List,
     Hosts,
@@ -79,6 +87,14 @@ pub(crate) enum Incoming {
     },
     Listed(Vec<WorkspaceRow>),
     ViewChanged {
+        workspace: u64,
+        revision: u64,
+    },
+    Detached {
+        token: u64,
+        inventory: Option<DetachedInventory>,
+    },
+    DetachedChanged {
         workspace: u64,
         revision: u64,
     },
@@ -221,7 +237,9 @@ impl LayoutLink {
                             payload,
                         } if matches!(
                             event_type.as_str(),
-                            "workspace_view_changed" | "workspaces_changed"
+                            "workspace_view_changed"
+                                | WORKSPACE_DETACHED_CHANGED
+                                | "workspaces_changed"
                         ) =>
                         {
                             if let Some(change) =
@@ -487,6 +505,30 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     return true;
                 }
             },
+            Request::Detached { workspace, token } => {
+                let inventory = match link.call_if_supported(
+                    "workspace.detached",
+                    json!({"workspace_id": workspace}),
+                    CALL_DEADLINE,
+                ) {
+                    Ok(Some(value)) => match serde_json::from_value::<DetachedInventory>(value) {
+                        Ok(inventory) if inventory.workspace_id == workspace => Some(inventory),
+                        _ => {
+                            log::warn!(
+                                "paneflow: workspace.detached returned an invalid inventory"
+                            );
+                            None
+                        }
+                    },
+                    Ok(None) => None,
+                    Err(error) if error.is_transport() => return true,
+                    Err(error) => {
+                        log::debug!("paneflow: workspace.detached failed: {error}");
+                        None
+                    }
+                };
+                Incoming::Detached { token, inventory }
+            }
             Request::Hosts => match call(link, "hosts.list", json!({})).and_then(|value| {
                 serde_json::from_value(value)
                     .map_err(|error| LinkError::of_response(&json!({"message":error.to_string()})))
@@ -568,6 +610,10 @@ pub(crate) fn relayed(tagged: &Value) -> Option<Incoming> {
     let payload = &tagged["payload"];
     Some(match tagged["event"].as_str()? {
         "workspace_view_changed" => Incoming::ViewChanged {
+            workspace: payload["workspace_id"].as_u64()?,
+            revision: payload["data"]["revision"].as_u64()?,
+        },
+        WORKSPACE_DETACHED_CHANGED => Incoming::DetachedChanged {
             workspace: payload["workspace_id"].as_u64()?,
             revision: payload["data"]["revision"].as_u64()?,
         },

@@ -412,6 +412,9 @@ impl Render for PaneFlowApp {
             if self.unsaved_dialog.is_some() {
                 content = content.child(self.render_unsaved_dialog(window, cx));
             }
+            if let Some(toast) = &self.toast {
+                content = content.child(self.render_toast(toast, ui, cx));
+            }
             return crate::window_chrome::csd::client_side_window_shell(
                 content,
                 window,
@@ -622,6 +625,20 @@ impl Render for PaneFlowApp {
             window,
             cx,
         );
+        let main_content = if self.settings_section.is_none()
+            && let Some(inventory) = self.render_local_detached(cx)
+        {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(div().flex_1().min_h_0().child(main_content))
+                .child(inventory)
+                .into_any_element()
+        } else {
+            main_content
+        };
         let dock_zone_x = self
             .diff_dock
             .title_bar_zone_left

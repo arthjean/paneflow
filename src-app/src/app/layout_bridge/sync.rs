@@ -1,3 +1,4 @@
+mod detached;
 mod remote;
 pub(crate) use remote::RemoteHosts;
 
@@ -72,6 +73,7 @@ pub(crate) struct LayoutSync {
     render_due: bool,
     rereads: BTreeMap<u64, Reread>,
     list_reread: Option<Reread>,
+    detached: detached::Watch,
 }
 
 impl Default for LayoutSync {
@@ -95,6 +97,7 @@ impl Default for LayoutSync {
             render_due: false,
             rereads: BTreeMap::new(),
             list_reread: None,
+            detached: detached::Watch::default(),
         }
     }
 }
@@ -412,6 +415,7 @@ impl LayoutSync {
             return;
         }
         self.flush_unsaved();
+        self.read_detached();
         let waiting_for_ids = self
             .pending
             .values()
@@ -503,10 +507,16 @@ fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
 
 pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
     let message = match (kind, reason) {
-        ("split" | "undo_close" | "launch_template", "pane_limit" | "ids_exhausted") => {
+        (
+            "split" | "undo_close" | "launch_template" | "place_detached_pane",
+            "pane_limit" | "ids_exhausted",
+        ) => {
             format!("Maximum pane count reached ({MAX_PANES})")
         }
         ("split", "zoomed") => "Unzoom before splitting panes".to_string(),
+        ("place_detached_pane", "zoomed") => "Unzoom before placing a pane".to_string(),
+        ("place_detached_pane", _) => "The detached pane could not be placed".to_string(),
+        ("close_detached_pane", _) => "The detached pane could not be closed".to_string(),
         ("undo_close" | "open_tab" | "move_pane_to_new_tab", "tab_limit") => {
             "Tab limit reached for this workspace".to_string()
         }
@@ -524,6 +534,17 @@ pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
 }
 
 impl PaneFlowApp {
+    pub(crate) fn detached_placement_target(
+        &self,
+        workspace: paneflow_layout::WorkspaceId,
+    ) -> Option<paneflow_layout::PaneId> {
+        self.layout
+            .model
+            .state()
+            .workspace(workspace)
+            .and_then(crate::app::detached_panes::inventory::placement_target)
+    }
+
     pub(crate) fn start_layout_client(&mut self, cx: &mut Context<Self>) {
         if self.layout.sync.link.is_some() {
             return;
@@ -588,6 +609,9 @@ impl PaneFlowApp {
         if self.remote_hosts.process(&self.app_wake) {
             cx.notify();
         }
+        if let Some(message) = self.remote_hosts.take_detached_refusal() {
+            self.show_toast(message, cx);
+        }
         self.layout.sync.converge();
         if self.layout.sync.render_due && !self.layout.sync.rendering_waits() {
             self.layout.sync.render_due = false;
@@ -598,6 +622,7 @@ impl PaneFlowApp {
     pub(crate) fn handle_layout_incoming(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         match incoming {
             Incoming::Unavailable | Incoming::Disconnected => {
+                self.layout.sync.reset_detached();
                 if self.layout.sync.phase == Phase::Live {
                     self.layout.sync.phase = Phase::Away;
                 }
@@ -612,6 +637,7 @@ impl PaneFlowApp {
                 cx.notify();
             }
             Incoming::Resumed => {
+                self.layout.sync.reset_detached();
                 self.layout.sync.push(Request::Hosts);
                 self.layout.sync.phase = Phase::Live;
                 self.layout.sync.unsaved_resumed();
@@ -629,6 +655,7 @@ impl PaneFlowApp {
                 };
                 let surfaces = self.layout.rekey_placeholders(&pending.placeholders, &ids);
                 self.launch_surfaces_named(&surfaces, cx);
+                self.layout.sync.refresh_after_detached(&pending);
                 if let Some(workspace) = pending.workspace {
                     self.layout.sync.wanted.insert(workspace);
                 }
@@ -648,6 +675,7 @@ impl PaneFlowApp {
                     pending.kind
                 );
                 self.layout.sync.reread(pending.workspace);
+                self.layout.sync.refresh_after_detached(&pending);
                 if let Some(text) = refusal_message(pending.kind, &reason) {
                     self.show_toast(text, cx);
                 }
@@ -696,6 +724,15 @@ impl PaneFlowApp {
                 workspace,
                 revision,
             } => self.layout.sync.note_changed(workspace, revision),
+            Incoming::Detached { token, inventory } => {
+                if self.layout.sync.absorb_detached(token, inventory) {
+                    cx.notify();
+                }
+            }
+            Incoming::DetachedChanged {
+                workspace,
+                revision,
+            } => self.layout.sync.note_detached_changed(workspace, revision),
             Incoming::ListChanged => self.layout.sync.list_wanted = true,
             Incoming::Surface(event) => self.apply_surface_event(&event, cx),
             Incoming::Agent(event) => self.apply_agent_change(&event, cx),
@@ -705,6 +742,7 @@ impl PaneFlowApp {
 
     fn layout_connected(&mut self, connected: Connected, cx: &mut Context<Self>) {
         let sync = &mut self.layout.sync;
+        sync.reset_detached();
         sync.phase = Phase::Live;
         sync.pending.clear();
         sync.closing_tabs.clear();

@@ -5,13 +5,14 @@ use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
 use paneflow_wire::link::Link;
 
-use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase};
+use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase, refusal_message};
 use crate::app::wake::AppWake;
 
 #[derive(Default)]
 pub(crate) struct RemoteHosts {
     hosts: Vec<RemoteHost>,
     current: Option<view::Route>,
+    detached_refusal: Option<String>,
 }
 
 mod view;
@@ -91,13 +92,14 @@ impl RemoteHost {
         self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
     }
 
-    fn receive(&mut self, incoming: Incoming) {
+    fn receive(&mut self, incoming: Incoming) -> Option<(u64, String)> {
         let sync = &mut self.sync;
         match incoming {
             Incoming::Connected(connected) => {
                 self.page = Default::default();
                 self.delay = Duration::ZERO;
                 sync.phase = Phase::Live;
+                sync.reset_detached();
                 sync.views = connected
                     .views
                     .into_iter()
@@ -113,6 +115,13 @@ impl RemoteHost {
                 workspace,
                 revision,
             } => sync.note_changed(workspace, revision),
+            Incoming::Detached { token, inventory } => {
+                sync.absorb_detached(token, inventory);
+            }
+            Incoming::DetachedChanged {
+                workspace,
+                revision,
+            } => sync.note_detached_changed(workspace, revision),
             Incoming::Listed(rows) => {
                 sync.list_reading = false;
                 sync.absorb_list(rows);
@@ -128,16 +137,27 @@ impl RemoteHost {
                 if let Some(request) = sync.settle(token)
                     && let Some(id) = request.workspace
                 {
+                    sync.refresh_after_detached(&request);
                     sync.wanted.insert(id);
                 }
             }
             Incoming::Refused {
                 token,
                 not_found,
+                reason,
                 message,
-                ..
             } => {
                 if let Some(request) = sync.settle(token) {
+                    if (request.changes_detached() || request.kind == "open_tab")
+                        && let Some(id) = request.workspace
+                    {
+                        sync.refresh_after_detached(&request);
+                        sync.wanted.insert(id);
+                        return Some((
+                            id,
+                            refusal_message(request.kind, &reason).unwrap_or(message),
+                        ));
+                    }
                     if not_found && let Some(id) = request.workspace {
                         sync.wanted.insert(id);
                     } else {
@@ -150,10 +170,15 @@ impl RemoteHost {
             }
             _ => {}
         }
+        None
     }
 }
 
 impl RemoteHosts {
+    pub(super) fn take_detached_refusal(&mut self) -> Option<String> {
+        self.detached_refusal.take()
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &RemoteHost> {
         self.hosts.iter()
     }
@@ -232,7 +257,14 @@ impl RemoteHosts {
                 {
                     route.refresh(&item.host.id);
                 }
-                item.receive(incoming);
+                if let Some((workspace, message)) = item.receive(incoming)
+                    && self
+                        .current
+                        .as_ref()
+                        .is_some_and(|route| route.matches(&item.host.id, workspace))
+                {
+                    self.detached_refusal = Some(message);
+                }
                 if item.sync.link.is_none() && item.reconnecting() {
                     item.start(wake.clone());
                 }
