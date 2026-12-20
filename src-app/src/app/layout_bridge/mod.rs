@@ -141,8 +141,12 @@ impl LayoutBridge {
     }
 
     pub(crate) fn submit(&mut self, op: &Op) -> Applied {
+        self.submit_with(op, None)
+    }
+
+    pub(crate) fn submit_with(&mut self, op: &Op, then: Option<&Op>) -> Applied {
         let workspace = op_workspace(self.model.state(), op);
-        self.sync.submit(op, workspace);
+        self.sync.submit_with(op, then, workspace);
         self.pending_applied()
     }
 
@@ -340,7 +344,7 @@ impl LayoutBridge {
 
     pub(crate) fn focused_pane_of_tab_holding(&self, member: &Entity<Pane>) -> Option<EntityId> {
         let state = self.model.state();
-        let (ws, tab) = state.find_pane(self.pane_id(member)?)?;
+        let (ws, tab) = state.find_placed_pane(self.pane_id(member)?)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
         self.panes.get(&focused).map(Entity::entity_id)
     }
@@ -485,7 +489,7 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
             .or_else(|| {
                 state
                     .find_pane(PaneId(id))
-                    .map(|(ws, _)| state.workspaces[ws].id)
+                    .map(|location| location.workspace)
             })
             .or_else(|| state.find_surface(SurfaceId(id)).map(|at| at.workspace))
             .or_else(|| {
@@ -599,6 +603,13 @@ impl PaneFlowApp {
         outcome.err().unwrap_or(OpError::NotFound)
     }
 
+    fn predicted_main_window_focus(&self, op: &Op, cx: &Context<Self>) -> Option<PaneId> {
+        let mut trial = self.layout.model.clone();
+        let now_ms = self.layout.ms_at(Instant::now());
+        let applied = trial.apply(op.clone(), now_ms).ok()?;
+        self.main_window_focus_instead_of(op, applied.focus, trial.state(), cx)
+    }
+
     fn apply_layout_with(
         &mut self,
         label: &str,
@@ -614,7 +625,12 @@ impl PaneFlowApp {
             self.build_staged_surfaces_for(&mut wire, cx);
             let applied = match wire {
                 Op::SetRatios { .. } => self.layout.submit_ratios(&wire),
-                _ => self.layout.submit(&wire),
+                _ => {
+                    let then = self
+                        .predicted_main_window_focus(&wire, cx)
+                        .map(|pane| Op::FocusPane { pane });
+                    self.layout.submit_with(&wire, then.as_ref())
+                }
             };
             if matches!(wire, Op::CloseTab { .. }) {
                 self.render_layout_views(cx);
@@ -624,7 +640,7 @@ impl PaneFlowApp {
         let now_ms = self.layout.ms_at(Instant::now());
         let model = &mut self.layout.model;
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| apply(model, now_ms)));
-        let applied = match outcome {
+        let mut applied = match outcome {
             Ok(Ok(applied)) => {
                 self.layout.publish_applied(&applied);
                 applied
@@ -642,6 +658,15 @@ impl PaneFlowApp {
                 return Err(OpError::Invalid);
             }
         };
+        if let Some(op) = wire.as_ref()
+            && let Some(pane) =
+                self.main_window_focus_instead_of(op, applied.focus, self.layout.model.state(), cx)
+            && let Ok(refocused) = self.layout.model.apply(Op::FocusPane { pane }, now_ms)
+        {
+            self.layout.publish_applied(&refocused);
+            applied.revision = refocused.revision;
+            applied.focus = Some(pane);
+        }
         self.run_layout_effects(&applied, cx);
         self.build_staged_surfaces_the_model_spawns_no_session_for(cx);
         self.project_layout(cx);
@@ -708,21 +733,6 @@ impl PaneFlowApp {
 
     pub(crate) fn layout_pane(&self, id: PaneId) -> Option<Entity<Pane>> {
         self.layout.pane(id)
-    }
-
-    pub(crate) fn set_detached_through_model(
-        &mut self,
-        pane: &Entity<Pane>,
-        detached: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.adopt_layout(cx);
-        let Some(id) = self.layout.pane_id(pane) else {
-            return;
-        };
-        if let Err(error) = self.apply_layout_op(Op::SetDetached { pane: id, detached }, cx) {
-            log::debug!("layout: the detached state of a pane was refused: {error}");
-        }
     }
 
     #[cfg(test)]
@@ -805,10 +815,9 @@ impl PaneFlowApp {
         self.terminal_for_surface(surface_id)?;
         let state = self.layout.model.state();
         let location = state.find_surface(SurfaceId(surface_id))?;
-        let (workspace_idx, _) = state.find_pane(location.pane)?;
         let pane = self.layout.panes.get(&location.pane)?.clone();
         Some(crate::app::ipc_handler::SurfaceLocation {
-            workspace_idx,
+            workspace_idx: location.workspace_index,
             pane,
         })
     }

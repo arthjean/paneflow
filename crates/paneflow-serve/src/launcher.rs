@@ -121,7 +121,7 @@ pub fn surface_needs_orchestration(
 pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInputs> {
     let location = state.find_surface(surface)?;
     let ws = state.workspaces.get(location.workspace_index)?;
-    let tab = ws.tabs.get(location.tab_index)?;
+    let tab = ws.tabs.get(location.tab_index?)?;
     let definition = &state.surface(surface)?.definition;
     let requested = definition
         .cwd

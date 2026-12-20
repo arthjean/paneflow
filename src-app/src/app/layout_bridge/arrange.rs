@@ -103,7 +103,7 @@ impl PaneFlowApp {
             return;
         };
         let state = self.layout.model.state();
-        let Some((ws, idx)) = state.find_pane(id) else {
+        let Some((ws, idx)) = state.find_placed_pane(id) else {
             return;
         };
         let tab = &state.workspaces[ws].tabs[idx];

@@ -36,7 +36,7 @@ impl PaneFlowApp {
         let state = self.layout.model.state();
         let location = state.find_surface(surface)?;
         let ws = state.workspaces.get(location.workspace_index)?;
-        let tab = ws.tabs.get(location.tab_index)?;
+        let tab = ws.tabs.get(location.tab_index?)?;
         tab.worktree.as_ref().map(PathBuf::from)
     }
 

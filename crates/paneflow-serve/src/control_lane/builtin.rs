@@ -84,7 +84,11 @@ pub(super) fn dispatch(
                     data: None,
                 })?;
             let ws = &state.workspaces[at.workspace_index];
-            let tab = at.tab;
+            let (tab, tab_index) = at.tab.zip(at.tab_index).ok_or_else(|| LaneError {
+                code: ERR_NOT_FOUND,
+                message: format!("surface {surface} is detached from the layout"),
+                data: None,
+            })?;
             let op = match action {
                 Action::NewTab => Op::OpenTab {
                     workspace: ws.id,
@@ -113,13 +117,13 @@ pub(super) fn dispatch(
                         count - 1
                     };
                     Op::SelectTab {
-                        tab: ws.tabs[(at.tab_index + step) % count].id,
+                        tab: ws.tabs[(tab_index + step) % count].id,
                     }
                 }
                 Action::Undo => Op::UndoClose { tab: None },
                 Action::Zoom => Op::SetZoom {
                     tab,
-                    pane: ws.tabs[at.tab_index].zoomed.is_none().then_some(at.pane),
+                    pane: ws.tabs[tab_index].zoomed.is_none().then_some(at.pane),
                 },
                 Action::Equalize => Op::Equalize { tab },
                 Action::Layout(preset) => Op::ApplyPreset { tab, preset },

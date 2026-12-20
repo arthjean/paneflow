@@ -13,8 +13,8 @@ pub enum Event {
     TabClosed { workspace: WorkspaceId, tab: TabId },
     TabRenamed { tab: TabId },
     TabSelected { workspace: WorkspaceId, tab: TabId },
-    PaneCreated { tab: TabId, pane: PaneId },
-    PaneClosed { tab: TabId, pane: PaneId },
+    PaneCreated { tab: Option<TabId>, pane: PaneId },
+    PaneClosed { tab: Option<TabId>, pane: PaneId },
     PaneFocused { tab: TabId, pane: PaneId },
     SurfaceCreated { pane: PaneId, surface: SurfaceId },
     SurfaceClosed { pane: PaneId, surface: SurfaceId },
@@ -58,10 +58,14 @@ fn tab_workspace(state: &State, tab: TabId) -> Option<WorkspaceId> {
     Some(state.workspaces.get(ws)?.id)
 }
 
-fn pane_tab(state: &State, pane: PaneId) -> Option<(WorkspaceId, TabId)> {
-    let (ws, tab) = state.find_pane(pane)?;
-    let workspace = state.workspaces.get(ws)?;
-    Some((workspace.id, workspace.tabs.get(tab)?.id))
+fn pane_owner(state: &State, pane: PaneId) -> Option<(WorkspaceId, Option<TabId>)> {
+    let location = state.find_pane(pane)?;
+    let workspace = state.workspaces.get(location.workspace_index)?;
+    let tab = location
+        .tab_index()
+        .and_then(|tab| workspace.tabs.get(tab))
+        .map(|tab| tab.id);
+    Some((workspace.id, tab))
 }
 
 impl Event {
@@ -88,11 +92,18 @@ impl Event {
                 tab: Some(tab),
                 ..EventScope::default()
             },
-            Self::PaneCreated { tab, pane }
-            | Self::PaneClosed { tab, pane }
-            | Self::PaneFocused { tab, pane } => EventScope {
+            Self::PaneFocused { tab, pane } => EventScope {
                 workspace: either(&|state| tab_workspace(state, tab)),
                 tab: Some(tab),
+                pane: Some(pane),
+                ..EventScope::default()
+            },
+            Self::PaneCreated { tab, pane } | Self::PaneClosed { tab, pane } => EventScope {
+                workspace: match tab {
+                    Some(tab) => either(&|state| tab_workspace(state, tab)),
+                    None => either(&|state| pane_owner(state, pane).map(|(ws, _)| ws)),
+                },
+                tab,
                 pane: Some(pane),
                 ..EventScope::default()
             },
@@ -119,10 +130,10 @@ fn surface_scope(
                 .map(|location| (before, location))
         });
     let pane = pane.or(located.map(|(_, location)| location.pane));
-    let owner = pane.and_then(|pane| pane_tab(after, pane).or_else(|| pane_tab(before, pane)));
+    let owner = pane.and_then(|pane| pane_owner(after, pane).or_else(|| pane_owner(before, pane)));
     EventScope {
         workspace: owner.map(|(workspace, _)| workspace),
-        tab: owner.map(|(_, tab)| tab),
+        tab: owner.and_then(|(_, tab)| tab),
         pane,
         surface: Some(surface),
         session: located
@@ -142,7 +153,7 @@ type TabEntry<'a> = (
 struct Index<'a> {
     workspaces: BTreeMap<WorkspaceId, &'a str>,
     tabs: BTreeMap<TabId, TabEntry<'a>>,
-    panes: BTreeMap<PaneId, TabId>,
+    panes: BTreeMap<PaneId, Option<TabId>>,
     surfaces: BTreeMap<SurfaceId, (PaneId, Option<&'a str>)>,
 }
 
@@ -170,23 +181,28 @@ fn index(state: &State) -> Index<'_> {
                 continue;
             };
             for pane in root.panes() {
-                out.panes.insert(pane.id, tab.id);
-                for surface in &pane.surfaces {
-                    out.surfaces
-                        .insert(surface.id, (pane.id, surface.display_name()));
-                }
+                out.panes.insert(pane.id, Some(tab.id));
+            }
+        }
+        for pane in &ws.detached {
+            out.panes.insert(pane.id, None);
+        }
+        for pane in ws.panes() {
+            for surface in &pane.surfaces {
+                out.surfaces
+                    .insert(surface.id, (pane.id, surface.display_name()));
             }
         }
     }
     out
 }
 
-fn shown(state: &State) -> Option<(WorkspaceId, TabId)> {
-    let ws = state
+fn shown(state: &State) -> Option<WorkspaceId> {
+    state
         .workspaces
         .get(state.active_workspace)
-        .filter(|ws| ws.space == state.active_space)?;
-    Some((ws.id, ws.active_tab()?.id))
+        .filter(|ws| ws.space == state.active_space)
+        .map(|ws| ws.id)
 }
 
 fn same_shape(before: &Node, after: &Node) -> bool {
@@ -194,7 +210,6 @@ fn same_shape(before: &Node, after: &Node) -> bool {
         (Node::Pane(old), Node::Pane(new)) => {
             old.id == new.id
                 && old.active == new.active
-                && old.detached == new.detached
                 && old.surfaces.len() == new.surfaces.len()
                 && old
                     .surfaces
@@ -314,8 +329,8 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
         }
     }
     let (old_shown, new_shown) = (shown(before), shown(after));
-    if old_shown.map(|(ws, _)| ws) != new_shown.map(|(ws, _)| ws)
-        && let Some((ws, _)) = new_shown
+    if old_shown != new_shown
+        && let Some(ws) = new_shown
     {
         events.push(Event::WorkspaceSelected { workspace: ws });
     }

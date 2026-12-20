@@ -117,7 +117,6 @@ impl LayoutBridge {
         let pane_ref = pane.read(cx);
         let surfaces: Vec<PaneSurface> = pane_ref.surfaces().to_vec();
         let active = pane_ref.active_surface_idx();
-        let detached = pane_ref.is_detached();
         Pane {
             id,
             surfaces: surfaces
@@ -125,7 +124,6 @@ impl LayoutBridge {
                 .map(|surface| self.adopt_surface(surface, cx))
                 .collect(),
             active,
-            detached,
         }
     }
 
@@ -257,11 +255,11 @@ impl LayoutBridge {
                 id
             }
         };
-        let legacy_layout = self
-            .model
-            .state()
-            .workspace(id)
-            .and_then(|known| known.extras.legacy_layout.clone());
+        let known = self.model.state().workspace(id);
+        let legacy_layout = known.and_then(|known| known.extras.legacy_layout.clone());
+        let detached = known
+            .map(|known| known.detached.clone())
+            .unwrap_or_default();
         let (extras, tab_extras) = live;
         let mut tab_extras = tab_extras.into_iter();
         Workspace {
@@ -278,6 +276,7 @@ impl LayoutBridge {
                 })
                 .collect(),
             active_tab: ws.active_tab_idx(),
+            detached,
             extras: WorkspaceExtras {
                 legacy_layout,
                 ..extras
@@ -292,7 +291,7 @@ impl PaneFlowApp {
             return;
         };
         let mut state = self.layout.model.state().clone();
-        let Some((ws, tab)) = state.find_pane(id) else {
+        let Some((ws, tab)) = state.find_placed_pane(id) else {
             return;
         };
         let tab = &mut state.workspaces[ws].tabs[tab];

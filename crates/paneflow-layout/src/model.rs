@@ -75,7 +75,6 @@ pub struct Pane {
     pub id: PaneId,
     pub surfaces: Vec<Surface>,
     pub active: usize,
-    pub detached: bool,
 }
 
 impl Pane {
@@ -162,6 +161,8 @@ pub struct Workspace {
     pub space: Option<SpaceId>,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
+    #[serde(default)]
+    pub detached: Vec<Pane>,
     pub extras: WorkspaceExtras,
 }
 
@@ -169,6 +170,26 @@ impl Workspace {
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs
             .get(self.active_tab.min(self.tabs.len().saturating_sub(1)))
+    }
+
+    pub fn detached_index(&self, id: PaneId) -> Option<usize> {
+        self.detached.iter().position(|pane| pane.id == id)
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.root.as_ref())
+            .flat_map(Node::panes)
+            .chain(&self.detached)
+    }
+
+    fn placement_of(&self, id: PaneId) -> Option<Placement> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.root.as_ref().is_some_and(|root| root.contains(id)))
+            .map(Placement::Tab)
+            .or_else(|| self.detached_index(id).map(Placement::Detached))
     }
 
     pub fn is_empty_shell(&self) -> bool {
@@ -209,47 +230,61 @@ impl State {
         self.workspaces.get(ws)?.tabs.get(tab)
     }
 
-    pub fn find_pane(&self, id: PaneId) -> Option<(usize, usize)> {
+    pub fn find_pane(&self, id: PaneId) -> Option<PaneLocation> {
         self.workspaces.iter().enumerate().find_map(|(ws_idx, ws)| {
-            ws.tabs
-                .iter()
-                .position(|tab| tab.root.as_ref().is_some_and(|root| root.contains(id)))
-                .map(|tab_idx| (ws_idx, tab_idx))
+            ws.placement_of(id).map(|placement| PaneLocation {
+                workspace: ws.id,
+                workspace_index: ws_idx,
+                placement,
+            })
         })
     }
 
+    pub fn find_placed_pane(&self, id: PaneId) -> Option<(usize, usize)> {
+        let location = self.find_pane(id)?;
+        Some((location.workspace_index, location.tab_index()?))
+    }
+
     pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        let (ws, tab) = self.find_pane(id)?;
-        self.workspaces
-            .get(ws)?
-            .tabs
-            .get(tab)?
-            .root
-            .as_ref()?
-            .pane(id)
+        let location = self.find_pane(id)?;
+        let ws = self.workspaces.get(location.workspace_index)?;
+        match location.placement {
+            Placement::Tab(tab) => ws.tabs.get(tab)?.root.as_ref()?.pane(id),
+            Placement::Detached(index) => ws.detached.get(index),
+        }
+    }
+
+    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        let location = self.find_pane(id)?;
+        let ws = self.workspaces.get_mut(location.workspace_index)?;
+        match location.placement {
+            Placement::Tab(tab) => ws.tabs.get_mut(tab)?.root.as_mut()?.pane_mut(id),
+            Placement::Detached(index) => ws.detached.get_mut(index),
+        }
     }
 
     pub fn find_surface(&self, id: SurfaceId) -> Option<SurfaceLocation> {
-        for (ws_idx, ws) in self.workspaces.iter().enumerate() {
-            for (tab_idx, tab) in ws.tabs.iter().enumerate() {
-                let Some(root) = &tab.root else {
-                    continue;
-                };
-                for pane in root.panes() {
-                    if let Some(index) = pane.surface_index(id) {
-                        return Some(SurfaceLocation {
-                            workspace: ws.id,
-                            tab: tab.id,
-                            pane: pane.id,
-                            index,
-                            workspace_index: ws_idx,
-                            tab_index: tab_idx,
-                        });
-                    }
-                }
-            }
-        }
-        None
+        self.workspaces.iter().enumerate().find_map(|(ws_idx, ws)| {
+            let placed = ws.tabs.iter().enumerate().flat_map(|(tab_idx, tab)| {
+                tab.root
+                    .as_ref()
+                    .map(Node::panes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |pane| (Some((tab_idx, tab.id)), pane))
+            });
+            let detached = ws.detached.iter().map(|pane| (None, pane));
+            placed.chain(detached).find_map(|(tab, pane)| {
+                pane.surface_index(id).map(|index| SurfaceLocation {
+                    workspace: ws.id,
+                    tab: tab.map(|(_, id)| id),
+                    pane: pane.id,
+                    index,
+                    workspace_index: ws_idx,
+                    tab_index: tab.map(|(idx, _)| idx),
+                })
+            })
+        })
     }
 
     pub fn surface(&self, id: SurfaceId) -> Option<&Surface> {
@@ -261,9 +296,36 @@ impl State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurfaceLocation {
     pub workspace: WorkspaceId,
-    pub tab: TabId,
+    pub tab: Option<TabId>,
     pub pane: PaneId,
     pub index: usize,
     pub workspace_index: usize,
-    pub tab_index: usize,
+    pub tab_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "index", rename_all = "snake_case")]
+pub enum Placement {
+    Tab(usize),
+    Detached(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneLocation {
+    pub workspace: WorkspaceId,
+    pub workspace_index: usize,
+    pub placement: Placement,
+}
+
+impl PaneLocation {
+    pub fn tab_index(&self) -> Option<usize> {
+        match self.placement {
+            Placement::Tab(index) => Some(index),
+            Placement::Detached(_) => None,
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        matches!(self.placement, Placement::Detached(_))
+    }
 }

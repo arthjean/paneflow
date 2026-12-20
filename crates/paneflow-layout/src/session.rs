@@ -78,23 +78,13 @@ pub fn load(session: &SessionState) -> Loaded {
             "session load: corrupt or duplicated layout ids received fresh ids"
         );
     }
-    let mut state = State {
+    let state = State {
         version: session.version,
         active_workspace: session.active_workspace,
         active_space: session.active_space.clone(),
         workspaces,
     };
     let (detached, dropped_detached) = load_detached(&session.detached_panes, &state);
-    for placement in &detached {
-        if let Some((ws, tab)) = state.find_pane(placement.pane)
-            && let Some(pane) = state.workspaces[ws].tabs[tab]
-                .root
-                .as_mut()
-                .and_then(|root| root.pane_mut(placement.pane))
-        {
-            pane.detached = true;
-        }
-    }
     let mut model = Model::from_parts(state, counter, UndoHistory::default());
     model.set_revision(session.layout_revision.unwrap_or(0));
     Loaded {
@@ -130,6 +120,7 @@ fn load_workspace(ws: &WorkspaceSession, claims: &mut Claims) -> Workspace {
         space: ws.space.clone(),
         tabs,
         active_tab,
+        detached: Vec::new(),
         extras: WorkspaceExtras {
             durable_id: ws.id.clone(),
             legacy_layout: ws.legacy_layout.clone(),
@@ -222,7 +213,6 @@ fn load_node(
                 id: pane_id,
                 surfaces,
                 active,
-                detached: false,
             })
         }
         LayoutNode::Split {

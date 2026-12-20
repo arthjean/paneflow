@@ -203,7 +203,6 @@ impl PaneFlowApp {
             });
             cx.notify();
         });
-        self.set_detached_through_model(&pane, true, cx);
         if restored_bounds.is_none() {
             source.blur(cx);
             if let Some(root) = self.nav_root() {

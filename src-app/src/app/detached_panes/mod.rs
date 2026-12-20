@@ -6,6 +6,8 @@ use gpui::{
     ParentElement, Pixels, Styled, Window, div, px,
 };
 
+use paneflow_layout::{Op, PaneId, State};
+
 use crate::layout::LayoutTree;
 use crate::pane::{Pane, PaneEvent};
 use crate::{PaneFlowApp, ToggleDetachedPane};
@@ -34,7 +36,6 @@ impl PaneFlowApp {
                     pane.detached = None;
                     cx.notify();
                 });
-                self.set_detached_through_model(&pane, false, cx);
                 changed = true;
             }
         }
@@ -104,7 +105,6 @@ impl PaneFlowApp {
             pane.detached = None;
             cx.notify();
         });
-        self.set_detached_through_model(pane, false, cx);
         if self.owns_pane(pane) {
             self.settings_section = None;
             if let Some((ws_idx, tab_idx)) = self
@@ -137,6 +137,44 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    pub(crate) fn main_window_focus_instead_of(
+        &self,
+        op: &Op,
+        focus: Option<PaneId>,
+        after: &State,
+        cx: &App,
+    ) -> Option<PaneId> {
+        let target = focus?;
+        if op_names_focus(op, target, after) {
+            return None;
+        }
+        if !self
+            .layout
+            .pane(target)
+            .is_some_and(|pane| pane.read(cx).is_detached())
+        {
+            return None;
+        }
+        let (ws, tab) = after.find_placed_pane(target)?;
+        after.workspaces[ws].tabs[tab]
+            .root
+            .as_ref()?
+            .panes()
+            .into_iter()
+            .map(|pane| pane.id)
+            .find(|id| {
+                self.layout
+                    .pane(*id)
+                    .is_none_or(|pane| !pane.read(cx).is_detached())
+            })
+    }
+
+    pub(crate) fn pane_window_is_active(pane: &Entity<Pane>, cx: &App) -> bool {
+        pane.read(cx)
+            .detached
+            .is_some_and(|placement| cx.active_window() == Some(placement.window))
+    }
+
     pub(crate) fn focus_pane_window(pane: Entity<Pane>, cx: &mut App) -> bool {
         let Some(placement) = pane.read(cx).detached else {
             return false;
@@ -149,6 +187,16 @@ impl PaneFlowApp {
             });
         });
         true
+    }
+}
+
+fn op_names_focus(op: &Op, target: PaneId, after: &State) -> bool {
+    match op {
+        Op::FocusPane { pane } => *pane == target,
+        Op::SelectSurface { surface } => after
+            .find_surface(*surface)
+            .is_some_and(|at| at.pane == target),
+        _ => false,
     }
 }
 

@@ -12,7 +12,7 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 23;
+pub(super) const PINS: usize = 24;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -1613,6 +1613,53 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
         rig.workspaces(),
         ["*alpha"],
         "the window closes beta after its user discards"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_tab_the_server_selects_focuses_the_main_window_and_leaves_a_detached_window_alone(
+    cx: &mut TestAppContext,
+) {
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    let a = model_pane(&mut rig, "a");
+    rig.focus("a");
+    rig.act(|app, window, cx| {
+        app.note_layout_focus(window, cx);
+    });
+    pump(&mut rig, "the focus on a reaching the view", |app| {
+        model_focus(app) == Some(a)
+    });
+    let pane = rig.pane("a");
+    let detached = pane.clone();
+    rig.act(|app, window, cx| app.toggle_detached_pane(pane, window, cx));
+    assert!(rig.cx.update(|_, cx| detached.read(cx).is_detached()));
+    rig.cx.update(|window, _| window.activate_window());
+    rig.cx.run_until_parked();
+
+    rig.act(|app, window, cx| app.handle_new_tab(&NewTab, window, cx));
+    pump(&mut rig, "the new tab", |app| shown_tabs(app) == 2);
+    assert_converged(&mut rig, &home);
+    let ws = rig
+        .cx
+        .update(|_, cx| rig.app.read(cx).shown_workspace_idx())
+        .expect("a shown workspace");
+    rig.act(|app, window, cx| app.select_workspace_tab(ws, 0, window, cx));
+    pump(&mut rig, "the tab activation", |app| {
+        model_active_tab(app) == Some(0)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+    assert!(
+        rig.cx
+            .update(|window, cx| cx.active_window() == Some(window.window_handle())),
+        "the window of the detached pane must not take the keyboard"
     );
     finish(&mut rig, server);
 }

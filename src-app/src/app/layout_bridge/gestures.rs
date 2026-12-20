@@ -43,11 +43,18 @@ impl PaneFlowApp {
             return false;
         };
         let state = self.layout.model.state();
-        let Some((ws, tab)) = state.find_pane(id) else {
+        let Some((ws, tab)) = state.find_placed_pane(id) else {
             return false;
         };
-        if state.workspaces[ws].tabs[tab].focused == Some(id) {
+        let model_focus = state.workspaces[ws].tabs[tab].focused;
+        if model_focus == Some(id) {
             self.layout.focus_sent = None;
+            return false;
+        }
+        if model_focus
+            .and_then(|pane| self.layout.pane(pane))
+            .is_some_and(|pane| Self::pane_window_is_active(&pane, cx))
+        {
             return false;
         }
         let linked = self.layout.sync.is_live();

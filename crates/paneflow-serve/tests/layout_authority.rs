@@ -235,6 +235,43 @@ fn an_applied_op_returns_its_revision_and_events_and_a_refusal_is_typed() {
 }
 
 #[test]
+fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keeps_the_revision() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(home.path(), &session_file("alpha", 3));
+    let worker = support::open(home.path()).unwrap();
+    let mut client = Client::connect(&endpoint(home.path()));
+    let detach = |pane: u64| json!({"op": "detach_pane", "pane": pane});
+    let before = client.ok("layout.view", json!({}));
+
+    let refused = client
+        .call("layout.apply", json!({"ops": [detach(12), detach(999)]}))
+        .expect_err("a batch naming an absent pane is refused");
+    assert_eq!(refused["data"]["reason"], "not_found");
+    assert_eq!(client.ok("layout.view", json!({})), before);
+
+    let applied = client.ok("layout.apply", json!({"ops": [detach(12)]}));
+    let view = client.ok("layout.view", json!({}));
+    let workspace = &view["view"]["state"]["workspaces"][0];
+    assert_eq!(workspace["id"], 10);
+    assert_eq!(workspace["tabs"], json!([]));
+    assert_eq!(workspace["detached"][0]["id"], 12);
+    assert_eq!(workspace["detached"][0]["surfaces"][0]["id"], 13);
+    let revision = view["revision"].clone();
+
+    client.ok("layout.apply", json!({"ops": [detach(12)]}));
+    let again = client.ok("layout.view", json!({}));
+    assert_eq!(again["revision"], revision);
+    assert_eq!(again["view"]["state"], view["view"]["state"]);
+    assert!(applied["events"].as_array().unwrap().iter().all(|event| {
+        !matches!(
+            event["type"].as_str(),
+            Some("pane.closed" | "surface.closed")
+        )
+    }));
+    worker.stop();
+}
+
+#[test]
 fn a_worker_nobody_attached_to_or_changed_never_writes_the_session_file() {
     let home = tempfile::tempdir().unwrap();
     let original = serde_json::to_vec_pretty(&session_file("alpha", 3)).unwrap();

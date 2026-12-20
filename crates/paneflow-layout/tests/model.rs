@@ -1564,8 +1564,17 @@ fn check_invariants(model: &paneflow_layout::Model) {
     assert!(state.workspaces.is_empty() || state.active_workspace < state.workspaces.len());
     for ws in &state.workspaces {
         claim(ws.id.get());
-        assert!(!ws.tabs.is_empty());
-        assert!(ws.active_tab < ws.tabs.len(), "active tab out of range");
+        assert!(
+            !ws.tabs.is_empty() || !ws.detached.is_empty(),
+            "a workspace without tabs holds no detached pane"
+        );
+        assert!(
+            ws.active_tab < ws.tabs.len().max(1),
+            "active tab out of range"
+        );
+        for pane in &ws.detached {
+            check_node(&Node::Pane(pane.clone()), &mut claim);
+        }
         for tab in &ws.tabs {
             claim(tab.id.get());
             let Some(root) = &tab.root else {
@@ -1609,6 +1618,20 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
     let state = fx.model.state().clone();
     let ws_idx = rng.below(state.workspaces.len());
     let ws = state.workspaces.get(ws_idx)?;
+    if ws.tabs.is_empty() {
+        let tab_id = TabId(fx.model.reserve());
+        let pane = fx.pane(&[format!("n{}", fx.model.next_id()).as_str()]);
+        return Some(Op::OpenTab {
+            workspace: ws.id,
+            tab: paneflow_layout::NewTab {
+                id: tab_id,
+                name: None,
+                worktree: None,
+                root: Some(NewNode::Pane(pane)),
+            },
+            fill_empty_active: false,
+        });
+    }
     let tab = &ws.tabs[rng.below(ws.tabs.len())];
     let panes: Vec<PaneId> = tab.root.as_ref().map(Node::pane_ids).unwrap_or_default();
     let pick = |rng: &mut Rng| panes.get(rng.below(panes.len())).copied();
@@ -1623,7 +1646,8 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         Edge::After
     };
     let name = format!("n{}", fx.model.next_id());
-    Some(match rng.below(17) {
+    Some(match rng.below(18) {
+        17 => Op::DetachPane { pane: pick(rng)? },
         0..=3 => {
             let target = pick(rng)?;
             let pane = fx.pane(&[name.as_str()]);
@@ -1736,6 +1760,8 @@ fn a_thousand_random_ops_keep_every_invariant() {
         let mut rng = Rng(seed);
         let mut applied = 0usize;
         let mut attempts = 0usize;
+        let mut tabless = 0usize;
+        let mut detached = 0usize;
         while applied < 1_000 {
             attempts += 1;
             assert!(
@@ -1754,7 +1780,8 @@ fn a_thousand_random_ops_keep_every_invariant() {
             match fx.model.apply(op, fx.now) {
                 Ok(_) => {
                     applied += 1;
-                    assert_eq!(fx.model.revision(), revision + 1);
+                    let changed = fx.model.state() != &state || fx.model.undo_history() != &history;
+                    assert_eq!(fx.model.revision(), revision + u64::from(changed));
                 }
                 Err(_) => {
                     assert_eq!(fx.model.state(), &state);
@@ -1763,7 +1790,15 @@ fn a_thousand_random_ops_keep_every_invariant() {
                 }
             }
             check_invariants(&fx.model);
+            let workspaces = &fx.model.state().workspaces;
+            tabless += workspaces.iter().filter(|ws| ws.tabs.is_empty()).count();
+            detached += workspaces.iter().map(|ws| ws.detached.len()).sum::<usize>();
         }
+        assert!(
+            tabless > 0,
+            "the walk never reached a workspace without tabs"
+        );
+        assert!(detached > 0, "the walk never detached a pane");
     }
 }
 

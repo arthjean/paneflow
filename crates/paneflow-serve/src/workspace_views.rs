@@ -269,7 +269,7 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
                             active_surface_id: pane
                                 .active_surface()
                                 .map(|surface| surface.id.get()),
-                            detached: pane.detached,
+                            detached: false,
                             surfaces: pane
                                 .surfaces
                                 .iter()

@@ -376,7 +376,10 @@ fn anchor_pane(
         let location = state
             .find_surface(SurfaceId(surface))
             .ok_or_else(|| invalid(format!("surface_id {surface} not found")))?;
-        return Ok((location.workspace_index, location.tab, Some(location.pane)));
+        let tab = location
+            .tab
+            .ok_or_else(|| invalid(format!("surface_id {surface} is detached from the layout")))?;
+        return Ok((location.workspace_index, tab, Some(location.pane)));
     }
     let index = state.active_workspace;
     let ws = state
@@ -732,22 +735,22 @@ pub(crate) fn surface_focus(
     let location = state
         .find_surface(SurfaceId(sid))
         .ok_or_else(|| invalid(format!("surface_id {sid} not found")))?;
+    let tab = location
+        .tab
+        .ok_or_else(|| invalid(format!("surface_id {sid} is detached from the layout")))?;
     let mut ops = vec![
         Op::SelectWorkspace {
             workspace: location.workspace,
             focus: true,
         },
-        Op::SelectTab { tab: location.tab },
+        Op::SelectTab { tab },
     ];
     if state
-        .tab(location.tab)
+        .tab(tab)
         .and_then(|tab| tab.zoomed)
         .is_some_and(|zoomed| zoomed != location.pane)
     {
-        ops.push(Op::SetZoom {
-            tab: location.tab,
-            pane: None,
-        });
+        ops.push(Op::SetZoom { tab, pane: None });
     }
     ops.push(Op::FocusPane {
         pane: location.pane,

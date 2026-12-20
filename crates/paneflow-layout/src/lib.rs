@@ -13,8 +13,9 @@ use paneflow_config::schema::SessionId;
 pub use events::{Event, EventScope};
 pub use ids::{IdBlock, IdSource, LEASE_BLOCK, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
 pub use model::{
-    Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane, Split,
-    State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras, Workspace, WorkspaceExtras,
+    Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane,
+    PaneLocation, Placement, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras,
+    Workspace, WorkspaceExtras,
 };
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
@@ -34,6 +35,7 @@ pub enum OpError {
     SurfaceLimit,
     IdsExhausted,
     Invalid,
+    Detached,
 }
 
 impl OpError {
@@ -46,6 +48,7 @@ impl OpError {
             Self::SurfaceLimit => "surface_limit",
             Self::IdsExhausted => "ids_exhausted",
             Self::Invalid => "invalid",
+            Self::Detached => "detached",
         }
     }
 }
@@ -264,6 +267,19 @@ impl Model {
         if scratch.counter.is_overdrawn() {
             return Err(OpError::IdsExhausted);
         }
+        let unchanged = scratch.state == self.state
+            && scratch.undo == self.undo
+            && scratch.reserved == self.reserved
+            && scratch.effects.is_empty();
+        if unchanged {
+            return Ok(Applied {
+                revision: self.revision,
+                events: Vec::new(),
+                scopes: Vec::new(),
+                effects: Vec::new(),
+                focus: scratch.focus,
+            });
+        }
         let events = events::diff(&self.state, &scratch.state);
         let scopes = events
             .iter()
@@ -362,11 +378,11 @@ fn collect_ids(state: &State) -> Vec<u64> {
             ids.push(tab.id.get());
             if let Some(root) = &tab.root {
                 ids.extend(root.split_ids().into_iter().map(SplitId::get));
-                for pane in root.panes() {
-                    ids.push(pane.id.get());
-                    ids.extend(pane.surfaces.iter().map(|surface| surface.id.get()));
-                }
             }
+        }
+        for pane in ws.panes() {
+            ids.push(pane.id.get());
+            ids.extend(pane.surfaces.iter().map(|surface| surface.id.get()));
         }
     }
     ids

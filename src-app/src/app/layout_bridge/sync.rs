@@ -157,7 +157,20 @@ impl LayoutSync {
     }
 
     pub(crate) fn submit(&mut self, op: &Op, workspace: Option<u64>) -> Option<u64> {
-        let encoded = match serde_json::to_value(op) {
+        self.submit_with(op, None, workspace)
+    }
+
+    pub(crate) fn submit_with(
+        &mut self,
+        op: &Op,
+        then: Option<&Op>,
+        workspace: Option<u64>,
+    ) -> Option<u64> {
+        let encoded = match std::iter::once(op)
+            .chain(then)
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<Value>, _>>()
+        {
             Ok(encoded) => encoded,
             Err(error) => {
                 log::warn!("paneflow: a layout op did not encode: {error}");
@@ -184,7 +197,7 @@ impl LayoutSync {
         }
         self.push(Request::Apply {
             token,
-            ops: vec![encoded],
+            ops: encoded,
         });
         Some(token)
     }
