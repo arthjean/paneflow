@@ -6,6 +6,7 @@ use super::defaults::{DEFAULTS, PLATFORM_DEFAULTS};
 use super::registry::{ACTIONS, action_description};
 use paneflow_api::methods::config::{BindingTarget, ClientKeymap};
 
+#[derive(Clone)]
 pub struct ShortcutEntry {
     pub key: String,
     pub raw_key: Option<String>,

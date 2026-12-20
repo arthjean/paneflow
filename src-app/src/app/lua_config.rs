@@ -41,8 +41,7 @@ pub(crate) struct LuaConfigView {
     pub(super) window: Option<gpui::AnyWindowHandle>,
     client_actions: Option<crate::control_link::Subscription>,
     pub(crate) actions: Vec<ActionSummary>,
-    pub(crate) keymap: ClientKeymap,
-    chords: Vec<Option<paneflow_host::client_key::Chord>>,
+    pub(crate) shortcuts: crate::keybindings::ShortcutTable,
     status: Option<ConfigStatus>,
     pub(crate) reachable: bool,
     outage_noticed: bool,
@@ -537,24 +536,23 @@ impl PaneFlowApp {
         else {
             return;
         };
-        let Some((row, _)) = self
-            .lua_config
-            .keymap
-            .bindings
-            .iter()
-            .zip(&self.lua_config.chords)
-            .rev()
-            .find(|(row, key)| {
-                **key == Some(chord)
-                    && row.context.as_deref().is_none_or(|context| {
-                        gpui::KeyBindingContextPredicate::parse(context)
-                            .is_ok_and(|predicate| predicate.eval(&contexts))
-                    })
-            })
+        let remote = detached
+            .is_none()
+            .then(|| self.remote_hosts.shortcuts())
+            .flatten();
+        let Some(row) = remote
+            .unwrap_or(&self.lua_config.shortcuts)
+            .binding(chord, &contexts)
+            .cloned()
         else {
             return;
         };
+        let remote = remote.is_some();
         cx.stop_propagation();
+        if remote {
+            self.run_remote_shortcut(row.binding, cx);
+            return;
+        }
         if !self.lua_config.reachable {
             self.notify_scripting_unavailable(cx);
             return;
@@ -607,18 +605,43 @@ impl PaneFlowApp {
         .detach();
     }
 
-    fn update_keymap(&mut self, keymap: ClientKeymap, cx: &mut Context<Self>) {
-        let entries = if keymap.bindings.is_empty() && keymap.revision == 0 {
-            Vec::new()
-        } else {
-            crate::keybindings::effective_shortcuts(&keymap)
+    fn run_remote_shortcut(
+        &mut self,
+        binding: paneflow_api::methods::config::KeyBindingRow,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.remote_hosts.shortcut_target(cx) else {
+            return;
         };
-        self.lua_config.chords = keymap
-            .bindings
-            .iter()
-            .map(|row| paneflow_host::client_key::Chord::parse(&row.binding.key))
-            .collect();
-        self.lua_config.keymap = keymap;
+        let params = paneflow_api::methods::host::ClientActionParams {
+            grant: None,
+            action: binding.action,
+            key: Some(binding.key),
+            workspace_id: Some(target.workspace),
+            surface_id: Some(target.surface),
+            window_id: Some(target.window),
+        };
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let result = smol::unblock(move || {
+                target
+                    .link
+                    .call("client.action", json!(params), ACTION_REPLY_DEADLINE)
+            })
+            .await;
+            if let Err(error) = result
+                && !error.is_transport()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast(first_line(&error.message), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn update_keymap(&mut self, keymap: ClientKeymap, cx: &mut Context<Self>) {
+        self.lua_config.shortcuts = crate::keybindings::ShortcutTable::new(keymap);
+        let entries = self.lua_config.shortcuts.entries().to_vec();
         self.update_shortcut_labels(entries, cx);
     }
 
@@ -629,8 +652,6 @@ impl PaneFlowApp {
     ) {
         self.effective_shortcuts = entries;
         self.rebuild_shortcut_rows(cx);
-        #[cfg(target_os = "macos")]
-        crate::install_macos_menu_bar(Some(self), cx);
         cx.notify();
     }
 }

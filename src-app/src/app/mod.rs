@@ -34,7 +34,7 @@ pub(crate) mod layout_bridge;
 #[cfg(test)]
 pub(crate) mod layout_pins;
 pub(crate) mod lua_config;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub mod macos_menu;
 pub(crate) mod menu_icons;
 pub mod notifications;

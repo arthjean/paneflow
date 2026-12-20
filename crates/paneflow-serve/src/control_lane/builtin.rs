@@ -25,6 +25,10 @@ enum Action {
     Client,
 }
 
+pub fn runs_on_server(name: &str) -> bool {
+    destination(name).is_some_and(|action| action != Action::Client)
+}
+
 pub(super) fn is_client(name: &str) -> bool {
     destination(name) == Some(Action::Client)
 }
@@ -164,7 +168,8 @@ mod tests {
                 "dismiss_conversation_notice",
             ])
         {
-            if destination(action).unwrap() != Action::Client {
+            assert!(destination(action).is_some(), "{action}");
+            if runs_on_server(action) {
                 server.insert(action);
             }
         }
@@ -189,5 +194,6 @@ mod tests {
             ])
         );
         assert_eq!(destination("not_an_action"), None);
+        assert!(!runs_on_server("not_an_action"));
     }
 }

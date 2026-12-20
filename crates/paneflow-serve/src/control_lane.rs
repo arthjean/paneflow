@@ -1,5 +1,7 @@
 mod builtin;
 
+pub use builtin::runs_on_server;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 

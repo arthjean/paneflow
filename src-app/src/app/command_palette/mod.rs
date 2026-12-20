@@ -371,17 +371,10 @@ impl PaneFlowApp {
                     label: action.title.clone(),
                     highlights: matched.highlights,
                     value,
-                    shortcut: self
-                        .lua_config
-                        .keymap
-                        .bindings
-                        .iter()
-                        .map(|row| &row.binding)
-                        .find(|row| {
-                            row.target == paneflow_api::methods::config::BindingTarget::Lua
-                                && row.action == action.name
-                        })
-                        .map(|row| crate::keybindings::format_keystroke(&row.key)),
+                    shortcut: match self.remote_hosts.shortcuts() {
+                        Some(_) => None,
+                        None => self.lua_config.shortcuts.lua_label(&action.name),
+                    },
                     trailing: Trailing::None,
                 },
             ));
