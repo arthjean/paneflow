@@ -117,7 +117,7 @@ pub(crate) fn dispatch() {
         Err(error) => diagnose(format_args!("{}: {error}", event.name())),
     }
     let Some(params) = resolving.zip(stdin).and_then(|(resolving, bytes)| {
-        let payload = serde_json::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
+        let payload = serde_json::from_slice(&bytes).ok()?;
         Some(crate::answer::resolve_params(
             resolving,
             agent.as_deref(),
@@ -240,12 +240,9 @@ fn read_stdin_json(event: HookEvent) -> Option<(Value, Option<Vec<u8>>)> {
         diagnose(format_args!("{}: empty stdin", event.name()));
         return None;
     }
-    match std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|text| serde_json::from_str(text).ok())
-    {
-        Some(value) => Some((value, Some(bytes))),
-        None => {
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some((value, Some(bytes))),
+        Err(_) => {
             diagnose(format_args!("{}: invalid stdin JSON", event.name()));
             None
         }

@@ -48,9 +48,8 @@ pub(crate) fn parse_input(bytes: &[u8]) -> Option<Value> {
     if bytes.len() > MAX_STDIN_BYTES {
         return None;
     }
-    std::str::from_utf8(bytes)
+    serde_json::from_slice::<Value>(bytes)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .filter(Value::is_object)
 }
 
