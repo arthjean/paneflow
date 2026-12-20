@@ -92,7 +92,7 @@ You cannot reproduce the lint on Linux, not even with a cross
 `paneflow-app` needs `windows.h` and `llvm-rc` through GPUI. The lint also
 misses cases R6.3 forbids: it recognizes only a module whose cfg is exactly
 `#[cfg(test)]`, and stays silent when the item that follows is a `mod` or comes
-from a macro. `scripts/check-source-hygiene.sh`, run by `Style (fmt + clippy)`,
+from a macro. `scripts/check-source-hygiene.sh`, run by `Source and guidance checks`,
 reads the item order of every Rust file on any host and fails on anything
 declared after a module whose cfg includes `test`, whatever the cfgs.
 
@@ -170,12 +170,12 @@ the two you did.
   uses `GitProfile::Probe`. An in-process engine was built and withdrawn in
   November 2026 (tag `archive/gix-engine`) because a second
   implementation trails git.
-  The window, the worker and the CLI share that crate: the worktree record
+  The window, the server and the CLI share that crate: the worktree record
   checks (owner marker, admin directory) in `worktree.rs` and the
   plan, create and roll back sequence in `worktree_plan.rs`. A `worktree`
-  request on `workspace.up` or `surface.split` is created by whichever process
-  serves the call, which removes every worktree it created when the layout
-  refuses the call; `paneflow up` only plans locally for `--dry-run`.
+  request on `workspace.up` or `surface.split` is handled by the server, which
+  removes any worktree it created if the layout refuses the call.
+  `paneflow up --dry-run` plans locally.
 - **Three embedded helper binaries have hard size caps (R5.1)** enforced by
   `scripts/check-helper-sizes.sh` in the `Tests (Linux x86_64)` job:
   `paneflow-shim` 512 KiB and `paneflow-ai-hook` 375 KiB, plus the combined
@@ -230,12 +230,29 @@ the two you did.
   (`scripts/require-crate-licenses.sh`). A new shipped binary joins the roots
   in that script; a new package format installs the file.
 
+## Server and clients
+
+`paneflow-server` runs the session host and the worker in one process per
+state home (R1.5). The desktop and CLI use the server's public HTTP API.
+Discover methods through `GET /api/help` (JSON) and `GET /llms.txt` (plain
+text), or use `paneflow api list --json` and `paneflow api describe <method>`.
+The server routes window-only actions through `client.perform` to a connected
+client discoverable by an authorized caller via `client.list`.
+
+The server commits layout changes and persists them in `session.json`.
+Windows apply the confirmed workspace view and keep their local window state
+in `window-state.json`. Detaching a pane removes it from the shared layout
+without ending its running session or opening another window. The
+`workspace.detached` inventory keeps it available to place or close, even
+after the last tab closes. The server persists its identity so it remains
+in the inventory after a restart. A server restart ends running processes.
+
 ## Running and testing
 
 ```bash
 scripts/fetch-libghostty.sh              # once per pin: places the libghostty-vt archives (not tracked by git)
 cargo run                                # debug build, needs Vulkan
-scripts/dev.sh                           # (or .ps1) builds paneflow + paneflow-host and runs the desktop directly, so the detached host outlives Cargo's job
+scripts/dev.sh --tag my-test             # builds paneflow and paneflow-server, then starts the desktop on its own home
 RUST_LOG=info cargo run                  # structured logging
 PANEFLOW_LATENCY_PROBE=1 cargo run       # keystroke to pixel latency, debug only
 PANEFLOW_PIXEL_PROBE=1 RUST_LOG=debug cargo run   # log terminal cell, glyph and quad pixel positions, debug only
@@ -252,7 +269,7 @@ resolves the installed app's home (`~/.paneflow`) or IPC socket, even though
 every pane exports them, so `scripts/dev.sh`, `cargo run` and `cargo test` stay
 on the dev state. A desktop launched from a pane also sheds the pane's markers
 (`PANEFLOW_SURFACE_ID`, `PANEFLOW_SESSION_ID`, and the rest of
-`paneflow_host::env::PANE_CONTEXT_ENV`) before starting its host and worker.
+`paneflow_host::env::PANE_CONTEXT_ENV`) before starting its server.
 Drive a live UI or agent test in a debug build on its own tagged home, never in
 the installed app, which holds the user's live sessions. When the desktop is
 busy or a control has no accessible element (a sessions sidebar row, for
@@ -262,17 +279,16 @@ instance), run that build on its own X display, as `benchmarks/gates.sh` does
 `import -window root`: no input reaches the user's desktop. On the Wayland
 desktop itself, agent-desktop can act only on accessible elements, because
 GPUI elements report no bounds.
-When several agents need their own running instance, `scripts/dev.sh --tag
-<name>` (`dev.ps1 -Tag <name>`) sets `PANEFLOW_HOME=~/.paneflow-dev-<name>`:
-an isolated home owns its server (host and worker), and the window opens no
-endpoint of its own. A tag's host and worker outlive the window: stop them with
-`PANEFLOW_HOME=~/.paneflow-dev-<name> target/debug/paneflow server stop --yes`
-before trashing the home.
-Never stop a Paneflow process by name (`pkill paneflow-host`, `pkill -f
-"paneflow-host serve"`, `killall paneflow`): the installed app's host and
-worker carry the same names, and killing them ends every live pane of the
-user, the agent's own shell included. This happened on 2026-11-23. Stop a dev
-instance through its home's `stop` command or by the PID you started.
+Use a unique lowercase tag for `scripts/dev.sh --tag <name>` or, in
+PowerShell 7, `./scripts/dev.ps1 -Tag <name>`. The scripts put the server and
+desktop on `~/.paneflow-dev-<name>` via `PANEFLOW_HOME`. The server can outlive
+the window. For cleanup, set the same `PANEFLOW_HOME` in a separate shell and
+clear any inherited `PANEFLOW_SERVER` that points elsewhere. Use `paneflow`
+from the same build to run `paneflow server status` and verify the test
+server's PID. If the disposable profile has no live sessions, run
+`paneflow server stop --yes` with that binary and environment. Skip cleanup
+if the profile is still in use or the target cannot be confirmed. Stopping a
+server ends its running programs, so never stop Paneflow by process name.
 
 Read other panes through the `paneflow` CLI from your shell: `paneflow ls`,
 `paneflow read <target>` and `paneflow search <target> <pattern>`.
@@ -403,7 +419,7 @@ a file and never written into this section.
 | tree | `app::files_sidebar::perf_bench::tree_pipeline_benchmark` | `benchmarks/tree.sh` / `.ps1` | `benchmarks/tree.<os>-<arch>.json` |
 | startup | `startup_bench::startup_first_frame_benchmark` | `benchmarks/startup.sh` / `.ps1` | `benchmarks/startup.<os>-<arch>.json` |
 | persistent | `persistent_session_baseline` in `crates/paneflow-host/tests/persistent_baseline.rs` | `benchmarks/persistent.sh` / `.ps1` | `benchmarks/persistent.<os>-<arch>.json` |
-| worker | `worker_round_trip_benchmark` in `src-app/tests/worker_round_trip.rs` | `benchmarks/worker.sh` / `.ps1` | none, no budget |
+| server round trips | `round_trip::server_round_trip_benchmark` in the `paneflow-server` package's `workspace_view` test | `benchmarks/worker.sh` / `.ps1` | none, no budget |
 
 Each metric's meaning is the `note` the suite writes beside it; read the suite
 source for the scenario. The terminal, editor and tree suites share
@@ -490,7 +506,7 @@ benchmarks/ab.sh <base-commit> <head-commit>   # or benchmarks/ab.ps1 <base> <he
 
 The script builds both commits in detached worktrees outside the repository,
 copies the untracked native archives, and runs 10 rounds ordered base, head,
-head, base of the terminal and editor suites and an active host scenario. It
+head, base of the terminal and editor suites and an active server scenario. It
 refuses a dirty tree when either commit resolves to `HEAD`. A metric regresses
 when the head's p50 exceeds the base's by more than 10 %, or its p95 where the
 A/A p95 holds within 5 %; a metric whose A/A p50 moves by more than 5 % is
@@ -508,7 +524,7 @@ placement alone shows in neither the counts nor a `gates` A/B:
 `PERF_AB_PROFILE=release` builds both sides in the shipping profile.
 
 `.github/workflows/perf-ab.yml` runs the A/B on pull requests that touch the
-terminal, the app, the host, the worker or `Cargo.lock`, and nightly. Instruction
+terminal, the app, the server, the host or worker crates, or `Cargo.lock`, and nightly. Instruction
 regressions block (`PERF_AB_INSTRUCTIONS_BLOCKING: "true"`); the real-time
 verdict stays consultative (`PERF_AB_BLOCKING: "false"`). Promoting it is one
 pull request that cites the count `benchmarks/ab-promotion.sh` makes: 30
@@ -518,34 +534,34 @@ resetting.
 ### Persistent session suite
 
 ```bash
-benchmarks/persistent.sh                 # 0, 1, 10 and 50 idle sessions against the release host
-benchmarks/persistent.sh --with-worker   # also the worker
+benchmarks/persistent.sh                 # 0, 1, 10 and 50 idle sessions against the release server
 benchmarks/persistent.sh --with-desktop  # the native desktop restores the sessions
-benchmarks/persistent.sh --no-followers  # host-only topology
+benchmarks/persistent.sh --no-followers  # server without headless data followers
 benchmarks/persistent.sh --active        # 1, 4 and 8 streaming sessions plus one flood, with work counters and echo latency
 benchmarks/persistent.sh --quick         # smoke protocol
 benchmarks/persistent.sh --endurance <minutes>
-benchmarks/persistent.sh --worker-replacement <paneflow-exe>
 benchmarks/persistent.sh --prior <result.json>   # a rerun that keeps the earlier failures in the record
 benchmarks/persistent.sh --seed-failure          # proves a failed decision exits nonzero and keeps its artifact
 benchmarks/persistent.sh --prebuilt <dir>        # a packaged harness without Cargo
 ```
 
 The harness runs in the `paneflow-server` package
-(`cargo nextest run -p paneflow-server --test persistent_baseline`). Anything
-it cannot measure is written `pending` with its reason, never 0. A failed
-threshold exits nonzero after the artifact is written. The workloads,
+(`cargo nextest run --locked -p paneflow-server --test persistent_baseline`).
+Record the server and desktop measurements from the same build and profile.
+Old results for separate host and worker processes describe that topology.
+The independent worker replacement scenario is `pending` with the integrated
+server. Anything the harness cannot measure is written `pending` with its
+reason. A failed threshold exits nonzero after the artifact is written. The workloads,
 thresholds and per-OS protocol are frozen in
 [.claude/skills/release/references/persistent-qualification.md](.claude/skills/release/references/persistent-qualification.md).
 
 ### Work counters
 
-Each process exposes monotonic counters through a status method that does not
-wait for the GPUI thread: `host.status`, `worker.status`, and the desktop's
-`system.counters`. Outside tools reach the desktop's counters through the
-server: `client.list` with `{"performs": "counters"}` lists the clients that
-run it, the one whose `pid` is the launched desktop is the window, and
-`client.perform` runs its `counters` action.
+Read the integrated server's counters through `server.status`. The server
+answers independently of the GPUI thread. For desktop counters, call
+`client.list` with `{"performs": "counters"}`, match the `pid` to the launched
+desktop, and call `client.perform` with its `client_id` and the `counters`
+action.
 `crates/paneflow-host/src/work_counters.rs` holds the
 vocabulary and the reader: a missing counter reads `pending`, never 0, and a
 changed `process_identity` invalidates a window instead of producing a delta.
@@ -565,7 +581,7 @@ cargo build --release --locked -p paneflow-app -p paneflow-server
 harness=$(cargo test --release --locked -p paneflow-server --test persistent_baseline --no-run --message-format=json \
   | grep -o '"executable":"[^"]*persistent_baseline-[^"]*"' | tail -n 1 | sed 's/^"executable":"//; s/"$//')
 cd crates/paneflow-host
-PANEFLOW_BENCH_HOST=$PWD/../../target/release/paneflow-host \
+PANEFLOW_BENCH_HOST=$PWD/../../target/release/paneflow-server \
 PANEFLOW_BENCH_FIXTURE=$PWD/../../target/release/paneflow-session-fixture \
 PANEFLOW_BENCH_CONTROLLER=$PWD/../../target/release/paneflow \
 PANEFLOW_BENCH_OUT=/tmp/desktop.json PANEFLOW_BENCH_DESKTOP=1 PANEFLOW_SPIKE_DISPLAY=xvfb \
@@ -592,8 +608,8 @@ benchmarks/hardware.sh --state agent-thinking --label main-<sha> --frame-log /tm
 benchmarks/hardware.ps1 -State stream-4 -Label v0.17.5 -FrameLog C:\hw\presentmon.csv
 ```
 
-- Quit every other instance and stop its host and worker first: the script
-  refuses more than one desktop, host or worker. Close every other GPU client,
+- The script needs exactly one desktop and one `paneflow-server`. If a live
+  profile prevents that, defer the measurement. Close other GPU clients
   because `nvidia-smi` and the amdgpu sysfs file report the whole device.
 - Launch the build under test from the same terminal with an isolated
   `PANEFLOW_HOME` (`~/.paneflow-hw-<label>`), seeded like the startup suite's,

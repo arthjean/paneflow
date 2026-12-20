@@ -32,6 +32,7 @@ jobs:
       rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust }}
       rendering: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rendering }}
       ci: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci }}
+      guidance: ${{ steps.filter.outputs.guidance }}
       security: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.security }}
       release_packaging: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_packaging }}
       workflows: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.workflows }}
@@ -74,6 +75,9 @@ jobs:
               - 'scripts/**'
               - 'benchmarks/*.sh'
               - 'benchmarks/*.ps1'
+            guidance:
+              - 'AGENTS.md'
+              - 'CHANGELOG.md'
             workflows:
               - '.github/**'
             security:
@@ -129,8 +133,6 @@ jobs:
         run: git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
       - name: No new wall-clock budget in a unit test
         run: scripts/check-test-wallclock.sh
-      - name: No comment, no item after a test module
-        run: scripts/check-source-hygiene.sh
       - uses: ./.github/actions/fetch-libghostty
 
       - uses: ./.github/actions/linux-build-deps
@@ -145,6 +147,22 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  source_hygiene:
+    name: Source and guidance checks
+    needs: orchestrate
+    if: >-
+      needs.orchestrate.outputs.rust == 'true' ||
+      needs.orchestrate.outputs.ci == 'true' ||
+      needs.orchestrate.outputs.release_packaging == 'true' ||
+      needs.orchestrate.outputs.guidance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-source-hygiene.sh
 
   run_tests_linux:
     name: Tests (Linux x86_64)
@@ -1030,6 +1048,7 @@ jobs:
     needs:
       - orchestrate
       - check_style
+      - source_hygiene
       - run_tests_linux
       - perf_gates
       - security_audit
@@ -1047,6 +1066,7 @@ jobs:
         env:
           RESULT_ORCHESTRATE: ${{ needs.orchestrate.result }}
           RESULT_CHECK_STYLE: ${{ needs.check_style.result }}
+          RESULT_SOURCE_HYGIENE: ${{ needs.source_hygiene.result }}
           RESULT_RUN_TESTS_LINUX: ${{ needs.run_tests_linux.result }}
           RESULT_PERF_GATES: ${{ needs.perf_gates.result }}
           RESULT_SECURITY_AUDIT: ${{ needs.security_audit.result }}
@@ -1068,6 +1088,7 @@ jobs:
 
           check_result "orchestrate"          "$RESULT_ORCHESTRATE"
           check_result "check_style"          "$RESULT_CHECK_STYLE"
+          check_result "source_hygiene"       "$RESULT_SOURCE_HYGIENE"
           check_result "run_tests_linux"      "$RESULT_RUN_TESTS_LINUX"
           check_result "perf_gates"           "$RESULT_PERF_GATES"
           check_result "security_audit"       "$RESULT_SECURITY_AUDIT"

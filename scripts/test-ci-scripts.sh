@@ -1024,6 +1024,77 @@ source_hygiene_cases() {
   dir="$(hygiene_repo clean)"
   expect "strings, char literals, shebangs, directives, pinned versions and allowed prose files pass" 0 "no comment and no item after a test module in 1 Rust, 1 shell, 1 PowerShell and 3 configuration file.*and every source rule holds" env HYGIENE_ROOT="$dir" "$check"
 
+  dir="$(hygiene_repo server-guidance)"
+  cat > "$dir/AGENTS.md" <<'EOF'
+Open `/api/help` and `/llms.txt` to discover the server API.
+The server applies each layout change before the window updates its view.
+Before updating its local layout, the window asks the server to accept the change.
+The desktop updates the layout after the server confirms the change.
+The window applies the confirmed layout before moving focus to the pane that the server selected.
+EOF
+  cat > "$dir/CHANGELOG.md" <<'EOF'
+## [Unreleased]
+### Upgrade notes
+Confirm the one-time restart to move the legacy session host to the Paneflow server.
+## [0.20.0]
+The window applies each gesture at once. Run `paneflow serve run`.
+EOF
+  expect "T42 keeps published history and checks the current server guidance" 0 "every source rule holds" env HYGIENE_ROOT="$dir" "$check"
+
+  cat >> "$dir/AGENTS.md" <<'EOF'
+The window mutates the layout locally
+before it asks the server to accept it.
+Use `layout.lease_ids`, `PANEFLOW_SOCKET_PATH`, and `paneflow serve run`.
+See `tasks/private/brief.md`.
+Every op is applied to the window's own model first.
+Before asking the server to accept a change, the window updates its local layout.
+The window applies a split to its own model first and then sends it to the server.
+The desktop updates the layout locally, then forwards the change to the server.
+The client applies the layout locally first.
+EOF
+  cat > "$dir/CHANGELOG.md" <<'EOF'
+## [Unreleased]
+### Upgrade notes
+Open `/api/help`.
+## [0.20.0]
+This upgrade requires a one-time restart. See `/llms.txt`.
+EOF
+  expect "T42 rejects client-first layout even across lines" 1 "AGENTS.md:6: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects applying operations to the window model first" 1 "AGENTS.md:10: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects a client mutation before server approval with the before clause first" 1 "AGENTS.md:11: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects applying a split locally before sending it" 1 "AGENTS.md:12: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects updating the layout locally before forwarding it" 1 "AGENTS.md:13: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects an explicitly local-first layout" 1 "AGENTS.md:14: server guidance names a client-first layout mutation" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects the retired lease" 1 "AGENTS.md:8: server guidance names the retired layout ID lease" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects the retired window endpoint" 1 "AGENTS.md:8: server guidance names the retired window endpoint variable" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects the retired management command" 1 "AGENTS.md:8: server guidance names a retired management command" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 rejects private task paths" 1 "AGENTS.md:9: server guidance names a private task path" env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 requires the restart announcement in Unreleased" 1 "CHANGELOG.md:1: announce the one-time restart" env HYGIENE_ROOT="$dir" "$check"
+  printf 'See `/api/helper` and `/llms.txt.bak`.\n' > "$dir/AGENTS.md"
+  expect "T42 requires the API catalog in AGENTS" 1 'AGENTS.md:1: document server discovery via `/api/help`' env HYGIENE_ROOT="$dir" "$check"
+  expect "T42 requires the text guide in AGENTS" 1 'AGENTS.md:1: document server discovery via `/llms.txt`' env HYGIENE_ROOT="$dir" "$check"
+
+  dir="$(hygiene_repo server-migration-rollover)"
+  printf '[workspace.package]\nversion = "0.20.0"\n' > "$dir/Cargo.toml"
+  cat > "$dir/CHANGELOG.md" <<'EOF'
+## [Unreleased]
+### Upgrade notes
+- The theme picker requires a one-time restart.
+- Paneflow replaces the legacy session host with the Paneflow server.
+## [0.21.0] - 2027-01-05
+- Confirm a one-time restart to move the legacy session host to the Paneflow server.
+## [0.20.0] - 2026-11-19
+- Confirm a one-time restart to move the legacy session host to the Paneflow server.
+EOF
+  expect "T42 requires the migration restart in Unreleased before a version bump" 1 "CHANGELOG.md:1: announce the one-time restart" env HYGIENE_ROOT="$dir" "$check"
+  printf '[workspace.package]\nversion = "0.21.0"\n' > "$dir/Cargo.toml"
+  sed '/theme picker requires/d' "$dir/CHANGELOG.md" > "$dir/rolled-over.txt"
+  mv "$dir/rolled-over.txt" "$dir/CHANGELOG.md"
+  expect "T42 accepts release notes rolled over after the version bump" 0 "every source rule holds" env HYGIENE_ROOT="$dir" "$check"
+  sed '/^## \[0\.21\.0\]/{N;d;}' "$dir/CHANGELOG.md" > "$dir/old-release.txt"
+  mv "$dir/old-release.txt" "$dir/CHANGELOG.md"
+  expect "T42 rejects a migration note from pre-migration history" 1 "CHANGELOG.md:1: announce the one-time restart" env HYGIENE_ROOT="$dir" "$check"
+
   dir="$(hygiene_repo rust-comment)"
   printf 'fn a() {}\n/// documents b\nfn b() {} // trailing\n' > "$dir/src/more.rs"
   expect "a doc comment in Rust fails with its line" 1 "src/more.rs:2: a comment in Rust code" env HYGIENE_ROOT="$dir" "$check"

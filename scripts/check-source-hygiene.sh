@@ -465,6 +465,8 @@ bridge_budgets = {
     "crates/paneflow-agent-config/build_support.rs": 3,
 }
 rule_sources = (
+    "AGENTS.md",
+    "CHANGELOG.md",
     app_root + declared_status,
     app_root + dispatch_module,
     git_builder,
@@ -730,7 +732,79 @@ def check_public_schema(relative, text):
         report(relative, lines[0] if lines else 1, "the public schema no longer offers an automation section; remove it (IC108)")
 
 
+def has_server_migration_note(notes):
+    paragraphs = re.split(r"\n[ \t]*\n|(?m:^[ \t]*[-*] )", notes)
+    phrases = (
+        r"\bone-time\s+(?:server\s+)?restart\b",
+        r"\b(?:legacy|previous|old)\s+(?:session\s+)?host\b",
+        r"\bpaneflow[-\s]+server\b",
+    )
+    return any(all(re.search(phrase, paragraph, re.I) for phrase in phrases) for paragraph in paragraphs)
+
+
+def has_released_server_migration(text):
+    pre_migration = (0, 20, 0)
+    last_old_release = re.search(r"(?m)^## \[0\.20\.0\](?: - .+)?$", text)
+    if not last_old_release or "Cargo.toml" not in listed:
+        return False
+    package = re.search(r"(?ms)^\[workspace\.package\][ \t]*\n(.*?)(?=^\[|\Z)", read("Cargo.toml"))
+    version_digits = r"(\d+)\.(\d+)\.(\d+)"
+    workspace = re.search(rf'(?m)^version\s*=\s*"{version_digits}"', package[1]) if package else None
+    if not workspace:
+        return False
+    workspace_version = tuple(map(int, workspace.groups()))
+    for section in re.split(r"(?m)^## ", text[:last_old_release.start()]):
+        release = re.match(rf"\[{version_digits}\] - \d{{4}}-\d{{2}}-\d{{2}}[ \t]*\n", section)
+        if release and pre_migration < tuple(map(int, release.groups())) <= workspace_version:
+            if has_server_migration_note(section[release.end():]):
+                return True
+    return False
+
+
+def check_server_guidance(relative, text):
+    if relative == "CHANGELOG.md":
+        unreleased = re.search(r"(?ms)^## \[Unreleased\][ \t]*\n(.*?)(?=^## |\Z)", text)
+        if unreleased and not (has_server_migration_note(unreleased[1]) or has_released_server_migration(text)):
+            report(relative, line_at(text, unreleased.start()),
+                   "announce the one-time restart for the Paneflow server migration in Unreleased. "
+                   "When bumping the workspace version, move the note to that dated release (T42)")
+        elif not unreleased:
+            report(relative, 1, "keep an Unreleased section for the Paneflow server upgrade (T42)")
+        return
+
+    for endpoint in ("/api/help", "/llms.txt"):
+        if f"`{endpoint}`" not in text and f"`GET {endpoint}`" not in text:
+            report(relative, 1, f"document server discovery via `{endpoint}` (T42)")
+
+    client_change = (
+        r"\b(?:windows?|clients?|desktop)\s+(?:appl(?:y|ies)|mutat\w*|writ\w*|updat\w*)\b"
+        r"[^.!?]*\b(?:layout|gesture|split|model)\b"
+    )
+    request = r"(?:asks?|asking|sends?|sending|forwards?|forwarding|submits?|submitting|calls?|calling)"
+    before_request = rf"\bbefore\s+(?:it\s+)?{request}\b"
+    obsolete = (
+        (r"\blayout\.lease_ids\b", "the retired layout ID lease"),
+        (r"\bpaneflow\s+(?:serve\s+(?:run|stop)|host\s+stop)\b", "a retired management command"),
+        (r"\bPANEFLOW_SOCKET_PATH\b", "the retired window endpoint variable"),
+        (r"\btasks[/\\][\w.-]+", "a private task path"),
+        (
+            rf"{client_change}[^.!?]*(?:{before_request}|\bthen\s+{request}\b)[^.!?]*\bserver\b"
+            rf"|{before_request}[^,.!?]*\bserver\b[^,.!?]*,\s*(?:the\s+)?{client_change}"
+            rf"|{client_change}[^.!?]*\b(?:optimistically|locally\s+first)\b"
+            r"|\bwindow\s+(?:applies\s+each\s+gesture\s+at\s+once|keeps\s+the\s+layout\s+and\s+writes)"
+            r"|\bapplied\s+to\s+the\s+window's\s+own\s+model\s+first\b",
+            "a client-first layout mutation",
+        ),
+    )
+    normalized = text.replace("\n", " ")
+    for pattern, description in obsolete:
+        for match in re.finditer(pattern, normalized, re.I):
+            report(relative, line_at(text, match.start()), f"server guidance names {description} (T42)")
+
+
 def check_source_rules(relative, legacy_keys):
+    if relative in ("AGENTS.md", "CHANGELOG.md"):
+        check_server_guidance(relative, read(relative))
     if resume_failure_fixture.match(relative):
         report(relative, 1, "a runtime keeps no captured resume failure or screen capture; delete this fixture (IC106)")
     in_app = relative.startswith(app_root)
