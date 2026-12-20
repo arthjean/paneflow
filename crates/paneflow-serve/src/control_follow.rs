@@ -8,7 +8,7 @@ use paneflow_host::worker_lane::FrameSink;
 use serde_json::{Value, json};
 
 use crate::event_log::{Delivery, Filter};
-use crate::protocol::ERR_EVICTED;
+use crate::protocol::{END_WORKER_STOPPING, ERR_EVICTED};
 use crate::registry::{ServeError, registry};
 use crate::server::Worker;
 
@@ -64,11 +64,11 @@ fn follow_agents(worker: &Arc<Worker>, mut sink: FrameSink) -> Result<Value, Ser
     spawn("paneflow-follow-agents", move || {
         let reason = loop {
             if shutdown.load(Ordering::Acquire) {
-                break Some("the worker is stopping");
+                break Some(END_WORKER_STOPPING);
             }
             let received = subscription.frames.recv_timeout(period);
             if shutdown.load(Ordering::Acquire) {
-                break Some("the worker is stopping");
+                break Some(END_WORKER_STOPPING);
             }
             let frame = match received {
                 Ok(frame) => frame,

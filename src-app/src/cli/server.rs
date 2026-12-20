@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use paneflow_api::methods::hosts::{Host, HostList, PAIRED_PREFIX, labels_match};
 use paneflow_ipc_client::{IpcCallError, IpcTransport};
+use paneflow_serve::protocol::END_WORKER_STOPPING;
 use paneflow_wire::Endpoint;
 use paneflow_wire::link::{
     DISCONNECTED, Link, LinkError, LinkEvent, LinkHello, TIMED_OUT, UNREACHABLE,
@@ -100,6 +101,16 @@ pub(super) enum Frame {
     Restarted,
     Quiet,
     Ended(String),
+}
+
+fn followed_frame(payload: Value) -> Option<Frame> {
+    if payload["type"] != "end" {
+        return Some(Frame::Data(payload));
+    }
+    let reason = payload["reason"]
+        .as_str()
+        .unwrap_or("the server ended the stream");
+    (reason != END_WORKER_STOPPING).then(|| Frame::Ended(reason.to_string()))
 }
 
 fn hello() -> LinkHello {
@@ -367,27 +378,20 @@ impl Server {
                     event_type,
                     payload,
                 }) if event_type == stream => {
-                    return match payload["type"].as_str() {
-                        Some("end") => Frame::Ended(
-                            payload["reason"]
-                                .as_str()
-                                .unwrap_or("the server ended the stream")
-                                .to_string(),
-                        ),
-                        _ => Frame::Data(payload),
-                    };
+                    if let Some(frame) = followed_frame(payload) {
+                        return frame;
+                    }
                 }
                 Ok(LinkEvent::Followed { method, .. }) if method == stream => {
                     return Frame::Restarted;
                 }
-                Ok(_) | Err(RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        return Frame::Quiet;
-                    }
-                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Frame::Ended("the connection to the Paneflow server closed".into());
                 }
+            }
+            if Instant::now() >= deadline {
+                return Frame::Quiet;
             }
         }
     }

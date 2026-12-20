@@ -43,6 +43,8 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 
 pub const RESTART_RECOMMENDED: &str = "restart_recommended";
 
+pub const END_WORKER_STOPPING: &str = "the worker is stopping";
+
 const CAPABILITY_FILE: &str = include_str!("../../../protocol/host-capabilities-v1.json");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
