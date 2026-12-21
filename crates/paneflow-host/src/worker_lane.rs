@@ -56,6 +56,7 @@ pub trait WorkerLane: Send + Sync {
     fn save_layout(&self) -> Result<(), String>;
 
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;
+    fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool>;
 
     fn handle_binding(
         &self,

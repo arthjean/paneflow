@@ -316,6 +316,10 @@ impl Link {
         &self.inner.endpoint
     }
 
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.inner).addr()
+    }
+
     pub fn client_id(&self) -> String {
         lock(&self.inner.state).client_id.clone()
     }

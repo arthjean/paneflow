@@ -246,6 +246,13 @@ impl WorkerLane for ControlLane {
         }
     }
 
+    fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool> {
+        self.worker
+            .upgrade()?
+            .layout
+            .terminals_share_workspace(source, target)
+    }
+
     fn surface_session(
         &self,
         workspace: u64,

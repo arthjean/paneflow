@@ -1,8 +1,13 @@
 use super::*;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Weak};
+
 use paneflow_host::data_stream::{
     self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
 };
+use paneflow_host::{HostInstanceToken, SessionGeneration, SessionId};
 
 use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE};
 
@@ -56,11 +61,7 @@ enum ControlRequest {
     Surface(EventParams),
     Input(Vec<u8>, InputOrigin),
     BindRuntime(Option<&'static str>),
-    Resize {
-        cols: u16,
-        rows: u16,
-        cell: paneflow_host::CellSize,
-    },
+    Resize,
     Appearance(paneflow_host::SessionAppearance),
     ClearHistory,
     Reset,
@@ -72,79 +73,186 @@ const HOST_HISTORY_NOT_CLEARED: &str =
 const HOST_STATE_NOT_RESET: &str =
     "The session host could not reset its terminal; the old state can come back after a restart.";
 
+#[derive(PartialEq, Eq, Hash)]
+enum SizeRouteKey {
+    Local(PathBuf),
+    Remote(usize),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct SizeGroupKey {
+    route: SizeRouteKey,
+    host_instance: HostInstanceToken,
+    session: SessionId,
+    generation: SessionGeneration,
+}
+
+type SizeGroups = HashMap<SizeGroupKey, Weak<SizeGroup>>;
+
+static SIZE_GROUPS: LazyLock<parking_lot::Mutex<SizeGroups>> = LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct SizeGroup {
+    views: parking_lot::Mutex<SizeViews>,
+    resize: parking_lot::Mutex<()>,
+}
+
+#[derive(Default)]
+struct SizeViews {
+    owner: Option<Arc<SizeView>>,
+    waiting: Vec<Arc<SizeView>>,
+}
+
+impl SizeViews {
+    fn join(&mut self, view: Arc<SizeView>) {
+        if view.is_live() {
+            self.waiting.push(view);
+            self.elect();
+        }
+    }
+
+    fn elect(&mut self) {
+        if self.owner.is_none()
+            && let Some(index) = self.waiting.iter().rposition(|view| view.is_attached())
+        {
+            self.owner = Some(self.waiting.remove(index));
+        }
+    }
+
+    fn leave(&mut self, view: &Arc<SizeView>) -> Option<Arc<SizeView>> {
+        self.waiting.retain(|pending| !Arc::ptr_eq(view, pending));
+        if !self.owns_size(view) {
+            return None;
+        }
+        self.owner = None;
+        self.waiting.retain(|pending| pending.is_live());
+        self.elect();
+        self.owner.clone()
+    }
+
+    fn owns_size(&self, view: &Arc<SizeView>) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(owner, view))
+    }
+}
+
+struct SizeView {
+    inner: Arc<SessionInner>,
+    link: Arc<HostLinkShared>,
+}
+
+impl SizeView {
+    fn is_attached(&self) -> bool {
+        self.link.attached.load(Ordering::Acquire) && self.is_live()
+    }
+
+    fn is_live(&self) -> bool {
+        !self.inner.shutdown_sent.load(Ordering::Acquire)
+            && !self.link.stopped()
+            && self.link.ended().is_none()
+    }
+}
+
+fn size_group(attachment: &HostAttachment) -> Arc<SizeGroup> {
+    let key = SizeGroupKey {
+        route: match &attachment.route {
+            crate::terminal::host_link::HostRoute::Local(path) => SizeRouteKey::Local(path.clone()),
+            crate::terminal::host_link::HostRoute::Remote(link) => {
+                SizeRouteKey::Remote(link.identity())
+            }
+        },
+        host_instance: attachment.host_instance.clone(),
+        session: attachment.session.clone(),
+        generation: attachment.generation,
+    };
+    let mut groups = SIZE_GROUPS.lock();
+    groups.retain(|_, group| group.strong_count() > 0);
+    let entry = groups.entry(key).or_default();
+    if let Some(group) = entry.upgrade() {
+        return group;
+    }
+    let group = Arc::new(SizeGroup::default());
+    *entry = Arc::downgrade(&group);
+    group
+}
+
 struct ControlLink {
-    tx: SyncSender<ControlRequest>,
+    tx: Arc<SyncSender<ControlRequest>>,
 }
 
 impl ControlLink {
     fn spawn(
         attachment: &HostAttachment,
-        link: Arc<HostLinkShared>,
-        inner: Arc<SessionInner>,
-    ) -> Self {
+        group: Arc<SizeGroup>,
+        view: Arc<SizeView>,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = sync_channel::<ControlRequest>(CONTROL_REQUEST_SLOTS);
         let mut control = HostControl::new(attachment);
-        let spawned = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
-                let session = control.attachment.session.clone();
-                let generation = control.attachment.generation;
-                let size = inner.resize.lock().unwrap_or_else(std::sync::PoisonError::into_inner).requested;
-                if let Some(client) = control.client(&link)
-                    && let Err(error) = client.call("surface.own", serde_json::json!({
-                        "session": session, "generation": generation, "mode": "request",
-                        "preferred_size": {
-                            "cols":size.cols, "rows":size.rows,
-                            "cell":{"width":size.cell_width.max(1),"height":size.cell_height.max(1)}
-                        }
-                    })) {
-                    control.note_input_failure(&error);
-                    log::warn!("Could not request ownership of {session}: {error}");
-                }
+                let SizeView { inner, link } = view.as_ref();
                 loop {
-                    if control.gone && matches!(control.attachment.route, crate::terminal::host_link::HostRoute::Remote(_)) {
+                    if control.gone
+                        && matches!(
+                            control.attachment.route,
+                            crate::terminal::host_link::HostRoute::Remote(_)
+                        )
+                    {
                         let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostLink(
                             HostLinkState::Ended(HostLinkEnd::missing()),
                         ));
                         break;
                     }
-                    let Ok(request) = rx.recv() else { break; };
+                    let Ok(request) = rx.recv() else {
+                        break;
+                    };
+                    if !link.attached.load(Ordering::Acquire) && link.ended().is_some() {
+                        break;
+                    }
+                    if link.resize_after_reconnect.swap(false, Ordering::AcqRel)
+                        || matches!(request, ControlRequest::Resize)
+                    {
+                        let _resize = group.resize.lock();
+                        let owns_size = {
+                            let mut views = group.views.lock();
+                            views.elect();
+                            views.owns_size(&view)
+                        };
+                        if owns_size && view.is_attached() {
+                            control.apply_preferred_size(link, inner);
+                        }
+                    }
                     match request {
                         ControlRequest::Input(bytes, origin) => {
-                            control.send_input(&inner, &link, &bytes, origin);
+                            control.send_input(inner, link, &bytes, origin);
                         }
                         ControlRequest::Key(params) => {
-                            control.send_key(&inner, &link, params);
+                            control.send_key(inner, link, params);
                         }
                         ControlRequest::Surface(params) => {
-                            control.send_surface_event(&inner, &link, params);
+                            control.send_surface_event(inner, link, params);
                         }
                         ControlRequest::BindRuntime(runtime_id) => {
-                            control.bind_runtime(&link, runtime_id);
+                            control.bind_runtime(link, runtime_id);
                         }
-                        ControlRequest::Resize { cols, rows, cell } => {
-                            if let Err(error) = control.resize(&link, cols, rows, cell) {
-                                log::warn!(
-                                    target: "paneflow::terminal::ghostty",
-                                    "hosted resize to {cols}x{rows} was not applied by the host: {error}"
-                                );
-                            }
-                        }
+                        ControlRequest::Resize => {}
                         ControlRequest::Appearance(appearance) => {
-                            control.set_appearance(&link, &appearance);
+                            control.set_appearance(link, &appearance);
                         }
                         ControlRequest::ClearHistory => {
                             control.apply_terminal_command(
-                                &inner,
-                                &link,
+                                inner,
+                                link,
                                 HostClient::clear_history,
                                 HOST_HISTORY_NOT_CLEARED,
                             );
                         }
                         ControlRequest::Reset => {
                             control.apply_terminal_command(
-                                &inner,
-                                &link,
+                                inner,
+                                link,
                                 HostClient::reset,
                                 HOST_STATE_NOT_RESET,
                             );
@@ -155,14 +263,14 @@ impl ControlLink {
                         }
                     }
                 }
-            });
-        if let Err(error) = spawned {
-            log::error!(
-                target: "paneflow::terminal::ghostty",
-                "could not start the host control thread: {error}"
-            );
-        }
-        Self { tx }
+                let _resize = group.resize.lock();
+                let next = group.views.lock().leave(&view);
+                if let Some(next) = next.filter(|next| next.is_attached()) {
+                    HostControl::new(&control.attachment)
+                        .apply_preferred_size(&next.link, &next.inner);
+                }
+            })?;
+        Ok(Self { tx: Arc::new(tx) })
     }
 
     fn send_input(&self, inner: &SessionInner, bytes: &[u8]) {
@@ -196,9 +304,9 @@ impl ControlLink {
         let _ = self.tx.try_send(ControlRequest::BindRuntime(runtime_id));
     }
 
-    fn resize(&self, cols: u16, rows: u16, cell: paneflow_host::CellSize) -> Result<(), String> {
+    fn resize(&self) -> Result<(), String> {
         self.tx
-            .try_send(ControlRequest::Resize { cols, rows, cell })
+            .try_send(ControlRequest::Resize)
             .map_err(|_| "the host control queue did not accept the resize".to_string())
     }
 
@@ -234,6 +342,7 @@ const CONTROL_SEND_BUDGET: Duration = Duration::from_secs(5);
 struct HostLinkShared {
     stop: AtomicBool,
     attached: AtomicBool,
+    resize_after_reconnect: AtomicBool,
     ended: Mutex<Option<HostLinkEnd>>,
 }
 
@@ -559,24 +668,33 @@ impl HostControl {
         }
     }
 
-    fn resize(
-        &mut self,
-        link: &HostLinkShared,
-        cols: u16,
-        rows: u16,
-        cell: paneflow_host::CellSize,
-    ) -> Result<(), String> {
-        let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
-        let Some(client) = self.client(link) else {
-            return Err("the session is not attached".to_string());
+    fn apply_preferred_size(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        let size = inner
+            .resize
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .requested;
+        let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
+        let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
+        let cell = paneflow_host::CellSize {
+            width: size.cell_width.max(1),
+            height: size.cell_height.max(1),
         };
-        client
-            .resize(&session, generation, cols, rows, Some(cell))
-            .map_err(|error| {
-                let message = error.to_string();
-                self.note_failure(&error);
-                message
-            })
+        let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
+        let host_instance = self.attachment.host_instance.clone();
+        let Some(client) = self.client(link) else {
+            return;
+        };
+        if client.identity().host_instance != host_instance {
+            return;
+        }
+        if let Err(error) = client.resize(&session, generation, cols, rows, Some(cell)) {
+            log::warn!(
+                target: "paneflow::terminal::ghostty",
+                "hosted resize to {cols}x{rows} was not applied by the host: {error}"
+            );
+            self.note_failure(&error);
+        }
     }
 }
 
@@ -626,19 +744,29 @@ pub(super) fn run_attached_runtime(
         return;
     }
     record_host_size(&inner, &mut terminal);
-    if startup_tx.send(Ok(())).is_err() {
-        stream.close(CLOSE_STREAM_DONE);
-        return;
-    }
 
     let link = Arc::new(HostLinkShared::default());
     link.attached.store(true, Ordering::Release);
-    let control = ControlLink::spawn(&attachment, link.clone(), inner.clone());
+    let group = size_group(&attachment);
+    let view = Arc::new(SizeView {
+        inner: inner.clone(),
+        link: link.clone(),
+    });
+    let control = match ControlLink::spawn(&attachment, group.clone(), view.clone()) {
+        Ok(control) => control,
+        Err(error) => {
+            stream.close(CLOSE_STREAM_DONE);
+            let _ = startup_tx.send(Err(format!(
+                "could not start the host control thread: {error}"
+            )));
+            return;
+        }
+    };
     {
         let follower_attachment = attachment.clone();
         let follower_mailbox = mailbox.clone();
-        let follower_link = link.clone();
-        let follower_inner = inner.clone();
+        let follower_view = view.clone();
+        let follower_control = Arc::downgrade(&control.tx);
         if let Err(error) = std::thread::Builder::new()
             .name("paneflow-ghostty-follower".into())
             .spawn(move || {
@@ -647,18 +775,21 @@ pub(super) fn run_attached_runtime(
                     stream,
                     pending,
                     follower_mailbox,
-                    follower_link,
-                    follower_inner,
+                    follower_view,
+                    follower_control,
                     ReconnectBackoff::new(timings),
                 )
             })
         {
-            let _ = inner
-                .events_tx
-                .unbounded_send(GhosttyUiEvent::RuntimeFailed(format!(
-                    "could not start the host follower: {error}"
-                )));
+            let _ = startup_tx.send(Err(format!("could not start the host follower: {error}")));
+            return;
         }
+    }
+    group.views.lock().join(view);
+    let _ = control.resize();
+    if startup_tx.send(Ok(())).is_err() {
+        link.stop.store(true, Ordering::Release);
+        return;
     }
 
     let mut no_writer: Option<Box<dyn Write + Send>> = None;
@@ -915,20 +1046,7 @@ pub(super) fn run_attached_runtime(
                 let size = command.size;
                 let resized = window_size(size)
                     .map_err(|error| error.to_string())
-                    .and_then(|_| {
-                        let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX)))
-                            .unwrap_or(u16::MAX);
-                        let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX)))
-                            .unwrap_or(u16::MAX);
-                        control.resize(
-                            cols,
-                            rows,
-                            paneflow_host::CellSize {
-                                width: size.cell_width.max(1),
-                                height: size.cell_height.max(1),
-                            },
-                        )
-                    });
+                    .and_then(|_| control.resize());
                 let resize_succeeded = match resized {
                     Ok(()) => true,
                     Err(error) => {
@@ -1336,10 +1454,11 @@ fn follow_host_stream(
     stream: DataStream,
     pending: Vec<u8>,
     mailbox: Arc<RuntimeMailbox>,
-    link: Arc<HostLinkShared>,
-    inner: Arc<SessionInner>,
+    view: Arc<SizeView>,
+    control: Weak<SyncSender<ControlRequest>>,
     mut backoff: ReconnectBackoff,
 ) {
+    let SizeView { inner, link } = view.as_ref();
     let announce = |state: HostLinkState| {
         let _ = inner
             .events_tx
@@ -1347,11 +1466,11 @@ fn follow_host_stream(
     };
     let mut scanner = InbandScanner::new(stream.nonce());
     let mut stream = stream;
-    match forward_stream_bytes(&mut scanner, &pending, &mailbox, &link) {
+    match forward_stream_bytes(&mut scanner, &pending, &mailbox, link) {
         Forwarded::Streaming => {}
         Forwarded::Exited => {
             stream.close(CLOSE_STREAM_DONE);
-            finish_after_close(&attachment, &link, &mailbox);
+            finish_after_close(&attachment, link, &mailbox);
             return;
         }
         Forwarded::SinkClosed => {
@@ -1367,11 +1486,11 @@ fn follow_host_stream(
         let resume = match stream.read(FOLLOW_READ_SLICE) {
             StreamRead::Idle => continue,
             StreamRead::Bytes(bytes) => {
-                match forward_stream_bytes(&mut scanner, &bytes, &mailbox, &link) {
+                match forward_stream_bytes(&mut scanner, &bytes, &mailbox, link) {
                     Forwarded::Streaming => continue,
                     Forwarded::Exited => {
                         stream.close(CLOSE_STREAM_DONE);
-                        finish_after_close(&attachment, &link, &mailbox);
+                        finish_after_close(&attachment, link, &mailbox);
                         return;
                     }
                     Forwarded::SinkClosed => {
@@ -1383,7 +1502,7 @@ fn follow_host_stream(
             StreamRead::Closed(reason) => {
                 match after_close(reason.as_ref().map(|(code, _)| *code)) {
                     AfterClose::Finish => {
-                        finish_after_close(&attachment, &link, &mailbox);
+                        finish_after_close(&attachment, link, &mailbox);
                         return;
                     }
                     AfterClose::Reopen => None,
@@ -1394,11 +1513,15 @@ fn follow_host_stream(
         };
         link.attached.store(false, Ordering::Release);
         announce(HostLinkState::Reconnecting);
-        match reopen_host_stream(&attachment, &mailbox, &link, resume, &mut backoff) {
+        match reopen_host_stream(&attachment, &mailbox, link, resume, &mut backoff) {
             Some((reopened, reopened_scanner)) => {
                 stream = reopened;
                 scanner = reopened_scanner;
                 link.attached.store(true, Ordering::Release);
+                link.resize_after_reconnect.store(true, Ordering::Release);
+                if let Some(control) = control.upgrade() {
+                    let _ = control.try_send(ControlRequest::Resize);
+                }
                 backoff.reset();
                 announce(HostLinkState::Attached);
             }
@@ -1412,6 +1535,40 @@ mod tests {
     use super::*;
 
     static CHECKPOINT_ACCOUNTING: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn size_handoff_skips_a_view_until_it_is_attached() {
+        let attached_view = || {
+            let (session, _, _) = GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+            let link = Arc::new(HostLinkShared::default());
+            link.attached.store(true, Ordering::Release);
+            Arc::new(SizeView {
+                inner: session.inner,
+                link,
+            })
+        };
+        let owner = attached_view();
+        let waiting = attached_view();
+        let newest = attached_view();
+        let mut views = SizeViews::default();
+        for view in [&owner, &waiting, &newest] {
+            views.join(view.clone());
+        }
+
+        newest.link.attached.store(false, Ordering::Release);
+        let next = views.leave(&owner).expect("an attached view takes over");
+        assert!(Arc::ptr_eq(&next, &waiting));
+
+        newest.link.attached.store(true, Ordering::Release);
+        views.elect();
+        assert!(views.owns_size(&waiting));
+
+        newest.link.attached.store(false, Ordering::Release);
+        assert!(views.leave(&waiting).is_none());
+        newest.link.attached.store(true, Ordering::Release);
+        views.elect();
+        assert!(views.owns_size(&newest));
+    }
 
     #[test]
     fn reconnect_waits_start_at_a_quarter_second_and_double_up_to_five_seconds() {
@@ -2116,6 +2273,97 @@ paneflow.bind('z','spin')
         second.shutdown();
         host.stop(&session, None).unwrap();
         server.stop().unwrap();
+    }
+
+    #[test]
+    fn views_on_one_control_link_keep_the_owner_grid_until_handoff() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+
+        #[cfg(windows)]
+        let (shell, command) = ("cmd.exe", "echo OWNE^R_GRID_STABLE\r\n");
+        #[cfg(unix)]
+        let (shell, command) = ("/bin/sh", "echo OWNE'R_GRID_STABLE'\r\n");
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let attach = |size| {
+            let (target, stream) = test_attachment(&endpoint, &greeting, &created);
+            let (view, pending, events) = GhosttySession::pending(size);
+            view.start_attached(pending, target, stream, 1000)
+                .expect("attached view");
+            view.promote();
+            view.resize(size);
+            (view, events)
+        };
+        let owner_size = TerminalWindowSize::new(90, 27, 8, 16);
+        let mirror_size = TerminalWindowSize::new(95, 29, 9, 17);
+        let requested_size = TerminalWindowSize::new(100, 30, 9, 17);
+        let grid = |view: &GhosttySession| {
+            let content = view.render_content(requested_size, 0, 29, false).0;
+            (content.cols, content.rows)
+        };
+        let (first, _first_events) = attach(owner_size);
+        let (second, _second_events) = attach(mirror_size);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while grid(&first) != (90, 27) {
+            assert!(
+                Instant::now() < deadline,
+                "the first attachment did not set its grid: {:?}",
+                grid(&first)
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        second.resize(requested_size);
+        assert!(second.write(command.as_bytes().to_vec()).is_sent());
+        let marker_is_visible = |view: &GhosttySession| {
+            view.screen_text()
+                .is_some_and(|screen| screen.contains("OWNER_GRID_STABLE"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !marker_is_visible(&first) || !marker_is_visible(&second) {
+            assert!(
+                Instant::now() < deadline,
+                "both views must display output after the second resize request"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let grids = [grid(&first), grid(&second)];
+        first.shutdown();
+        assert_eq!(grids, [(90, 27); 2], "only the owner can resize");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while grid(&second) != (100, 30) {
+            assert!(
+                Instant::now() < deadline,
+                "the remaining view must receive its latest requested grid"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        second.shutdown();
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
     }
 
     #[test]
@@ -3017,8 +3265,11 @@ paneflow.bind('z','spin')
             opened.stream,
             b"output the discarded view never shows".to_vec(),
             pending.mailbox.clone(),
-            Arc::new(HostLinkShared::default()),
-            mirror.inner.clone(),
+            Arc::new(SizeView {
+                inner: mirror.inner.clone(),
+                link: Arc::new(HostLinkShared::default()),
+            }),
+            std::sync::Weak::new(),
             ReconnectBackoff::new(RuntimeTimings::default()),
         );
 

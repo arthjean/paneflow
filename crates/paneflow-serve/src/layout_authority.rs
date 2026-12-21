@@ -699,6 +699,14 @@ impl LayoutAuthority {
             .map(|(surface, workspace)| (workspace, surface))
     }
 
+    pub fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool> {
+        let core = self.lock();
+        let state = core.model.state();
+        let (_, source_workspace) = crate::agent_asks::surface_of_session(state, source)?;
+        let (_, target_workspace) = crate::agent_asks::surface_of_session(state, target)?;
+        Some(source_workspace == target_workspace)
+    }
+
     pub fn surface_session(&self, workspace: u64, surface: SurfaceId) -> Option<SessionId> {
         let core = self.lock();
         let state = core.model.state();

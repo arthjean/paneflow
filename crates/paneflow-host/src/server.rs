@@ -718,6 +718,27 @@ fn check_target_scope(
     principal: &Principal,
     params: &Value,
 ) -> Result<(), Value> {
+    if matches!(method, "surface.own" | "terminal.resize")
+        && let Scope::Pane {
+            session: source, ..
+        }
+        | Scope::Claimed { session: source } = scope
+        && let Some(target) = params["session"].as_str()
+        && let Some(in_scope) = host
+            .worker_lane()
+            .and_then(|lane| lane.terminals_share_workspace(source, target))
+    {
+        return if in_scope {
+            Ok(())
+        } else {
+            Err(refusal_envelope(
+                id,
+                method,
+                principal,
+                paneflow_api::authorize::scope_refusal(gates),
+            ))
+        };
+    }
     let claimed;
     let scope = match scope {
         Scope::Instance => return Ok(()),
@@ -3564,11 +3585,16 @@ mod tests {
 
     #[test]
     fn surface_ownership_controls_size_across_drop_handoff_and_resume() {
+        use paneflow_config::schema::WorkspaceId;
         use paneflow_wire::client::{Control, Opened, hello};
         let (_home, host, server) = start();
         let mut client =
             HostClient::connect(server.endpoint(), &ClientHello::local("ownership-test")).unwrap();
         let (session, _) = create_shell(&mut client);
+        let (request_scope, _) = create_shell(&mut client);
+        let workspace = WorkspaceId::new();
+        client.set_workspace(&session, &workspace).unwrap();
+        client.set_workspace(&request_scope, &workspace).unwrap();
         let open = |token: Option<&str>| {
             let Opened::Welcome(control) = Control::open(
                 server.endpoint(),
@@ -3622,14 +3648,18 @@ mod tests {
         let mut third = open(None);
         let _second_stream = attach(&mut second);
         let _third_stream = attach(&mut third);
-        for control in [&mut second, &mut third] {
+        for (control, scope, cols) in [
+            (&mut second, None, 84),
+            (&mut third, Some(&request_scope), 80),
+        ] {
             let request = control
                 .call(
                     "surface.own",
                     json!({
                         "session":session,
+                        "scope_session":scope,
                         "mode":"request",
-                        "preferred_size":{"cols":80,"rows":24}
+                        "preferred_size":{"cols":cols,"rows":24}
                     }),
                 )
                 .unwrap();
@@ -3659,13 +3689,20 @@ mod tests {
         event(&mut second, &id, "restore");
         let after = host.checkpoint(&session, None).unwrap();
         assert_eq!((after.cols, after.rows, after.cell.width), (103, 27, 11));
+        client
+            .set_workspace(&request_scope, &WorkspaceId::new())
+            .unwrap();
         first_stream.drop_without_close();
-        event(&mut second, third.client_id(), "lost");
+        let second_id = second.client_id().to_owned();
+        event(&mut second, &second_id, "lost");
+        let after = host.checkpoint(&session, None).unwrap();
+        assert_eq!((after.cols, after.rows), (84, 24));
         let detached = resumed
             .call("surface.own", json!({"session":session}))
             .unwrap();
         assert_eq!(detached["error"]["code"], "bad_request", "{detached}");
         drop((second, third, resumed));
+        host.stop(&request_scope, None).unwrap();
         host.stop(&session, None).unwrap();
         server.stop().unwrap();
     }
