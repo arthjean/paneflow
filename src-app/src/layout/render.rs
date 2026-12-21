@@ -163,6 +163,10 @@ impl LayoutTree {
                     .map(|child| child.node.min_main_axis_px(dir, density.divider_px()))
                     .collect();
                 let resize_end_for_move = on_resize_end.clone();
+                let child_leaves: Vec<Vec<Entity<crate::pane::Pane>>> = children
+                    .iter()
+                    .map(|child| child.node.collect_leaves())
+                    .collect();
 
                 let mut container = div().flex().size_full().overflow_hidden().on_mouse_move(
                     move |e, window, cx| {
@@ -210,6 +214,20 @@ impl LayoutTree {
                             }
                             if let Some(r) = child_ratios.get(ds.divider_idx + 1) {
                                 r.set(new_after * ratio_sum);
+                            }
+                            if !ds.claimed {
+                                drag_move.set(Some(DragState {
+                                    claimed: true,
+                                    ..ds
+                                }));
+                                let resized = child_leaves
+                                    .get(ds.divider_idx..=ds.divider_idx + 1)
+                                    .unwrap_or_default();
+                                for pane in resized.iter().flatten() {
+                                    if let Some(terminal) = pane.read(cx).active_terminal_opt() {
+                                        terminal.read(cx).claim_terminal();
+                                    }
+                                }
                             }
 
                             window.refresh();
@@ -291,6 +309,7 @@ impl LayoutTree {
                                     start_pos: pos,
                                     start_ratio_before: ratio_before.get(),
                                     start_ratio_after: ratio_after.get(),
+                                    claimed: false,
                                 }));
                                 if density.is_compact() {
                                     cx.stop_propagation();
@@ -482,6 +501,7 @@ mod tests {
             start_pos: position.x.as_f32() - 50.0,
             start_ratio_before: 2. / 7.,
             start_ratio_after: 5. / 7.,
+            claimed: false,
         }));
         cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
         cx.run_until_parked();

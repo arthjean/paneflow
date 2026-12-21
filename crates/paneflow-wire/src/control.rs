@@ -31,6 +31,7 @@ pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
 pub const PROTOCOL_ERROR: &str = "protocol error";
 pub const EVENT_DROPPED: &str = "event_dropped";
 pub const REASON_BUSY: &str = "busy";
+pub const REASON_CONTROL_PENDING: &str = "control_pending";
 
 const FIELD_BYTES: usize = 256;
 const TOKEN_BYTES: usize = 32;

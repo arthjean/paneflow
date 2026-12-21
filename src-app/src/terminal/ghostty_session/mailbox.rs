@@ -33,6 +33,7 @@ pub(super) enum RuntimeMessage {
     ClearScrollback,
     ResetTerminal,
     BindRuntime(Option<&'static str>),
+    Claim(super::ClaimAct),
     UpdateAppearance(ghostty::TerminalAppearance),
     SetDefaultCursor {
         shape: ghostty::CursorShape,

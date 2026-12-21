@@ -309,7 +309,11 @@ impl PaneFlowApp {
             return;
         }
         self.lua_config.client_actions = crate::control_link::current_endpoint().map(|endpoint| {
-            crate::control_link::listen(&endpoint, &["client_action"], Some(self.app_wake.clone()))
+            crate::control_link::listen(
+                &endpoint,
+                &["client_action", "client_shown"],
+                Some(self.app_wake.clone()),
+            )
         });
         self.lua_config.frames = spawn_config_thread(self.app_wake.clone());
     }
@@ -330,6 +334,18 @@ impl PaneFlowApp {
                 let Some(id) = payload["window_id"].as_u64() else {
                     continue;
                 };
+                let user = payload["user"] == true;
+                let repeat = payload["repeat"] == true;
+                if event["event"] == "client_shown" {
+                    let ours = self
+                        .lua_config
+                        .window
+                        .is_some_and(|handle| handle.window_id().as_u64() == id);
+                    if let Some(surface) = payload["surface_id"].as_u64().filter(|_| user && ours) {
+                        self.claim_shown_surface(surface, cx);
+                    }
+                    continue;
+                }
                 let Some(action) = payload["action"]
                     .as_str()
                     .and_then(crate::keybindings::action_for_name)
@@ -342,8 +358,15 @@ impl PaneFlowApp {
                     .filter(|handle| handle.window_id().as_u64() == id);
                 if let Some(handle) = handle {
                     cx.defer(move |cx| {
-                        let _ =
-                            handle.update(cx, |_, window, cx| window.dispatch_action(action, cx));
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if user && repeat {
+                                crate::keybindings::dispatch_repeated(window, action, cx);
+                            } else if user {
+                                window.dispatch_action(action, cx);
+                            } else {
+                                crate::keybindings::dispatch_from_script(window, action, cx);
+                            }
+                        });
                     });
                 }
             }
@@ -653,6 +676,20 @@ impl PaneFlowApp {
         self.effective_shortcuts = entries;
         self.rebuild_shortcut_rows(cx);
         cx.notify();
+    }
+
+    fn claim_shown_surface(&self, surface: u64, cx: &mut Context<Self>) {
+        let shown = crate::workspace::panes_across(&self.workspaces)
+            .into_iter()
+            .find_map(|pane| {
+                pane.read(cx)
+                    .terminals()
+                    .find(|terminal| terminal.read(cx).surface_id() == surface)
+                    .cloned()
+            });
+        if let Some(terminal) = shown {
+            terminal.read(cx).claim_terminal();
+        }
     }
 }
 

@@ -381,6 +381,7 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
         .map_err(|error| LinkError::of_response(&json!({"message": error.to_string()})))?;
     check_open()?;
     call(link, "workspace.attach_all", json!({"event_scope": "all"}))?;
+    crate::terminal::note_ownership_scope_change();
     let mut views = Vec::with_capacity(bootstrap.workspaces.len());
     let first = bootstrap.view.as_ref().map(|view| view.workspace_id);
     if let Some(view) = bootstrap.view {

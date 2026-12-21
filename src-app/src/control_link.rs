@@ -236,6 +236,26 @@ pub(crate) fn link(endpoint: &Path) -> Result<Link, HostClientError> {
     Ok(link)
 }
 
+#[cfg(test)]
+pub(crate) fn adopt_for_test(endpoint: &Path, through: paneflow_wire::Endpoint) -> Link {
+    let hello = LinkHello::new(
+        APP_KIND,
+        crate::terminal::host_link::CLIENT_NAME,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .performing(PERFORM_ACTIONS.iter().map(|(action, _)| *action));
+    let path = endpoint.to_path_buf();
+    let link = Link::open(through, hello, move |link, event| {
+        answer_event_at(&path, link, event)
+    })
+    .expect("a link through the test endpoint");
+    LINKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(endpoint.to_path_buf(), link.clone());
+    link
+}
+
 pub(crate) fn request(
     endpoint: &Path,
     method: &str,
@@ -301,6 +321,10 @@ fn answer_event(link: &Link, event: LinkEvent) {
     let Some(endpoint) = link.endpoint().local_path() else {
         return;
     };
+    answer_event_at(endpoint, link, event);
+}
+
+fn answer_event_at(endpoint: &Path, link: &Link, event: LinkEvent) {
     let (event_type, payload) = match event {
         LinkEvent::Event {
             event_type,

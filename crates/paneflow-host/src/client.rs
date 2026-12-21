@@ -1,6 +1,6 @@
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
@@ -81,6 +81,23 @@ impl HostClientError {
             Self::Unreachable { .. } | Self::Io(_) | Self::Protocol(_)
         )
     }
+
+    pub fn is_final_refusal(&self) -> bool {
+        let Self::Rpc { code, data, .. } = self else {
+            return false;
+        };
+        let reason = data
+            .as_ref()
+            .and_then(|data| data.get("reason"))
+            .and_then(Value::as_str);
+        match *code {
+            protocol::ERR_INVALID_PARAMS | protocol::ERR_METHOD_NOT_FOUND => true,
+            paneflow_api::principal::ERR_PRINCIPAL_REFUSED => {
+                reason != Some(paneflow_wire::control::REASON_CONTROL_PENDING)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +119,7 @@ pub struct HostClient {
     transport: Transport,
     next_id: u64,
     identity: HostIdentity,
+    until: Option<Instant>,
 }
 
 impl HostClient {
@@ -181,7 +199,15 @@ impl HostClient {
         link: paneflow_wire::link::Link,
         hello: &ClientHello,
     ) -> Result<Self, HostClientError> {
-        Self::greet_control(Transport::Control(link), hello, REQUEST_DEADLINE)
+        Self::over_control_within(link, hello, REQUEST_DEADLINE)
+    }
+
+    pub fn over_control_within(
+        link: paneflow_wire::link::Link,
+        hello: &ClientHello,
+        deadline: Duration,
+    ) -> Result<Self, HostClientError> {
+        Self::greet_control(Transport::Control(link), hello, deadline)
     }
 
     fn greet_control(
@@ -217,6 +243,7 @@ impl HostClient {
         handshake_deadline: Duration,
     ) -> Result<Self, HostClientError> {
         let mut client = Self {
+            until: None,
             transport,
             next_id: 1,
             identity: HostIdentity {
@@ -286,7 +313,16 @@ impl HostClient {
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, HostClientError> {
+        if let (Some(until), Transport::Control(link)) = (self.until, &self.transport) {
+            return link
+                .call_sent_by(method, params, until, REQUEST_DEADLINE)
+                .map_err(|error| control_error(link.endpoint(), error));
+        }
         self.call_within(method, params, REQUEST_DEADLINE)
+    }
+
+    pub fn limit_calls_until(&mut self, until: Option<Instant>) {
+        self.until = until;
     }
 
     pub fn call_within(
@@ -510,27 +546,24 @@ impl HostClient {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostClientError> {
-        let client = match &self.transport {
-            Transport::Control(link) => Some(link.client_id()),
-            Transport::Direct(control) => Some(control.client_id().to_owned()),
-            _ => None,
-        };
-        let method = if let Some(client) = client {
-            let claim = self.call(
-                "surface.own",
-                json!({
-                    "session": session, "generation": generation, "mode": "request",
-                    "preferred_size": {"cols": cols, "rows": rows, "cell": cell},
-                }),
-            )?;
-            if claim["owner"] != client {
-                return Ok(());
-            }
+        self.resize_reporting_owner(session, generation, cols, rows, cell)
+            .map(|_| ())
+    }
+
+    pub fn resize_reporting_owner(
+        &mut self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        cols: u16,
+        rows: u16,
+        cell: Option<CellSize>,
+    ) -> Result<Option<String>, HostClientError> {
+        let method = if self.control_client_id().is_some() {
             "terminal.resize"
         } else {
             "session.resize"
         };
-        self.call(
+        let reply = self.call(
             method,
             json!({
                 "session": session,
@@ -539,8 +572,42 @@ impl HostClient {
                 "rows": rows,
                 "cell": cell,
             }),
-        )
-        .map(|_| ())
+        )?;
+        Ok(reply["owner"].as_str().map(str::to_owned))
+    }
+
+    pub fn take_ownership(
+        &mut self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        cols: u16,
+        rows: u16,
+        cell: Option<CellSize>,
+    ) -> Result<bool, HostClientError> {
+        if self.control_client_id().is_none() {
+            return Err(HostClientError::Protocol(
+                "terminal ownership needs a control connection".into(),
+            ));
+        }
+        let reply = self.call(
+            "surface.own",
+            json!({
+                "session": session, "generation": generation, "mode": "take",
+                "preferred_size": {"cols": cols, "rows": rows, "cell": cell},
+            }),
+        )?;
+        let client = self.control_client_id();
+        Ok(reply["owner"]
+            .as_str()
+            .is_some_and(|owner| client.as_deref() == Some(owner)))
+    }
+
+    fn control_client_id(&self) -> Option<String> {
+        match &self.transport {
+            Transport::Control(link) => Some(link.client_id()),
+            Transport::Direct(control) => Some(control.client_id().to_owned()),
+            _ => None,
+        }
     }
 
     pub fn clear_history(

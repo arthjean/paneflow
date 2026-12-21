@@ -161,7 +161,11 @@ fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
 }
 
 impl PaneFlowApp {
-    fn client_dispatch_action_reply(&mut self, name: String, cx: &mut Context<Self>) -> IpcReply {
+    pub(super) fn client_dispatch_action_reply(
+        &mut self,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> IpcReply {
         if !crate::keybindings::is_builtin_action(&name) {
             return IpcReply::Ready(
                 JsonRpcError::invalid_params(format!(
@@ -181,7 +185,9 @@ impl PaneFlowApp {
                         continue;
                     };
                     dispatched |= main
-                        .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+                        .update(cx, |_, window, cx| {
+                            crate::keybindings::dispatch_from_script(window, action, cx);
+                        })
                         .is_ok();
                     if dispatched {
                         break;

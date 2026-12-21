@@ -1154,14 +1154,17 @@ fn surface_event_from_non_owner_uses_its_own_grid_without_resizing() {
     let row = call(&link, "session.inspect", json!({"session":session}));
     assert_eq!(row["launch"]["cols"], 120);
     assert_eq!(row["launch"]["rows"], 40);
+    let remembered = call(
+        &link,
+        "terminal.resize",
+        json!({"session":session,"cols":74,"rows":32}),
+    );
+    assert_eq!(remembered["owner"], first["owner"], "{remembered}");
+    let row = call(&link, "session.inspect", json!({"session":session}));
     assert_eq!(
-        refusal(
-            &link,
-            "terminal.resize",
-            json!({"session":session,"cols":74,"rows":32})
-        )
-        .code,
-        "refused"
+        (&row["launch"]["cols"], &row["launch"]["rows"]),
+        (&json!(120), &json!(40)),
+        "a non-owner's resize waits for ownership"
     );
 }
 

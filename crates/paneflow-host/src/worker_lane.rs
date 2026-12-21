@@ -43,6 +43,9 @@ pub enum BindingOutcome {
         action: String,
         args: Option<serde_json::Map<String, Value>>,
     },
+    Shown {
+        surface: u64,
+    },
 }
 
 pub enum BindingRequest<'a> {

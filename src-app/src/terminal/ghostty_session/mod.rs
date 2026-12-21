@@ -52,6 +52,7 @@ mod pty_runtime;
 mod publish;
 mod recompression;
 
+pub(crate) use attached_runtime::note_ownership_scope_change;
 use attached_runtime::*;
 use commands::*;
 use convert::*;
@@ -100,6 +101,8 @@ pub(super) struct RuntimeTimings {
     pub(super) recompression_after: Duration,
     pub(super) first_reconnect_delay: Duration,
     pub(super) longest_reconnect_delay: Duration,
+    pub(super) control_retry: Duration,
+    pub(super) control_budget: Duration,
 }
 
 impl Default for RuntimeTimings {
@@ -109,6 +112,8 @@ impl Default for RuntimeTimings {
             recompression_after: Duration::from_secs(2),
             first_reconnect_delay: Duration::from_millis(250),
             longest_reconnect_delay: Duration::from_secs(5),
+            control_retry: Duration::from_millis(500),
+            control_budget: Duration::from_secs(5),
         }
     }
 }
@@ -196,6 +201,12 @@ impl GhosttyRuntimePending {
 pub(super) struct SpawnedGhostty {
     pub(super) child_pid: u32,
     pub(super) cwd: std::path::PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaimAct {
+    Discrete,
+    Repeated,
 }
 
 #[derive(Debug)]
@@ -951,6 +962,13 @@ impl GhosttySession {
             .try_send_control(RuntimeMessage::BindRuntime(runtime_id));
     }
 
+    pub(super) fn claim(&self, act: ClaimAct) {
+        let _ = self
+            .inner
+            .mailbox
+            .try_send_control(RuntimeMessage::Claim(act));
+    }
+
     pub(super) fn clear_history(&self) {
         let _ = self
             .inner
@@ -1474,6 +1492,8 @@ mod tests {
                 recompression_after: std::time::Duration::from_secs(2),
                 first_reconnect_delay: std::time::Duration::from_millis(250),
                 longest_reconnect_delay: std::time::Duration::from_secs(5),
+                control_retry: std::time::Duration::from_millis(500),
+                control_budget: std::time::Duration::from_secs(5),
             }
         );
     }

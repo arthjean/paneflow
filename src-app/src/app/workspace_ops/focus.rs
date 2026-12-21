@@ -1,4 +1,4 @@
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 
 use crate::PaneFlowApp;
 use crate::layout::{FocusDirection, FocusNav, LayoutTree};
@@ -50,12 +50,47 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(root) = self.nav_root()
-            && !matches!(root.focus_in_direction(dir, window, cx), FocusNav::Moved)
-        {
-            self.show_toast("No pane in that direction", cx);
+        if let Some(root) = self.nav_root() {
+            if matches!(root.focus_in_direction(dir, window, cx), FocusNav::Moved) {
+                self.user_moved_focus |= crate::keybindings::a_user_acts();
+            } else {
+                self.show_toast("No pane in that direction", cx);
+            }
         }
         cx.notify();
+    }
+
+    pub(crate) fn claim_the_focused_terminal(&self, window: &Window, cx: &App) {
+        if let Some(terminal) = self
+            .nav_root()
+            .and_then(|root| root.focused_pane(window, cx))
+            .and_then(|pane| pane.read(cx).active_terminal_opt().cloned())
+        {
+            terminal.read(cx).claim_terminal();
+        }
+    }
+
+    pub(crate) fn note_window_bounds(&mut self, window: &Window, cx: &App) {
+        let size = window.bounds().size;
+        let resized = self
+            .window_size
+            .replace(size)
+            .is_some_and(|old| old != size);
+        if !resized
+            || !self.window_touched
+            || !window.is_window_active()
+            || !self.pane_grid_mounted()
+        {
+            return;
+        }
+        let Some(root) = self.nav_root() else {
+            return;
+        };
+        root.for_each_leaf(&mut |pane| {
+            if let Some(terminal) = pane.read(cx).active_terminal_opt() {
+                terminal.read(cx).touch_terminal();
+            }
+        });
     }
 
     pub(crate) fn handle_focus_left(
@@ -103,7 +138,9 @@ impl PaneFlowApp {
         let Some(next) = next_in_cycle(&ids, self.jump_cursor) else {
             return;
         };
-        self.activate_attention_surface(next, window, cx);
+        if self.activate_attention_surface(next, window, cx) {
+            self.user_moved_focus |= crate::keybindings::a_user_acts();
+        }
     }
 }
 

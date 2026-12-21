@@ -273,6 +273,7 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
         .detach();
         let subscription = cx.observe_window_bounds(window, |this, window, cx| {
             crate::window_state::record_windowed_size(window);
+            this.note_window_bounds(window, cx);
             #[cfg(target_os = "linux")]
             crate::window_chrome::linux_backdrop::sync_window_backdrop(
                 window,

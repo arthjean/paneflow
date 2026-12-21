@@ -1,20 +1,17 @@
 use super::*;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{LazyLock, Weak};
+use std::sync::Weak;
 
 use paneflow_host::data_stream::{
     self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
 };
-use paneflow_host::{HostInstanceToken, SessionGeneration, SessionId};
+use paneflow_wire::link::{Link, Watch};
 
 use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE};
 
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
-const CONTROL_RECONNECT_BACKOFF: Duration = Duration::from_millis(500);
 const CONTROL_REQUEST_SLOTS: usize = 64;
 const ABANDONED_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 const ABANDONED_STREAM_RETRY: Duration = Duration::from_millis(50);
@@ -57,125 +54,221 @@ impl ReconnectBackoff {
 }
 
 enum ControlRequest {
-    Key(ClientKeyParams),
-    Surface(EventParams),
-    Input(Vec<u8>, InputOrigin),
+    Key(ClientKeyParams, Instant),
+    Surface(EventParams, Instant),
+    Input(Vec<u8>, InputOrigin, Instant),
     BindRuntime(Option<&'static str>),
-    Resize,
+    Resize(ResizeCause),
     Appearance(paneflow_host::SessionAppearance),
     ClearHistory,
     Reset,
+    Claim(Instant),
+    Touch(Instant),
     Release,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeCause {
+    Attach,
+    Pane,
+}
+
+impl ControlRequest {
+    fn acts_on_the_pane(&self) -> bool {
+        match self {
+            Self::Key(params, _) => !matches!(
+                params.key.action,
+                paneflow_api::client_key::KeyAction::Release
+            ),
+            Self::Claim(_) | Self::Touch(_) => true,
+            _ => false,
+        }
+    }
+
+    fn deadline(&self, budget: Duration, answered: Option<Instant>) -> Option<Instant> {
+        match self {
+            Self::Key(_, queued)
+            | Self::Surface(_, queued)
+            | Self::Input(_, _, queued)
+            | Self::Claim(queued)
+            | Self::Touch(queued) => Some(answered.map_or(*queued, |at| at.max(*queued)) + budget),
+            _ => None,
+        }
+    }
+}
+
+const SURFACE_OWNER_CHANGED: &str = "surface_owner_changed";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Open,
+    Held,
+    Refused(u64),
+}
+
+enum Move {
+    Size(TerminalWindowSize),
+    Take(TerminalWindowSize),
+}
+
+struct Seat {
+    view: u64,
+    wake: Weak<SyncSender<ControlRequest>>,
+    laid_out: bool,
+}
+
+struct Desk {
+    link: Link,
+    changes: Watch,
+    client_id: String,
+    standing: Standing,
+    sent: Option<TerminalWindowSize>,
+    seats: Vec<Seat>,
+}
+
+static OWNERSHIP_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn note_ownership_scope_change() {
+    OWNERSHIP_SCOPE.fetch_add(1, Ordering::AcqRel);
+}
+
+fn ownership_scope() -> u64 {
+    OWNERSHIP_SCOPE.load(Ordering::Acquire)
+}
+
+type DeskKey = (usize, String, paneflow_config::schema::HostInstanceToken);
+
+static DESKS: std::sync::LazyLock<Mutex<std::collections::HashMap<DeskKey, Weak<Mutex<Desk>>>>> =
+    std::sync::LazyLock::new(Mutex::default);
+static NEXT_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn lock_desk(desk: &Mutex<Desk>) -> std::sync::MutexGuard<'_, Desk> {
+    desk.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Desk {
+    fn new(link: Link, session: &paneflow_config::schema::SessionId) -> Self {
+        let changes = link.watch(
+            SURFACE_OWNER_CHANGED,
+            "session",
+            serde_json::json!(session.as_str()),
+        );
+        Self {
+            client_id: link.client_id(),
+            link,
+            changes,
+            standing: Standing::Open,
+            sent: None,
+            seats: Vec::new(),
+        }
+    }
+
+    fn join(
+        link: Link,
+        session: &paneflow_config::schema::SessionId,
+        host: paneflow_config::schema::HostInstanceToken,
+        view: u64,
+        wake: Weak<SyncSender<ControlRequest>>,
+    ) -> Arc<Mutex<Self>> {
+        let key = (link.identity(), session.to_string(), host);
+        let mut desks = DESKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        desks.retain(|_, desk| desk.strong_count() > 0);
+        let desk = desks.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let desk = Arc::new(Mutex::new(Self::new(link, session)));
+            desks.insert(key, Arc::downgrade(&desk));
+            desk
+        });
+        drop(desks);
+        let mut seated = lock_desk(&desk);
+        if !seated.seats.iter().any(|seat| seat.view == view) {
+            seated.seats.insert(
+                0,
+                Seat {
+                    view,
+                    wake,
+                    laid_out: false,
+                },
+            );
+        }
+        drop(seated);
+        desk
+    }
+
+    fn drives(&self, view: u64) -> bool {
+        self.seats.last().is_some_and(|seat| seat.view == view)
+    }
+
+    fn laid_out(&self, view: u64) -> bool {
+        self.seats
+            .iter()
+            .any(|seat| seat.view == view && seat.laid_out)
+    }
+
+    fn lay_out(&mut self, view: u64) {
+        if let Some(seat) = self.seats.iter_mut().find(|seat| seat.view == view) {
+            seat.laid_out = true;
+        }
+    }
+
+    fn take_the_wheel(&mut self, view: u64) -> bool {
+        let drove = self.drives(view);
+        if let Some(at) = self.seats.iter().position(|seat| seat.view == view) {
+            let seat = self.seats.remove(at);
+            self.seats.push(seat);
+        }
+        drove
+    }
+
+    fn leave(&mut self, view: u64) {
+        let drove = self.drives(view);
+        self.seats.retain(|seat| seat.view != view);
+        if !drove {
+            return;
+        }
+        let Some(at) = self.seats.iter().rposition(|seat| seat.laid_out) else {
+            return;
+        };
+        let seat = self.seats.remove(at);
+        if let Some(next) = seat.wake.upgrade() {
+            let _ = next.try_send(ControlRequest::Resize(ResizeCause::Pane));
+        }
+        self.seats.push(seat);
+    }
+
+    fn standing(&mut self) -> Standing {
+        let client_id = self.link.client_id();
+        if client_id != self.client_id {
+            self.client_id = client_id;
+            self.standing = Standing::Open;
+            self.sent = None;
+        }
+        if let Some(change) = self.changes.take() {
+            self.standing =
+                if change["owner"] == self.client_id.as_str() && change["reason"] == "take" {
+                    Standing::Held
+                } else {
+                    Standing::Open
+                };
+        }
+        if matches!(self.standing, Standing::Refused(scope) if scope != ownership_scope()) {
+            self.standing = Standing::Open;
+        }
+        self.standing
+    }
+
+    fn settle(&mut self, standing: Standing) {
+        self.standing = standing;
+        self.standing();
+    }
 }
 
 const HOST_HISTORY_NOT_CLEARED: &str =
     "The session host could not clear its history; it can come back after a restart.";
 const HOST_STATE_NOT_RESET: &str =
     "The session host could not reset its terminal; the old state can come back after a restart.";
-
-#[derive(PartialEq, Eq, Hash)]
-enum SizeRouteKey {
-    Local(PathBuf),
-    Remote(usize),
-}
-
-#[derive(PartialEq, Eq, Hash)]
-struct SizeGroupKey {
-    route: SizeRouteKey,
-    host_instance: HostInstanceToken,
-    session: SessionId,
-    generation: SessionGeneration,
-}
-
-type SizeGroups = HashMap<SizeGroupKey, Weak<SizeGroup>>;
-
-static SIZE_GROUPS: LazyLock<parking_lot::Mutex<SizeGroups>> = LazyLock::new(Default::default);
-
-#[derive(Default)]
-struct SizeGroup {
-    views: parking_lot::Mutex<SizeViews>,
-    resize: parking_lot::Mutex<()>,
-}
-
-#[derive(Default)]
-struct SizeViews {
-    owner: Option<Arc<SizeView>>,
-    waiting: Vec<Arc<SizeView>>,
-}
-
-impl SizeViews {
-    fn join(&mut self, view: Arc<SizeView>) {
-        if view.is_live() {
-            self.waiting.push(view);
-            self.elect();
-        }
-    }
-
-    fn elect(&mut self) {
-        if self.owner.is_none()
-            && let Some(index) = self.waiting.iter().rposition(|view| view.is_attached())
-        {
-            self.owner = Some(self.waiting.remove(index));
-        }
-    }
-
-    fn leave(&mut self, view: &Arc<SizeView>) -> Option<Arc<SizeView>> {
-        self.waiting.retain(|pending| !Arc::ptr_eq(view, pending));
-        if !self.owns_size(view) {
-            return None;
-        }
-        self.owner = None;
-        self.waiting.retain(|pending| pending.is_live());
-        self.elect();
-        self.owner.clone()
-    }
-
-    fn owns_size(&self, view: &Arc<SizeView>) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| Arc::ptr_eq(owner, view))
-    }
-}
-
-struct SizeView {
-    inner: Arc<SessionInner>,
-    link: Arc<HostLinkShared>,
-}
-
-impl SizeView {
-    fn is_attached(&self) -> bool {
-        self.link.attached.load(Ordering::Acquire) && self.is_live()
-    }
-
-    fn is_live(&self) -> bool {
-        !self.inner.shutdown_sent.load(Ordering::Acquire)
-            && !self.link.stopped()
-            && self.link.ended().is_none()
-    }
-}
-
-fn size_group(attachment: &HostAttachment) -> Arc<SizeGroup> {
-    let key = SizeGroupKey {
-        route: match &attachment.route {
-            crate::terminal::host_link::HostRoute::Local(path) => SizeRouteKey::Local(path.clone()),
-            crate::terminal::host_link::HostRoute::Remote(link) => {
-                SizeRouteKey::Remote(link.identity())
-            }
-        },
-        host_instance: attachment.host_instance.clone(),
-        session: attachment.session.clone(),
-        generation: attachment.generation,
-    };
-    let mut groups = SIZE_GROUPS.lock();
-    groups.retain(|_, group| group.strong_count() > 0);
-    let entry = groups.entry(key).or_default();
-    if let Some(group) = entry.upgrade() {
-        return group;
-    }
-    let group = Arc::new(SizeGroup::default());
-    *entry = Arc::downgrade(&group);
-    group
-}
 
 struct ControlLink {
     tx: Arc<SyncSender<ControlRequest>>,
@@ -184,15 +277,17 @@ struct ControlLink {
 impl ControlLink {
     fn spawn(
         attachment: &HostAttachment,
-        group: Arc<SizeGroup>,
-        view: Arc<SizeView>,
+        link: Arc<HostLinkShared>,
+        inner: Arc<SessionInner>,
+        timings: &RuntimeTimings,
     ) -> std::io::Result<Self> {
         let (tx, rx) = sync_channel::<ControlRequest>(CONTROL_REQUEST_SLOTS);
-        let mut control = HostControl::new(attachment);
+        let tx = Arc::new(tx);
+        let mut control = HostControl::new(attachment, Arc::downgrade(&tx)).timed(timings);
         std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
-                let SizeView { inner, link } = view.as_ref();
+                let (inner, link) = (&inner, &link);
                 loop {
                     if control.gone
                         && matches!(
@@ -205,72 +300,28 @@ impl ControlLink {
                         ));
                         break;
                     }
-                    let Ok(request) = rx.recv() else {
-                        break;
+                    let request = if control.stalled {
+                        control.recover(link, inner);
+                        match rx.recv_timeout(control.retry) {
+                            Ok(request) => request,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        let Ok(request) = rx.recv() else {
+                            break;
+                        };
+                        request
                     };
                     if !link.attached.load(Ordering::Acquire) && link.ended().is_some() {
                         break;
                     }
-                    if link.resize_after_reconnect.swap(false, Ordering::AcqRel)
-                        || matches!(request, ControlRequest::Resize)
-                    {
-                        let _resize = group.resize.lock();
-                        let owns_size = {
-                            let mut views = group.views.lock();
-                            views.elect();
-                            views.owns_size(&view)
-                        };
-                        if owns_size && view.is_attached() {
-                            control.apply_preferred_size(link, inner);
-                        }
+                    if !control.serve(link, inner, request) {
+                        break;
                     }
-                    match request {
-                        ControlRequest::Input(bytes, origin) => {
-                            control.send_input(inner, link, &bytes, origin);
-                        }
-                        ControlRequest::Key(params) => {
-                            control.send_key(inner, link, params);
-                        }
-                        ControlRequest::Surface(params) => {
-                            control.send_surface_event(inner, link, params);
-                        }
-                        ControlRequest::BindRuntime(runtime_id) => {
-                            control.bind_runtime(link, runtime_id);
-                        }
-                        ControlRequest::Resize => {}
-                        ControlRequest::Appearance(appearance) => {
-                            control.set_appearance(link, &appearance);
-                        }
-                        ControlRequest::ClearHistory => {
-                            control.apply_terminal_command(
-                                inner,
-                                link,
-                                HostClient::clear_history,
-                                HOST_HISTORY_NOT_CLEARED,
-                            );
-                        }
-                        ControlRequest::Reset => {
-                            control.apply_terminal_command(
-                                inner,
-                                link,
-                                HostClient::reset,
-                                HOST_STATE_NOT_RESET,
-                            );
-                        }
-                        ControlRequest::Release => {
-                            control.release();
-                            break;
-                        }
-                    }
-                }
-                let _resize = group.resize.lock();
-                let next = group.views.lock().leave(&view);
-                if let Some(next) = next.filter(|next| next.is_attached()) {
-                    HostControl::new(&control.attachment)
-                        .apply_preferred_size(&next.link, &next.inner);
                 }
             })?;
-        Ok(Self { tx: Arc::new(tx) })
+        Ok(Self { tx })
     }
 
     fn send_input(&self, inner: &SessionInner, bytes: &[u8]) {
@@ -281,7 +332,10 @@ impl ControlLink {
         if bytes.is_empty() {
             return;
         }
-        self.enqueue_input(inner, ControlRequest::Input(bytes.to_vec(), origin));
+        self.enqueue_input(
+            inner,
+            ControlRequest::Input(bytes.to_vec(), origin, Instant::now()),
+        );
     }
 
     fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
@@ -304,9 +358,9 @@ impl ControlLink {
         let _ = self.tx.try_send(ControlRequest::BindRuntime(runtime_id));
     }
 
-    fn resize(&self) -> Result<(), String> {
+    fn resize(&self, cause: ResizeCause) -> Result<(), String> {
         self.tx
-            .try_send(ControlRequest::Resize)
+            .try_send(ControlRequest::Resize(cause))
             .map_err(|_| "the host control queue did not accept the resize".to_string())
     }
 
@@ -329,6 +383,13 @@ impl ControlLink {
                 "the host control queue did not accept the theme update"
             );
         }
+    }
+
+    fn claim(&self, act: ClaimAct) {
+        let _ = self.tx.try_send(match act {
+            ClaimAct::Discrete => ControlRequest::Claim(Instant::now()),
+            ClaimAct::Repeated => ControlRequest::Touch(Instant::now()),
+        });
     }
 
     fn release(&self) {
@@ -422,22 +483,50 @@ fn record_host_size(inner: &SessionInner, terminal: &mut ghostty::DisplayTermina
 }
 
 struct HostControl {
+    view: u64,
+    wake: Weak<SyncSender<ControlRequest>>,
+    desk: Option<Arc<Mutex<Desk>>>,
     attachment: HostAttachment,
     client: Option<HostClient>,
     last_failure: Option<Instant>,
+    retry: Duration,
+    budget: Duration,
+    until: Option<Instant>,
+    answered: Option<Instant>,
+    seen_connection: u64,
+    known_link: Option<Link>,
+    failed_connection: u64,
+    stalled: bool,
     gone: bool,
     appearance_unsupported: bool,
 }
 
 impl HostControl {
-    fn new(attachment: &HostAttachment) -> Self {
+    fn new(attachment: &HostAttachment, wake: Weak<SyncSender<ControlRequest>>) -> Self {
         Self {
+            view: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
+            wake,
+            desk: None,
             attachment: attachment.clone(),
             client: None,
             last_failure: None,
+            retry: RuntimeTimings::default().control_retry,
+            budget: RuntimeTimings::default().control_budget,
+            until: None,
+            answered: None,
+            seen_connection: 0,
+            known_link: None,
+            failed_connection: 0,
+            stalled: false,
             gone: false,
             appearance_unsupported: false,
         }
+    }
+
+    fn timed(mut self, timings: &RuntimeTimings) -> Self {
+        self.retry = timings.control_retry;
+        self.budget = timings.control_budget;
+        self
     }
 
     fn client(&mut self, link: &HostLinkShared) -> Option<&mut HostClient> {
@@ -445,25 +534,122 @@ impl HostControl {
             return None;
         }
         if self.client.is_none() {
-            if self
-                .last_failure
-                .is_some_and(|failed| failed.elapsed() < CONTROL_RECONNECT_BACKOFF)
-            {
+            if let Some(link) = &self.known_link {
+                self.seen_connection = link.connections();
+            }
+            if self.backing_off() {
                 return None;
             }
-            match self.attachment.route.client(&self.attachment.hello) {
-                Ok(client) => self.client = Some(client),
+            let left = match self.until {
+                Some(until) => match until.checked_duration_since(Instant::now()) {
+                    Some(left) if !left.is_zero() => Some(left),
+                    _ => return None,
+                },
+                None => None,
+            };
+            let hello = &self.attachment.hello;
+            let session = &self.attachment.session;
+            let route = self.attachment.route.link();
+            if let Ok(link) = &route {
+                self.seen_connection = link.connections();
+                self.known_link = Some(link.clone());
+            }
+            let connected = route.and_then(|link| {
+                match left {
+                    Some(left) => HostClient::over_control_within(link.clone(), hello, left),
+                    None => HostClient::over_control(link.clone(), hello),
+                }
+                .map(|client| (client, link))
+            });
+            match connected {
+                Ok((client, link)) => {
+                    let host = self.attachment.host_instance.clone();
+                    let desk = Desk::join(link, session, host, self.view, self.wake.clone());
+                    if let Some(left) = self.desk.replace(Arc::clone(&desk))
+                        && !Arc::ptr_eq(&left, &desk)
+                    {
+                        lock_desk(&left).leave(self.view);
+                    }
+                    self.client = Some(client);
+                }
                 Err(error) => {
                     log::debug!(
                         target: "paneflow::terminal::ghostty",
                         "host control connection failed: {error}"
                     );
-                    self.last_failure = Some(Instant::now());
+                    self.failed();
                     return None;
                 }
             }
         }
+        let until = self.until;
+        let client = self.client.as_mut()?;
+        client.limit_calls_until(until);
+        Some(client)
+    }
+
+    fn backing_off(&self) -> bool {
+        self.failed_connection == self.seen_connection
+            && self
+                .last_failure
+                .is_some_and(|failed| failed.elapsed() < self.retry)
+    }
+
+    fn failed(&mut self) {
+        self.last_failure = Some(Instant::now());
+        self.failed_connection = self.seen_connection;
+    }
+
+    fn lane(&mut self, inner: &SessionInner, link: &HostLinkShared) -> Option<&mut HostClient> {
+        let until = *self
+            .until
+            .get_or_insert_with(|| Instant::now() + self.budget);
+        loop {
+            if self.gone || link.stopped() || !link.attached.load(Ordering::Acquire) {
+                return None;
+            }
+            if self.stalled {
+                return None;
+            }
+            if Instant::now() >= until {
+                self.stall(inner);
+                return None;
+            }
+            if self.client(link).is_some() {
+                break;
+            }
+            let next = self
+                .last_failure
+                .filter(|_| self.backing_off())
+                .map_or(Instant::now() + CONTROL_SEND_RETRY, |failed| {
+                    failed + self.retry
+                })
+                .min(until);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
         self.client.as_mut()
+    }
+
+    fn stall(&mut self, inner: &SessionInner) {
+        if !std::mem::replace(&mut self.stalled, true) {
+            let _ = inner
+                .events_tx
+                .unbounded_send(GhosttyUiEvent::ControlLane(false));
+        }
+    }
+
+    fn recover(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        if self.gone || link.stopped() || !link.attached.load(Ordering::Acquire) {
+            return;
+        }
+        let asked = self.until.replace(Instant::now() + self.budget);
+        let ready = self.client(link).is_some();
+        self.until = asked;
+        if ready && std::mem::take(&mut self.stalled) {
+            let _ = inner
+                .events_tx
+                .unbounded_send(GhosttyUiEvent::ControlLane(true));
+        }
     }
 
     fn remote_missing(&self, error: &HostClientError) -> bool {
@@ -485,7 +671,7 @@ impl HostControl {
             self.gone = true;
         }
         self.client = None;
-        self.last_failure = Some(Instant::now());
+        self.failed();
     }
 
     fn release(&mut self) {
@@ -507,13 +693,24 @@ impl HostControl {
         mut params: ClientKeyParams,
     ) {
         params.attachment = Some(self.surface_attachment());
-        let Some(client) = self.client(link) else {
+        let Some(client) = self.lane(inner, link) else {
             reject_input(inner, "key", "the session is not attached; input discarded");
             return;
         };
-        if let Err(error) = client.call("client.key", serde_json::json!(params)) {
-            self.note_input_failure(&error);
-            reject_input(inner, "key", format!("{error}; input not resent"));
+        let pressed = !matches!(
+            params.key.action,
+            paneflow_api::client_key::KeyAction::Release
+        );
+        match client.call("client.key", serde_json::json!(params)) {
+            Ok(reply) => {
+                if let Some(owner) = reply["owner"].as_str().filter(|_| pressed) {
+                    self.owned_elsewhere(link, inner, owner);
+                }
+            }
+            Err(error) => {
+                self.note_input_failure(&error);
+                reject_input(inner, "key", format!("{error}; input not resent"));
+            }
         }
     }
 
@@ -524,7 +721,7 @@ impl HostControl {
         mut params: EventParams,
     ) {
         params.attachment = Some(self.surface_attachment());
-        let Some(client) = self.client(link) else {
+        let Some(client) = self.lane(inner, link) else {
             reject_input(
                 inner,
                 "surface",
@@ -567,7 +764,7 @@ impl HostControl {
             return;
         }
         let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
-        let Some(client) = self.client(link) else {
+        let Some(client) = self.lane(inner, link) else {
             reject_input(
                 inner,
                 "host",
@@ -668,34 +865,238 @@ impl HostControl {
         }
     }
 
-    fn apply_preferred_size(&mut self, link: &HostLinkShared, inner: &SessionInner) {
-        let size = inner
-            .resize
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .requested;
-        let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
-        let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
-        let cell = paneflow_host::CellSize {
-            width: size.cell_width.max(1),
-            height: size.cell_height.max(1),
+    fn serve(
+        &mut self,
+        link: &HostLinkShared,
+        inner: &SessionInner,
+        request: ControlRequest,
+    ) -> bool {
+        let reattached = link.resize_after_reconnect.swap(false, Ordering::AcqRel);
+        if reattached && !matches!(request, ControlRequest::Resize(_)) {
+            self.until = None;
+            self.resize(link, inner, ResizeCause::Attach);
+        }
+        if matches!(request, ControlRequest::Resize(ResizeCause::Pane))
+            && let Some(desk) = self.reach(link)
+        {
+            lock_desk(&desk).lay_out(self.view);
+        }
+        self.until = request.deadline(self.budget, self.answered);
+        if request.acts_on_the_pane() {
+            self.claim(link, inner, matches!(request, ControlRequest::Claim(_)));
+        }
+        match request {
+            ControlRequest::Input(bytes, origin, _) => {
+                self.send_input(inner, link, &bytes, origin);
+            }
+            ControlRequest::Key(params, _) => {
+                self.send_key(inner, link, params);
+            }
+            ControlRequest::Surface(params, _) => {
+                self.send_surface_event(inner, link, params);
+            }
+            ControlRequest::BindRuntime(runtime_id) => {
+                self.bind_runtime(link, runtime_id);
+            }
+            ControlRequest::Resize(cause) => {
+                let cause = if reattached {
+                    ResizeCause::Attach
+                } else {
+                    cause
+                };
+                self.resize(link, inner, cause);
+            }
+            ControlRequest::Appearance(appearance) => {
+                self.set_appearance(link, &appearance);
+            }
+            ControlRequest::ClearHistory => {
+                self.apply_terminal_command(
+                    inner,
+                    link,
+                    HostClient::clear_history,
+                    HOST_HISTORY_NOT_CLEARED,
+                );
+            }
+            ControlRequest::Reset => {
+                self.apply_terminal_command(inner, link, HostClient::reset, HOST_STATE_NOT_RESET);
+            }
+            ControlRequest::Claim(_) | ControlRequest::Touch(_) => {}
+            ControlRequest::Release => {
+                self.release();
+                return false;
+            }
+        }
+        if self.client.is_some() {
+            self.answered = Some(Instant::now());
+        }
+        true
+    }
+
+    fn resize(&mut self, link: &HostLinkShared, inner: &SessionInner, cause: ResizeCause) {
+        let size = requested_size(inner);
+        let Some(desk) = self.reach(link) else {
+            return;
         };
-        let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
+        let send = {
+            let mut desk = lock_desk(&desk);
+            let drives = desk.drives(self.view);
+            if cause == ResizeCause::Attach {
+                desk.standing = Standing::Open;
+                if drives {
+                    desk.sent = None;
+                }
+            }
+            drives && desk.laid_out(self.view) && desk.sent != Some(size)
+        };
+        if send {
+            self.send_size(link, &desk, size);
+        }
+    }
+
+    fn claim(&mut self, link: &HostLinkShared, inner: &SessionInner, discrete: bool) {
+        if self.lane(inner, link).is_none() {
+            return;
+        }
+        let size = requested_size(inner);
+        let Some(desk) = self.reach(link) else {
+            return;
+        };
+        let next = {
+            let mut desk = lock_desk(&desk);
+            let standing = desk.standing();
+            let drove = desk.take_the_wheel(self.view);
+            match standing {
+                Standing::Refused(_) => None,
+                Standing::Held if discrete => Some(Move::Take(size)),
+                Standing::Held => (!drove || desk.sent != Some(size)).then_some(Move::Size(size)),
+                Standing::Open => Some(Move::Take(size)),
+            }
+        };
+        match next {
+            Some(Move::Size(size)) => {
+                if self.send_size(link, &desk, size) {
+                    self.take(link, &desk, size);
+                }
+            }
+            Some(Move::Take(size)) => self.take(link, &desk, size),
+            None => {}
+        }
+    }
+
+    fn owned_elsewhere(&mut self, link: &HostLinkShared, inner: &SessionInner, owner: &str) {
+        let Some(desk) = self.desk.clone() else {
+            return;
+        };
+        {
+            let mut desk = lock_desk(&desk);
+            if owner == desk.link.client_id() || matches!(desk.standing(), Standing::Refused(_)) {
+                return;
+            }
+            desk.standing = Standing::Open;
+        }
+        self.take(link, &desk, requested_size(inner));
+    }
+
+    fn reach(&mut self, link: &HostLinkShared) -> Option<Arc<Mutex<Desk>>> {
         let host_instance = self.attachment.host_instance.clone();
+        let client = self.client(link)?;
+        if client.identity().host_instance != host_instance {
+            return None;
+        }
+        self.desk.clone()
+    }
+
+    fn take(&mut self, link: &HostLinkShared, desk: &Mutex<Desk>, size: TerminalWindowSize) {
+        let (cols, rows, cell) = host_grid(size);
+        let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
         let Some(client) = self.client(link) else {
             return;
         };
-        if client.identity().host_instance != host_instance {
-            return;
-        }
-        if let Err(error) = client.resize(&session, generation, cols, rows, Some(cell)) {
-            log::warn!(
-                target: "paneflow::terminal::ghostty",
-                "hosted resize to {cols}x{rows} was not applied by the host: {error}"
-            );
-            self.note_failure(&error);
+        let scope = ownership_scope();
+        let heard = lock_desk(desk).changes.heard();
+        match client.take_ownership(&session, generation, cols, rows, Some(cell)) {
+            Ok(owned) => {
+                let mut desk = lock_desk(desk);
+                desk.sent = Some(size);
+                if !owned {
+                    desk.settle(Standing::Open);
+                } else if desk.changes.heard() == heard {
+                    desk.settle(Standing::Held);
+                } else {
+                    desk.standing();
+                }
+            }
+            Err(error) => {
+                log::debug!(
+                    target: "paneflow::terminal::ghostty",
+                    "could not take terminal {session}: {error}"
+                );
+                if error.is_final_refusal() {
+                    lock_desk(desk).standing = Standing::Refused(scope);
+                }
+                self.note_input_failure(&error);
+            }
         }
     }
+
+    fn send_size(
+        &mut self,
+        link: &HostLinkShared,
+        desk: &Mutex<Desk>,
+        size: TerminalWindowSize,
+    ) -> bool {
+        let (cols, rows, cell) = host_grid(size);
+        let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
+        let Some(client) = self.client(link) else {
+            return false;
+        };
+        match client.resize_reporting_owner(&session, generation, cols, rows, Some(cell)) {
+            Ok(owner) => {
+                let mut desk = lock_desk(desk);
+                desk.sent = Some(size);
+                let elsewhere = owner.is_some_and(|owner| owner != desk.link.client_id());
+                if elsewhere && desk.standing == Standing::Held {
+                    desk.standing = Standing::Open;
+                }
+                elsewhere
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "paneflow::terminal::ghostty",
+                    "hosted resize to {cols}x{rows} was not applied by the host: {error}"
+                );
+                lock_desk(desk).sent = None;
+                self.note_failure(&error);
+                false
+            }
+        }
+    }
+}
+
+impl Drop for HostControl {
+    fn drop(&mut self) {
+        if let Some(desk) = self.desk.take() {
+            lock_desk(&desk).leave(self.view);
+        }
+    }
+}
+
+fn requested_size(inner: &SessionInner) -> TerminalWindowSize {
+    inner
+        .resize
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .requested
+}
+
+fn host_grid(size: TerminalWindowSize) -> (u16, u16, paneflow_host::CellSize) {
+    let cols = u16::try_from(size.cols.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
+    let rows = u16::try_from(size.rows.clamp(1, usize::from(u16::MAX))).unwrap_or(u16::MAX);
+    let cell = paneflow_host::CellSize {
+        width: size.cell_width.max(1),
+        height: size.cell_height.max(1),
+    };
+    (cols, rows, cell)
 }
 
 fn host_lacks_the_method(error: &HostClientError) -> bool {
@@ -747,12 +1148,7 @@ pub(super) fn run_attached_runtime(
 
     let link = Arc::new(HostLinkShared::default());
     link.attached.store(true, Ordering::Release);
-    let group = size_group(&attachment);
-    let view = Arc::new(SizeView {
-        inner: inner.clone(),
-        link: link.clone(),
-    });
-    let control = match ControlLink::spawn(&attachment, group.clone(), view.clone()) {
+    let control = match ControlLink::spawn(&attachment, link.clone(), inner.clone(), &timings) {
         Ok(control) => control,
         Err(error) => {
             stream.close(CLOSE_STREAM_DONE);
@@ -765,7 +1161,8 @@ pub(super) fn run_attached_runtime(
     {
         let follower_attachment = attachment.clone();
         let follower_mailbox = mailbox.clone();
-        let follower_view = view.clone();
+        let follower_link = link.clone();
+        let follower_inner = inner.clone();
         let follower_control = Arc::downgrade(&control.tx);
         if let Err(error) = std::thread::Builder::new()
             .name("paneflow-ghostty-follower".into())
@@ -775,7 +1172,7 @@ pub(super) fn run_attached_runtime(
                     stream,
                     pending,
                     follower_mailbox,
-                    follower_view,
+                    (follower_link, follower_inner),
                     follower_control,
                     ReconnectBackoff::new(timings),
                 )
@@ -785,8 +1182,7 @@ pub(super) fn run_attached_runtime(
             return;
         }
     }
-    group.views.lock().join(view);
-    let _ = control.resize();
+    let _ = control.resize(ResizeCause::Attach);
     if startup_tx.send(Ok(())).is_err() {
         link.stop.store(true, Ordering::Release);
         return;
@@ -995,7 +1391,7 @@ pub(super) fn run_attached_runtime(
             }
             Ok(Some(RuntimeMessage::KeyInput(params))) => {
                 release_queued_input_bytes(&inner, key_input_bytes(&params));
-                control.enqueue_input(&inner, ControlRequest::Key(*params));
+                control.enqueue_input(&inner, ControlRequest::Key(*params, Instant::now()));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::Surface(params))) => {
@@ -1003,7 +1399,7 @@ pub(super) fn run_attached_runtime(
                 if let SurfaceEvent::Paste { text, .. } = &params.event {
                     paste_trace.note_paste(text.len());
                 }
-                control.enqueue_input(&inner, ControlRequest::Surface(params));
+                control.enqueue_input(&inner, ControlRequest::Surface(params, Instant::now()));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::PasteInput {
@@ -1046,7 +1442,7 @@ pub(super) fn run_attached_runtime(
                 let size = command.size;
                 let resized = window_size(size)
                     .map_err(|error| error.to_string())
-                    .and_then(|_| control.resize());
+                    .and_then(|_| control.resize(ResizeCause::Pane));
                 let resize_succeeded = match resized {
                     Ok(()) => true,
                     Err(error) => {
@@ -1068,6 +1464,7 @@ pub(super) fn run_attached_runtime(
             Ok(Some(RuntimeMessage::BindRuntime(runtime_id))) => {
                 control.bind_runtime(runtime_id);
             }
+            Ok(Some(RuntimeMessage::Claim(act))) => control.claim(act),
             Ok(Some(RuntimeMessage::Shutdown)) => break,
             Ok(Some(RuntimeMessage::WriteOutput { reply, .. })) => {
                 let _ = reply.send(());
@@ -1454,11 +1851,11 @@ fn follow_host_stream(
     stream: DataStream,
     pending: Vec<u8>,
     mailbox: Arc<RuntimeMailbox>,
-    view: Arc<SizeView>,
+    (link, inner): (Arc<HostLinkShared>, Arc<SessionInner>),
     control: Weak<SyncSender<ControlRequest>>,
     mut backoff: ReconnectBackoff,
 ) {
-    let SizeView { inner, link } = view.as_ref();
+    let (inner, link) = (&inner, &link);
     let announce = |state: HostLinkState| {
         let _ = inner
             .events_tx
@@ -1520,7 +1917,7 @@ fn follow_host_stream(
                 link.attached.store(true, Ordering::Release);
                 link.resize_after_reconnect.store(true, Ordering::Release);
                 if let Some(control) = control.upgrade() {
-                    let _ = control.try_send(ControlRequest::Resize);
+                    let _ = control.try_send(ControlRequest::Resize(ResizeCause::Attach));
                 }
                 backoff.reset();
                 announce(HostLinkState::Attached);
@@ -1535,40 +1932,6 @@ mod tests {
     use super::*;
 
     static CHECKPOINT_ACCOUNTING: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn size_handoff_skips_a_view_until_it_is_attached() {
-        let attached_view = || {
-            let (session, _, _) = GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-            let link = Arc::new(HostLinkShared::default());
-            link.attached.store(true, Ordering::Release);
-            Arc::new(SizeView {
-                inner: session.inner,
-                link,
-            })
-        };
-        let owner = attached_view();
-        let waiting = attached_view();
-        let newest = attached_view();
-        let mut views = SizeViews::default();
-        for view in [&owner, &waiting, &newest] {
-            views.join(view.clone());
-        }
-
-        newest.link.attached.store(false, Ordering::Release);
-        let next = views.leave(&owner).expect("an attached view takes over");
-        assert!(Arc::ptr_eq(&next, &waiting));
-
-        newest.link.attached.store(true, Ordering::Release);
-        views.elect();
-        assert!(views.owns_size(&waiting));
-
-        newest.link.attached.store(false, Ordering::Release);
-        assert!(views.leave(&waiting).is_none());
-        newest.link.attached.store(true, Ordering::Release);
-        views.elect();
-        assert!(views.owns_size(&newest));
-    }
 
     #[test]
     fn reconnect_waits_start_at_a_quarter_second_and_double_up_to_five_seconds() {
@@ -1955,13 +2318,16 @@ paneflow.bind('z','spin')
         let generation = client.inspect(&session).unwrap().manifest.generation;
         let _stream =
             crate::terminal::host_link::open_host_stream(&server.endpoint, &session).unwrap();
-        let mut control = HostControl::new(&HostAttachment {
-            route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
-            hello,
-            session: session.clone(),
-            generation,
-            host_instance: client.identity().host_instance.clone(),
-        });
+        let mut control = HostControl::new(
+            &HostAttachment {
+                route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
+                hello,
+                session: session.clone(),
+                generation,
+                host_instance: client.identity().host_instance.clone(),
+            },
+            Weak::new(),
+        );
         let (mirror, _pending, mut events) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let link = HostLinkShared::default();
@@ -1977,8 +2343,9 @@ paneflow.bind('z','spin')
         let id = wire.client_id();
         client.input(&session, generation, b"echo PF").unwrap();
         for (bound, reason, free) in [("y", "broken key", "a"), ("z", "5 s", "b")] {
-            control.send_key(&mirror.inner, &link, key(bound));
-            control.send_key(&mirror.inner, &link, key(free));
+            let typed = Instant::now();
+            assert!(control.serve(&link, &mirror.inner, ControlRequest::Key(key(bound), typed)));
+            assert!(control.serve(&link, &mirror.inner, ControlRequest::Key(key(free), typed)));
             let event = events.try_recv().unwrap();
             assert!(
                 matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains(reason)),
@@ -2043,7 +2410,7 @@ paneflow.bind('z','spin')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let link = HostLinkShared::default();
         link.attached.store(true, Ordering::Release);
-        let mut control = HostControl::new(&host_attachment);
+        let mut control = HostControl::new(&host_attachment, Weak::new());
 
         control.apply_terminal_command(
             &mirror.inner,
@@ -2060,6 +2427,845 @@ paneflow.bind('z','spin')
         }
         host.stop(&session, None).expect("stop");
         server.stop().expect("server stop");
+    }
+
+    #[test]
+    fn a_pane_resize_right_after_a_reattach_sends_the_size_again() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::client::{Control, Opened, hello};
+        use serde_json::json;
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).expect("checkpoint");
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let (attachment, _stream) = test_attachment(&endpoint, &greeting, &created);
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = HostControl::new(&attachment, Weak::new());
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Attach)
+        ));
+        assert_eq!(
+            grid(),
+            (80, 24),
+            "a view that was never laid out sends no size when it attaches"
+        );
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        assert_eq!(grid(), (90, 27));
+
+        let Opened::Welcome(mut other) =
+            Control::open(&endpoint, &hello(1, 1, None), Duration::from_secs(10))
+                .expect("another control connection")
+        else {
+            panic!("no welcome")
+        };
+        let issued = other
+            .call("data.connect", json!({"session": session}))
+            .expect("a ticket");
+        let ticket = data_stream::Ticket::decode(issued["payload"]["ticket"].as_str().unwrap())
+            .expect("a ticket");
+        let _other_stream = data_stream::DataStream::hello(
+            &endpoint,
+            data_stream::TERMINAL_SUBPROTOCOL,
+            ticket,
+            Duration::from_secs(10),
+        )
+        .expect("another data stream");
+        other
+            .call(
+                "terminal.resize",
+                json!({"session": session, "cols": 84, "rows": 24}),
+            )
+            .expect("the other size");
+        assert_eq!(grid(), (84, 24));
+
+        link.resize_after_reconnect.store(true, Ordering::Release);
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        assert_eq!(
+            grid(),
+            (90, 27),
+            "a pane resize right after a reattach sends the view's size again"
+        );
+
+        drop(control);
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
+    }
+
+    struct Tap {
+        reader: Mutex<paneflow_wire::transport::RecvHalf>,
+        writer: Mutex<paneflow_wire::transport::SendHalf>,
+        peer: paneflow_wire::Peer,
+        swallow: Arc<std::sync::atomic::AtomicBool>,
+        refuse_hello: Arc<std::sync::atomic::AtomicBool>,
+        hellos: Arc<std::sync::atomic::AtomicUsize>,
+        sent: Arc<TapCounts>,
+    }
+
+    #[derive(Default)]
+    struct TapCounts {
+        busy_own: std::sync::atomic::AtomicBool,
+        hold_own: std::sync::atomic::AtomicBool,
+        held: Mutex<Option<serde_json::Value>>,
+        owns: std::sync::atomic::AtomicUsize,
+        resizes: std::sync::atomic::AtomicUsize,
+        asked: std::sync::atomic::AtomicUsize,
+        answers: Mutex<std::collections::VecDeque<u8>>,
+    }
+
+    impl TapCounts {
+        fn answer(&self, message: &serde_json::Value) {
+            self.answers
+                .lock()
+                .unwrap()
+                .extend(server_text_frame(&message.to_string()));
+        }
+    }
+
+    fn server_text_frame(text: &str) -> Vec<u8> {
+        let bytes = text.as_bytes();
+        let mut frame = vec![0x81];
+        match u16::try_from(bytes.len()) {
+            Ok(short) if short < 126 => frame.push(u8::try_from(short).unwrap_or(0)),
+            Ok(medium) => {
+                frame.push(126);
+                frame.extend_from_slice(&medium.to_be_bytes());
+            }
+            Err(_) => panic!("an injected answer fits one frame"),
+        }
+        frame.extend_from_slice(bytes);
+        frame
+    }
+
+    impl paneflow_wire::transport::RemoteStream for Tap {
+        fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                {
+                    let mut answers = self.sent.answers.lock().unwrap();
+                    if !answers.is_empty() {
+                        let count = buffer.len().min(answers.len());
+                        for (slot, byte) in buffer.iter_mut().zip(answers.drain(..count)) {
+                            *slot = byte;
+                        }
+                        return Ok(count);
+                    }
+                }
+                let slice = deadline.min(Instant::now() + Duration::from_millis(20));
+                match self.reader.lock().unwrap().recv(buffer, slice) {
+                    Err(error)
+                        if paneflow_wire::transport::is_timeout(&error)
+                            && Instant::now() < deadline => {}
+                    read => return read,
+                }
+            }
+        }
+
+        fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+            let (at, data) = unmasked(payload);
+            let request = serde_json::from_slice::<serde_json::Value>(&data).ok();
+            let method = request
+                .as_ref()
+                .and_then(|request| request["method"].as_str())
+                .unwrap_or_default();
+            if method == "host.hello" {
+                self.sent.asked.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.swallow.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if method == "surface.own" {
+                self.sent.owns.fetch_add(1, Ordering::Relaxed);
+                let id = request
+                    .as_ref()
+                    .map_or(serde_json::Value::Null, |request| request["id"].clone());
+                if self.sent.hold_own.swap(false, Ordering::AcqRel) {
+                    *self.sent.held.lock().unwrap() = Some(id);
+                    return Ok(());
+                }
+                if self.sent.busy_own.load(Ordering::Acquire) {
+                    self.sent.answer(&serde_json::json!({
+                        "type": "response",
+                        "id": id,
+                        "error": {"code": "refused", "message": "busy", "data": {"reason": "busy"}},
+                    }));
+                    return Ok(());
+                }
+            }
+            if method.ends_with(".resize") {
+                self.sent.resizes.fetch_add(1, Ordering::Relaxed);
+            }
+            let hello = data.windows(10).position(|window| window == b"host.hello");
+            let Some(found) = hello.filter(|_| self.refuse_hello.load(Ordering::Acquire)) else {
+                return self.writer.lock().unwrap().send_all(payload, timeout);
+            };
+            self.hellos.fetch_add(1, Ordering::Relaxed);
+            let mut renamed = payload.to_vec();
+            renamed[at + found + 9] ^= b'o' ^ b'x';
+            self.writer.lock().unwrap().send_all(&renamed, timeout)
+        }
+
+        fn break_off(&self) {
+            self.peer.break_off();
+        }
+    }
+
+    fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
+        let Some(&length) = frame.get(1) else {
+            return (0, Vec::new());
+        };
+        let (length, at) = match length & 0x7f {
+            126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
+            127 => (
+                usize::try_from(u64::from_be_bytes(
+                    frame[2..10].try_into().unwrap_or_default(),
+                ))
+                .unwrap_or(usize::MAX),
+                10,
+            ),
+            short => (usize::from(short), 2),
+        };
+        if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
+            return (0, Vec::new());
+        }
+        let key = &frame[at..at + 4];
+        let data = frame[at + 4..]
+            .iter()
+            .take(length)
+            .enumerate()
+            .map(|(index, byte)| byte ^ key[index % 4])
+            .collect();
+        (at + 4, data)
+    }
+
+    struct TappedHost {
+        _home: tempfile::TempDir,
+        host: Arc<paneflow_host::SessionHost>,
+        server: Option<paneflow_host::server::ServerHandle>,
+        session: paneflow_config::schema::SessionId,
+        attachment: HostAttachment,
+        swallow: Arc<std::sync::atomic::AtomicBool>,
+        refuse_hello: Arc<std::sync::atomic::AtomicBool>,
+        hellos: Arc<std::sync::atomic::AtomicUsize>,
+        sent: Arc<TapCounts>,
+    }
+
+    impl TappedHost {
+        fn open() -> Self {
+            use paneflow_host::server::ServerHandle;
+            use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+            use paneflow_wire::link::LinkHello;
+            use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+            let home = tempfile::tempdir().expect("host home");
+            let endpoint = attached_host_endpoint(home.path());
+            let host = SessionHost::open(
+                home.path(),
+                &endpoint,
+                paneflow_host::HostTimings::default(),
+            )
+            .expect("session host");
+            let server =
+                ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+            let greeting = ClientHello::local("paneflow-desktop-test");
+            let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+            #[cfg(windows)]
+            let shell = "cmd.exe";
+            #[cfg(unix)]
+            let shell = "/bin/sh";
+            let created = client
+                .create(&CreateSession {
+                    shell: Some(shell.to_owned()),
+                    cwd: Some(home.path().display().to_string()),
+                    cols: Some(80),
+                    rows: Some(24),
+                    ..CreateSession::default()
+                })
+                .expect("hosted session");
+            let swallow = Arc::new(AtomicBool::new(false));
+            let refuse_hello = Arc::new(AtomicBool::new(false));
+            let hellos = Arc::new(AtomicUsize::new(0));
+            let sent = Arc::new(TapCounts::default());
+            let tunnel = {
+                let (path, swallow, refuse_hello, hellos, sent) = (
+                    endpoint.clone(),
+                    Arc::clone(&swallow),
+                    Arc::clone(&refuse_hello),
+                    Arc::clone(&hellos),
+                    Arc::clone(&sent),
+                );
+                paneflow_wire::Endpoint::remote("lab", move |timeout| {
+                    let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+                    let peer = duplex.peer();
+                    let (reader, writer) = duplex.split();
+                    Ok(Tap {
+                        reader: Mutex::new(reader),
+                        writer: Mutex::new(writer),
+                        peer,
+                        swallow: Arc::clone(&swallow),
+                        refuse_hello: Arc::clone(&refuse_hello),
+                        hellos: Arc::clone(&hellos),
+                        sent: Arc::clone(&sent),
+                    })
+                })
+                .expect("a remote endpoint")
+            };
+            let link = Link::open(
+                tunnel,
+                LinkHello::new(
+                    crate::control_link::APP_KIND,
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                |_, _| {},
+            )
+            .expect("a link through the tap");
+            let attachment = HostAttachment {
+                route: crate::terminal::host_link::HostRoute::Remote(link),
+                hello: greeting,
+                session: created.manifest.session.clone(),
+                generation: created.manifest.generation,
+                host_instance: created.manifest.host_instance.clone(),
+            };
+            Self {
+                _home: home,
+                host,
+                server: Some(server),
+                session: created.manifest.session,
+                attachment,
+                swallow,
+                refuse_hello,
+                hellos,
+                sent,
+            }
+        }
+
+        fn control(&self, timings: &RuntimeTimings) -> HostControl {
+            HostControl::new(&self.attachment, Weak::new()).timed(timings)
+        }
+    }
+
+    impl Drop for TappedHost {
+        fn drop(&mut self) {
+            self.swallow.store(false, Ordering::Release);
+            let _ = self.host.stop(&self.session, None);
+            if let Some(server) = self.server.take() {
+                let _ = server.stop();
+            }
+        }
+    }
+
+    fn served_within(
+        mut control: HostControl,
+        link: Arc<HostLinkShared>,
+        inner: Arc<SessionInner>,
+        requests: Vec<ControlRequest>,
+    ) -> Vec<Duration> {
+        let (served, waits) = std::sync::mpsc::channel();
+        let count = requests.len();
+        let stopper = Arc::clone(&link);
+        std::thread::spawn(move || {
+            for request in requests {
+                let started = Instant::now();
+                control.serve(&link, &inner, request);
+                let _ = served.send(started.elapsed());
+            }
+        });
+        (0..count)
+            .map(|_| {
+                let waited = waits.recv_timeout(Duration::from_secs(30));
+                if waited.is_err() {
+                    stopper.stop.store(true, Ordering::Release);
+                }
+                waited.expect("the control thread serves every request")
+            })
+            .collect()
+    }
+
+    fn typed(text: &str) -> ControlRequest {
+        ControlRequest::Input(text.as_bytes().to_vec(), InputOrigin::Typed, Instant::now())
+    }
+
+    #[test]
+    fn a_request_on_a_stalled_link_gives_up_within_its_budget_admit_included() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let (mirror, _pending, mut events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let budget = Duration::from_millis(400);
+        let control = tapped.control(&RuntimeTimings {
+            control_budget: budget,
+            control_retry: Duration::from_millis(50),
+            ..RuntimeTimings::default()
+        });
+        tapped.swallow.store(true, Ordering::Release);
+        let waits = served_within(
+            control,
+            link,
+            Arc::clone(&mirror.inner),
+            vec![typed("first"), typed("second"), typed("third")],
+        );
+        assert!(
+            waits[0] < Duration::from_millis(2500),
+            "a request on a stalled link gives up within its budget, admit included: it waited {:?}",
+            waits[0]
+        );
+        assert_eq!(
+            tapped.sent.asked.load(Ordering::Relaxed),
+            1,
+            "once the lane gave up, the requests still queued are rejected without a new hello: {waits:?}"
+        );
+        let mut rejected = 0;
+        let mut not_ready = false;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                GhosttyUiEvent::InputRejected(_) => rejected += 1,
+                GhosttyUiEvent::ControlLane(false) => not_ready = true,
+                _ => {}
+            }
+        }
+        assert_eq!(rejected, 3, "every request is rejected, none is kept");
+        assert!(not_ready, "the view shows it is not ready");
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_control_hello_sees_a_bounded_number_of_them() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let retry = Duration::from_millis(200);
+        let budget = Duration::from_millis(1000);
+        let control = tapped.control(&RuntimeTimings {
+            control_retry: retry,
+            control_budget: budget,
+            ..RuntimeTimings::default()
+        });
+        tapped.refuse_hello.store(true, Ordering::Release);
+        let started = Instant::now();
+        served_within(
+            control,
+            link,
+            Arc::clone(&mirror.inner),
+            vec![typed("refused")],
+        );
+        let elapsed = started.elapsed();
+        let hellos = tapped.hellos.load(Ordering::Relaxed);
+        let bound = usize::try_from(elapsed.as_millis() / retry.as_millis()).unwrap_or(0) + 2;
+        assert!(hellos >= 1, "the lane asks at least once");
+        assert!(
+            hellos <= bound,
+            "a server that refuses the control hello sees a bounded number of them: {hellos} in {elapsed:?}"
+        );
+    }
+
+    fn owned_by_the_view(tapped: &TappedHost) -> (Link, Watch) {
+        let view_link = tapped.attachment.route.link().expect("the view's link");
+        let heard = view_link.watch(
+            SURFACE_OWNER_CHANGED,
+            "session",
+            serde_json::json!(tapped.session.as_str()),
+        );
+        (view_link, heard)
+    }
+
+    fn hears_the_view_take(view_link: &Link, heard: &Watch, what: &str) {
+        let viewer = serde_json::json!(view_link.client_id());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while heard.take().is_none_or(|change| change["owner"] != viewer) {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_busy_refusal_of_a_take_leaves_the_next_click_free_to_take_the_terminal() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = tapped.control(&RuntimeTimings {
+            control_budget: Duration::from_millis(500),
+            ..RuntimeTimings::default()
+        });
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        let (view_link, heard) = owned_by_the_view(&tapped);
+
+        tapped.sent.busy_own.store(true, Ordering::Release);
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        assert!(
+            tapped.sent.owns.load(Ordering::Relaxed) >= 1,
+            "the click asked for the terminal"
+        );
+        tapped.sent.busy_own.store(false, Ordering::Release);
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        hears_the_view_take(
+            &view_link,
+            &heard,
+            "a click after a busy refusal of a take takes the terminal",
+        );
+    }
+
+    #[test]
+    fn wheel_ticks_and_window_size_events_while_the_view_owns_send_no_take_and_no_resize() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = tapped.control(&RuntimeTimings::default());
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        let (view_link, heard) = owned_by_the_view(&tapped);
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        hears_the_view_take(&view_link, &heard, "the first click takes the terminal");
+
+        tapped.sent.owns.store(0, Ordering::Release);
+        tapped.sent.resizes.store(0, Ordering::Release);
+        for _ in 0..20 {
+            assert!(control.serve(&link, &mirror.inner, ControlRequest::Touch(Instant::now())));
+        }
+        assert_eq!(
+            (
+                tapped.sent.owns.load(Ordering::Relaxed),
+                tapped.sent.resizes.load(Ordering::Relaxed)
+            ),
+            (0, 0),
+            "wheel ticks and window size events while the view owns the terminal send no take and no resize"
+        );
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        assert_eq!(
+            (
+                tapped.sent.owns.load(Ordering::Relaxed),
+                tapped.sent.resizes.load(Ordering::Relaxed)
+            ),
+            (1, 0),
+            "a click while the view owns the terminal sends one take and no resize"
+        );
+    }
+
+    #[test]
+    fn a_reattach_resize_after_a_spent_budget_still_reaches_the_host() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = tapped.control(&RuntimeTimings::default());
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        let (view_link, heard) = owned_by_the_view(&tapped);
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        hears_the_view_take(&view_link, &heard, "the click takes the terminal");
+
+        control.client = None;
+        control.until = Some(Instant::now() - Duration::from_secs(1));
+        mirror
+            .inner
+            .resize
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .requested = TerminalWindowSize::new(101, 31, 8, 16);
+        link.resize_after_reconnect.store(true, Ordering::Release);
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::ClearHistory));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let checkpoint = tapped
+                .host
+                .checkpoint(&tapped.session, None)
+                .expect("a checkpoint");
+            if (checkpoint.cols, checkpoint.rows) == (101, 31) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "a reattach resize after a spent budget still reaches the host: the grid is {}x{}",
+                checkpoint.cols,
+                checkpoint.rows
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_take_reply_after_a_newer_owner_change_never_leaves_a_shared_desk_held() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = Arc::new(TappedHost::open());
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the views' stream");
+        let size = TerminalWindowSize::new(90, 27, 8, 16);
+        let (first, _first_pending, _first_events) = GhosttySession::pending(size);
+        let (second, _second_pending, _second_events) = GhosttySession::pending(size);
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let quick = RuntimeTimings {
+            control_budget: Duration::from_millis(500),
+            ..RuntimeTimings::default()
+        };
+        let mut viewing = tapped.control(&quick);
+        let mut sharing = tapped.control(&quick);
+        assert!(viewing.serve(
+            &link,
+            &first.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        assert!(sharing.serve(
+            &link,
+            &second.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        let (view_link, heard) = owned_by_the_view(&tapped);
+
+        tapped.sent.hold_own.store(true, Ordering::Release);
+        let taking = {
+            let (link, inner) = (Arc::clone(&link), Arc::clone(&first.inner));
+            std::thread::spawn(move || {
+                assert!(viewing.serve(&link, &inner, ControlRequest::Claim(Instant::now())));
+                viewing
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let held = loop {
+            if let Some(id) = tapped.sent.held.lock().unwrap().take() {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "the first view never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        tapped.sent.answer(&serde_json::json!({
+            "type": "event",
+            "payload": {
+                "type": SURFACE_OWNER_CHANGED,
+                "payload": {
+                    "session": tapped.session.as_str(),
+                    "owner": "client:other",
+                    "reason": "take",
+                },
+            },
+        }));
+        while heard
+            .take()
+            .is_none_or(|change| change["owner"] != serde_json::json!("client:other"))
+        {
+            assert!(Instant::now() < deadline, "the other take never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tapped.sent.busy_own.store(true, Ordering::Release);
+        assert!(sharing.serve(&link, &second.inner, ControlRequest::Claim(Instant::now())));
+        tapped.sent.busy_own.store(false, Ordering::Release);
+        tapped.sent.answer(&serde_json::json!({
+            "type": "response",
+            "id": held,
+            "payload": {"owner": view_link.client_id()},
+        }));
+        let mut viewing = taking.join().expect("the first view's take");
+
+        tapped.sent.owns.store(0, Ordering::Release);
+        assert!(viewing.serve(&link, &first.inner, ControlRequest::Touch(Instant::now())));
+        assert!(
+            tapped.sent.owns.load(Ordering::Relaxed) >= 1,
+            "a take reply read after a newer owner change never leaves a shared desk held: the next act took nothing"
+        );
+        drop((viewing, sharing));
+    }
+
+    #[test]
+    fn a_take_queued_before_an_owner_change_arrives_still_takes_the_terminal() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::client::{Control, Opened, hello};
+        use serde_json::json;
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let (attachment, _stream) = test_attachment(&endpoint, &greeting, &created);
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = HostControl::new(&attachment, Weak::new());
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        let seen = attachment.route.link().expect("the view's link").watch(
+            SURFACE_OWNER_CHANGED,
+            "session",
+            json!(session.as_str()),
+        );
+
+        let Opened::Welcome(mut other) =
+            Control::open(&endpoint, &hello(1, 1, None), Duration::from_secs(10))
+                .expect("another control connection")
+        else {
+            panic!("no welcome")
+        };
+        let issued = other
+            .call("data.connect", json!({"session": session}))
+            .expect("a ticket");
+        let ticket = data_stream::Ticket::decode(issued["payload"]["ticket"].as_str().unwrap())
+            .expect("a ticket");
+        let _other_stream = data_stream::DataStream::hello(
+            &endpoint,
+            data_stream::TERMINAL_SUBPROTOCOL,
+            ticket,
+            Duration::from_secs(10),
+        )
+        .expect("another data stream");
+        let other_id = other.client_id().to_owned();
+        let mut owner = |mode: &str| {
+            other
+                .call("surface.own", json!({"session": session, "mode": mode}))
+                .expect("surface.own")["payload"]["owner"]
+                .clone()
+        };
+
+        let queued = Instant::now();
+        assert_eq!(owner("take"), json!(other_id));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while seen.take().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the view never heard the other take"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(queued)));
+        assert_ne!(
+            owner("request"),
+            json!(other_id),
+            "a take queued before an owner change arrives still takes the terminal: the last act wins"
+        );
+
+        let viewer = attachment
+            .route
+            .link()
+            .expect("the view's link")
+            .client_id();
+        assert_eq!(owner("take"), json!(other_id));
+        while seen
+            .take()
+            .is_none_or(|change| change["owner"] != json!(other_id))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the view never heard the second take"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let desk = control.desk.clone().expect("the view's desk");
+        let _still_on_its_way = lock_desk(&desk).changes.take();
+        assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
+        assert_eq!(
+            owner("request"),
+            json!(viewer),
+            "a click while another client's take is still on its way takes the terminal: the last act wins"
+        );
+
+        drop(control);
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
     }
 
     #[test]
@@ -2276,7 +3482,541 @@ paneflow.bind('z','spin')
     }
 
     #[test]
-    fn views_on_one_control_link_keep_the_owner_grid_until_handoff() {
+    fn a_view_takes_the_terminal_when_its_user_acts_and_the_server_hands_it_back() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::link::{Link, LinkHello};
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+        #[cfg(windows)]
+        let (shell, command) = ("cmd.exe", "echo HAND^OFF_READY\r\n");
+        #[cfg(unix)]
+        let (shell, command) = ("/bin/sh", "echo HAND'OFF_READY'\r\n");
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let other_client = Link::open(
+            endpoint.as_path(),
+            LinkHello::new(
+                crate::control_link::APP_KIND,
+                crate::terminal::host_link::CLIENT_NAME,
+                env!("CARGO_PKG_VERSION"),
+            ),
+            |_, _| {},
+        )
+        .expect("an independent control client");
+        let route = crate::terminal::host_link::HostRoute::Remote(other_client.clone());
+        let other_stream = route.open_stream(&session).expect("its data stream opens");
+        let other_target = HostAttachment {
+            route,
+            hello: greeting.clone(),
+            session: session.clone(),
+            generation: created.manifest.generation,
+            host_instance: created.manifest.host_instance.clone(),
+        };
+        let open = |target, stream, size| {
+            let (view, pending, events) = GhosttySession::pending(size);
+            view.start_attached(pending, target, stream, 1000)
+                .expect("attached view");
+            view.promote();
+            view.resize(size);
+            (view, events)
+        };
+        let first_size = TerminalWindowSize::new(90, 27, 8, 16);
+        let second_size = TerminalWindowSize::new(95, 29, 9, 17);
+        let moved_size = TerminalWindowSize::new(86, 25, 8, 16);
+        let grid = |view: &GhosttySession| {
+            let content = view.render_content(second_size, 0, 29, false).0;
+            (content.cols, content.rows)
+        };
+        let wait_for = |views: &[&GhosttySession], expected: (usize, usize), what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let grids: Vec<_> = views.iter().map(|view| grid(view)).collect();
+                if grids.iter().all(|seen| *seen == expected) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: expected {expected:?}, saw {grids:?}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        let key = ClientKeyParams {
+            window_id: None,
+            workspace_id: 0,
+            surface_id: 0,
+            attachment: None,
+            key: paneflow_api::client_key::ClientKey {
+                key: "shift_left".to_owned(),
+                mods: "shift".to_owned(),
+                consumed_mods: String::new(),
+                text: String::new(),
+                unshifted_codepoint: 0,
+                composing: false,
+                action: paneflow_api::client_key::KeyAction::Press,
+            },
+            option_as_meta: false,
+        };
+
+        let (first, _first_events) = open(other_target, other_stream, first_size);
+        wait_for(&[&first], (90, 27), "nobody owns the terminal yet");
+        let (target, stream) = test_attachment(&endpoint, &greeting, &created);
+        let (second, _second_events) = open(target, stream, second_size);
+        wait_for(
+            &[&first, &second],
+            (95, 29),
+            "a view that only opened must not own the terminal",
+        );
+
+        first.resize(moved_size);
+        first.claim(ClaimAct::Discrete);
+        wait_for(
+            &[&first, &second],
+            (86, 25),
+            "a view whose user acts takes the terminal with its size",
+        );
+        assert!(second.write_key(key.clone()).is_sent());
+        wait_for(
+            &[&first, &second],
+            (95, 29),
+            "a key takes the terminal for its view",
+        );
+        first.resize(first_size);
+        first.claim(ClaimAct::Discrete);
+        wait_for(
+            &[&first, &second],
+            (90, 27),
+            "a view that heard it lost the terminal takes it back",
+        );
+        let release = ClientKeyParams {
+            key: paneflow_api::client_key::ClientKey {
+                action: paneflow_api::client_key::KeyAction::Release,
+                ..key.key.clone()
+            },
+            ..key.clone()
+        };
+        assert!(second.write_key(release).is_sent());
+        assert!(second.write(b"echo PF_RELEASED\r".to_vec()).is_sent());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !second
+            .screen_text()
+            .is_some_and(|screen| screen.contains("PF_RELEASED"))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the input after the release never echoed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let checkpoint = host.checkpoint(&session, None).expect("checkpoint");
+        assert_eq!(
+            (checkpoint.cols, checkpoint.rows),
+            (90, 27),
+            "a key release does not take the terminal"
+        );
+        assert!(second.write_key(key).is_sent());
+        wait_for(
+            &[&first, &second],
+            (95, 29),
+            "the other view heard it lost the terminal too",
+        );
+        assert!(first.write(command.as_bytes().to_vec()).is_sent());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while [&first, &second].iter().any(|view| {
+            !view
+                .screen_text()
+                .is_some_and(|screen| screen.contains("HANDOFF_READY"))
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "the first view's earlier requests never settled"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let requests = other_client.requests_sent();
+        second.shutdown();
+        wait_for(
+            &[&first],
+            (90, 27),
+            "the server restores the remaining client's grid when the owner closes",
+        );
+        assert_eq!(
+            other_client.requests_sent(),
+            requests,
+            "the remaining view sent nothing at the handoff"
+        );
+        first.shutdown();
+        other_client.close();
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
+    }
+
+    #[test]
+    fn a_view_back_from_a_dropped_link_learns_the_owner_and_never_outranks_a_later_take() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::link::{LinkEvent, LinkHello};
+        use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+
+        #[derive(Default)]
+        struct Wire {
+            peer: Mutex<Option<paneflow_wire::Peer>>,
+            reader: Mutex<Option<RecvHalf>>,
+            writer: Mutex<Option<SendHalf>>,
+            swallow: AtomicBool,
+        }
+
+        impl Wire {
+            fn cut(&self) {
+                if let Some(peer) = self.peer.lock().unwrap().take() {
+                    peer.break_off();
+                }
+                self.reader.lock().unwrap().take();
+                self.writer.lock().unwrap().take();
+            }
+        }
+
+        struct Tunnel(Arc<Wire>, Arc<AtomicBool>);
+
+        fn cut_off() -> std::io::Error {
+            std::io::Error::from(std::io::ErrorKind::BrokenPipe)
+        }
+
+        impl RemoteStream for Tunnel {
+            fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+                self.0
+                    .reader
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .ok_or_else(cut_off)?
+                    .recv(buffer, Instant::now() + timeout)
+            }
+
+            fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+                let resume = payload.len() == 6 + paneflow_wire::data::RESUME_BYTES
+                    && payload[0] == 0x82
+                    && usize::from(payload[1]) == 0x80 | paneflow_wire::data::RESUME_BYTES
+                    && payload[6] ^ payload[2] == paneflow_wire::data::RESUME;
+                if self.0.swallow.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                let mut sent = payload.to_vec();
+                if resume && self.1.swap(false, Ordering::AcqRel) {
+                    sent[7] ^= 0xff;
+                }
+                self.0
+                    .writer
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .ok_or_else(cut_off)?
+                    .send_all(&sent, timeout)
+            }
+
+            fn break_off(&self) {
+                self.0.cut();
+            }
+        }
+
+        fn attached_change(
+            ui: &mut futures::channel::mpsc::UnboundedReceiver<GhosttyUiEvent>,
+            attached: &mut bool,
+        ) -> bool {
+            match ui.try_recv() {
+                Ok(GhosttyUiEvent::HostLink(HostLinkState::Attached)) => *attached = true,
+                Ok(GhosttyUiEvent::HostLink(HostLinkState::Reconnecting)) => *attached = false,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+            true
+        }
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let greeting = ClientHello::local("paneflow-desktop-test");
+        let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let created = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session");
+        let session = created.manifest.session.clone();
+        let offline = Arc::new(AtomicBool::new(false));
+        let refuse_resume = Arc::new(AtomicBool::new(false));
+        let wires = Arc::new(Mutex::new(Vec::<Arc<Wire>>::new()));
+        let tunnel = {
+            let (path, offline, wires, refuse) = (
+                endpoint.clone(),
+                Arc::clone(&offline),
+                Arc::clone(&wires),
+                Arc::clone(&refuse_resume),
+            );
+            paneflow_wire::Endpoint::remote("lab", move |timeout| {
+                if offline.load(Ordering::Acquire) {
+                    return Err(std::io::Error::other("the link is down"));
+                }
+                let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+                let peer = duplex.peer();
+                let (reader, writer) = duplex.split();
+                let wire = Arc::new(Wire {
+                    peer: Mutex::new(Some(peer)),
+                    reader: Mutex::new(Some(reader)),
+                    writer: Mutex::new(Some(writer)),
+                    swallow: AtomicBool::new(false),
+                });
+                wires.lock().unwrap().push(Arc::clone(&wire));
+                Ok(Tunnel(wire, Arc::clone(&refuse)))
+            })
+            .expect("a remote endpoint")
+        };
+        let hello = || {
+            LinkHello::new(
+                crate::control_link::APP_KIND,
+                crate::terminal::host_link::CLIENT_NAME,
+                env!("CARGO_PKG_VERSION"),
+            )
+        };
+        let (away_link, away_events) =
+            Link::open_with_channel(tunnel, hello()).expect("the client whose link drops");
+        let staying_link =
+            Link::open(endpoint.as_path(), hello(), |_, _| {}).expect("the client that stays");
+        let open = |link: &Link, size, timings| {
+            let route = crate::terminal::host_link::HostRoute::Remote(link.clone());
+            let stream = route.open_stream(&session).expect("its data stream opens");
+            let target = HostAttachment {
+                route,
+                hello: greeting.clone(),
+                session: session.clone(),
+                generation: created.manifest.generation,
+                host_instance: created.manifest.host_instance.clone(),
+            };
+            let (view, pending, events) = GhosttySession::pending(size);
+            view.start_attached(pending.with_timings(timings), target, stream, 1000)
+                .expect("attached view");
+            view.promote();
+            view.resize(size);
+            (view, events)
+        };
+        let patience = Duration::from_secs(30);
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).expect("checkpoint");
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let wait_for_grid = |expected: (u16, u16), what: &str| {
+            let deadline = Instant::now() + patience;
+            while grid() != expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: the grid is {:?}",
+                    grid()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let owners = staying_link.watch(SURFACE_OWNER_CHANGED, "session", json!(session.as_str()));
+        let wait_for_owner = |owner: Value, what: &str| {
+            let deadline = Instant::now() + patience;
+            while !owners.take().is_some_and(|change| change["owner"] == owner) {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let shows = |view: &GhosttySession, marker: &str| {
+            assert!(
+                view.write(format!("echo {marker}\r").into_bytes())
+                    .is_sent()
+            );
+            let deadline = Instant::now() + patience;
+            while !view
+                .screen_text()
+                .is_some_and(|screen| screen.contains(marker))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "{marker} never appeared: {:?}",
+                    view.screen_text()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let drop_away_link =
+            |ui: &mut futures::channel::mpsc::UnboundedReceiver<GhosttyUiEvent>| {
+                while ui.try_recv().is_ok() {}
+                offline.store(true, Ordering::Release);
+                for wire in wires.lock().unwrap().drain(..) {
+                    wire.cut();
+                }
+            };
+        let bring_back_away_link =
+            |view: &GhosttySession,
+             ui: &mut futures::channel::mpsc::UnboundedReceiver<GhosttyUiEvent>,
+             marker: &str| {
+                offline.store(false, Ordering::Release);
+                let deadline = Instant::now() + patience;
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    match away_events.recv_timeout(left) {
+                        Ok(LinkEvent::Connected { resumed: true, .. }) => break,
+                        Ok(_) => {}
+                        Err(error) => panic!("the dropped link never resumed: {error}"),
+                    }
+                }
+                while !matches!(
+                    ui.try_recv(),
+                    Ok(GhosttyUiEvent::HostLink(HostLinkState::Attached))
+                ) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the view never attached its stream again"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                shows(view, marker);
+            };
+        let away_size = TerminalWindowSize::new(90, 27, 8, 16);
+        let staying_size = TerminalWindowSize::new(95, 29, 9, 17);
+        let held_backoff = RuntimeTimings {
+            control_retry: Duration::from_secs(3600),
+            ..RuntimeTimings::default()
+        };
+        let (away, mut away_ui) = open(&away_link, away_size, held_backoff);
+        let (staying, _staying_events) =
+            open(&staying_link, staying_size, RuntimeTimings::default());
+        let (away_id, staying_id) = (away_link.client_id(), staying_link.client_id());
+        shows(&away, "PF_AWAY_OPENED");
+        shows(&staying, "PF_STAYING_OPENED");
+
+        let control_wire = Arc::clone(&wires.lock().unwrap()[0]);
+        control_wire.swallow.store(true, Ordering::Release);
+        let calls = away_link.requests_sent();
+        away.claim(ClaimAct::Discrete);
+        let deadline = Instant::now() + patience;
+        while away_link.requests_sent() == calls {
+            assert!(Instant::now() < deadline, "the view never sent its take");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        control_wire.cut();
+        loop {
+            match away_events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(LinkEvent::Connected { resumed: true, .. }) => break,
+                Ok(_) => {}
+                Err(error) => panic!("the control link never resumed: {error}"),
+            }
+        }
+        let mut attached = true;
+        while attached_change(&mut away_ui, &mut attached) {}
+        while !attached {
+            assert!(Instant::now() < deadline, "the view never attached again");
+            std::thread::sleep(Duration::from_millis(10));
+            while attached_change(&mut away_ui, &mut attached) {}
+        }
+        shows(&away, "PF_TYPED_RIGHT_AFTER_A_FAILED_CALL");
+
+        away.claim(ClaimAct::Discrete);
+        wait_for_owner(json!(away_id), "the first view takes the terminal");
+        wait_for_grid((90, 27), "the first view's size applies");
+        drop_away_link(&mut away_ui);
+        wait_for_owner(Value::Null, "the server notices the dropped link");
+        staying.claim(ClaimAct::Discrete);
+        wait_for_owner(json!(staying_id), "the other view takes the terminal");
+        bring_back_away_link(&away, &mut away_ui, "PF_AWAY_BACK");
+        away.claim(ClaimAct::Discrete);
+        wait_for_grid(
+            (90, 27),
+            "a view whose link came back quietly takes the terminal when its user acts",
+        );
+
+        wait_for_owner(json!(away_id), "the first view owns the terminal again");
+        drop_away_link(&mut away_ui);
+        wait_for_owner(json!(staying_id), "the server hands the terminal over");
+        wait_for_grid((95, 29), "the remaining view's size applies");
+        staying.claim(ClaimAct::Discrete);
+        shows(&staying, "PF_STAYING_ACTED");
+        bring_back_away_link(&away, &mut away_ui, "PF_AWAY_BACK_AGAIN");
+        assert_eq!(
+            grid(),
+            (95, 29),
+            "a user who acted after the owner left keeps the terminal when the owner comes back"
+        );
+
+        away.claim(ClaimAct::Discrete);
+        wait_for_owner(
+            json!(away_id),
+            "the first view takes the terminal once more",
+        );
+        wait_for_grid((90, 27), "the first view's size applies once more");
+        refuse_resume.store(true, Ordering::Release);
+        drop_away_link(&mut away_ui);
+        wait_for_owner(
+            json!(staying_id),
+            "the server hands the terminal over again",
+        );
+        wait_for_grid((95, 29), "the remaining view's size applies again");
+        bring_back_away_link(&away, &mut away_ui, "PF_AWAY_ON_A_FRESH_STREAM");
+        assert!(
+            !refuse_resume.load(Ordering::Acquire),
+            "the view asked to resume its stream and opened a fresh one"
+        );
+        away.claim(ClaimAct::Discrete);
+        wait_for_grid(
+            (90, 27),
+            "a view back on a fresh stream takes the terminal when its user acts",
+        );
+        wait_for_owner(
+            json!(away_id),
+            "the view on a fresh stream owns the terminal",
+        );
+
+        away.shutdown();
+        staying.shutdown();
+        away_link.close();
+        staying_link.close();
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
+    }
+
+    #[test]
+    fn views_on_one_link_follow_the_view_whose_user_acted() {
         use paneflow_host::server::ServerHandle;
         use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
 
@@ -2292,11 +4032,10 @@ paneflow.bind('z','spin')
         let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
         let greeting = ClientHello::local("paneflow-desktop-test");
         let mut client = HostClient::connect(&endpoint, &greeting).expect("control connection");
-
         #[cfg(windows)]
-        let (shell, command) = ("cmd.exe", "echo OWNE^R_GRID_STABLE\r\n");
+        let shell = "cmd.exe";
         #[cfg(unix)]
-        let (shell, command) = ("/bin/sh", "echo OWNE'R_GRID_STABLE'\r\n");
+        let shell = "/bin/sh";
         let created = client
             .create(&CreateSession {
                 shell: Some(shell.to_owned()),
@@ -2307,61 +4046,206 @@ paneflow.bind('z','spin')
             })
             .expect("hosted session");
         let session = created.manifest.session.clone();
-        let attach = |size| {
+        let attach_unlaid = |size| {
             let (target, stream) = test_attachment(&endpoint, &greeting, &created);
             let (view, pending, events) = GhosttySession::pending(size);
             view.start_attached(pending, target, stream, 1000)
                 .expect("attached view");
             view.promote();
+            (view, events)
+        };
+        let attach = |size| {
+            let (view, events) = attach_unlaid(size);
             view.resize(size);
             (view, events)
         };
-        let owner_size = TerminalWindowSize::new(90, 27, 8, 16);
-        let mirror_size = TerminalWindowSize::new(95, 29, 9, 17);
-        let requested_size = TerminalWindowSize::new(100, 30, 9, 17);
-        let grid = |view: &GhosttySession| {
-            let content = view.render_content(requested_size, 0, 29, false).0;
-            (content.cols, content.rows)
+        let patience = Duration::from_secs(30);
+        let seats = || {
+            DESKS
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|((_, key, _), _)| key == session.as_str())
+                .filter_map(|(_, desk)| desk.upgrade())
+                .map(|desk| lock_desk(&desk).seats.len())
+                .sum::<usize>()
         };
-        let (first, _first_events) = attach(owner_size);
-        let (second, _second_events) = attach(mirror_size);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while grid(&first) != (90, 27) {
-            assert!(
-                Instant::now() < deadline,
-                "the first attachment did not set its grid: {:?}",
-                grid(&first)
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        }
-
-        second.resize(requested_size);
-        assert!(second.write(command.as_bytes().to_vec()).is_sent());
-        let marker_is_visible = |view: &GhosttySession| {
-            view.screen_text()
-                .is_some_and(|screen| screen.contains("OWNER_GRID_STABLE"))
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).expect("checkpoint");
+            (checkpoint.cols, checkpoint.rows)
         };
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !marker_is_visible(&first) || !marker_is_visible(&second) {
+        let wait_for_grid = |expected: (u16, u16), what: &str| {
+            let deadline = Instant::now() + patience;
+            while grid() != expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: the grid is {:?}",
+                    grid()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let shows = |view: &GhosttySession, marker: &str| {
             assert!(
-                Instant::now() < deadline,
-                "both views must display output after the second resize request"
+                view.write(format!("echo {marker}\r").into_bytes())
+                    .is_sent()
             );
-            std::thread::sleep(Duration::from_millis(25));
-        }
+            let deadline = Instant::now() + patience;
+            while !view
+                .screen_text()
+                .is_some_and(|screen| screen.contains(marker))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "{marker} never appeared: {:?}",
+                    view.screen_text()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
 
-        let grids = [grid(&first), grid(&second)];
+        let (first, _first_events) = attach(TerminalWindowSize::new(90, 27, 8, 16));
+        wait_for_grid((90, 27), "the first view sets the size");
+        first.claim(ClaimAct::Discrete);
+        let (second, _second_events) = attach(TerminalWindowSize::new(95, 29, 9, 17));
+        shows(&second, "PF_SECOND_OPENED");
+        assert_eq!(
+            grid(),
+            (90, 27),
+            "a second view on the same link that only opened leaves the size alone"
+        );
+        second.claim(ClaimAct::Discrete);
+        wait_for_grid(
+            (95, 29),
+            "the view whose user acted sets the size, though its link already owns the terminal",
+        );
+        first.resize(TerminalWindowSize::new(86, 25, 8, 16));
+        shows(&first, "PF_FIRST_RESIZED");
+        assert_eq!(
+            grid(),
+            (95, 29),
+            "a view resized without its user acting leaves the size alone"
+        );
+        first.claim(ClaimAct::Discrete);
+        wait_for_grid((86, 25), "the first view's user acts and its size applies");
+
         first.shutdown();
-        assert_eq!(grids, [(90, 27); 2], "only the owner can resize");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while grid(&second) != (100, 30) {
-            assert!(
-                Instant::now() < deadline,
-                "the remaining view must receive its latest requested grid"
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        wait_for_grid(
+            (95, 29),
+            "when the driving view closes, the other view of the session sets the size",
+        );
+        let (third, _third_events) = attach_unlaid(TerminalWindowSize::new(70, 20, 8, 16));
+        shows(&third, "PF_THIRD_OPENED");
+        assert_eq!(seats(), 2, "the second and third views share the desk");
         second.shutdown();
+        let deadline = Instant::now() + patience;
+        while seats() != 1 {
+            assert!(Instant::now() < deadline, "the second view never left");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shows(&third, "PF_SECOND_CLOSED");
+        assert_eq!(
+            grid(),
+            (95, 29),
+            "a view that was never laid out sends no size when the driving view closes"
+        );
+        third.shutdown();
+        host.stop(&session, None).expect("stop session");
+        server.stop().expect("stop server");
+    }
+
+    #[test]
+    fn a_take_reply_never_hides_a_newer_owner_change() {
+        use paneflow_host::server::ServerHandle;
+        use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+        use paneflow_wire::link::LinkHello;
+
+        let _accounting = checkpoint_accounting_lock();
+        let home = tempfile::tempdir().expect("host home");
+        let endpoint = attached_host_endpoint(home.path());
+        let host = SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings::default(),
+        )
+        .expect("session host");
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+        let mut client = HostClient::connect(&endpoint, &ClientHello::local("settle-race"))
+            .expect("control connection");
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(unix)]
+        let shell = "/bin/sh";
+        let session = client
+            .create(&CreateSession {
+                shell: Some(shell.to_owned()),
+                cwd: Some(home.path().display().to_string()),
+                cols: Some(80),
+                rows: Some(24),
+                ..CreateSession::default()
+            })
+            .expect("hosted session")
+            .manifest
+            .session;
+        let open = || {
+            let link = Link::open(
+                endpoint.as_path(),
+                LinkHello::new(
+                    crate::control_link::APP_KIND,
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                |_, _| {},
+            )
+            .expect("a control client");
+            let stream = crate::terminal::host_link::HostRoute::Remote(link.clone())
+                .open_stream(&session)
+                .expect("its data stream opens");
+            (link, stream)
+        };
+        let (mine, _mine_stream) = open();
+        let (other, _other_stream) = open();
+        let mut desk = Desk::new(mine.clone(), &session);
+        let observer = mine.watch(
+            SURFACE_OWNER_CHANGED,
+            "session",
+            serde_json::json!(session.as_str()),
+        );
+        let take = |link: &Link| {
+            link.call(
+                "surface.own",
+                serde_json::json!({"session": session, "mode": "take"}),
+                Duration::from_secs(10),
+            )
+            .expect("the take is accepted")
+        };
+        let wait_for_owner = |owner: String| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if observer
+                    .take()
+                    .is_some_and(|change| change["owner"].as_str() == Some(owner.as_str()))
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{owner} never became the owner");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        take(&mine);
+        wait_for_owner(mine.client_id());
+        take(&other);
+        wait_for_owner(other.client_id());
+        desk.settle(Standing::Held);
+        assert_eq!(
+            desk.standing(),
+            Standing::Open,
+            "a take reply read after a newer change must not claim the terminal back"
+        );
+
+        mine.close();
+        other.close();
         host.stop(&session, None).expect("stop session");
         server.stop().expect("stop server");
     }
@@ -3265,10 +5149,7 @@ paneflow.bind('z','spin')
             opened.stream,
             b"output the discarded view never shows".to_vec(),
             pending.mailbox.clone(),
-            Arc::new(SizeView {
-                inner: mirror.inner.clone(),
-                link: Arc::new(HostLinkShared::default()),
-            }),
+            (Arc::new(HostLinkShared::default()), mirror.inner.clone()),
             std::sync::Weak::new(),
             ReconnectBackoff::new(RuntimeTimings::default()),
         );

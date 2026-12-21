@@ -708,6 +708,14 @@ impl TerminalView {
         self.launch.surface_id
     }
 
+    pub(crate) fn claim_terminal(&self) {
+        self.terminal.claim_terminal();
+    }
+
+    pub(crate) fn touch_terminal(&self) {
+        self.terminal.touch_terminal();
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn scroll_replay_point(&self) -> Option<gpui::Point<gpui::Pixels>> {
         let size = (*self
@@ -1736,6 +1744,7 @@ impl TerminalView {
         self.path_picker = None;
         match event {
             PathPickerEvent::Picked(text) => {
+                self.terminal.claim_terminal();
                 self.write_paste_text(text);
                 self.focus_handle.focus(window, cx);
             }
@@ -2308,6 +2317,12 @@ fn resolve_cursor_visible(
 }
 
 #[cfg(test)]
+pub(crate) use tests::{
+    SharedTerminal, counting_endpoint, echo_through, enter_the_alternate_screen, redraw,
+    requested_grid, shown_grid, shows,
+};
+
+#[cfg(test)]
 mod tests {
     use gpui::Entity;
 
@@ -2481,7 +2496,19 @@ mod tests {
 
     fn hosted_terminal_built_by(
         cx: &mut gpui::TestAppContext,
-        build: fn(u64, &mut Context<TerminalView>) -> TerminalView,
+        build: impl FnOnce(u64, &mut Context<TerminalView>) -> TerminalView + 'static,
+    ) -> (
+        Entity<TerminalView>,
+        Entity<TerminalHost>,
+        &mut gpui::VisualTestContext,
+    ) {
+        hosted_terminal_opened_by(cx, build, false)
+    }
+
+    fn hosted_terminal_opened_by(
+        cx: &mut gpui::TestAppContext,
+        build: impl FnOnce(u64, &mut Context<TerminalView>) -> TerminalView + 'static,
+        focused: bool,
     ) -> (
         Entity<TerminalView>,
         Entity<TerminalHost>,
@@ -2489,8 +2516,12 @@ mod tests {
     ) {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let sink = captured.clone();
-        let (host, cx) = cx.add_window_view(move |_window, cx| {
+        let (host, cx) = cx.add_window_view(move |window, cx| {
             let terminal = cx.new(|cx| build(1, cx));
+            if focused {
+                let handle = terminal.read(cx).focus_handle.clone();
+                handle.focus(window, cx);
+            }
             *sink.borrow_mut() = Some(terminal.clone());
             TerminalHost {
                 terminal: Some(terminal),
@@ -2505,6 +2536,652 @@ mod tests {
             .clone()
             .expect("the host must build its terminal view");
         (terminal, host, cx)
+    }
+
+    pub(crate) struct SharedTerminal {
+        _home: Option<tempfile::TempDir>,
+        server: Option<crate::test_server::TestServer>,
+        pub(crate) owner_link: paneflow_wire::link::Link,
+        owner_events: std::sync::mpsc::Receiver<paneflow_wire::link::LinkEvent>,
+        viewer_link: paneflow_wire::link::Link,
+        workspace: u64,
+        surface: u64,
+        session: paneflow_config::schema::SessionId,
+        owner: serde_json::Value,
+    }
+
+    impl SharedTerminal {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+        pub(crate) fn start() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().to_path_buf();
+            Self::serve(&path, Some(home))
+        }
+
+        pub(crate) fn start_in(home: &std::path::Path) -> Self {
+            Self::serve(home, None)
+        }
+
+        fn serve(home: &std::path::Path, temporary: Option<tempfile::TempDir>) -> Self {
+            use paneflow_wire::link::{Link, LinkHello};
+            use serde_json::json;
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            std::fs::write(
+                home.join("paneflow.json"),
+                json!({"default_shell": shell, "shell_integration": false}).to_string(),
+            )
+            .unwrap();
+            let server = crate::test_server::TestServer::start(home);
+            let hello = || {
+                LinkHello::new(
+                    "app",
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                )
+            };
+            let (owner_link, owner_events) =
+                Link::open_with_channel(server.endpoint.as_path(), hello()).unwrap();
+            let viewer_link = Link::open(server.endpoint.as_path(), hello(), |_, _| {}).unwrap();
+            let call =
+                |link: &Link, method, params| link.call(method, params, Self::PATIENCE).unwrap();
+            call(
+                &owner_link,
+                "workspace.create",
+                json!({"name":"shared","cwd":home}),
+            );
+            let workspace =
+                call(&owner_link, "workspace.list", json!({}))["workspaces"][0]["workspace_id"]
+                    .as_u64()
+                    .unwrap();
+            for link in [&owner_link, &viewer_link] {
+                call(link, "workspace.attach", json!({"workspace_id":workspace}));
+            }
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            let surface = loop {
+                let view = call(
+                    &owner_link,
+                    "workspace.view",
+                    json!({"workspace_id":workspace}),
+                );
+                let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+                if surface["session"].is_string() {
+                    break surface.clone();
+                }
+                assert!(std::time::Instant::now() < deadline, "{view}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            };
+            Self {
+                _home: temporary,
+                server: Some(server),
+                owner_link,
+                owner_events,
+                viewer_link,
+                workspace,
+                surface: surface["surface_id"].as_u64().unwrap(),
+                session: serde_json::from_value(surface["session"].clone()).unwrap(),
+                owner: serde_json::Value::Null,
+            }
+        }
+
+        pub(crate) fn viewer(
+            &self,
+        ) -> impl FnOnce(u64, &mut Context<TerminalView>) -> TerminalView + 'static {
+            let (workspace, surface) = (self.workspace, self.surface);
+            let (session, link) = (self.session.clone(), self.viewer_link.clone());
+            move |_, cx| {
+                TerminalView::attach_existing(workspace, None, session, Some((surface, link)), cx)
+            }
+        }
+
+        pub(crate) fn window_viewer(
+            &self,
+            surface: u64,
+            session: paneflow_config::schema::SessionId,
+        ) -> impl FnOnce(u64, &mut Context<TerminalView>) -> TerminalView + 'static {
+            let workspace = self.workspace;
+            let endpoint = self
+                .server
+                .as_ref()
+                .expect("the shared server")
+                .endpoint
+                .clone();
+            move |_, cx| {
+                let link = crate::control_link::link(&endpoint).expect("the window's link");
+                let mut view = TerminalView::attach_remote(workspace, surface, session, link, cx);
+                view.terminal.remote = false;
+                view
+            }
+        }
+
+        pub(crate) fn surface(&self) -> (u64, paneflow_config::schema::SessionId) {
+            (self.surface, self.session.clone())
+        }
+
+        pub(crate) fn open_tab(&self) -> (u64, paneflow_config::schema::SessionId) {
+            use serde_json::json;
+            self.owner_link
+                .call(
+                    "client.action",
+                    json!({"action":"new_tab","workspace_id":self.workspace,"surface_id":self.surface}),
+                    Self::PATIENCE,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            loop {
+                let view = self
+                    .owner_link
+                    .call(
+                        "workspace.view",
+                        json!({"workspace_id":self.workspace}),
+                        Self::PATIENCE,
+                    )
+                    .unwrap();
+                let surface = &view["tabs"][1]["panes"][0]["surfaces"][0];
+                if surface["session"].is_string() {
+                    return (
+                        surface["surface_id"].as_u64().unwrap(),
+                        serde_json::from_value(surface["session"].clone()).unwrap(),
+                    );
+                }
+                assert!(std::time::Instant::now() < deadline, "{view}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
+        fn counted_viewer(
+            &self,
+        ) -> (
+            impl FnOnce(u64, &mut Context<TerminalView>) -> TerminalView + 'static,
+            Arc<std::sync::atomic::AtomicUsize>,
+            paneflow_wire::link::Link,
+        ) {
+            let (endpoint, takes) =
+                counting_endpoint(self.server.as_ref().unwrap().endpoint.clone(), true);
+            let link = paneflow_wire::link::Link::open(
+                endpoint,
+                paneflow_wire::link::LinkHello::new(
+                    "app",
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                |_, _| {},
+            )
+            .unwrap();
+            let (workspace, surface) = (self.workspace, self.surface);
+            let (session, viewer) = (self.session.clone(), link.clone());
+            let build = move |_, cx: &mut Context<TerminalView>| {
+                TerminalView::attach_existing(workspace, None, session, Some((surface, viewer)), cx)
+            };
+            (build, takes, link)
+        }
+
+        pub(crate) fn take(&mut self) {
+            self.owner_link
+                .call(
+                    "surface.own",
+                    serde_json::json!({"workspace_id":self.workspace,"surface_id":self.surface,"mode":"take"}),
+                    Self::PATIENCE,
+                )
+                .unwrap();
+            let owner = self.owner_link.client_id();
+            self.wait_owner(&owner, "the other client takes the terminal");
+        }
+
+        pub(crate) fn take_at(&mut self, cols: u16, rows: u16) {
+            self.owner_link
+                .call(
+                    "surface.own",
+                    serde_json::json!({
+                        "workspace_id": self.workspace,
+                        "surface_id": self.surface,
+                        "mode": "take",
+                        "preferred_size": {"cols": cols, "rows": rows}
+                    }),
+                    Self::PATIENCE,
+                )
+                .unwrap();
+            let owner = self.owner_link.client_id();
+            self.wait_owner(&owner, "the other client takes the terminal");
+        }
+
+        pub(crate) fn current_owner(&self) -> serde_json::Value {
+            self.owner_link
+                .call(
+                    "surface.own",
+                    serde_json::json!({"workspace_id":self.workspace,"surface_id":self.surface,"mode":"request"}),
+                    Self::PATIENCE,
+                )
+                .unwrap()["owner"]
+                .clone()
+        }
+
+        fn note_changes(&mut self) {
+            while let Ok(event) = self.owner_events.try_recv() {
+                if let paneflow_wire::link::LinkEvent::Event {
+                    event_type,
+                    payload,
+                } = event
+                    && event_type == "surface_owner_changed"
+                    && payload["session"] == serde_json::json!(self.session)
+                {
+                    self.owner = payload["owner"].clone();
+                }
+            }
+        }
+
+        pub(crate) fn wait_owner(&mut self, owner: &str, what: &str) {
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            loop {
+                self.note_changes();
+                if self.owner == owner {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what}: the owner is {}",
+                    self.owner
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        pub(crate) fn viewer_owns_now(&mut self) -> bool {
+            self.note_changes();
+            self.owner == self.viewer_link.client_id().as_str()
+        }
+
+        pub(crate) fn viewer_owns(&mut self, what: &str) {
+            let viewer = self.viewer_link.client_id();
+            self.wait_owner(&viewer, what);
+        }
+
+        pub(crate) fn wait_attached(view: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            loop {
+                cx.run_until_parked();
+                let state = view.read_with(cx, |v, _| v.terminal.host_link.clone());
+                if state == HostLinkState::Attached {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{state:?}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
+        pub(crate) fn stop(mut self) {
+            self.owner_link.close();
+            self.viewer_link.close();
+            if let Some(server) = self.server.take() {
+                server.stop();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_in_a_plain_shell_takes_the_terminal_and_a_bare_focus_does_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let mut shared = SharedTerminal::start();
+        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        shared.take();
+
+        focus_terminal(&terminal, cx);
+        redraw(cx);
+        echo_through(&terminal, cx, "PF_FOCUSED");
+        assert_eq!(
+            shared.current_owner(),
+            shared.owner_link.client_id(),
+            "focus that no user act caused does not take the terminal"
+        );
+
+        cx.simulate_mouse_down(
+            gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        shared.viewer_owns("a click that starts a selection takes the terminal");
+
+        drop(terminal);
+        cx.run_until_parked();
+        shared.stop();
+    }
+
+    #[gpui::test]
+    fn opening_a_focused_view_of_a_terminal_another_client_owns_takes_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let mut shared = SharedTerminal::start();
+        shared.take_at(77, 19);
+        let (terminal, _host, cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        assert!(
+            terminal.read_with(cx, |view, _| view.was_focused),
+            "the view opens focused in an active window"
+        );
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |view, _| {
+                let session = view.terminal.ghostty_session();
+                let size = session.requested_window_size();
+                let rows = i32::try_from(size.rows).unwrap_or(i32::MAX);
+                let content = session.render_content(size, 0, rows, false).0;
+                (content.cols, content.rows)
+            })
+        };
+        echo_through(&terminal, cx, "PF_OPENED");
+        assert_eq!(
+            shared.current_owner(),
+            shared.owner_link.client_id(),
+            "opening a focused view does not take the terminal"
+        );
+        assert_eq!(
+            shown(cx),
+            (77, 19),
+            "opening a focused view leaves the owner's grid"
+        );
+
+        drop(terminal);
+        cx.run_until_parked();
+        shared.stop();
+    }
+
+    #[gpui::test]
+    fn a_take_the_server_refuses_is_not_sent_again_on_every_act(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let mut shared = SharedTerminal::start();
+        let (viewer, takes, link) = shared.counted_viewer();
+        let (terminal, _host, cx) = hosted_terminal_built_by(cx, viewer);
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        shared.take();
+        for _ in 0..3 {
+            for event in [true, false] {
+                let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+                if event {
+                    cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+                } else {
+                    cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+                }
+            }
+        }
+        echo_through(&terminal, cx, "PF_AFTER_THE_CLICKS");
+        assert_eq!(
+            takes.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "a take the server refused is not sent again on every click"
+        );
+        assert_eq!(
+            shared.current_owner(),
+            shared.owner_link.client_id(),
+            "the server refused the view's take"
+        );
+
+        drop(
+            crate::terminal::host_link::HostRoute::Remote(link.clone())
+                .open_stream(&shared.session)
+                .expect("the client attaches the workspace again"),
+        );
+        let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        echo_through(&terminal, cx, "PF_AFTER_THE_ATTACH");
+        assert_eq!(
+            takes.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "a workspace attach lets the next act try the take again"
+        );
+
+        drop(terminal);
+        cx.run_until_parked();
+        link.close();
+        shared.stop();
+    }
+
+    pub(crate) fn counting_endpoint(
+        path: std::path::PathBuf,
+        refused: bool,
+    ) -> (paneflow_wire::Endpoint, Arc<std::sync::atomic::AtomicUsize>) {
+        use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Tunnel {
+            peer: paneflow_wire::Peer,
+            reader: Mutex<RecvHalf>,
+            writer: Mutex<SendHalf>,
+            takes: Arc<AtomicUsize>,
+            refused: bool,
+        }
+
+        impl RemoteStream for Tunnel {
+            fn recv(
+                &self,
+                buffer: &mut [u8],
+                timeout: std::time::Duration,
+            ) -> std::io::Result<usize> {
+                self.reader
+                    .lock()
+                    .unwrap()
+                    .recv(buffer, std::time::Instant::now() + timeout)
+            }
+
+            fn send_all(
+                &self,
+                payload: &[u8],
+                timeout: std::time::Duration,
+            ) -> std::io::Result<()> {
+                let (at, data) = unmasked(payload);
+                let Some(found) = data.windows(11).position(|window| window == b"surface.own")
+                else {
+                    return self.writer.lock().unwrap().send_all(payload, timeout);
+                };
+                self.takes.fetch_add(1, Ordering::Relaxed);
+                if !self.refused {
+                    return self.writer.lock().unwrap().send_all(payload, timeout);
+                }
+                let mut renamed = payload.to_vec();
+                renamed[at + found + 10] ^= b'n' ^ b'x';
+                self.writer.lock().unwrap().send_all(&renamed, timeout)
+            }
+
+            fn break_off(&self) {
+                self.peer.break_off();
+            }
+        }
+
+        fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
+            let Some(&length) = frame.get(1) else {
+                return (0, Vec::new());
+            };
+            let (length, at) = match length & 0x7f {
+                126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
+                127 => (
+                    usize::try_from(u64::from_be_bytes(
+                        frame[2..10].try_into().unwrap_or_default(),
+                    ))
+                    .unwrap_or(usize::MAX),
+                    10,
+                ),
+                short => (usize::from(short), 2),
+            };
+            if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
+                return (0, Vec::new());
+            }
+            let key = &frame[at..at + 4];
+            let data = frame[at + 4..]
+                .iter()
+                .take(length)
+                .enumerate()
+                .map(|(index, byte)| byte ^ key[index % 4])
+                .collect();
+            (at + 4, data)
+        }
+
+        let takes = Arc::new(AtomicUsize::new(0));
+        let count = takes.clone();
+        let endpoint = paneflow_wire::Endpoint::remote("lab", move |timeout| {
+            let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            Ok(Tunnel {
+                peer,
+                reader: Mutex::new(reader),
+                writer: Mutex::new(writer),
+                takes: count.clone(),
+                refused,
+            })
+        })
+        .unwrap();
+        (endpoint, takes)
+    }
+
+    pub(crate) fn shown_grid(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (usize, usize) {
+        terminal.read_with(cx, |view, _| {
+            let session = view.terminal.ghostty_session();
+            let size = session.requested_window_size();
+            let rows = i32::try_from(size.rows).unwrap_or(i32::MAX);
+            let content = session.render_content(size, 0, rows, false).0;
+            (content.cols, content.rows)
+        })
+    }
+
+    pub(crate) fn requested_grid(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (usize, usize) {
+        terminal.read_with(cx, |view, _| {
+            let size = view.terminal.ghostty_session().requested_window_size();
+            (size.cols, size.rows)
+        })
+    }
+
+    pub(crate) fn echo_through(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        marker: &str,
+    ) {
+        let line = format!("echo {marker}\r").into_bytes();
+        terminal.update(cx, |view, _| {
+            assert!(matches!(
+                view.terminal.write_to_pty(line),
+                crate::terminal::pty_session::BackendInputResult::Accepted
+            ));
+        });
+        let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
+        while !terminal.read_with(cx, |view, _| {
+            view.terminal
+                .session_backend()
+                .select_all_text()
+                .is_some_and(|text| text.contains(marker))
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{marker} never echoed"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    pub(crate) fn shows(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+        marker: &str,
+    ) {
+        let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
+        while !terminal.read_with(cx, |view, _| {
+            view.terminal
+                .session_backend()
+                .select_all_text()
+                .is_some_and(|text| text.contains(marker))
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{marker} never showed"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    pub(crate) fn enter_the_alternate_screen(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        #[cfg(windows)]
+        let line = b"prompt $E[?1049h$G\r".to_vec();
+        #[cfg(unix)]
+        let line = b"printf '\\033[?1049h'\r".to_vec();
+        terminal.update(cx, |view, _| {
+            assert!(matches!(
+                view.terminal.write_to_pty(line),
+                crate::terminal::pty_session::BackendInputResult::Accepted
+            ));
+        });
+        let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
+        while !terminal.read_with(cx, |view, _| {
+            view.terminal
+                .session_backend()
+                .modes()
+                .contains(Modes::ALT_SCREEN)
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell never entered the alternate screen"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        #[cfg(windows)]
+        terminal.update(cx, |view, _| {
+            assert!(matches!(
+                view.terminal.write_to_pty(b"prompt $G\r".to_vec()),
+                crate::terminal::pty_session::BackendInputResult::Accepted
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn a_pane_resize_in_the_focused_window_never_takes_the_terminal(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let mut shared = SharedTerminal::start();
+        let (terminal, _host, cx) = hosted_terminal_opened_by(cx, shared.viewer(), true);
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        shared.take_at(77, 19);
+
+        assert!(cx.update(|window, _| window.is_window_active()));
+        for width in [HOST_WINDOW_W - 160.0, HOST_WINDOW_W - 80.0, HOST_WINDOW_W] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(HOST_WINDOW_H)));
+            redraw(cx);
+        }
+        echo_through(&terminal, cx, "PF_AFTER_THE_RESIZE");
+        assert_eq!(
+            shared.current_owner(),
+            shared.owner_link.client_id(),
+            "a pane resized in the focused window does not take the terminal"
+        );
+        assert_eq!(
+            shown_grid(&terminal, cx),
+            (77, 19),
+            "the pane keeps showing the owner's grid"
+        );
+
+        drop(terminal);
+        cx.run_until_parked();
+        shared.stop();
     }
 
     fn watch_notifications(
@@ -6381,7 +7058,7 @@ mod tests {
         (left, right, cx)
     }
 
-    fn redraw(cx: &mut gpui::VisualTestContext) {
+    pub(crate) fn redraw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);

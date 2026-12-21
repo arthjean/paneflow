@@ -1063,7 +1063,7 @@ impl HostApi {
             Ok::<_, ApiError>((session, generation))
         };
         let handled = serde_json::json!({"handled":true});
-        let (window_id, outcome, session) = if call.method == "client.action" {
+        let (window_id, outcome, session, repeat) = if call.method == "client.action" {
             let params: ClientActionParams =
                 serde_json::from_value(call.payload).map_err(invalid)?;
             let workspace = params.workspace_id.unwrap_or_default();
@@ -1079,9 +1079,13 @@ impl HostApi {
             if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
                 session = Some(target(workspace, surface, None)?);
             }
-            (params.window_id, outcome, session)
+            (params.window_id, outcome, session, false)
         } else {
             let params: ClientKeyParams = serde_json::from_value(call.payload).map_err(invalid)?;
+            let repeat = matches!(
+                params.key.action,
+                paneflow_api::client_key::KeyAction::Repeat
+            );
             let (session, generation) =
                 target(params.workspace_id, params.surface_id, params.attachment)?;
             let input = crate::client_key::from_wire(params.key)
@@ -1113,9 +1117,19 @@ impl HostApi {
                         .map_err(failed)?;
                 }
 
-                return Ok(handled);
+                let result = paneflow_api::methods::host::KeyResult {
+                    handled: true,
+                    owner: self.owner_of(&session),
+                };
+                return serde_json::to_value(result)
+                    .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()));
             }
-            (params.window_id, outcome, Some((session, generation)))
+            (
+                params.window_id,
+                outcome,
+                Some((session, generation)),
+                repeat,
+            )
         };
         match outcome {
             BindingOutcome::Unbound => {
@@ -1133,7 +1147,12 @@ impl HostApi {
                 })?;
             }
             BindingOutcome::Client { action, args } => {
-                let mut payload = serde_json::json!({"action":action,"args":args});
+                let mut payload = serde_json::json!({
+                    "action": action,
+                    "args": args,
+                    "user": *principal == Principal::Window,
+                    "repeat": repeat,
+                });
                 if let Some(window) = window_id {
                     payload["window_id"] = window.into();
                 }
@@ -1148,6 +1167,19 @@ impl HostApi {
                         "the caller cannot receive this action",
                     ));
                 }
+            }
+            BindingOutcome::Shown { surface } => {
+                let mut payload = serde_json::json!({
+                    "surface_id": surface,
+                    "user": *principal == Principal::Window,
+                });
+                if let Some(window) = window_id {
+                    payload["window_id"] = window.into();
+                }
+                let _ = self
+                    .shared
+                    .hub
+                    .publish(call.client_id, "client_shown", payload);
             }
             BindingOutcome::Handled => {}
         }

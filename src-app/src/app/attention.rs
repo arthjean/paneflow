@@ -196,15 +196,20 @@ impl PaneFlowApp {
         surface_id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.prompts.surface_agent_prompt(surface_id).is_some() {
             self.activate_surface_prompt(surface_id, cx);
-            return;
+            return false;
         }
         let Some(loc) = self.locate_surface(surface_id) else {
             cx.notify();
-            return;
+            return false;
         };
+        let moved = self
+            .nav_root()
+            .and_then(|root| root.focused_pane(window, cx))
+            .and_then(|focused| focused.read(cx).active_terminal_opt().cloned())
+            .is_none_or(|terminal| terminal.read(cx).surface_id() != surface_id);
         let (ws_idx, pane) = (loc.workspace_idx, loc.pane);
         let surface_idx = pane.read(cx).surfaces().iter().position(|surface| {
             surface
@@ -217,6 +222,7 @@ impl PaneFlowApp {
         self.activate_workspace_at(ws_idx, WorkspaceFocusTarget::Pane { pane }, window, cx);
         self.jump_cursor = Some(surface_id);
         self.activate_surface_prompt(surface_id, cx);
+        moved
     }
 }
 

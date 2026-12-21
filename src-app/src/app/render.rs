@@ -459,6 +459,7 @@ impl Render for PaneFlowApp {
             }
             let content = Self::menu_bar_actions(content, cx).capture_key_down(cx.listener(
                 |this, event: &gpui::KeyDownEvent, window, cx| {
+                    this.window_touched = true;
                     this.handle_client_shortcut(None, event, window, cx);
                 },
             ));
@@ -473,6 +474,10 @@ impl Render for PaneFlowApp {
         self.settle_dock_restore_focus(window, cx);
         self.settle_diff_dock_picker_focus(window, cx);
         self.settle_layout_focus(window, cx);
+        if std::mem::take(&mut self.user_moved_focus) {
+            self.claim_the_focused_terminal(window, cx);
+        }
+        self.window_size = Some(window.bounds().size);
         if self.note_layout_focus(window, cx)
             && let Some(sidebar) = self.sidebar_view.clone()
         {
@@ -827,6 +832,7 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_open_file_finder))
             .on_action(cx.listener(Self::handle_diff_new_terminal_tab))
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                this.window_touched = true;
                 if cx.has_active_drag() && e.keystroke.key == "escape" {
                     this.cancel_sidebar_tab_drag(cx);
                     cx.stop_active_drag(window);
@@ -837,6 +843,7 @@ impl Render for PaneFlowApp {
             }))
             .capture_any_mouse_down(
                 cx.listener(|this, _e: &gpui::MouseDownEvent, _window, _cx| {
+                    this.window_touched = true;
                     this.sidebar_tab_drag.forget_press();
                 }),
             )

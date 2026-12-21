@@ -78,6 +78,14 @@ pub(super) fn dispatch(
             crate::structural::split_by_key(worker, principal, surface, direction)
         }
         action => {
+            let shows = matches!(
+                action,
+                Action::NewTab
+                    | Action::NextTab
+                    | Action::PreviousTab
+                    | Action::Undo
+                    | Action::Zoom
+            );
             let state = worker.layout.current_state();
             let at = state
                 .find_surface(SurfaceId(surface))
@@ -133,13 +141,30 @@ pub(super) fn dispatch(
                 Action::Layout(preset) => Op::ApplyPreset { tab, preset },
                 Action::Client | Action::Split(_) | Action::Session(_) => unreachable!(),
             };
-            crate::registry::registry().and_then(|registry| {
-                registry.call(worker, "layout.apply", &json!({"ops":[op]}), principal)
-            })
+            let workspace = ws.id;
+            crate::registry::registry()
+                .and_then(|registry| {
+                    registry.call(worker, "layout.apply", &json!({"ops":[op]}), principal)
+                })
+                .map_err(super::lane_error)?;
+            return Ok(shows
+                .then(|| shown_surface(worker, workspace))
+                .flatten()
+                .map_or(BindingOutcome::Handled, |surface| BindingOutcome::Shown {
+                    surface,
+                }));
         }
     };
     result.map_err(super::lane_error)?;
     Ok(BindingOutcome::Handled)
+}
+
+fn shown_surface(worker: &Worker, workspace: paneflow_layout::WorkspaceId) -> Option<u64> {
+    let state = worker.layout.current_state();
+    let ws = state.workspaces.iter().find(|ws| ws.id == workspace)?;
+    let tab = ws.tabs.get(ws.active_tab)?;
+    let pane = tab.zoomed.or(tab.focused)?;
+    Some(tab.root.as_ref()?.pane(pane)?.active_surface()?.id.0)
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ pub(crate) struct DragState {
     pub(crate) start_pos: f32,
     pub(crate) start_ratio_before: f32,
     pub(crate) start_ratio_after: f32,
+    pub(crate) claimed: bool,
 }
 
 pub struct LayoutChild {

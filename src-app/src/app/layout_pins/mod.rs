@@ -4,6 +4,7 @@ mod create_close;
 mod events;
 mod ids;
 mod lua;
+mod ownership;
 mod pane_status;
 mod parity;
 mod prompts;
@@ -95,6 +96,7 @@ pin_shards!(
     events,
     ids,
     lua,
+    ownership,
     pane_status,
     parity,
     prompts,
@@ -649,6 +651,7 @@ impl<'a> Rig<'a> {
                 start_pos: 0.0,
                 start_ratio_before: children[0].ratio.get(),
                 start_ratio_after: children[1].ratio.get(),
+                claimed: false,
             }));
             children[0].ratio.set(before);
             children[1].ratio.set(after);

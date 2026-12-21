@@ -4799,7 +4799,8 @@
             "workspace_id": 1
           },
           "result": {
-            "handled": true
+            "handled": true,
+            "owner": "client:9f1c"
           }
         }
       ],
@@ -4930,6 +4931,12 @@
         "properties": {
           "handled": {
             "type": "boolean"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4941,7 +4948,7 @@
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface."
+      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns the client that owns the terminal, when one does."
     },
     {
       "audience": "anyone",
@@ -5024,13 +5031,13 @@
         "required": [
           "handled"
         ],
-        "title": "KeyResult",
+        "title": "ActionResult",
         "type": "object"
       },
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events."
+      "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag."
     },
     {
       "audience": "anyone",
@@ -5845,7 +5852,7 @@
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff."
+      "summary": "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request."
     },
     {
       "audience": "anyone",
@@ -5858,6 +5865,7 @@
           },
           "result": {
             "cols": 120,
+            "owner": "client:1",
             "rows": 40
           }
         }
@@ -5946,7 +5954,7 @@
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias."
+      "summary": "Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one."
     },
     {
       "audience": "not_pane",

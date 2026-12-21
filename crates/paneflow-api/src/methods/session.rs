@@ -437,7 +437,7 @@ pub struct OwnParams {
 method! {
     SurfaceOwn {
         name: "surface.own",
-        summary: "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff.",
+        summary: "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.",
         owner: HOST,
         fallback: NO_FALLBACK,
         gate: Gate::Open,
@@ -465,7 +465,7 @@ pub struct TerminalResizeParams {
 method! {
     TerminalResize {
         name: "terminal.resize",
-        summary: "Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias.",
+        summary: "Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one.",
         owner: HOST,
         fallback: NO_FALLBACK,
         gate: Gate::Open,
@@ -475,7 +475,7 @@ method! {
         ordered: true,
         params: TerminalResizeParams,
         result: Fields,
-        examples: [({"surface_id": 1, "cols": 120, "rows": 40} => {"cols": 120, "rows": 40})],
+        examples: [({"surface_id": 1, "cols": 120, "rows": 40} => {"cols": 120, "rows": 40, "owner": "client:1"})],
     }
 }
 

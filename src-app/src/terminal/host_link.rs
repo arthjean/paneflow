@@ -465,9 +465,13 @@ pub(crate) enum HostRoute {
 
 impl HostRoute {
     pub(super) fn client(&self, hello: &ClientHello) -> Result<HostClient, HostClientError> {
+        HostClient::over_control(self.link()?, hello)
+    }
+
+    pub(super) fn link(&self) -> Result<Link, HostClientError> {
         match self {
-            Self::Local(path) => crate::control_link::client(path, hello),
-            Self::Remote(link) => HostClient::over_control(link.clone(), hello),
+            Self::Local(path) => crate::control_link::link(path),
+            Self::Remote(link) => Ok(link.clone()),
         }
     }
 
@@ -554,6 +558,7 @@ fn open_stream_on(
             STREAM_OPEN_DEADLINE,
         )
         .map_err(fail)?;
+        super::note_ownership_scope_change();
     }
     let ticket = reply["ticket"]
         .as_str()

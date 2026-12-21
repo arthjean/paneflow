@@ -817,6 +817,7 @@ impl PaneFlowApp {
     pub(crate) fn reconcile_layout(&mut self, view: Snapshot, cx: &mut Context<Self>) {
         let focused_before = model_focus(self.layout.model.state());
         self.layout.model.restore(view);
+        crate::terminal::note_ownership_scope_change();
         let linked = self.layout.sync.is_live();
         let missing: Vec<(SurfaceId, Option<paneflow_config::schema::SessionId>, bool)> = self
             .layout

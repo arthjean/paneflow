@@ -393,7 +393,7 @@ paneflow.agent_prompt.resolve = function(params) end
 ---@class paneflow.client.action.result
 ---@field handled boolean
 
----Run an action from the current keymap. Window actions return to the caller as client_action events.
+---Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag.
 ---@param params paneflow.client.action.params
 ---@return paneflow.client.action.result? result
 ---@return string? message
@@ -453,8 +453,9 @@ paneflow.client.follow = function(params) end
 
 ---@class paneflow.client.key.result
 ---@field handled boolean
+---@field owner? string
 
----Match a shortcut or encode the key using the terminal modes of a workspace surface.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns the client that owns the terminal, when one does.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message
@@ -1182,7 +1183,7 @@ paneflow.surface.list = function(params) end
 
 ---@class paneflow.surface.own.result
 
----Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies on handoff.
+---Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request.
 ---@param params paneflow.surface.own.params?
 ---@return paneflow.surface.own.result? result
 ---@return string? message
@@ -1458,7 +1459,7 @@ paneflow.terminal = {}
 
 ---@class paneflow.terminal.resize.result
 
----Resize a terminal owned by this client. Use workspace_id and surface_id, a session, or a surface.list alias.
+---Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one.
 ---@param params paneflow.terminal.resize.params
 ---@return paneflow.terminal.resize.result? result
 ---@return string? message

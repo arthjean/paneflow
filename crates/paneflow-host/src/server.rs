@@ -3664,12 +3664,24 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(request["payload"]["owner"], id);
-            for method in ["terminal.resize", "session.resize"] {
-                let refused = control
-                    .call(method, json!({"session":session,"cols":120,"rows":40}))
-                    .unwrap();
-                assert_eq!(refused["error"]["code"], "refused", "{refused}");
-            }
+            let remembered = control
+                .call(
+                    "terminal.resize",
+                    json!({"session":session,"scope_session":scope,"cols":cols,"rows":25}),
+                )
+                .unwrap();
+            assert_eq!(
+                remembered["payload"],
+                json!({"cols":cols,"rows":25,"owner":id}),
+                "{remembered}"
+            );
+            let refused = control
+                .call(
+                    "session.resize",
+                    json!({"session":session,"cols":120,"rows":40}),
+                )
+                .unwrap();
+            assert_eq!(refused["error"]["code"], "refused", "{refused}");
         }
         assert!(
             client
@@ -3682,7 +3694,11 @@ mod tests {
         assert_eq!(host.checkpoint(&session, None).unwrap().cols, 103);
         first.into_socket().drop_without_close();
         event(&mut second, third.client_id(), "lost");
-        assert_eq!(host.checkpoint(&session, None).unwrap().cols, 80);
+        let inherited = host
+            .checkpoint(&session, None)
+            .map(|checkpoint| (checkpoint.cols, checkpoint.rows))
+            .unwrap();
+        assert_eq!(inherited, (80, 25));
         let mut resumed = open(Some(&token));
         assert_eq!(resumed.client_id(), id);
         event(&mut resumed, &id, "restore");
@@ -3696,13 +3712,381 @@ mod tests {
         let second_id = second.client_id().to_owned();
         event(&mut second, &second_id, "lost");
         let after = host.checkpoint(&session, None).unwrap();
-        assert_eq!((after.cols, after.rows), (84, 24));
+        assert_eq!((after.cols, after.rows), (84, 25));
         let detached = resumed
             .call("surface.own", json!({"session":session}))
             .unwrap();
         assert_eq!(detached["error"]["code"], "bad_request", "{detached}");
         drop((second, third, resumed));
         host.stop(&request_scope, None).unwrap();
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_take_by_the_current_owner_applies_a_new_size_and_only_a_new_one() {
+        use paneflow_wire::client::{Control, Opened, hello};
+        let (_home, host, server) = start();
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("ownership-test")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let Opened::Welcome(control) = Control::open(
+            server.endpoint(),
+            &hello(1, 1, None),
+            Duration::from_secs(10),
+        )
+        .unwrap() else {
+            panic!("no welcome")
+        };
+        let mut control = *control;
+        let issued = control
+            .call("data.connect", json!({"session":session}))
+            .unwrap();
+        let ticket =
+            crate::data_stream::Ticket::decode(issued["payload"]["ticket"].as_str().unwrap())
+                .unwrap();
+        let mut stream = crate::data_stream::DataStream::hello(
+            server.endpoint(),
+            crate::data_stream::TERMINAL_SUBPROTOCOL,
+            ticket,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).unwrap();
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let take = |control: &mut Control, cols: u16, rows: u16| {
+            let reply = control
+                .call(
+                    "surface.own",
+                    json!({"session":session,"mode":"take","preferred_size":{"cols":cols,"rows":rows}}),
+                )
+                .unwrap();
+            assert_eq!(reply["payload"]["owner"], control.client_id(), "{reply}");
+        };
+        take(&mut control, 103, 27);
+        assert_eq!(grid(), (103, 27));
+        take(&mut control, 84, 24);
+        assert_eq!(
+            grid(),
+            (84, 24),
+            "a take by the client that already owns the terminal applies its size"
+        );
+        for _ in 0..5 {
+            take(&mut control, 84, 24);
+        }
+        take(&mut control, 91, 25);
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let marker = b"\"cols\":91";
+        while !seen.windows(marker.len()).any(|window| window == marker) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the viewer never saw the last resize"
+            );
+            if let crate::data_stream::StreamRead::Bytes(bytes) =
+                stream.read(Duration::from_millis(250))
+            {
+                seen.extend(bytes);
+            }
+        }
+        let same = b"\"cols\":84";
+        assert_eq!(
+            seen.windows(same.len())
+                .filter(|window| window == same)
+                .count(),
+            1,
+            "a take by the owner with its remembered size resizes nothing and tells no viewer"
+        );
+        drop(control);
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_take_after_the_owner_left_outranks_its_restore_and_the_returning_client_learns_the_owner()
+    {
+        use paneflow_wire::client::{Control, Opened, hello};
+        let (_home, host, server) = start();
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("ownership-test")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let open = |token: Option<&str>| {
+            let Opened::Welcome(control) = Control::open(
+                server.endpoint(),
+                &hello(1, 1, token),
+                Duration::from_secs(10),
+            )
+            .unwrap() else {
+                panic!("no welcome")
+            };
+            *control
+        };
+        let attach = |control: &mut Control| {
+            use crate::data_stream::{DataStream, TERMINAL_SUBPROTOCOL, Ticket};
+            let issued = control
+                .call("data.connect", json!({"session":session}))
+                .unwrap();
+            let ticket = Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+            DataStream::hello(
+                server.endpoint(),
+                TERMINAL_SUBPROTOCOL,
+                ticket,
+                Duration::from_secs(10),
+            )
+            .unwrap()
+        };
+        let owner_event = |control: &mut Control| {
+            let message = control.event().unwrap();
+            assert_eq!(
+                message["payload"]["type"], "surface_owner_changed",
+                "{message}"
+            );
+            message["payload"]["payload"].clone()
+        };
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).unwrap();
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let mut away = open(None);
+        let away_id = away.client_id().to_owned();
+        let token = away.reconnect_token().to_owned();
+        let _away_stream = attach(&mut away);
+        away.call(
+            "surface.own",
+            json!({"session":session,"mode":"take","preferred_size":{"cols":103,"rows":27}}),
+        )
+        .unwrap();
+        let mut staying = open(None);
+        let staying_id = staying.client_id().to_owned();
+        let _staying_stream = attach(&mut staying);
+        staying
+            .call(
+                "surface.own",
+                json!({"session":session,"mode":"request","preferred_size":{"cols":84,"rows":24}}),
+            )
+            .unwrap();
+        assert_eq!(grid(), (103, 27));
+        away.into_socket().drop_without_close();
+        let handoff = owner_event(&mut staying);
+        assert_eq!(
+            (&handoff["owner"], &handoff["reason"]),
+            (&json!(staying_id), &json!("lost"))
+        );
+        let taken = staying
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], staying_id, "{taken}");
+        let mut back = open(Some(&token));
+        assert_eq!(back.client_id(), away_id);
+        let told = owner_event(&mut back);
+        assert_eq!(
+            grid(),
+            (84, 24),
+            "a take by a user who acted after the owner left keeps the terminal"
+        );
+        assert_eq!(
+            told["owner"], staying_id,
+            "a returning client learns who owns the terminal: {told}"
+        );
+        drop((back, staying));
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_non_owner_resize_is_remembered_until_that_client_owns_the_terminal() {
+        use paneflow_wire::client::{Control, Opened, hello};
+        let (_home, host, server) = start();
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("remembered-size")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let open = || {
+            let Opened::Welcome(control) = Control::open(
+                server.endpoint(),
+                &hello(1, 1, None),
+                Duration::from_secs(10),
+            )
+            .unwrap() else {
+                panic!("no welcome")
+            };
+            *control
+        };
+        let attach = |control: &mut Control| {
+            use crate::data_stream::{DataStream, TERMINAL_SUBPROTOCOL, Ticket};
+            let issued = control
+                .call("data.connect", json!({"session":session}))
+                .unwrap();
+            let ticket = Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+            DataStream::hello(
+                server.endpoint(),
+                TERMINAL_SUBPROTOCOL,
+                ticket,
+                Duration::from_secs(10),
+            )
+            .unwrap()
+        };
+        let owner_event = |control: &mut Control, owner: &str, reason: &str| {
+            let message = control.event().unwrap();
+            let payload = &message["payload"]["payload"];
+            assert_eq!(payload["owner"], owner, "{message}");
+            assert_eq!(payload["reason"], reason, "{message}");
+        };
+        let size = |cols: u16, rows: u16| json!({"session":session,"cols":cols,"rows":rows,"cell":{"width":9,"height":17}});
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).unwrap();
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let mut first = open();
+        let mut second = open();
+        let unattached = second.call("terminal.resize", size(70, 20)).unwrap();
+        assert_eq!(unattached["error"]["code"], "refused", "{unattached}");
+        let _first_stream = attach(&mut first);
+        let second_stream = attach(&mut second);
+        let first_id = first.client_id().to_owned();
+        let second_id = second.client_id().to_owned();
+
+        let unowned = first.call("terminal.resize", size(91, 26)).unwrap();
+        assert_eq!(
+            unowned["payload"],
+            json!({"cols":91,"rows":26}),
+            "{unowned}"
+        );
+        assert_eq!(grid(), (91, 26), "with no owner a resize applies at once");
+
+        let taken = first
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], first_id, "{taken}");
+        owner_event(&mut first, &first_id, "take");
+        let remembered = second.call("terminal.resize", size(102, 33)).unwrap();
+        assert_eq!(
+            remembered["payload"],
+            json!({"cols":102,"rows":33,"owner":first_id}),
+            "{remembered}"
+        );
+        assert_eq!(grid(), (91, 26), "a non-owner's size waits");
+
+        let taken = second
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], second_id, "{taken}");
+        owner_event(&mut first, &second_id, "take");
+        assert_eq!(grid(), (102, 33), "a take applies the size it remembered");
+
+        let waiting = first.call("terminal.resize", size(88, 22)).unwrap();
+        assert_eq!(waiting["payload"]["owner"], second_id, "{waiting}");
+        assert_eq!(grid(), (102, 33));
+        second_stream.close(crate::data_stream::CLOSE_STREAM_ENDED);
+        owner_event(&mut first, &first_id, "disconnect");
+        assert_eq!(
+            grid(),
+            (88, 22),
+            "the next owner's remembered size applies with no resize after the handoff"
+        );
+        drop((first, second));
+        host.stop(&session, None).unwrap();
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn a_client_that_only_resized_never_inherits_the_terminal() {
+        use paneflow_wire::client::{Control, Opened, hello};
+        let (_home, host, server) = start();
+        let mut client =
+            HostClient::connect(server.endpoint(), &ClientHello::local("resize-only")).unwrap();
+        let (session, _) = create_shell(&mut client);
+        let open = |token: Option<&str>| {
+            let Opened::Welcome(control) = Control::open(
+                server.endpoint(),
+                &hello(1, 1, token),
+                Duration::from_secs(10),
+            )
+            .unwrap() else {
+                panic!("no welcome")
+            };
+            *control
+        };
+        let attach = |control: &mut Control| {
+            use crate::data_stream::{DataStream, TERMINAL_SUBPROTOCOL, Ticket};
+            let issued = control
+                .call("data.connect", json!({"session":session}))
+                .unwrap();
+            let ticket = Ticket::decode(issued["payload"]["ticket"].as_str().unwrap()).unwrap();
+            DataStream::hello(
+                server.endpoint(),
+                TERMINAL_SUBPROTOCOL,
+                ticket,
+                Duration::from_secs(10),
+            )
+            .unwrap()
+        };
+        let next_owner = |control: &mut Control| {
+            let message = control.event().unwrap();
+            assert_eq!(
+                message["payload"]["type"], "surface_owner_changed",
+                "{message}"
+            );
+            message["payload"]["payload"]["owner"].clone()
+        };
+        let size = |cols: u16, rows: u16| json!({"session":session,"cols":cols,"rows":rows});
+        let grid = || {
+            let checkpoint = host.checkpoint(&session, None).unwrap();
+            (checkpoint.cols, checkpoint.rows)
+        };
+        let mut owner = open(None);
+        let mut older = open(None);
+        let mut newer = open(None);
+        let owner_stream = attach(&mut owner);
+        let _older_stream = attach(&mut older);
+        let _newer_stream = attach(&mut newer);
+        let taken = owner
+            .call("surface.own", json!({"session":session,"mode":"take"}))
+            .unwrap();
+        assert_eq!(taken["payload"]["owner"], owner.client_id(), "{taken}");
+        for (control, cols) in [(&mut older, 81), (&mut newer, 83)] {
+            let remembered = control.call("terminal.resize", size(cols, 21)).unwrap();
+            assert_eq!(
+                remembered["payload"]["owner"],
+                owner.client_id(),
+                "{remembered}"
+            );
+        }
+        assert_ne!(grid(), (83, 21));
+
+        owner_stream.close(crate::data_stream::CLOSE_STREAM_ENDED);
+        assert_eq!(
+            next_owner(&mut newer),
+            Value::Null,
+            "a client that only resized does not inherit the terminal"
+        );
+        assert_eq!(
+            grid(),
+            (83, 21),
+            "with no claimant left the newest remembered size applies"
+        );
+
+        let token = older.reconnect_token().to_owned();
+        let older_id = older.client_id().to_owned();
+        older.into_socket().drop_without_close();
+        let mut resumed = open(Some(&token));
+        assert_eq!(resumed.client_id(), older_id);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let reply = loop {
+            let reply = resumed.call("terminal.resize", size(85, 23)).unwrap();
+            if reply.get("payload").is_some() || Instant::now() > deadline {
+                break reply;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(
+            reply["payload"],
+            json!({"cols":85,"rows":23}),
+            "a resize-only client that comes back still does not own the terminal: {reply}"
+        );
+        assert_eq!(grid(), (85, 23));
+        drop((owner, newer, resumed));
         host.stop(&session, None).unwrap();
         server.stop().unwrap();
     }

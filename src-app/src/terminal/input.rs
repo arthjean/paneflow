@@ -746,6 +746,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle(cx).focus(window, cx);
+        self.terminal.claim_terminal();
 
         if event.button == MouseButton::Left
             && let Some(metrics) = self.scrollbar_hit(event.position)
@@ -1201,6 +1202,9 @@ impl TerminalView {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        if crate::keybindings::a_user_acts() {
+            self.terminal.claim_terminal();
+        }
 
         for entry in clipboard.entries() {
             if let ClipboardEntry::ExternalPaths(ext_paths) = entry
@@ -1260,6 +1264,7 @@ impl TerminalView {
         _cx: &mut Context<Self>,
     ) {
         if let Some(text) = paths_to_pty_text(paths.paths(), self.terminal.shell_quoting) {
+            self.terminal.claim_terminal();
             self.write_paste_text(&text);
         }
     }
@@ -1427,6 +1432,7 @@ impl TerminalView {
             let mut delta_x = self.horizontal_scroll_remainder as i32;
             self.horizontal_scroll_remainder -= delta_x as f32;
             if delta_x != 0 || delta_y != 0 {
+                self.terminal.touch_terminal();
                 let (x_px, y_px) = self.pointer_position(event.position);
                 let limit = paneflow_api::methods::surface::MAX_WHEEL_LINES;
                 while delta_x != 0 || delta_y != 0 {
@@ -1464,6 +1470,7 @@ impl TerminalView {
             for _ in 0..count {
                 buf.extend_from_slice(arrow);
             }
+            self.terminal.touch_terminal();
             self.terminal.write_to_pty(buf);
             return;
         }
@@ -1621,6 +1628,17 @@ impl TerminalView {
         moving
     }
 
+    fn claim_for_a_page_key(&mut self) {
+        if !crate::keybindings::a_user_acts() {
+            return;
+        }
+        if crate::keybindings::a_held_key_repeats() {
+            self.terminal.touch_terminal();
+        } else {
+            self.terminal.claim_terminal();
+        }
+    }
+
     pub(super) fn handle_scroll_page_up(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let alt_screen = self
             .terminal
@@ -1628,6 +1646,7 @@ impl TerminalView {
             .modes()
             .contains(Modes::ALT_SCREEN);
         if alt_screen {
+            self.claim_for_a_page_key();
             self.terminal.write_to_pty(b"\x1b[5~".as_slice());
             return;
         }
@@ -1646,6 +1665,7 @@ impl TerminalView {
             .modes()
             .contains(Modes::ALT_SCREEN);
         if alt_screen {
+            self.claim_for_a_page_key();
             self.terminal.write_to_pty(b"\x1b[6~".as_slice());
             return;
         }

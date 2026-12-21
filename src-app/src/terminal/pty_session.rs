@@ -164,6 +164,8 @@ pub struct TerminalState {
     pub(crate) remote: bool,
     pub(crate) hosted: Option<HostedSession>,
     pub(crate) host_link: HostLinkState,
+    stream_link: HostLinkState,
+    control_stalled: bool,
     ghostty: GhosttySession,
     ghostty_events_rx: Option<UnboundedReceiver<GhosttyUiEvent>>,
     backend_failure: Option<TerminalBackendFailureDiagnostics>,
@@ -249,12 +251,22 @@ impl TerminalState {
         self.ghostty.resize(size);
     }
 
+    pub(crate) fn claim_terminal(&self) {
+        self.ghostty
+            .claim(super::ghostty_session::ClaimAct::Discrete);
+    }
+
+    pub(crate) fn touch_terminal(&self) {
+        self.ghostty
+            .claim(super::ghostty_session::ClaimAct::Repeated);
+    }
+
     #[cfg(test)]
     pub(super) fn promote_ghostty(&mut self, spawned: SpawnedGhostty) {
         self.ghostty.promote();
         self.child_pid = spawned.child_pid;
         self.current_cwd = Some(spawned.cwd.to_string_lossy().into_owned());
-        self.host_link = HostLinkState::Attached;
+        self.mark_host_link(HostLinkState::Attached);
         self.set_osc52_mode(self.promoted_osc52_mode());
         self.cursor_blinking = true;
         self.dirty = true;
@@ -296,7 +308,7 @@ impl TerminalState {
                 generation: hosted.attachment.generation,
             });
         }
-        self.host_link = HostLinkState::Attached;
+        self.mark_host_link(HostLinkState::Attached);
         self.set_osc52_mode(self.promoted_osc52_mode());
         self.cursor_blinking = true;
         self.dirty = true;
@@ -311,6 +323,12 @@ impl TerminalState {
     }
 
     pub(super) fn mark_host_link(&mut self, state: HostLinkState) {
+        self.stream_link = state;
+        let state = if self.control_stalled && self.stream_link == HostLinkState::Attached {
+            HostLinkState::Reconnecting
+        } else {
+            self.stream_link.clone()
+        };
         if !state.accepts_input()
             && let Ok(mut pending) = self.pending_input.lock()
         {
@@ -506,6 +524,8 @@ impl TerminalState {
             remote: false,
             hosted: None,
             host_link: HostLinkState::Attaching,
+            stream_link: HostLinkState::Attaching,
+            control_stalled: false,
             ghostty,
             ghostty_events_rx: Some(events_rx),
             backend_failure: None,
@@ -716,6 +736,10 @@ impl TerminalState {
             }
             GhosttyUiEvent::HostLink(state) => {
                 self.mark_host_link(state);
+            }
+            GhosttyUiEvent::ControlLane(ready) => {
+                self.control_stalled = !ready;
+                self.mark_host_link(self.stream_link.clone());
             }
             GhosttyUiEvent::HostNotice(message) => {
                 self.pending_host_notices.push(message);
@@ -1194,6 +1218,34 @@ mod title_filter_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_lane_back_before_the_stream_never_shows_the_view_attached() {
+        let mut state = TerminalState::new_display_only(24, 80);
+        state.process_ghostty_event(GhosttyUiEvent::HostLink(HostLinkState::Attached));
+        state.process_ghostty_event(GhosttyUiEvent::ControlLane(false));
+        assert_eq!(
+            state.host_link,
+            HostLinkState::Reconnecting,
+            "a stalled control lane shows the view not ready"
+        );
+        state.process_ghostty_event(GhosttyUiEvent::HostLink(HostLinkState::Reconnecting));
+        state.process_ghostty_event(GhosttyUiEvent::ControlLane(true));
+        assert_eq!(
+            state.host_link,
+            HostLinkState::Reconnecting,
+            "a control lane back while the stream is still down does not show the view attached"
+        );
+        state.process_ghostty_event(GhosttyUiEvent::HostLink(HostLinkState::Attached));
+        assert_eq!(state.host_link, HostLinkState::Attached);
+        state.process_ghostty_event(GhosttyUiEvent::ControlLane(false));
+        state.process_ghostty_event(GhosttyUiEvent::HostLink(HostLinkState::Attached));
+        assert_eq!(
+            state.host_link,
+            HostLinkState::Reconnecting,
+            "a stream attach while the control lane is stalled keeps the view not ready"
+        );
+    }
 
     #[test]
     fn spawn_failure_is_reported_once_without_sensitive_error_text() {

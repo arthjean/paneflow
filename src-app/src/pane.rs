@@ -1941,6 +1941,9 @@ impl Pane {
                 .text_color(ui.text_muted_color)
                 .on_click(cx.listener(|this, _e: &ClickEvent, window, cx| {
                     this.focus_handle(cx).focus(window, cx);
+                    if let Some(terminal) = this.active_terminal_opt() {
+                        terminal.read(cx).claim_terminal();
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }))

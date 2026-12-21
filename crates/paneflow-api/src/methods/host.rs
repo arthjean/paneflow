@@ -470,8 +470,15 @@ pub struct SurfaceAttachment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionResult {
+    pub handled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct KeyResult {
     pub handled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -492,7 +499,7 @@ pub struct ClientActionParams {
 method! {
     ClientAction {
         name: "client.action",
-        summary: "Run an action from the current keymap. Window actions return to the caller as client_action events.",
+        summary: "Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {
@@ -503,7 +510,7 @@ method! {
         reply: Reply::Ready,
         ordered: true,
         params: ClientActionParams,
-        result: KeyResult,
+        result: ActionResult,
         examples: [({"action":"open_settings"} => {"handled":true})],
     }
 }
@@ -511,7 +518,7 @@ method! {
 method! {
     ClientKey {
         name: "client.key",
-        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface.",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns the client that owns the terminal, when one does.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {
@@ -523,7 +530,7 @@ method! {
         ordered: true,
         params: ClientKeyParams,
         result: KeyResult,
-        examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true})],
+        examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true, "owner": "client:9f1c"})],
     }
 }
 

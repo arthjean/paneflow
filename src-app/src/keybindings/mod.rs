@@ -21,6 +21,39 @@ pub fn action_for_name(name: &str) -> Option<Box<dyn gpui::Action>> {
     registry::action_from_name(name)
 }
 
+thread_local! {
+    static SCRIPTED_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REPEATED_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn a_user_acts() -> bool {
+    !SCRIPTED_DISPATCH.with(std::cell::Cell::get)
+}
+
+pub fn a_held_key_repeats() -> bool {
+    REPEATED_DISPATCH.with(std::cell::Cell::get)
+}
+
+pub fn dispatch_repeated(
+    window: &mut gpui::Window,
+    action: Box<dyn gpui::Action>,
+    cx: &mut gpui::App,
+) {
+    cx.defer(|_| REPEATED_DISPATCH.with(|repeated| repeated.set(true)));
+    window.dispatch_action(action, cx);
+    cx.defer(|_| REPEATED_DISPATCH.with(|repeated| repeated.set(false)));
+}
+
+pub fn dispatch_from_script(
+    window: &mut gpui::Window,
+    action: Box<dyn gpui::Action>,
+    cx: &mut gpui::App,
+) {
+    cx.defer(|_| SCRIPTED_DISPATCH.with(|scripted| scripted.set(true)));
+    window.dispatch_action(action, cx);
+    cx.defer(|_| SCRIPTED_DISPATCH.with(|scripted| scripted.set(false)));
+}
+
 pub fn builtin_actions() -> Vec<paneflow_api::methods::config::BuiltinAction> {
     registry::builtin_actions()
         .map(

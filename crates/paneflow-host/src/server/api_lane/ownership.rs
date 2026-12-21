@@ -5,7 +5,7 @@ use serde_json::json;
 
 pub(super) type Owners = HashMap<SessionId, Surface>;
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 struct Size {
     cols: u16,
     rows: u16,
@@ -30,6 +30,13 @@ impl Size {
         Ok(size)
     }
 
+    fn keeping_cell_of(self, previous: Option<Self>) -> Self {
+        Self {
+            cell: self.cell.or(previous.and_then(|size| size.cell)),
+            ..self
+        }
+    }
+
     fn apply(
         self,
         host: &SessionHost,
@@ -41,6 +48,7 @@ impl Size {
     }
 }
 
+#[derive(Clone)]
 struct Claim {
     alias: Option<u64>,
     client: String,
@@ -49,7 +57,11 @@ struct Claim {
     source_generation: Option<u64>,
     take: bool,
     connected: bool,
-    size: Option<Size>,
+}
+
+struct Remembered {
+    by: Claim,
+    size: Size,
 }
 
 impl Claim {
@@ -115,6 +127,8 @@ pub(super) struct Surface {
     owner: Option<String>,
     restore: Option<String>,
     claims: Vec<Claim>,
+    sizes: Vec<Remembered>,
+    applied: Option<Size>,
 }
 
 impl Surface {
@@ -125,21 +139,70 @@ impl Surface {
             owner: None,
             restore: None,
             claims: Vec::new(),
+            sizes: Vec::new(),
+            applied: None,
         }
     }
 
-    fn claim(&mut self, mut claim: Claim) {
-        let previous = self
-            .claims
-            .iter()
-            .position(|c| c.client == claim.client)
-            .map(|i| self.claims.remove(i));
-        claim.size = claim.size.or_else(|| previous.and_then(|c| c.size));
+    fn is_empty(&self) -> bool {
+        self.claims.is_empty() && self.sizes.is_empty()
+    }
+
+    fn claim(&mut self, claim: Claim, size: Option<Size>) {
+        self.claims.retain(|c| c.client != claim.client);
+        if let Some(size) = size {
+            self.remember(claim.clone(), size);
+        }
+        if claim.take {
+            self.restore = None;
+        }
         if (claim.take || self.owner.is_none()) && self.owner.as_ref() != Some(&claim.client) {
             self.restore = None;
             self.owner = Some(claim.client.clone());
         }
         self.claims.push(claim);
+    }
+
+    fn remember(&mut self, by: Claim, size: Size) {
+        let previous = self
+            .sizes
+            .iter()
+            .position(|r| r.by.client == by.client)
+            .map(|i| self.sizes.remove(i).size);
+        self.sizes.push(Remembered {
+            by: Claim {
+                take: false,
+                connected: true,
+                ..by
+            },
+            size: size.keeping_cell_of(previous),
+        });
+    }
+
+    fn size_of(&self, client: &str) -> Option<Size> {
+        self.sizes
+            .iter()
+            .find(|r| r.by.client == client)
+            .map(|r| r.size)
+    }
+
+    fn unowned_size(&self, eligible: impl Fn(&Claim) -> bool) -> Option<Size> {
+        self.sizes
+            .iter()
+            .rev()
+            .find(|r| r.by.connected && eligible(&r.by))
+            .map(|r| r.size)
+    }
+
+    fn sizes_follow(&mut self, client: &str, reason: &str) {
+        match reason {
+            "lost" | "restore" => {
+                for remembered in self.sizes.iter_mut().filter(|r| r.by.client == client) {
+                    remembered.by.connected = reason == "restore";
+                }
+            }
+            _ => self.sizes.retain(|r| r.by.client != client),
+        }
     }
 
     fn next_owner(&self, eligible: impl Fn(&Claim) -> bool) -> Option<String> {
@@ -151,6 +214,7 @@ impl Surface {
     }
 
     fn transition(&mut self, client: &str, reason: &str, eligible: impl Fn(&Claim) -> bool) {
+        self.sizes_follow(client, reason);
         let Some(index) = self.claims.iter().position(|c| c.client == client) else {
             return;
         };
@@ -207,7 +271,8 @@ impl Surface {
         retain: impl Fn(&Claim) -> bool,
         eligible: impl Fn(&Claim) -> bool,
     ) {
-        self.claims.retain(retain);
+        self.claims.retain(&retain);
+        self.sizes.retain(|r| retain(&r.by));
         if self
             .restore
             .as_ref()
@@ -226,7 +291,7 @@ impl Surface {
     }
 
     fn publish(
-        &self,
+        &mut self,
         host: &SessionHost,
         session: &SessionId,
         previous: Option<String>,
@@ -235,26 +300,24 @@ impl Surface {
         if self.owner == previous {
             return;
         }
-        if let Some(size) = self
-            .claims
-            .iter()
-            .find(|c| Some(&c.client) == self.owner.as_ref())
-            .and_then(|c| c.size)
-            && let Err(error) = size.apply(host, session, self.generation)
-        {
-            log::warn!("Could not restore the size of {session}: {error:?}");
+        let size = match &self.owner {
+            Some(owner) => self.size_of(owner),
+            None => self.unowned_size(eligible_owner(host, session, self.generation, self.address)),
+        };
+        if let Some(size) = size {
+            match size.apply(host, session, self.generation) {
+                Ok(()) => self.applied = Some(size),
+                Err(error) => {
+                    self.applied = None;
+                    log::warn!("Could not restore the size of {session}: {error:?}");
+                }
+            }
         }
-        let payload = json!({
-            "session": session,
-            "workspace_id": self.address.map(|a| a.0),
-            "surface_id": self.address.map(|a| a.1),
-            "owner": self.owner,
-            "previous_owner": previous,
-            "reason": reason
-        });
+        let payload = self.owner_payload(session, previous, reason);
         let mut recipients = self
             .claims
             .iter()
+            .chain(self.sizes.iter().map(|r| &r.by))
             .filter(|c| c.connected)
             .map(|c| c.client.clone())
             .collect::<std::collections::HashSet<_>>();
@@ -268,12 +331,46 @@ impl Surface {
                 recipients.insert(client.clone());
             }
         }
+        self.send_owner(host, &payload, recipients);
+    }
+
+    fn remind(&self, host: &SessionHost, session: &SessionId, client: &str) {
+        let known = self
+            .claims
+            .iter()
+            .chain(self.sizes.iter().map(|r| &r.by))
+            .any(|c| c.connected && c.client == client);
+        if known {
+            let payload = self.owner_payload(session, self.owner.clone(), "restore");
+            self.send_owner(host, &payload, [client.to_owned()]);
+        }
+    }
+
+    fn owner_payload(&self, session: &SessionId, previous: Option<String>, reason: &str) -> Value {
+        json!({
+            "session": session,
+            "workspace_id": self.address.map(|a| a.0),
+            "surface_id": self.address.map(|a| a.1),
+            "owner": self.owner,
+            "previous_owner": previous,
+            "reason": reason
+        })
+    }
+
+    fn send_owner(
+        &self,
+        host: &SessionHost,
+        payload: &Value,
+        recipients: impl IntoIterator<Item = String>,
+    ) {
+        let shared = host.control_shared();
         for client in recipients {
             let mut event = payload.clone();
             if self.address.is_none() {
                 let alias = self
                     .claims
                     .iter()
+                    .chain(self.sizes.iter().map(|r| &r.by))
                     .find(|c| c.client == client)
                     .and_then(|c| c.alias);
                 event["surface_id"] = json!(alias);
@@ -326,9 +423,13 @@ impl ControlShared {
                     reason,
                     eligible_owner(host, session, generation, None),
                 );
+                let unchanged = surface.owner == previous;
                 surface.publish(host, session, previous, reason);
+                if restore && unchanged {
+                    surface.remind(host, session, client);
+                }
             }
-            if surface.claims.is_empty() {
+            if surface.is_empty() {
                 owners.remove(session);
             }
         }
@@ -343,7 +444,7 @@ impl ControlShared {
         rows: u16,
         cell: Option<CellSize>,
     ) -> Result<(), HostError> {
-        let owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
         if owners.get(session).is_some_and(|s| {
             s.owner.is_some() && host.current_generation(session) == Some(s.generation)
         }) {
@@ -351,11 +452,23 @@ impl ControlShared {
                 "only the surface owner can resize this terminal".into(),
             ));
         }
+        if let Some(surface) = owners.get_mut(session) {
+            surface.applied = None;
+        }
         host.resize(session, generation, cols, rows, cell)
     }
 }
 
 impl HostApi {
+    pub(super) fn owner_of(&self, session: &SessionId) -> Option<String> {
+        self.shared
+            .owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)
+            .and_then(|surface| surface.owner.clone())
+    }
+
     pub(super) fn pointer_grid(
         &self,
         client: &str,
@@ -372,10 +485,10 @@ impl HostApi {
             return None;
         }
         let size = surface
-            .claims
+            .sizes
             .iter()
-            .find(|c| c.connected && c.client == client)?
-            .size?;
+            .find(|r| r.by.connected && r.by.client == client)?
+            .size;
         Some((size.cols, size.rows, size.cell?))
     }
 
@@ -399,7 +512,7 @@ impl HostApi {
                             .data
                             .attached(client, session, surface.generation)))
             {
-                return !surface.claims.is_empty();
+                return !surface.is_empty();
             }
             let previous = surface.owner.clone();
             surface.transition(
@@ -407,8 +520,12 @@ impl HostApi {
                 reason,
                 eligible_owner(&self.host, session, surface.generation, address),
             );
+            let unchanged = surface.owner == previous;
             surface.publish(&self.host, session, previous, reason);
-            !surface.claims.is_empty()
+            if reason == "restore" && unchanged {
+                surface.remind(&self.host, session, client);
+            }
+            !surface.is_empty()
         });
     }
 
@@ -509,68 +626,127 @@ impl HostApi {
                 .cloned()
                 .map(Size::parse)
                 .transpose()?;
-            if !self
-                .shared
-                .hub
-                .connected_clients()
-                .iter()
-                .any(|id| id == client)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Refused,
-                    "ownership requires a live control connection",
-                ));
-            }
-            let alias = self
-                .aliases_of(client)
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .alias_of(&session);
-            let source_generation = match &call.principal.principal {
-                Principal::Pane { session, .. } => self.host.session_generation(session),
-                _ => None,
-            };
-            let claim = Claim {
-                alias,
-                client: client.to_owned(),
-                principal: call.principal.principal.clone(),
-                scope_session: params["scope_session"].as_str().map(str::to_owned),
-                source_generation,
-                take: mode == "take",
-                connected: true,
-                size,
-            };
-            if !claim.authorized(&self.host, &session) {
-                return Err(ApiError::new(
-                    ErrorCode::Refused,
-                    "the terminal is outside the current ownership scope",
-                ));
-            }
+            let claim = self.claim_of(call, &params, &session, mode == "take")?;
             let surface = owners
                 .entry(session.clone())
                 .or_insert_with(|| Surface::new(generation, address));
             let previous = surface.owner.clone();
-            surface.claim(claim);
+            surface.claim(claim, size);
+            if surface.owner == previous
+                && surface.owner.as_deref() == Some(client)
+                && let Some(size) = size.and(surface.size_of(client))
+                && Some(size) != surface.applied
+            {
+                surface.applied = None;
+                size.apply(&self.host, &session, generation)?;
+                surface.applied = Some(size);
+            }
             surface.publish(&self.host, &session, previous, mode);
             return Ok(json!({"owner":surface.owner}));
         }
-        let owner = owners.get(&session).and_then(|s| s.owner.as_deref());
-        let legacy_unowned = owner.is_none() && call.method == "session.resize";
-        if owner != Some(client) && !legacy_unowned {
+        let owner = owners.get(&session).and_then(|s| s.owner.clone());
+        let owns = owner.as_deref() == Some(client);
+        if call.method == "session.resize" {
+            if owner.is_some() && !owns {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    "only the surface owner can resize this terminal",
+                ));
+            }
+            let size = Size::parse(params)?;
+            if let Some(surface) = owners.get_mut(&session) {
+                surface.applied = None;
+            }
+            size.apply(&self.host, &session, generation)?;
+            if let Some(remembered) = owners
+                .get_mut(&session)
+                .and_then(|s| s.sizes.iter_mut().find(|r| r.by.client == client))
+            {
+                remembered.size = size.keeping_cell_of(Some(remembered.size));
+            }
+            return Ok(json!({"cols":size.cols, "rows":size.rows}));
+        }
+        let size = Size::parse(params.clone())?;
+        if !owns
+            && !self
+                .shared
+                .surface_attached(client, &session, generation, address)
+        {
             return Err(ApiError::new(
                 ErrorCode::Refused,
-                "only the surface owner can resize this terminal",
+                "attach this terminal before resizing it",
             ));
         }
-        let size = Size::parse(params)?;
-        size.apply(&self.host, &session, generation)?;
-        if let Some(claim) = owners
-            .get_mut(&session)
-            .and_then(|s| s.claims.iter_mut().find(|c| c.client == client))
-        {
-            claim.size = Some(size);
+        let claim = self.claim_of(call, &params, &session, false)?;
+        let applies = owner.is_none() || owns;
+        if applies {
+            if let Some(surface) = owners.get_mut(&session) {
+                surface.applied = None;
+            }
+            size.apply(&self.host, &session, generation)?;
         }
-        Ok(json!({"cols":size.cols, "rows":size.rows}))
+        let surface = owners
+            .entry(session.clone())
+            .or_insert_with(|| Surface::new(generation, address));
+        surface.remember(claim, size);
+        if applies {
+            surface.applied = surface.size_of(client);
+        }
+        let mut reply = json!({"cols":size.cols, "rows":size.rows});
+        if let Some(owner) = &surface.owner {
+            reply["owner"] = json!(owner);
+        }
+        Ok(reply)
+    }
+
+    fn claim_of(
+        &self,
+        call: &Call<'_, Caller>,
+        params: &Value,
+        session: &SessionId,
+        take: bool,
+    ) -> Result<Claim, ApiError> {
+        let client = call.client_id;
+        if !self
+            .shared
+            .hub
+            .connected_clients()
+            .iter()
+            .any(|id| id == client)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "ownership requires a live control connection",
+            )
+            .with_data(Some(
+                json!({"reason": paneflow_wire::control::REASON_CONTROL_PENDING}),
+            )));
+        }
+        let alias = self
+            .aliases_of(client)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .alias_of(session);
+        let source_generation = match &call.principal.principal {
+            Principal::Pane { session, .. } => self.host.session_generation(session),
+            _ => None,
+        };
+        let claim = Claim {
+            alias,
+            client: client.to_owned(),
+            principal: call.principal.principal.clone(),
+            scope_session: params["scope_session"].as_str().map(str::to_owned),
+            source_generation,
+            take,
+            connected: true,
+        };
+        if !claim.authorized(&self.host, session) {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "the terminal is outside the current ownership scope",
+            ));
+        }
+        Ok(claim)
     }
 }
 
@@ -587,34 +763,77 @@ mod tests {
             source_generation: None,
             take,
             connected: true,
-            size: None,
         }
     }
 
     #[test]
     fn surface_ownership_prefers_a_take_and_only_restores_after_a_single_transfer() {
         let mut s = Surface::new(SessionGeneration::FIRST, None);
-        s.claim(claim("a", true));
-        s.claim(claim("b", true));
-        s.claim(claim("c", false));
+        s.claim(claim("a", true), None);
+        s.claim(claim("b", true), None);
+        s.claim(claim("c", false), None);
         s.transition("b", "lost", |_| true);
         assert_eq!(s.owner.as_deref(), Some("a"));
         s.transition("a", "disconnect", |_| true);
         s.transition("b", "restore", |_| true);
         assert_eq!(s.owner.as_deref(), Some("c"));
         let mut s = Surface::new(SessionGeneration::FIRST, None);
-        s.claim(claim("a", true));
+        s.claim(claim("a", true), None);
         s.transition("a", "lost", |_| true);
-        s.claim(claim("b", false));
+        s.claim(claim("b", false), None);
         s.transition("a", "restore", |_| true);
         assert_eq!(s.owner.as_deref(), Some("b"));
     }
 
     #[test]
+    fn a_client_that_only_resized_keeps_its_size_but_never_owns_the_terminal() {
+        let size = |cols, cell| Size {
+            cols,
+            rows: 24,
+            cell,
+        };
+        let mut surface = Surface::new(SessionGeneration::FIRST, None);
+        let cell = CellSize {
+            width: 9,
+            height: 17,
+        };
+        surface.remember(claim("viewer", true), size(90, Some(cell)));
+        assert_eq!(surface.owner, None, "a resize never claims the terminal");
+        surface.claim(claim("owner", true), None);
+        surface.remember(claim("viewer", true), size(100, None));
+        surface.remember(claim("later", false), size(70, None));
+        assert_eq!(surface.owner.as_deref(), Some("owner"));
+        let viewer = surface.size_of("viewer").expect("the viewer's size");
+        assert_eq!((viewer.cols, viewer.cell), (100, Some(cell)));
+        surface.claim(claim("waiting", false), None);
+        surface.transition("owner", "disconnect", |_| true);
+        assert_eq!(surface.owner.as_deref(), Some("waiting"));
+        surface.transition("waiting", "disconnect", |_| true);
+        assert_eq!(surface.owner, None, "only a client that claimed inherits");
+        assert_eq!(surface.unowned_size(|_| true).map(|s| s.cols), Some(70));
+        assert_eq!(
+            surface
+                .unowned_size(|claim| claim.client != "later")
+                .map(|s| s.cols),
+            Some(100),
+            "the newest size of a client that may still own it applies"
+        );
+        surface.transition("viewer", "lost", |_| true);
+        surface.transition("viewer", "restore", |_| true);
+        assert_eq!(
+            surface.owner, None,
+            "a resize-only client that comes back does not own"
+        );
+        surface.transition("later", "detach", |_| true);
+        surface.transition("viewer", "disconnect", |_| true);
+        assert!(surface.is_empty(), "a departing client's size is forgotten");
+    }
+
+    #[test]
     fn a_claim_retained_after_moving_keeps_its_grace_period() {
         let mut surface = Surface::new(SessionGeneration::FIRST, Some((1, 2)));
-        surface.claim(claim("owner", true));
-        surface.claim(claim("waiting", false));
+        surface.claim(claim("owner", true), None);
+        surface.claim(claim("waiting", false), None);
 
         let eligible = |claim: &Claim| claim.client != "owner";
         surface.retain_claims(|_| true, eligible);

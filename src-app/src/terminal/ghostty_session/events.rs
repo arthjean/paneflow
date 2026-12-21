@@ -20,6 +20,7 @@ pub(crate) enum GhosttyUiEvent {
     InputRejected(String),
     RuntimeFailed(String),
     HostLink(HostLinkState),
+    ControlLane(bool),
     HostNotice(String),
 }
 

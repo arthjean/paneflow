@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::History;
@@ -191,12 +191,47 @@ struct Inner {
     state: Mutex<State>,
     changed: Condvar,
     events: Mutex<Sender<LinkEvent>>,
+    watchers: Mutex<Vec<Watcher>>,
     next_id: AtomicU64,
 }
 
 #[derive(Clone)]
 pub struct Link {
     inner: Arc<Inner>,
+}
+
+struct Watcher {
+    id: u64,
+    event_type: String,
+    key: String,
+    value: Value,
+    latest: Arc<Mutex<Option<Value>>>,
+    heard: Arc<AtomicU64>,
+}
+
+pub struct Watch {
+    id: u64,
+    latest: Arc<Mutex<Option<Value>>>,
+    heard: Arc<AtomicU64>,
+    link: Weak<Inner>,
+}
+
+impl Watch {
+    pub fn take(&self) -> Option<Value> {
+        lock(&self.latest).take()
+    }
+
+    pub fn heard(&self) -> u64 {
+        self.heard.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(inner) = self.link.upgrade() {
+            lock(&inner.watchers).retain(|watcher| watcher.id != self.id);
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -261,6 +296,7 @@ impl Link {
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
                 events: Mutex::new(events),
+                watchers: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
             }),
         };
@@ -320,12 +356,36 @@ impl Link {
         Arc::as_ptr(&self.inner).addr()
     }
 
+    pub fn watch(&self, event_type: &str, key: &str, value: Value) -> Watch {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let latest = Arc::new(Mutex::new(None));
+        let heard = Arc::new(AtomicU64::new(0));
+        lock(&self.inner.watchers).push(Watcher {
+            id,
+            event_type: event_type.to_owned(),
+            key: key.to_owned(),
+            value,
+            latest: Arc::clone(&latest),
+            heard: Arc::clone(&heard),
+        });
+        Watch {
+            id,
+            latest,
+            heard,
+            link: Arc::downgrade(&self.inner),
+        }
+    }
+
     pub fn client_id(&self) -> String {
         lock(&self.inner.state).client_id.clone()
     }
 
     pub fn is_connected(&self) -> bool {
         lock(&self.inner.state).connection.is_some()
+    }
+
+    pub fn connections(&self) -> u64 {
+        lock(&self.inner.state).generation
     }
 
     fn emit(&self, event: LinkEvent) {
@@ -437,9 +497,18 @@ impl Link {
             }
             Some("event") => {
                 let payload = &message["payload"];
+                let event_type = payload["type"].as_str().unwrap_or_default().to_string();
+                let payload = payload.get("payload").cloned().unwrap_or(Value::Null);
+                for watcher in lock(&self.inner.watchers).iter().filter(|watcher| {
+                    watcher.event_type == event_type
+                        && payload[watcher.key.as_str()] == watcher.value
+                }) {
+                    *lock(&watcher.latest) = Some(payload.clone());
+                    watcher.heard.fetch_add(1, Ordering::AcqRel);
+                }
                 self.emit(LinkEvent::Event {
-                    event_type: payload["type"].as_str().unwrap_or_default().to_string(),
-                    payload: payload.get("payload").cloned().unwrap_or(Value::Null),
+                    event_type,
+                    payload,
                 });
             }
             _ => {}
@@ -578,7 +647,23 @@ impl Link {
         timeout: Duration,
     ) -> Result<Value, LinkError> {
         let required = self.required_revision(method, &payload);
-        self.send_request(method, payload, timeout, required)
+        self.send_request(method, payload, timeout, None, required)
+            .inspect_err(|error| {
+                if error.code == "revision_too_low" {
+                    self.emit(LinkEvent::RevisionTooLow);
+                }
+            })
+    }
+
+    pub fn call_sent_by(
+        &self,
+        method: &str,
+        payload: Value,
+        send_by: Instant,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        let required = self.required_revision(method, &payload);
+        self.send_request(method, payload, timeout, Some(send_by), required)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
                     self.emit(LinkEvent::RevisionTooLow);
@@ -593,7 +678,7 @@ impl Link {
         timeout: Duration,
     ) -> Result<Option<Value>, LinkError> {
         let required = self.required_revision(method, &payload);
-        match self.send_request(method, payload, timeout, required) {
+        match self.send_request(method, payload, timeout, None, required) {
             Err(error)
                 if matches!(error.code.as_str(), "revision_too_low" | "method_not_found") =>
             {
@@ -620,14 +705,23 @@ impl Link {
         method: &str,
         payload: Value,
         timeout: Duration,
+        send_by: Option<Instant>,
         required: u32,
     ) -> Reply {
         let deadline = Instant::now() + timeout;
+        let send_by = send_by.map_or(deadline, |send_by| send_by.min(deadline));
         let mut pause = REFUSED_FIRST_PAUSE;
         loop {
-            match self.send_once(method, payload.clone(), timeout, deadline, required) {
+            match self.send_once(
+                method,
+                payload.clone(),
+                timeout,
+                send_by,
+                deadline,
+                required,
+            ) {
                 Err(refused) if refused.is_capacity_refusal() => {
-                    if deadline.saturating_duration_since(Instant::now()) <= pause {
+                    if send_by.saturating_duration_since(Instant::now()) <= pause {
                         return Err(refused);
                     }
                     std::thread::sleep(pause);
@@ -643,6 +737,7 @@ impl Link {
         method: &str,
         payload: Value,
         timeout: Duration,
+        send_by: Instant,
         deadline: Instant,
         required: u32,
     ) -> Reply {
@@ -650,7 +745,7 @@ impl Link {
             writer,
             id,
             answered,
-        } = self.admit(method, required, deadline)?;
+        } = self.admit(method, required, send_by)?;
         let request = json!({"type": "request", "id": id, "method": method, "payload": payload});
         let sent = lock(&writer).text(&request.to_string(), WRITE_DEADLINE);
         if let Err(error) = sent {
@@ -808,6 +903,49 @@ mod tests {
             events.try_recv().is_err(),
             "only the explicit call requests an update"
         );
+        link.close();
+    }
+
+    #[test]
+    fn a_watcher_keeps_only_the_latest_event_of_its_key_until_it_hangs_up() {
+        let server = crate::common::serve_api(crate::ControlLimits::default(), History::shipped());
+        let (link, events) =
+            Link::open_with_channel(server.path(), LinkHello::new("app", "watch", "1"))
+                .expect("initial connection");
+        let mine = link.watch("surface_owner_changed", "session", json!("mine"));
+        let ignored = link.watch("surface_owner_changed", "session", json!("mine"));
+        drop(ignored);
+        assert_eq!(
+            lock(&link.inner.watchers).len(),
+            1,
+            "a watcher that hangs up is forgotten at once"
+        );
+        let event = |event_type: &str, session: &str, owner: u32| json!({"type":"event","payload":{"type":event_type,"payload":{"session":session,"owner":owner}}});
+        link.deliver(event("surface_owner_changed", "mine", 1));
+        for owner in 0..1000 {
+            link.deliver(event("surface_owner_changed", "other", owner));
+        }
+        link.deliver(event("workspace_view_changed", "mine", 2));
+        assert_eq!(
+            mine.take(),
+            Some(json!({"session":"mine","owner":1})),
+            "only the watched session's events count"
+        );
+        assert_eq!(mine.take(), None, "nothing new arrived since");
+        link.deliver(event("surface_owner_changed", "mine", 3));
+        link.deliver(event("surface_owner_changed", "mine", 4));
+        assert_eq!(
+            mine.take(),
+            Some(json!({"session":"mine","owner":4})),
+            "a watcher keeps only the latest change"
+        );
+        let handled = std::iter::from_fn(|| events.recv_timeout(OPEN_DEADLINE).ok())
+            .filter(|event| matches!(event, LinkEvent::Event { .. }))
+            .take(1004)
+            .count();
+        assert_eq!(handled, 1004, "the handler still sees every event");
+        drop(mine);
+        assert!(lock(&link.inner.watchers).is_empty());
         link.close();
     }
 
