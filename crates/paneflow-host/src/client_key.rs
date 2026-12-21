@@ -108,7 +108,7 @@ const KEYS: &[(&str, Key)] = &[
     ("unidentified", Key::Unidentified),
 ];
 
-fn code(key: Key) -> Result<String, String> {
+fn code(key: Key, allow_unidentified: bool) -> Result<String, String> {
     match key {
         Key::Character(c) if c.is_ascii_alphabetic() => {
             Ok(format!("key_{}", c.to_ascii_lowercase()))
@@ -116,11 +116,13 @@ fn code(key: Key) -> Result<String, String> {
         Key::Character(c @ '0'..='9') => Ok(format!("digit_{c}")),
         Key::Function(n @ 1..=25) => Ok(format!("f{n}")),
         Key::Function(n) => Err(format!("unsupported function key f{n}")),
-        _ => Ok(KEYS
+        _ => KEYS
             .iter()
             .find(|(_, k)| *k == key)
-            .map_or("unidentified", |(name, _)| name)
-            .to_owned()),
+            .map(|(name, _)| *name)
+            .or_else(|| allow_unidentified.then_some("unidentified"))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("unsupported key {key:?}")),
     }
 }
 
@@ -168,7 +170,7 @@ pub fn parse_modifiers(value: &str) -> Result<Modifiers, String> {
 
 pub fn to_wire(input: &KeyInput) -> Result<ClientKey, String> {
     Ok(ClientKey {
-        key: code(input.key)?,
+        key: code(input.key, input.composing || !input.text.is_empty())?,
         mods: names(input.modifiers),
         consumed_mods: names(input.consumed_modifiers),
         text: input.text.clone(),

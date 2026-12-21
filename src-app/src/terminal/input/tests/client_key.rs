@@ -2,7 +2,7 @@ use super::super::{ghostty_key_input, ghostty_text_key_input};
 use gpui::{Keystroke, Modifiers};
 use paneflow_host::client_key::{from_wire, to_wire};
 use paneflow_terminal_ghostty::{
-    DisplayTerminal, KeyAction, KeyInput, TerminalAppearance, WindowSize,
+    DisplayTerminal, Key, KeyAction, KeyInput, TerminalAppearance, WindowSize,
 };
 
 fn corpus() -> Vec<(String, KeyInput)> {
@@ -137,7 +137,7 @@ fn client_key_matches_replica_bytes() {
 }
 
 #[test]
-fn client_key_matches_rex_fields_for_altgr() {
+fn client_key_matches_protocol_fields_for_altgr() {
     let stroke = Keystroke {
         key: "e".into(),
         key_char: Some("€".into()),
@@ -155,4 +155,54 @@ fn client_key_matches_rex_fields_for_altgr() {
             "unshifted_codepoint": 101, "composing": false, "action": "press"
         })
     );
+}
+
+#[test]
+fn client_key_reports_an_unrepresentable_logical_key() {
+    let stroke = Keystroke {
+        key: "é".into(),
+        key_char: None,
+        modifiers: Modifiers::default(),
+    };
+    let input = ghostty_key_input(&stroke, KeyAction::Press).unwrap();
+    assert_eq!(input.key, Key::Character('é'));
+    assert!(input.text.is_empty());
+    assert_eq!(
+        to_wire(&input).unwrap_err(),
+        "unsupported key Character('é')"
+    );
+}
+
+#[test]
+fn client_key_preserves_committed_text_without_a_physical_code() {
+    let stroke = Keystroke {
+        key: "é".into(),
+        key_char: Some("é".into()),
+        modifiers: Modifiers::default(),
+    };
+    let input = ghostty_text_key_input(&stroke, KeyAction::Press, true, "é");
+    assert_eq!(input.key, Key::Character('é'));
+    let wire = to_wire(&input).unwrap();
+    assert_eq!(wire.key, "unidentified");
+    let decoded =
+        from_wire(serde_json::from_slice(&serde_json::to_vec(&wire).unwrap()).unwrap()).unwrap();
+    assert_eq!(decoded.text, "é");
+    assert_eq!(decoded.unshifted_codepoint, Some('é'));
+
+    for (cursor, keypad, kitty) in [(false, false, 0), (true, false, 0), (false, true, 0)]
+        .into_iter()
+        .chain([1, 2, 4, 8, 16, 31].map(|flags| (false, false, flags)))
+    {
+        let mut replica = terminal(cursor, keypad, kitty);
+        let mut server = terminal(cursor, keypad, kitty);
+        let expected = replica.encode_key(&input).unwrap();
+        if !cursor && !keypad && kitty == 0 {
+            assert_eq!(expected, "é".as_bytes());
+        }
+        assert_eq!(
+            server.encode_key(&decoded).unwrap(),
+            expected,
+            "cursor={cursor} keypad={keypad} kitty={kitty}"
+        );
+    }
 }
