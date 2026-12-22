@@ -6,7 +6,7 @@ pub(super) enum RuntimeMessage {
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
     KeyInput(Box<TypedKey>),
-    Surface(EventParams),
+    Surface(EventParams, BottomReturn),
     PasteInput {
         text: String,
         allow_unsafe: bool,
@@ -105,7 +105,7 @@ impl RuntimeMessage {
         match self {
             Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
             Self::KeyInput(input) => Some(key_input_bytes(&input.params)),
-            Self::Surface(params) => Some(surface_input_bytes(params)),
+            Self::Surface(params, _) => Some(surface_input_bytes(params)),
             Self::PasteInput { text, .. } => Some(text.len()),
             _ => None,
         }

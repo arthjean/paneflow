@@ -9,8 +9,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use super::clipboard_gate::ClipboardGate;
 use super::ghostty_session::{
-    GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent, MissedDrag,
-    ProgramNotification,
+    BottomReturn, GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent,
+    MissedDrag, ProgramNotification, UserScroll,
 };
 use super::host_link::{HostLinkState, HostedAttachment, HostedSession};
 use super::marks::SharedMarkRing;
@@ -65,6 +65,7 @@ enum PendingTerminalInput {
         allow_unsafe: bool,
         location: paneflow_terminal_ghostty::ClipboardLocation,
         origin: InputOrigin,
+        bottom_return: BottomReturn,
     },
 }
 
@@ -130,19 +131,26 @@ impl PendingTerminalInput {
         match self {
             Self::Raw(bytes, origin) => ghostty.write_from(bytes.clone().into_owned(), *origin),
             Self::Key(key) => ghostty.write_key(key.clone()),
-            Self::Surface(params) => ghostty.write_surface_event(params.clone()),
+            Self::Surface(params) => {
+                ghostty.write_surface_event(params.clone(), BottomReturn::NotNeeded)
+            }
             Self::Paste {
                 target: Some(target),
                 text,
                 allow_unsafe,
+                bottom_return,
                 ..
-            } => ghostty.write_surface_event(Self::paste_params(*target, text, *allow_unsafe)),
+            } => ghostty.write_surface_event(
+                Self::paste_params(*target, text, *allow_unsafe),
+                *bottom_return,
+            ),
             Self::Paste {
                 target: None,
                 text,
                 allow_unsafe,
                 location,
                 origin,
+                ..
             } => ghostty.write_paste(text.clone(), *allow_unsafe, *location, *origin),
         }
     }
@@ -195,6 +203,7 @@ pub struct TerminalState {
     pub(super) pending_clipboard_ops: Vec<String>,
     pub(super) pending_notifications: Vec<ProgramNotification>,
     pub(super) pending_host_notices: Vec<String>,
+    pub(super) return_to_bottom: Option<UserScroll>,
     pub cached_foreground_command: Option<String>,
     pub pane_scanned: bool,
     pub cursor_blinking: bool,
@@ -509,6 +518,7 @@ impl TerminalState {
             pending_clipboard_ops: Vec::new(),
             pending_notifications: Vec::new(),
             pending_host_notices: Vec::new(),
+            return_to_bottom: None,
             cached_foreground_command: None,
             pane_scanned: false,
             cursor_blinking: false,
@@ -700,6 +710,9 @@ impl TerminalState {
             }
             GhosttyUiEvent::HostNotice(message) => {
                 self.pending_host_notices.push(message);
+            }
+            GhosttyUiEvent::ReturnToBottom(typed_after) => {
+                self.return_to_bottom = Some(typed_after);
             }
         }
     }
@@ -984,23 +997,24 @@ impl TerminalState {
         window_id: Option<u64>,
         input: paneflow_terminal_ghostty::KeyInput,
         option_as_meta: bool,
+        bottom_return: BottomReturn,
     ) -> BackendInputResult {
         let Ok(key) = paneflow_host::client_key::to_wire(&input) else {
             return BackendInputResult::Rejected;
         };
-        self.dispatch_ghostty_input(
-            PendingTerminalInput::Key(self.ghostty.type_key(
-                paneflow_api::methods::host::ClientKeyParams {
-                    workspace_id,
-                    surface_id,
-                    window_id,
-                    attachment: None,
-                    key,
-                    option_as_meta,
-                },
-            )),
-            true,
-        )
+        let mut typed = self
+            .ghostty
+            .type_key(paneflow_api::methods::host::ClientKeyParams {
+                workspace_id,
+                surface_id,
+                window_id,
+                attachment: None,
+                key,
+                option_as_meta,
+                shortcut_only: matches!(bottom_return, BottomReturn::UnlessBound(_)),
+            });
+        typed.bottom_return = bottom_return;
+        self.dispatch_ghostty_input(PendingTerminalInput::Key(typed), true)
     }
 
     pub(super) fn retarget_pending_events(&mut self, workspace_id: u64, surface_id: u64) {
@@ -1038,6 +1052,7 @@ impl TerminalState {
         text: String,
         allow_unsafe: bool,
         location: paneflow_terminal_ghostty::ClipboardLocation,
+        bottom_return: BottomReturn,
     ) -> BackendInputResult {
         self.dispatch_ghostty_input(
             PendingTerminalInput::Paste {
@@ -1046,6 +1061,7 @@ impl TerminalState {
                 allow_unsafe,
                 location,
                 origin: InputOrigin::Typed,
+                bottom_return,
             },
             true,
         )
@@ -1299,6 +1315,7 @@ mod tests {
                     attachment: None,
                     key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
                     option_as_meta: false,
+                    shortcut_only: false,
                 },
             ))
         };
@@ -1323,7 +1340,8 @@ mod tests {
                 2,
                 None,
                 test_key_input(paneflow_terminal_ghostty::KeyAction::Press),
-                false
+                false,
+                BottomReturn::NotNeeded,
             ),
             BackendInputResult::Accepted
         );
@@ -1341,6 +1359,7 @@ mod tests {
                 "paste".to_string(),
                 false,
                 paneflow_terminal_ghostty::ClipboardLocation::Primary,
+                BottomReturn::NotNeeded,
             ),
             BackendInputResult::Accepted
         );

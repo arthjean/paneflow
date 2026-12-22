@@ -108,7 +108,7 @@ impl ReconnectBackoff {
 
 enum ControlRequest {
     Key(Box<TypedKey>, Instant),
-    Surface(EventParams, Instant),
+    Surface(EventParams, BottomReturn, Instant),
     Input(Vec<u8>, InputOrigin, Instant),
     BindRuntime(Option<&'static str>),
     Resize(ResizeCause),
@@ -155,7 +155,7 @@ fn pasted(params: &EventParams) -> bool {
 impl ControlRequest {
     fn acts_on_the_pane(&self) -> bool {
         match self {
-            Self::Key(key, _) => pressed(&key.params),
+            Self::Key(key, _) => pressed(&key.params) && !key.params.shortcut_only,
             Self::Claim(_) | Self::Touch(_) => true,
             _ => false,
         }
@@ -164,7 +164,7 @@ impl ControlRequest {
     fn typed_by_the_user(&self) -> bool {
         match self {
             Self::Key(key, _) => pressed(&key.params),
-            Self::Surface(params, _) => pasted(params),
+            Self::Surface(params, ..) => pasted(params),
             Self::Input(_, origin, _) => *origin == InputOrigin::Typed,
             _ => false,
         }
@@ -173,7 +173,7 @@ impl ControlRequest {
     fn deadline(&self, budget: Duration, answered: Option<Instant>) -> Option<Instant> {
         match self {
             Self::Key(_, queued)
-            | Self::Surface(_, queued)
+            | Self::Surface(_, _, queued)
             | Self::Input(_, _, queued)
             | Self::Claim(queued)
             | Self::Touch(queued) => Some(answered.map_or(*queued, |at| at.max(*queued)) + budget),
@@ -673,6 +673,36 @@ struct HostControl {
     stalled: bool,
     gone: bool,
     appearance_unsupported: bool,
+    keys_down: KeysDown,
+    returned_after: Option<UserScroll>,
+}
+
+#[derive(Default)]
+struct KeysDown(std::collections::HashMap<String, KeySeenBy>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeySeenBy {
+    Window,
+    Program,
+}
+
+impl KeysDown {
+    fn answered(&mut self, key: &paneflow_api::client_key::ClientKey, seen_by: KeySeenBy) {
+        use paneflow_api::client_key::KeyAction;
+        match key.action {
+            KeyAction::Press | KeyAction::Repeat => {
+                let known = self.0.entry(key.key.clone()).or_insert(seen_by);
+                if seen_by == KeySeenBy::Program {
+                    *known = seen_by;
+                }
+            }
+            KeyAction::Release => {}
+        }
+    }
+
+    fn released_in_the_window(&mut self, key: &str) -> bool {
+        self.0.remove(key) == Some(KeySeenBy::Window)
+    }
 }
 
 impl HostControl {
@@ -694,6 +724,8 @@ impl HostControl {
             stalled: false,
             gone: false,
             appearance_unsupported: false,
+            keys_down: KeysDown::default(),
+            returned_after: None,
         }
     }
 
@@ -861,21 +893,78 @@ impl HostControl {
         }
     }
 
+    fn return_to_bottom(&mut self, inner: &SessionInner, typed_after: UserScroll) {
+        self.returned_after = Some(typed_after);
+        let _ = inner
+            .events_tx
+            .unbounded_send(GhosttyUiEvent::ReturnToBottom(typed_after));
+    }
+
+    fn write_an_end_typed_on_the_way_to_the_bottom(&self, key: &mut TypedKey) {
+        if let BottomReturn::UnlessBound(typed_after) = key.bottom_return
+            && self.returned_after == Some(typed_after)
+        {
+            key.bottom_return = BottomReturn::WhenWritten(typed_after);
+            key.params.shortcut_only = false;
+        }
+    }
+
+    fn server_is_out_of_reach(&self) -> bool {
+        self.known_link
+            .as_ref()
+            .is_some_and(|link| !link.is_connected())
+            || (self.client.is_none() && self.backing_off())
+    }
+
     fn send_key(&mut self, inner: &SessionInner, link: &HostLinkShared, key: TypedKey) {
         let TypedKey {
             mut params,
+            bottom_return,
             selection_generation,
         } = key;
-        params.attachment = Some(self.surface_attachment());
         let pressed = pressed(&params);
+        if !pressed && self.keys_down.released_in_the_window(&params.key.key) {
+            return;
+        }
+        params.attachment = Some(self.surface_attachment());
+        let returns_unless_bound = matches!(bottom_return, BottomReturn::UnlessBound(_));
+        if let BottomReturn::UnlessBound(typed_after) = bottom_return
+            && (self.server_is_out_of_reach() || self.lane(inner, link).is_none())
+        {
+            self.keys_down.answered(&params.key, KeySeenBy::Window);
+            self.return_to_bottom(inner, typed_after);
+            return;
+        }
         let Some(client) = self.lane(inner, link) else {
             self.refuse_unattached(inner, link, "key", pressed);
             return;
         };
-        match client.call("client.key", serde_json::json!(params)) {
+        let answer = client.call("client.key", serde_json::json!(params));
+        let (bound, written) = match &answer {
+            Ok(reply) => (reply["bound"] == true, reply["written"] == true),
+            Err(error) => (error.is_action_failure(), false),
+        };
+        self.keys_down.answered(
+            &params.key,
+            if bound || returns_unless_bound {
+                KeySeenBy::Window
+            } else {
+                KeySeenBy::Program
+            },
+        );
+        match bottom_return {
+            BottomReturn::WhenWritten(typed_after) if written => {
+                self.return_to_bottom(inner, typed_after);
+            }
+            BottomReturn::UnlessBound(typed_after) if !bound => {
+                self.return_to_bottom(inner, typed_after);
+            }
+            _ => {}
+        }
+        match answer {
             Ok(reply) => {
                 input_delivered(inner);
-                if pressed && reply["written"] == true {
+                if pressed && written {
                     drop_selection_typed_over(inner, selection_generation);
                 }
                 if let Some(owner) = reply["owner"].as_str().filter(|_| pressed) {
@@ -884,7 +973,7 @@ impl HostControl {
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                refuse_after_call(inner, "key", &error, pressed);
+                refuse_after_call(inner, "key", &error, pressed && !returns_unless_bound);
             }
         }
     }
@@ -894,6 +983,7 @@ impl HostControl {
         inner: &SessionInner,
         link: &HostLinkShared,
         mut params: EventParams,
+        bottom_return: BottomReturn,
     ) {
         params.attachment = Some(self.surface_attachment());
         let pasted = pasted(&params);
@@ -917,7 +1007,12 @@ impl HostControl {
                         .to_owned(),
                 ));
             }
-            Ok(_) => input_delivered(inner),
+            Ok(_) => {
+                input_delivered(inner);
+                if let BottomReturn::WhenWritten(typed_after) = bottom_return {
+                    self.return_to_bottom(inner, typed_after);
+                }
+            }
             Err(error) => {
                 self.note_input_failure(&error);
                 refuse_after_call(inner, "surface", &error, pasted);
@@ -1053,6 +1148,10 @@ impl HostControl {
                 drop(queued);
                 ControlRequest::Claim(at)
             }
+            ControlRequest::Key(mut key, at) => {
+                self.write_an_end_typed_on_the_way_to_the_bottom(&mut key);
+                ControlRequest::Key(key, at)
+            }
             request => request,
         };
         let reattached = link.resize_after_reconnect.swap(false, Ordering::AcqRel);
@@ -1076,8 +1175,8 @@ impl HostControl {
             ControlRequest::Key(key, _) => {
                 self.send_key(inner, link, *key);
             }
-            ControlRequest::Surface(params, _) => {
-                self.send_surface_event(inner, link, params);
+            ControlRequest::Surface(params, bottom_return, _) => {
+                self.send_surface_event(inner, link, params, bottom_return);
             }
             ControlRequest::BindRuntime(runtime_id) => {
                 self.bind_runtime(link, runtime_id);
@@ -1421,7 +1520,7 @@ pub(super) fn run_attached_runtime(
                     RuntimeMessage::Input(_)
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
-                        | RuntimeMessage::Surface(_)
+                        | RuntimeMessage::Surface(..)
                         | RuntimeMessage::PasteInput { .. }
                 ) {
                     publish_gate.interactive_until =
@@ -1596,12 +1695,15 @@ pub(super) fn run_attached_runtime(
                 control.enqueue_input(&inner, ControlRequest::Key(key, Instant::now()));
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::Surface(params))) => {
+            Ok(Some(RuntimeMessage::Surface(params, bottom_return))) => {
                 release_queued_input_bytes(&inner, surface_input_bytes(&params));
                 if let SurfaceEvent::Paste { text, .. } = &params.event {
                     paste_trace.note_paste(text.len());
                 }
-                control.enqueue_input(&inner, ControlRequest::Surface(params, Instant::now()));
+                control.enqueue_input(
+                    &inner,
+                    ControlRequest::Surface(params, bottom_return, Instant::now()),
+                );
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::PasteInput {
@@ -3365,6 +3467,99 @@ paneflow.bind('y','broken')
     }
 
     #[test]
+    fn end_leaves_the_history_at_once_when_the_server_is_out_of_reach() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut tapped = TappedHost::open();
+        let (mirror, _pending, mut events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let mut control = tapped.control(&RuntimeTimings {
+            control_budget: Duration::from_secs(2),
+            ..RuntimeTimings::default()
+        });
+        control.serve(&link, &mirror.inner, ControlRequest::Touch(Instant::now()));
+        assert!(control.client.is_some());
+        let route = tapped.attachment.route.link().unwrap();
+        let _ = tapped.server.take().expect("a server").stop();
+        eventually("the connection never went down", || !route.is_connected());
+
+        let mut end = mirror.type_key(
+            serde_json::from_value(serde_json::json!({
+                "workspace_id": 1, "surface_id": 1, "shortcut_only": true,
+                "key": {"key":"end","mods":"","consumed_mods":"","text":"",
+                        "unshifted_codepoint":0,"composing":false,"action":"press"}
+            }))
+            .unwrap(),
+        );
+        end.bottom_return = BottomReturn::UnlessBound(UserScroll::default());
+        control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Key(Box::new(end), Instant::now()),
+        );
+        let mut returned = false;
+        while let Ok(event) = events.try_recv() {
+            returned |= matches!(event, GhosttyUiEvent::ReturnToBottom(_));
+        }
+        assert!(returned);
+        assert!(
+            control.client.is_some() && !control.stalled,
+            "End waited out a call to a server it cannot reach"
+        );
+    }
+
+    #[test]
+    fn a_held_key_the_program_saw_once_is_released_in_the_program() {
+        use paneflow_api::client_key::{ClientKey, KeyAction};
+
+        let key = |action| {
+            let mut key: ClientKey = serde_json::from_value(serde_json::json!({
+                "key":"key_a","mods":"","consumed_mods":"","text":"a",
+                "unshifted_codepoint":0,"composing":false,"action":"press"
+            }))
+            .unwrap();
+            key.action = action;
+            key
+        };
+        for (held, stays_in_the_window) in [
+            (vec![(KeyAction::Press, KeySeenBy::Window)], true),
+            (vec![(KeyAction::Repeat, KeySeenBy::Window)], true),
+            (vec![], false),
+            (vec![(KeyAction::Press, KeySeenBy::Program)], false),
+            (
+                vec![
+                    (KeyAction::Press, KeySeenBy::Program),
+                    (KeyAction::Repeat, KeySeenBy::Window),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    (KeyAction::Press, KeySeenBy::Window),
+                    (KeyAction::Repeat, KeySeenBy::Program),
+                    (KeyAction::Repeat, KeySeenBy::Window),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    (KeyAction::Press, KeySeenBy::Program),
+                    (KeyAction::Press, KeySeenBy::Window),
+                ],
+                false,
+            ),
+        ] {
+            let mut keys = KeysDown::default();
+            for (action, seen_by) in &held {
+                keys.answered(&key(*action), *seen_by);
+            }
+            assert_eq!(keys.released_in_the_window("key_a"), stays_in_the_window);
+            assert!(!keys.released_in_the_window("key_a"));
+        }
+    }
+
+    #[test]
     fn a_server_that_refuses_the_control_hello_sees_a_bounded_number_of_them() {
         let _accounting = checkpoint_accounting_lock();
         let tapped = TappedHost::open();
@@ -4180,6 +4375,7 @@ paneflow.bind('y','broken')
                 action: paneflow_api::client_key::KeyAction::Press,
             },
             option_as_meta: false,
+            shortcut_only: false,
         };
 
         let (first, _first_events) = open(other_target, other_stream, first_size);

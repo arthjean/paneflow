@@ -460,6 +460,11 @@ pub struct ClientKeyParams {
     pub key: crate::client_key::ClientKey,
     #[serde(default)]
     pub option_as_meta: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Run the shortcut the key is bound to, if any, and never write the key to the program"
+    )]
+    pub shortcut_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -477,6 +482,11 @@ pub struct ActionResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct KeyResult {
     pub handled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "True when a shortcut took the key; the client then keeps the key's release to itself"
+    )]
+    pub bound: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(
         description = "True when the key wrote bytes to the program; absent when a shortcut took the key or the terminal's modes encode nothing for it"
@@ -523,7 +533,7 @@ method! {
 method! {
     ClientKey {
         name: "client.key",
-        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.",
+        summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         gate: Gate::Scripting {

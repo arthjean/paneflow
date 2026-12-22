@@ -822,10 +822,10 @@ mod tests {
         }
         let labels = ["PF_FIRST", "PF_SECOND"];
         for (view, label) in views.iter().zip(labels) {
-            view.update(cx, |v, cx| {
+            view.update(cx, |v, _| {
                 assert!(v.terminal.hosted_stop_target().is_none());
                 assert!(v.terminal.current_cwd.is_none());
-                v.commit_text(&format!("echo {label}"), cx);
+                v.commit_text(&format!("echo {label}"));
                 v.write_text("\r").unwrap();
             });
         }

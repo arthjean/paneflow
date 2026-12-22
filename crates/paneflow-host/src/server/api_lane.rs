@@ -1116,7 +1116,7 @@ impl HostApi {
             let generation = input_generation(host, &session, attachment).ok_or_else(missing)?;
             Ok::<_, ApiError>((session, generation))
         };
-        let handled = serde_json::json!({"handled":true});
+        let mut handled = serde_json::json!({"handled":true});
         let (window_id, outcome, session, repeat) = if call.method == "client.action" {
             let params: ClientActionParams =
                 serde_json::from_value(call.payload).map_err(invalid)?;
@@ -1155,6 +1155,9 @@ impl HostApi {
                     .map_err(worker_error)?,
                 None => BindingOutcome::Unbound,
             };
+            if outcome == BindingOutcome::Unbound && params.shortcut_only {
+                return Ok(handled);
+            }
             if outcome == BindingOutcome::Unbound {
                 let failed = |error| {
                     api_error(&error_to_envelope(
@@ -1174,12 +1177,14 @@ impl HostApi {
 
                 let result = paneflow_api::methods::host::KeyResult {
                     handled: true,
+                    bound: false,
                     written,
                     owner: self.owner_of(&session),
                 };
                 return serde_json::to_value(result)
                     .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()));
             }
+            handled["bound"] = true.into();
             (
                 params.window_id,
                 outcome,

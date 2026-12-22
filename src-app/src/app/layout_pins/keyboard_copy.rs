@@ -142,7 +142,16 @@ fn pin_the_copy_key_copies_the_selection_and_only_a_key_sent_to_the_program_clea
         let _ = view.terminal.session_backend().scroll_to_viewport_row(0);
     });
     select_word(&terminal, rig.cx, "PF_SELECTED");
+    let place = |rig: &mut Rig<'_>| {
+        terminal.read_with(rig.cx, |view, _| {
+            let backend = view.terminal.session_backend();
+            let metrics = backend.grid_metrics();
+            metrics.topmost_line.0 + metrics.display_offset as i32
+        })
+    };
+    let copied_from = place(&mut rig);
     copies(&mut rig, &terminal, "PF_SELECTED", "made in the history");
+    assert_eq!(place(&mut rig), copied_from, "the copy keeps its place");
     terminal.read_with(rig.cx, |view, _| {
         view.terminal.session_backend().scroll_to_bottom();
     });

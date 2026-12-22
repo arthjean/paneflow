@@ -24,6 +24,7 @@ pub(crate) enum GhosttyUiEvent {
     HostLink(HostLinkState),
     ControlLane(bool),
     HostNotice(String),
+    ReturnToBottom(UserScroll),
 }
 
 impl GhosttyUiEvent {

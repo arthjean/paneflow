@@ -9,6 +9,7 @@ use paneflow_config::schema::{TerminalConfig, TerminalSurfaceProfile};
 
 use super::TerminalState;
 use super::element::TerminalElement;
+use super::ghostty_session::BottomReturn;
 use super::host_link::{
     self, AttachRequest, FinalText, HostLinkEnd, HostLinkState, HostedAttachment, ResolveOutcome,
     SessionIntent,
@@ -338,6 +339,7 @@ pub struct TerminalView {
     pub(super) horizontal_scroll_remainder: f32,
     pub(super) app_scroll_remainder: f32,
     pub(super) scroll_motion: super::scroll_motion::TerminalScroll,
+    pub(super) user_scroll: super::ghostty_session::UserScroll,
     pub(super) scroll_clock: super::scroll_motion::ScrollClock,
     pub(super) scroll_overrides_program: bool,
     #[cfg(debug_assertions)]
@@ -986,6 +988,7 @@ impl TerminalView {
                 16.0,
                 1.0,
             ),
+            user_scroll: super::ghostty_session::UserScroll::default(),
             scroll_clock: super::scroll_motion::ScrollClock::default(),
             scroll_overrides_program: false,
             #[cfg(debug_assertions)]
@@ -1295,9 +1298,40 @@ impl TerminalView {
         }
     }
 
+    pub(super) fn away_from_bottom(&self) -> bool {
+        self.scroll_motion.is_active()
+            || self
+                .terminal
+                .session_backend()
+                .grid_metrics()
+                .display_offset
+                > 0
+    }
+
+    fn return_to_bottom_unless_scrolled(&mut self) {
+        let typed_after = self.terminal.return_to_bottom.take();
+        if typed_after != Some(self.user_scroll) {
+            return;
+        }
+        self.scroll_motion.reset();
+        if !self.terminal.session_backend().scroll_to_bottom() {
+            self.terminal.return_to_bottom = typed_after;
+        }
+        self.terminal.dirty = true;
+    }
+
+    pub(super) fn bottom_return_when_written(&self) -> BottomReturn {
+        if self.away_from_bottom() {
+            BottomReturn::WhenWritten(self.user_scroll)
+        } else {
+            BottomReturn::NotNeeded
+        }
+    }
+
     pub(super) fn write_client_key(
         &self,
         input: paneflow_terminal_ghostty::KeyInput,
+        bottom_return: BottomReturn,
     ) -> super::pty_session::BackendInputResult {
         self.terminal.write_ghostty_key(
             self.launch.workspace_id,
@@ -1305,13 +1339,11 @@ impl TerminalView {
             self.client_action_target(),
             input,
             self.option_as_meta,
+            bottom_return,
         )
     }
 
-    pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.settle_smooth_scroll() {
-            cx.notify();
-        }
+    pub fn commit_text(&mut self, text: &str) {
         let was_composing = !self.ime_marked_text.is_empty();
         self.ime_marked_text.clear();
         {
@@ -1346,7 +1378,7 @@ impl TerminalView {
             let mut release = input.clone();
             release.action = paneflow_terminal_ghostty::KeyAction::Release;
             release.text.clear();
-            let result = self.write_client_key(input);
+            let result = self.write_client_key(input, self.bottom_return_when_written());
             if result == super::pty_session::BackendInputResult::Accepted
                 && let Some(release_id) = release_id
             {
@@ -1979,6 +2011,7 @@ fn spawn_event_pump_task(
                             for event in batch {
                                 view.terminal.process_backend_event(event);
                             }
+                            view.return_to_bottom_unless_scrolled();
                             if !missing && view.remote_missing() {
                                 cx.emit(TerminalEvent::RemoteSessionMissing);
                             }
@@ -2436,6 +2469,8 @@ pub(crate) use tests::{
 #[cfg(test)]
 mod tests {
     mod exact_cells;
+    mod typed_keys;
+
     use gpui::Entity;
 
     use super::*;
@@ -3142,6 +3177,34 @@ mod tests {
         shared.stop();
     }
 
+    fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
+        let Some(&length) = frame.get(1) else {
+            return (0, Vec::new());
+        };
+        let (length, at) = match length & 0x7f {
+            126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
+            127 => (
+                usize::try_from(u64::from_be_bytes(
+                    frame[2..10].try_into().unwrap_or_default(),
+                ))
+                .unwrap_or(usize::MAX),
+                10,
+            ),
+            short => (usize::from(short), 2),
+        };
+        if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
+            return (0, Vec::new());
+        }
+        let key = &frame[at..at + 4];
+        let data = frame[at + 4..]
+            .iter()
+            .take(length)
+            .enumerate()
+            .map(|(index, byte)| byte ^ key[index % 4])
+            .collect();
+        (at + 4, data)
+    }
+
     pub(crate) fn counting_endpoint(
         path: std::path::PathBuf,
         refused: bool,
@@ -3191,34 +3254,6 @@ mod tests {
             fn break_off(&self) {
                 self.peer.break_off();
             }
-        }
-
-        fn unmasked(frame: &[u8]) -> (usize, Vec<u8>) {
-            let Some(&length) = frame.get(1) else {
-                return (0, Vec::new());
-            };
-            let (length, at) = match length & 0x7f {
-                126 => (usize::from(u16::from_be_bytes([frame[2], frame[3]])), 4),
-                127 => (
-                    usize::try_from(u64::from_be_bytes(
-                        frame[2..10].try_into().unwrap_or_default(),
-                    ))
-                    .unwrap_or(usize::MAX),
-                    10,
-                ),
-                short => (usize::from(short), 2),
-            };
-            if frame[1] & 0x80 == 0 || frame.len() < at + 4 {
-                return (0, Vec::new());
-            }
-            let key = &frame[at..at + 4];
-            let data = frame[at + 4..]
-                .iter()
-                .take(length)
-                .enumerate()
-                .map(|(index, byte)| byte ^ key[index % 4])
-                .collect();
-            (at + 4, data)
         }
 
         let takes = Arc::new(AtomicUsize::new(0));
@@ -3731,7 +3766,7 @@ mod tests {
             view.set_marked_text("に".into(), cx);
             assert!(view.marked_text_range().is_some());
             assert!(view.terminal.queued_key_input_for_test().is_empty());
-            view.commit_text("日本語", cx);
+            view.commit_text("日本語");
             assert!(view.marked_text_range().is_none());
             let keys = view.terminal.queued_key_input_for_test();
             assert_eq!(keys.len(), 1);
@@ -4040,7 +4075,7 @@ mod tests {
             is_held: false,
             prefer_character_input: true,
         });
-        terminal.update(cx, |view, cx| view.commit_text("|", cx));
+        terminal.update(cx, |view, _| view.commit_text("|"));
         let keys = terminal.read_with(cx, |view, _| view.terminal.queued_key_input_for_test());
         assert_eq!(
             keys.iter().map(|key| key.text.as_str()).collect::<Vec<_>>(),
@@ -5393,37 +5428,6 @@ mod tests {
                 frame_at(terminal, cx, ended + FRAME_US);
                 frame_at(terminal, cx, ended + 2 * FRAME_US);
                 ended + 2 * FRAME_US
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn a_key_or_a_commit_during_a_glide_or_fling_requests_no_further_glide_frame(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        focus_terminal(&terminal, cx);
-        for motion in ["glide", "fling"] {
-            for keys in ["enter", "a"] {
-                let start = published(&terminal, cx).display_offset;
-                let t_us = glide_then_fling(&terminal, cx, motion);
-                assert!(is_moving(&terminal, cx), "{motion}: under way");
-                cx.simulate_keystrokes(keys);
-                cx.run_until_parked();
-                assert!(!is_moving(&terminal, cx), "{motion} {keys}: stopped");
-                assert!(
-                    !requests_a_frame(&terminal, cx, t_us + FRAME_US),
-                    "{motion} {keys}: no further glide frame"
-                );
-                assert!(frame_at(&terminal, cx, t_us + 2 * FRAME_US).is_none());
-                if keys == "enter" {
-                    eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
-                } else {
-                    let landed = published(&terminal, cx).display_offset;
-                    assert!(landed > start, "{motion}: a commit lands without jumping");
-                }
-                back_to_live_bottom(&terminal, cx);
-                eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
             }
         }
     }

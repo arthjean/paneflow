@@ -1574,7 +1574,7 @@ paneflow.bind('g','finalize')"#;
             "key": {"key":code,"mods":"","consumed_mods":"","text":text,"unshifted_codepoint":0,"composing":false,"action":"press"}
         })
     };
-    let handled = json!({"handled":true});
+    let bound = json!({"handled":true,"bound":true});
     let written = json!({"handled":true,"written":true});
     for (letter, message, line) in [
         ("y", "count is 2", 9),
@@ -1582,7 +1582,7 @@ paneflow.bind('g','finalize')"#;
         ("g", "__gc", 15),
         ("y", "count is 8", 9),
     ] {
-        assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
+        assert_eq!(call(&link, "client.key", key("key_x", "x")), bound);
         let error = refusal(&link, "client.key", key(&format!("key_{letter}"), letter));
         assert!(error.message.contains(message), "{error:?}");
         if letter == "z" {
@@ -1636,9 +1636,23 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     };
     let handled = json!({"handled":true});
     let written = json!({"handled":true,"written":true});
+    let bound = json!({"handled":true,"bound":true});
     let mut without_effect = key("key_x", "");
     without_effect["key"]["mods"] = json!("super");
-    assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
+    let shortcut_only = |code: &str, text: &str| {
+        let mut params = key(code, text);
+        params["shortcut_only"] = json!(true);
+        params
+    };
+    assert_eq!(call(&link, "client.key", key("key_x", "x")), bound);
+    assert_eq!(
+        call(&link, "client.key", shortcut_only("key_x", "x")),
+        bound
+    );
+    assert_eq!(
+        call(&link, "client.key", shortcut_only("key_j", "j")),
+        handled
+    );
     assert_eq!(call(&link, "client.key", without_effect), handled);
     assert_eq!(call(&link, "client.key", key("key_q", "q")), written);
     assert_eq!(call(&link, "client.key", key("enter", "")), written);
@@ -1695,7 +1709,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     assert_eq!(call(&link, "client.key", key("enter", "")), written);
     assert!(!wait_for("q").contains("xq"));
     let output = echoed_with("vvv");
-    assert!(!output.contains('z'), "{output}");
+    assert!(!output.contains(['z', 'j']), "{output}");
     for result in stale {
         assert_eq!(result.unwrap_err().code, "not_found");
     }
@@ -1814,7 +1828,7 @@ paneflow.bind('x','zoom_later')"#;
     );
     assert_eq!(
         pressed.join().unwrap().expect("the key runs its action"),
-        json!({"handled": true})
+        json!({"handled": true, "bound": true})
     );
 
     let unattended = call(&cli, "action.invoke", json!({"name": "zoom_unattended"}));
@@ -1916,7 +1930,7 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
     assert_eq!(refusal(&link, "client.key", stale).code, "not_found");
     assert_eq!(
         call(&link, "client.key", builtin_key(workspace, surface, "x")),
-        handled
+        json!({"handled":true,"bound":true})
     );
     assert_eq!(
         next_event(&events, |kind, _| kind == "client_action"),
@@ -1970,7 +1984,10 @@ fn client_key_splits_once_for_a_second_client_without_a_window() {
     let initial = read();
     let surface = first_surface(&initial);
     let press = |key| {
-        assert_eq!(call(&link, "client.key", key), json!({"handled":true}));
+        assert_eq!(
+            call(&link, "client.key", key),
+            json!({"handled":true,"bound":true})
+        );
         read()
     };
     let mut split = builtin_key(workspace, surface, "d");
@@ -2053,7 +2070,7 @@ fn client_key_refused_builtin_leaves_the_view_and_input_intact() {
     for letter in ["c", "r", "s"] {
         assert_eq!(
             call(&link, "client.key", builtin_key(workspace, surface, letter)),
-            json!({"handled":true})
+            json!({"handled":true,"bound":true})
         );
     }
     let deadline = Instant::now() + PATIENCE;

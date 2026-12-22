@@ -447,16 +447,18 @@ paneflow.client.follow = function(params) end
 ---@field attachment? table
 ---@field key table
 ---@field option_as_meta? boolean
+---@field shortcut_only? boolean Run the shortcut the key is bound to, if any, and never write the key to the program
 ---@field surface_id integer
 ---@field window_id? integer
 ---@field workspace_id integer
 
 ---@class paneflow.client.key.result
+---@field bound? boolean
 ---@field handled boolean
 ---@field owner? string
 ---@field written? boolean
 
----Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.
+---Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.
 ---@param params paneflow.client.key.params
 ---@return paneflow.client.key.result? result
 ---@return string? message

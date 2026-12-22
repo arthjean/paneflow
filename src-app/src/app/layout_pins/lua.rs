@@ -816,7 +816,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
         app.shortcut_for_action("font_size_increase") == Some(written.as_str())
     });
     cx.simulate_event(AZERTY[0].press(3, ctrl_alt));
-    terminal.update(cx, |view, cx| view.commit_text("#", cx));
+    terminal.update(cx, |view, _| view.commit_text("#"));
     let sent = typed_in_beta(cx);
     assert_eq!(sent.len(), 3, "AltGr types its character: {sent:?}");
     assert_eq!(sent[2].text, "#");

@@ -633,7 +633,7 @@ fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program
     }
     assert_eq!(
         bench.as_window("client.key", pane.shortcut()),
-        json!({"handled": true}),
+        json!({"handled": true, "bound": true}),
         "the user's own key on the sandboxed pane still reaches the action"
     );
     assert_eq!(ran(), 1);

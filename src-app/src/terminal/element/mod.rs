@@ -2196,7 +2196,7 @@ impl gpui::InputHandler for TerminalInputHandler {
     ) {
         self.terminal_view.update(cx, |view, cx| {
             view.clear_marked_text(cx);
-            view.commit_text(text, cx);
+            view.commit_text(text);
         });
     }
 

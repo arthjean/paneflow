@@ -214,9 +214,26 @@ pub(crate) struct MissedDrag {
     pub(crate) rectangle: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UserScroll(u64);
+
+impl UserScroll {
+    pub(super) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BottomReturn {
+    NotNeeded,
+    WhenWritten(UserScroll),
+    UnlessBound(UserScroll),
+}
+
 #[derive(Clone)]
 pub(super) struct TypedKey {
     pub(super) params: ClientKeyParams,
+    pub(super) bottom_return: BottomReturn,
     selection_generation: u64,
 }
 
@@ -498,6 +515,7 @@ impl GhosttySession {
     pub(super) fn type_key(&self, params: ClientKeyParams) -> TypedKey {
         TypedKey {
             params,
+            bottom_return: BottomReturn::NotNeeded,
             selection_generation: self.lock_gesture().generation,
         }
     }
@@ -506,8 +524,12 @@ impl GhosttySession {
         self.enqueue_input(RuntimeMessage::KeyInput(Box::new(key)))
     }
 
-    pub(super) fn write_surface_event(&self, params: EventParams) -> GhosttyInputSendResult {
-        self.enqueue_input(RuntimeMessage::Surface(params))
+    pub(super) fn write_surface_event(
+        &self,
+        params: EventParams,
+        bottom_return: BottomReturn,
+    ) -> GhosttyInputSendResult {
+        self.enqueue_input(RuntimeMessage::Surface(params, bottom_return))
     }
 
     pub(super) fn write_paste(
@@ -1524,7 +1546,7 @@ mod tests {
             composing: false,
         };
         assert_eq!(
-            state.write_ghostty_key(21, 22, None, key.clone(), true),
+            state.write_ghostty_key(21, 22, None, key.clone(), true, BottomReturn::NotNeeded),
             BackendInputResult::Accepted
         );
         let saturated = runtime_pending.mailbox.drain();
@@ -1562,7 +1584,7 @@ mod tests {
         press(2.0);
         while session.write(vec![b'x']).is_sent() {}
         assert_eq!(
-            state.write_ghostty_key(1, 1, None, option_a_key(), false),
+            state.write_ghostty_key(1, 1, None, option_a_key(), false, BottomReturn::NotNeeded),
             BackendInputResult::Accepted
         );
         mailbox.drain();

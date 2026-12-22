@@ -18,6 +18,7 @@ use crate::terminal::types::{
 };
 
 use super::clipboard_image;
+use super::ghostty_session::BottomReturn;
 use super::path_picker::wsl;
 #[cfg(debug_assertions)]
 use super::probe_enabled;
@@ -428,22 +429,6 @@ impl TerminalView {
 
         let keystroke = &event.keystroke;
 
-        if keystroke.key == "end"
-            && !keystroke.modifiers.shift
-            && !keystroke.modifiers.control
-            && !keystroke.modifiers.alt
-            && !keystroke.modifiers.platform
-        {
-            let moving = self.stop_scroll_motion();
-            let backend = self.terminal.session_backend();
-            if backend.grid_metrics().display_offset > 0 || moving {
-                backend.scroll_to_bottom();
-                self.terminal.dirty = true;
-                cx.notify();
-                return;
-            }
-        }
-
         self.ghostty_pending_text_key = None;
         let action = if event.is_held {
             ghostty::KeyAction::Repeat
@@ -456,22 +441,22 @@ impl TerminalView {
             event.prefer_character_input,
             action,
         ) {
-            {
-                let moving = self.stop_scroll_motion();
-                let backend = self.terminal.session_backend();
-                if backend.grid_metrics().display_offset > 0 || moving {
-                    backend.scroll_to_bottom();
-                    self.terminal.dirty = true;
+            let plain_end = keystroke.key == "end"
+                && !keystroke.modifiers.shift
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform;
+            let bottom_return = match self.bottom_return_when_written() {
+                BottomReturn::WhenWritten(typed_after) if plain_end => {
+                    BottomReturn::UnlessBound(typed_after)
                 }
-                if moving {
-                    cx.notify();
-                }
-            }
+                other => other,
+            };
             let mut release = input.clone();
             release.action = ghostty::KeyAction::Release;
             release.text.clear();
             release.composing = false;
-            if self.write_client_key(input) == BackendInputResult::Accepted {
+            if self.write_client_key(input, bottom_return) == BackendInputResult::Accepted {
                 self.ghostty_pressed_keys
                     .insert(ghostty_release_id(keystroke), release);
             }
@@ -507,7 +492,7 @@ impl TerminalView {
         }
         let release_id = ghostty_release_id(&event.keystroke);
         if let Some(input) = self.ghostty_pressed_keys.remove(&release_id)
-            && self.write_client_key(input) == BackendInputResult::Rejected
+            && self.write_client_key(input, BottomReturn::NotNeeded) == BackendInputResult::Rejected
         {
             log::warn!(
                 target: "paneflow::terminal::ghostty",
@@ -519,7 +504,8 @@ impl TerminalView {
     pub(super) fn release_ghostty_pressed_keys(&mut self) {
         self.ghostty_pending_text_key = None;
         for (_, input) in std::mem::take(&mut self.ghostty_pressed_keys) {
-            if self.write_client_key(input) == BackendInputResult::Rejected {
+            if self.write_client_key(input, BottomReturn::NotNeeded) == BackendInputResult::Rejected
+            {
                 log::warn!(
                     target: "paneflow::terminal::ghostty",
                     "Ghostty rejected a key release during focus loss"
@@ -1450,7 +1436,7 @@ impl TerminalView {
     }
 
     fn write_surface_paste(
-        &self,
+        &mut self,
         text: String,
         confirmed: bool,
         location: ghostty::ClipboardLocation,
@@ -1462,6 +1448,7 @@ impl TerminalView {
             text,
             confirmed,
             location,
+            self.bottom_return_when_written(),
         );
         if clears_the_selection && result == BackendInputResult::Accepted {
             self.terminal.session_backend().clear_selection();
@@ -1469,11 +1456,11 @@ impl TerminalView {
         result
     }
 
-    pub(super) fn write_paste_text(&self, text: &str) {
+    pub(super) fn write_paste_text(&mut self, text: &str) {
         self.write_paste_text_from(text, ghostty::ClipboardLocation::Standard);
     }
 
-    fn write_paste_text_from(&self, text: &str, location: ghostty::ClipboardLocation) {
+    fn write_paste_text_from(&mut self, text: &str, location: ghostty::ClipboardLocation) {
         self.write_surface_paste(normalize_paste_text(text), false, location);
     }
 
@@ -1657,6 +1644,9 @@ impl TerminalView {
         if delta_y == gpui::Pixels::ZERO && event.touch_phase == TouchPhase::Moved {
             return;
         }
+        if delta_y != gpui::Pixels::ZERO {
+            self.user_scroll = self.user_scroll.next();
+        }
         self.scroll_overrides_program = event.modifiers.shift;
         let kind = match event.delta {
             gpui::ScrollDelta::Lines(_) => paneflow_scroll::InputKind::Notch,
@@ -1794,6 +1784,7 @@ impl TerminalView {
 
     pub(super) fn stop_scroll_motion(&mut self) -> bool {
         let moving = self.scroll_motion.is_active();
+        self.user_scroll = self.user_scroll.next();
         self.scroll_motion.reset();
         moving
     }
