@@ -3237,6 +3237,36 @@ fn a_hook_revision_is_never_readable_before_its_event_is_on_the_stream() {
 }
 
 #[test]
+fn a_row_published_after_a_later_read_of_its_pane_says_it_was_read_first() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("row-read-order"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    host.stop(&session, None).unwrap();
+    let subscription = host.follow_agents();
+    let reader = Arc::downgrade(&host);
+    let (report, overtaking) = std::sync::mpsc::channel();
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::RowPublish {
+            let read = reader.upgrade().unwrap().agent_snapshot()[0].read_order;
+            report.send(read).unwrap();
+        }
+    }));
+
+    host.announce_session_change(&session);
+
+    let published = subscription.frames.try_iter().last().unwrap();
+    let published = published["entry"]["read_order"].as_u64().unwrap();
+    let overtaking = overtaking.try_iter().last().unwrap();
+    assert!(published < overtaking, "{published} then {overtaking}");
+    host.set_barrier(Arc::new(|_| {}));
+}
+
+#[test]
 fn no_row_of_a_pane_follows_the_removal_of_that_pane_on_the_stream() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(

@@ -230,6 +230,7 @@ pub fn newest_of_each_kind(events: Vec<StateEvent>) -> Vec<StateEvent> {
 
 #[derive(Debug, Clone)]
 pub struct SessionEntry {
+    read_order: u64,
     pub hook_revision: u64,
     pub session: SessionId,
     pub generation: SessionGeneration,
@@ -327,6 +328,7 @@ impl SessionEntry {
             .runtime
             .and_then(|runtime| runtime.current_observation);
         let mut entry = Self {
+            read_order: 0,
             hook_revision: 0,
             session: manifest.session,
             generation: manifest.generation,
@@ -364,6 +366,10 @@ impl SessionEntry {
         entry.adopt_declared_verdict();
         entry.refresh_health();
         entry
+    }
+
+    fn was_read_after(&self, raw: &Value) -> bool {
+        read_order_of(raw).is_some_and(|read_order| read_order < self.read_order)
     }
 
     fn adopt_declared_verdict(&mut self) {
@@ -949,6 +955,14 @@ impl WorkerState {
             {
                 continue;
             }
+            if self
+                .sessions
+                .get(&session)
+                .is_some_and(|held| held.was_read_after(raw))
+            {
+                recovered.insert(session, self.recover_missed_events(raw, source));
+                continue;
+            }
             let held = self.sessions.remove(&session);
             let held_generation = held.as_ref().map(|entry| entry.generation);
             if held.is_none() {
@@ -980,6 +994,9 @@ impl WorkerState {
             }
             let mut entry = merge_core_row(session.clone(), raw, held);
             entry.terminal = facts_after;
+            if source.lists_every_session() && facts_before.is_none() {
+                entry.read_order = 0;
+            }
             if facts_before.is_some() {
                 if entry.pane_facts.foreground != pane_facts_before.foreground {
                     self.events.push(StateEvent::new(
@@ -1017,16 +1034,7 @@ impl WorkerState {
             if missed_turn {
                 self.count_missed_turn(&session);
             }
-            if source.stands_in_for_missed_events() {
-                for field in ["activity_event", "event"] {
-                    if let Some(projection) = self.apply_core_event(&raw["last_hook"][field]) {
-                        recovered
-                            .entry(session.clone())
-                            .or_default()
-                            .push(projection);
-                    }
-                }
-            }
+            recovered.insert(session.clone(), self.recover_missed_events(raw, source));
             let foreground_after = self
                 .sessions
                 .get(&session)
@@ -1067,6 +1075,16 @@ impl WorkerState {
             }
         }
         announced
+    }
+
+    fn recover_missed_events(&mut self, raw: &Value, source: CoreRows) -> Vec<Projection> {
+        if !source.stands_in_for_missed_events() {
+            return Vec::new();
+        }
+        ["activity_event", "event"]
+            .into_iter()
+            .filter_map(|field| self.apply_core_event(&raw["last_hook"][field]))
+            .collect()
     }
 
     fn count_missed_turn(&mut self, session: &SessionId) {
@@ -1245,6 +1263,10 @@ fn foreground_runtime_id(observation: Option<&RuntimeObservation>) -> Option<&'s
         .map(|runtime| runtime.id)
 }
 
+fn read_order_of(raw: &Value) -> Option<u64> {
+    raw["read_order"].as_u64()
+}
+
 fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -> SessionEntry {
     let generation =
         serde_json::from_value(raw["generation"].clone()).unwrap_or(SessionGeneration::FIRST);
@@ -1273,6 +1295,9 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
             .ok()
             .flatten();
     let mut entry = SessionEntry {
+        read_order: read_order_of(raw)
+            .or_else(|| held.as_ref().map(|entry| entry.read_order))
+            .unwrap_or(0),
         hook_revision: held
             .as_ref()
             .filter(|entry| entry.generation == generation)

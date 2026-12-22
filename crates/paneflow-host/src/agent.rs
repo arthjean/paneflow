@@ -166,6 +166,8 @@ impl AgentEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSnapshotEntry {
+    #[serde(default)]
+    pub read_order: u64,
     pub session: SessionId,
     pub generation: SessionGeneration,
     pub launch_shell: String,

@@ -275,6 +275,7 @@ pub struct SessionHost {
     shutdown_attempts: AtomicU64,
     agent_bus: AgentBus,
     agent_snapshots: crate::work_counters::Counter,
+    agent_row_reads: AtomicU64,
     attach_requests: crate::work_counters::Counter,
     output_requests: crate::work_counters::Counter,
     viewport_scans: crate::work_counters::Counter,
@@ -458,6 +459,7 @@ impl SessionHost {
             shutdown_attempts: AtomicU64::new(0),
             agent_bus: AgentBus::new(),
             agent_snapshots: crate::work_counters::Counter::new(),
+            agent_row_reads: AtomicU64::new(0),
             attach_requests: crate::work_counters::Counter::new(),
             output_requests: crate::work_counters::Counter::new(),
             viewport_scans: crate::work_counters::Counter::new(),
@@ -1146,39 +1148,40 @@ impl SessionHost {
     }
 
     fn snapshot_entries(&self, only: Option<&SessionId>) -> Vec<AgentSnapshotEntry> {
-        let terminal_signals: BTreeMap<SessionId, [Option<u64>; 3]> = {
+        let rows_read_in_order: Vec<(u64, SessionSummary, [Option<u64>; 3])> = {
             let sessions = self.lock_sessions();
             sessions
                 .iter()
                 .filter(|(session, _)| only.is_none_or(|only| only == *session))
-                .filter_map(|(session, record)| {
-                    record.runtime.as_deref().map(|runtime| {
-                        (
-                            session.clone(),
+                .map(|(_, record)| {
+                    let terminal_signals = record
+                        .runtime
+                        .as_deref()
+                        .map(|runtime| {
                             [
                                 runtime.output_changed_at_ms(),
                                 runtime.bell_at_ms(),
                                 runtime.input_at_ms(),
-                            ],
-                        )
-                    })
+                            ]
+                        })
+                        .unwrap_or_default();
+                    let read_order = self.agent_row_reads.fetch_add(1, Ordering::Relaxed) + 1;
+                    (read_order, self.summary_of(record), terminal_signals)
                 })
                 .collect()
         };
-        let summaries = match only {
-            Some(session) => self.inspect(session).into_iter().collect(),
-            None => self.list(None),
-        };
-        summaries
+        rows_read_in_order
             .into_iter()
-            .map(|summary| {
-                let [output_changed_at_ms, bell_at_ms, input_at_ms] = terminal_signals
-                    .get(&summary.manifest.session)
-                    .copied()
-                    .unwrap_or_default();
+            .map(|(read_order, summary, terminal_signals)| {
+                let summary = match only {
+                    Some(_) => summary,
+                    None => without_launch_environment(summary),
+                };
+                let [output_changed_at_ms, bell_at_ms, input_at_ms] = terminal_signals;
                 let sandboxed = summary.manifest.launch.sandbox
                     && self.pane_endpoint_open(&summary.manifest.session);
                 AgentSnapshotEntry {
+                    read_order,
                     sandboxed,
                     sandbox_unix_scope: sandboxed && summary.manifest.launch.sandbox_unix_scope,
                     output_changed_at_ms,

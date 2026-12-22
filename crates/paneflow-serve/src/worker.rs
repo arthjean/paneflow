@@ -1128,6 +1128,211 @@ mod tests {
         running.stop();
     }
 
+    fn deliver(worker: &Arc<Worker>, queue: &paneflow_host::agent::AgentSubscription) {
+        for mut frame in queue.frames.try_iter() {
+            let frame = match frame["type"].as_str() {
+                Some("session") => CoreFrame::Session(Box::new(frame["entry"].take())),
+                Some("event") => CoreFrame::Event(Box::new(frame)),
+                _ => continue,
+            };
+            apply(worker, frame, true);
+        }
+    }
+
+    fn notified(announced: &[Value]) -> Vec<&str> {
+        announced
+            .iter()
+            .filter_map(|frame| frame["notify"]["kind"].as_str())
+            .collect()
+    }
+
+    fn statuses(announced: &[Value]) -> Vec<&str> {
+        let mut statuses: Vec<&str> = announced
+            .iter()
+            .filter_map(|frame| frame["status"].as_str())
+            .collect();
+        statuses.dedup();
+        statuses
+    }
+
+    #[test]
+    fn a_health_poll_ahead_of_the_queued_rows_announces_each_ending_once() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let host = worker.core.host();
+        let session = crate::test_host::live_shell(host, home.path());
+        crate::test_host::report_hook(host, &session, "ai.prompt_submit", "turn");
+        refresh_core_snapshot(worker);
+        let followers = Followers::of(worker);
+        let queue = host.follow_agents();
+        crate::test_host::declare_status(host, &session, home.path(), "idle");
+        crate::test_host::declare_status(host, &session, home.path(), "done");
+
+        refresh_core_snapshot(worker);
+        deliver(worker, &queue);
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+
+        crate::test_host::declare_status(host, &session, home.path(), "idle");
+        crate::test_host::declare_status(host, &session, home.path(), "done");
+        deliver(worker, &queue);
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+        host.stop(&session, None).expect("the shell stops");
+        running.stop();
+    }
+
+    fn row_read_at(
+        session: &paneflow_config::schema::SessionId,
+        read_order: u64,
+        state: &str,
+        finished: u64,
+    ) -> Value {
+        let mut row = running_row(session, "agent");
+        row["read_order"] = json!(read_order);
+        row["last_hook"] = json!({"tool": "claude"});
+        row["declared_status"] =
+            json!({"state": state, "app": "claude", "message": "", "finished": finished});
+        row
+    }
+
+    #[test]
+    fn a_health_poll_ahead_of_the_queued_rows_never_returns_to_the_state_before_the_blocker() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        let row = |order, state| row_read_at(&session, order, state, 0);
+        apply(worker, CoreFrame::Session(Box::new(row(1, "idle"))), true);
+        let followers = Followers::of(worker);
+
+        let polled = worker.lock_state().apply_core_poll(&[row(4, "blocked")]);
+        for projection in polled {
+            worker.publish(&projection);
+        }
+        for queued in [row(2, "working"), row(3, "blocked"), row(5, "working")] {
+            apply(worker, CoreFrame::Session(Box::new(queued)), true);
+        }
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["needs_input"], "{announced:?}");
+        assert_eq!(statuses(&announced), ["attention", "busy"], "{announced:?}");
+        running.stop();
+    }
+
+    #[test]
+    fn a_restarted_pane_announces_its_own_ending_although_it_counts_from_zero_again() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        let restarted = |order, state, finished| {
+            let mut row = row_read_at(&session, order, state, finished);
+            row["generation"] = json!(2);
+            row
+        };
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(row_read_at(&session, 1, "done", 1))),
+            true,
+        );
+        let followers = Followers::of(worker);
+
+        for row in [restarted(2, "working", 0), restarted(3, "done", 1)] {
+            apply(worker, CoreFrame::Session(Box::new(row)), true);
+        }
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+        running.stop();
+    }
+
+    #[test]
+    fn an_ending_first_seen_by_the_poll_that_discovers_its_pane_is_announced_by_the_queued_rows() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        let row = |order, state, finished| row_read_at(&session, order, state, finished);
+        let followers = Followers::of(worker);
+
+        worker.lock_state().apply_core_poll(&[row(3, "done", 1)]);
+        for queued in [row(1, "working", 0), row(2, "done", 1)] {
+            apply(worker, CoreFrame::Session(Box::new(queued)), true);
+        }
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+        running.stop();
+    }
+
+    #[test]
+    fn an_ending_first_seen_by_the_snapshot_that_discovers_its_pane_is_announced_once() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let host = worker.core.host();
+        let followers = Followers::of(worker);
+        let queue = host.follow_agents();
+        let session = crate::test_host::live_shell(host, home.path());
+        crate::test_host::report_hook(host, &session, "ai.prompt_submit", "turn");
+        crate::test_host::declare_status(host, &session, home.path(), "idle");
+        crate::test_host::declare_status(host, &session, home.path(), "done");
+        let opening = host
+            .agent_snapshot()
+            .into_iter()
+            .map(|row| serde_json::to_value(row).expect("a row serializes"))
+            .collect();
+
+        apply(worker, CoreFrame::Snapshot(opening), false);
+        deliver(worker, &queue);
+        refresh_core_snapshot(worker);
+
+        let announced = followers.announced(worker);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+        assert_eq!(hook_kinds(&announced), [("ai.prompt_submit", "turn")]);
+        host.stop(&session, None).expect("the shell stops");
+        running.stop();
+    }
+
+    #[test]
+    fn an_opening_snapshot_older_than_the_last_poll_recovers_its_hook_event_and_no_older_state() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        let row = |order, state, finished| row_read_at(&session, order, state, finished);
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(row(1, "working", 0))),
+            false,
+        );
+        let followers = Followers::of(worker);
+        let polled = worker.lock_state().apply_core_poll(&[row(3, "done", 1)]);
+        for projection in polled {
+            worker.publish(&projection);
+        }
+        let hook = accepted_hook(&session, 1, "ai.notification", "missed");
+        let mut opening = row(2, "working", 0);
+        opening["last_hook"] = json!({"tool": "claude", "event": hook});
+
+        apply(worker, CoreFrame::Snapshot(vec![opening]), false);
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(row(3, "done", 1))),
+            true,
+        );
+
+        let announced = followers.announced(worker);
+        assert_eq!(hook_kinds(&announced), [("ai.notification", "missed")]);
+        assert_eq!(notified(&announced), ["finished"], "{announced:?}");
+        assert_eq!(statuses(&announced), ["idle"], "{announced:?}");
+        running.stop();
+    }
+
     #[test]
     fn a_second_worker_on_the_same_home_is_refused_while_the_first_holds_the_owner_lock() {
         let home = tempfile::tempdir().expect("a temporary home");

@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use paneflow_config::schema::SessionId;
 use paneflow_host::SessionHost;
@@ -60,4 +61,29 @@ pub(crate) fn report_hook(host: &SessionHost, session: &SessionId, kind: &str, m
     .expect("a hook event");
     let answer = host.ingest_agent_event(&event).expect("the host answers");
     assert_eq!(answer["accepted"], true, "{answer}");
+}
+
+pub(crate) fn declare_status(host: &SessionHost, session: &SessionId, home: &Path, state: &str) {
+    let declared = || {
+        host.agent_snapshot()
+            .into_iter()
+            .find(|row| row.session == *session)
+            .and_then(|row| row.declared_status)
+    };
+    let finished_before = declared().map_or(0, |status| status.finished);
+    let expected = finished_before + u64::from(state == "done");
+    let record = format!("{state}.txt");
+    std::fs::write(
+        home.join(&record),
+        format!("\u{1b}]7501;state={state}\u{7}"),
+    )
+    .expect("the record is written");
+    let print = if cfg!(windows) { "type" } else { "cat" };
+    host.input(session, None, format!("{print} {record}\r").into_bytes())
+        .expect("the shell reads the line");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !declared().is_some_and(|status| status.state == state && status.finished == expected) {
+        assert!(Instant::now() < deadline, "{state}: {:?}", declared());
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
