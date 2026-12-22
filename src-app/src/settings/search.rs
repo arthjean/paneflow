@@ -152,10 +152,6 @@ pub(crate) const USAGE_SIDEBAR_CODEX: SettingCopy = SettingCopy {
     title: "Codex in the sidebar",
     description: "Count Codex plan limits in the sidebar gauge and list them in its panel.",
 };
-pub(crate) const USAGE_ACTIVITY: SettingCopy = SettingCopy {
-    title: "Activity by agent",
-    description: "Daily turns, tokens, and active time of each agent over the last year.",
-};
 pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
     title: "Full access for Claude Code",
     description: "Edits any file and runs networked commands without asking. No protection \
@@ -220,7 +216,6 @@ const USAGE_COPIES: &[&SettingCopy] = &[
     &USAGE_PLAN_LIMITS,
     &USAGE_SIDEBAR_CLAUDE_CODE,
     &USAGE_SIDEBAR_CODEX,
-    &USAGE_ACTIVITY,
 ];
 const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS, &AI_FREE_ACCESS, &INJECTION_FENCE];
 
@@ -251,7 +246,7 @@ pub(crate) const PAIR_SERVER: SettingCopy = SettingCopy {
     title: "Pair with a server",
     description: "Paste a pairing link from a server you trust.",
 };
-const USAGE_HEADERS: &[&str] = &["Plan limits", "Sidebar", "Activity by agent"];
+const USAGE_HEADERS: &[&str] = &["Plan limits", "Sidebar"];
 const WORKSPACES_HEADERS: &[&str] = &["Workspace templates"];
 const SPACES_HEADERS: &[&str] = &["Spaces"];
 const WORKTREES_HEADERS: &[&str] = &["Storage and cleanup", "Managed worktrees", "Snapshots"];

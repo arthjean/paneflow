@@ -56,7 +56,7 @@ const METER_LABEL: f32 = 52.;
 const METER_BAR: f32 = 88.;
 const METER_PERCENT: f32 = 34.;
 const METER_THICKNESS: f32 = 3.;
-const METER_GAP: f32 = 8.;
+pub(crate) const METER_GAP: f32 = 8.;
 
 pub(crate) const SIZE_XS: f32 = 11.;
 pub(crate) const LINE_XS: f32 = 14.;
@@ -440,6 +440,29 @@ pub(crate) fn meter(
     percent: impl Into<SharedString>,
     tone: MeterTone,
 ) -> Div {
+    let bar = div().flex_none().w(px(METER_BAR));
+    meter_with_bar(ink, label, fraction, percent, tone, bar).flex_none()
+}
+
+pub(crate) fn fluid_meter(
+    ink: Ink,
+    label: &'static str,
+    fraction: f64,
+    percent: impl Into<SharedString>,
+    tone: MeterTone,
+) -> Div {
+    let bar = div().flex_1().min_w_0();
+    meter_with_bar(ink, label, fraction, percent, tone, bar).w_full()
+}
+
+fn meter_with_bar(
+    ink: Ink,
+    label: &'static str,
+    fraction: f64,
+    percent: impl Into<SharedString>,
+    tone: MeterTone,
+    bar: Div,
+) -> Div {
     let fill = match tone {
         MeterTone::Normal => ink.accent,
         MeterTone::Warning => ink.warning,
@@ -464,13 +487,9 @@ pub(crate) fn meter(
         .flex_row()
         .items_center()
         .gap(px(METER_GAP))
-        .flex_none()
         .child(small(label.into(), METER_LABEL, ink.tertiary))
         .child(
-            div()
-                .flex_none()
-                .w(px(METER_BAR))
-                .h(px(METER_THICKNESS))
+            bar.h(px(METER_THICKNESS))
                 .rounded_full()
                 .bg(ink.track)
                 .overflow_hidden()
@@ -479,7 +498,7 @@ pub(crate) fn meter(
                         .h_full()
                         .rounded_full()
                         .bg(fill)
-                        .w(px(METER_BAR * fraction.clamp(0., 1.) as f32)),
+                        .w(gpui::relative(fraction.clamp(0., 1.) as f32)),
                 ),
         )
         .child(small(percent.into(), METER_PERCENT, percent_ink).text_right())

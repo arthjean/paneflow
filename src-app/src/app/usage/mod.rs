@@ -1,4 +1,3 @@
-mod activity;
 pub(crate) mod model;
 mod page;
 mod render;
@@ -8,19 +7,15 @@ pub(crate) use render::focus_ring;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, Context, FocusHandle, KeyDownEvent, ScrollHandle, Window};
-use jiff::civil::Date;
+use gpui::{App, Context, FocusHandle, KeyDownEvent, Window};
 use paneflow_agent_config::usage::accounts::{
     AccountOrigin, UsageAgent, claude_status_line_state, inventory,
 };
 use paneflow_agent_config::usage::status_line::StatusLineState;
-use paneflow_serve::usage::backfill::ImportStatus;
-use paneflow_serve::usage::ledger::{LedgerDays, ledger_days};
 use paneflow_serve::usage::plans::AccountPlan;
 use paneflow_serve::usage::usage_origins;
 use serde_json::Value;
 
-use self::activity::Metric;
 use self::model::{
     AgentAccountInputs, AgentAccountRow, InventoryEntry, ProbeAttempts, StaleInputs, UsageInputs,
     UsageView, agent_account_rows, probe_key, stale_accounts, step_cursor, toggled_agents,
@@ -46,18 +41,8 @@ pub(crate) struct UsagePanel {
     cursor: Option<usize>,
     capsule_focus: FocusHandle,
     bubble_focus: FocusHandle,
-    ledger: LedgerDays,
-    ledger_revision: Option<u64>,
-    metric: Metric,
-    metric_focus: FocusHandle,
     refresh_focus: FocusHandle,
     open_agents_focus: FocusHandle,
-    register_focus: Vec<FocusHandle>,
-    register_scroll: Vec<ScrollHandle>,
-    register_cursor: Option<(usize, Date)>,
-    hover_day: Option<Date>,
-    import: ImportStatus,
-    import_focus: FocusHandle,
     auto_attempts: ProbeAttempts,
     sidebar_agent_focus: [FocusHandle; UsageAgent::METERED.len()],
 }
@@ -87,18 +72,8 @@ impl UsagePanel {
             cursor: None,
             capsule_focus: cx.focus_handle(),
             bubble_focus: cx.focus_handle(),
-            ledger: LedgerDays::new(),
-            ledger_revision: None,
-            metric: Metric::default(),
-            metric_focus: cx.focus_handle(),
             refresh_focus: cx.focus_handle(),
             open_agents_focus: cx.focus_handle(),
-            register_focus: Vec::new(),
-            register_scroll: Vec::new(),
-            register_cursor: None,
-            hover_day: None,
-            import: ImportStatus::default(),
-            import_focus: cx.focus_handle(),
             auto_attempts: ProbeAttempts::new(),
             sidebar_agent_focus: UsageAgent::METERED.map(|_| cx.focus_handle()),
         }
@@ -174,30 +149,7 @@ fn worker_plans(usage: &Value) -> Option<Vec<AccountPlan>> {
     serde_json::from_value(usage.get("plans")?.clone()).ok()
 }
 
-fn worker_import(usage: &Value) -> Option<ImportStatus> {
-    serde_json::from_value(usage.get("import")?.clone()).ok()
-}
-
-struct WorkerUsage {
-    plans: Option<Vec<AccountPlan>>,
-    ledger: Option<(LedgerDays, Option<u64>)>,
-    import: Option<ImportStatus>,
-}
-
-fn worker_usage(snapshot: &Value) -> WorkerUsage {
-    WorkerUsage {
-        plans: worker_plans(snapshot),
-        import: worker_import(snapshot),
-        ledger: snapshot.get("ledger").and_then(|ledger| {
-            Some((
-                ledger_days(ledger)?,
-                ledger.get("revision").and_then(Value::as_u64),
-            ))
-        }),
-    }
-}
-
-fn read_worker_snapshot() -> Option<WorkerUsage> {
+fn read_worker_snapshot() -> Option<Vec<AccountPlan>> {
     let endpoint = crate::control_link::current_endpoint()?;
     match crate::control_link::request(
         &endpoint,
@@ -205,7 +157,7 @@ fn read_worker_snapshot() -> Option<WorkerUsage> {
         serde_json::json!({}),
         paneflow_ipc_client::host_control::REQUEST_DEADLINE,
     ) {
-        Ok(snapshot) => Some(worker_usage(&snapshot)),
+        Ok(snapshot) => worker_plans(&snapshot),
         Err(error) => {
             log::debug!("paneflow: the worker did not answer the usage snapshot: {error}");
             None
@@ -213,15 +165,7 @@ fn read_worker_snapshot() -> Option<WorkerUsage> {
     }
 }
 
-pub(super) fn day_at(now_ms: u64, utc_offset_secs: i32) -> Date {
-    let local_secs = i64::try_from(now_ms / 1000)
-        .unwrap_or(i64::MAX)
-        .saturating_add(i64::from(utc_offset_secs));
-    jiff::Timestamp::from_second(local_secs)
-        .map_or(Date::MIN, |at| jiff::tz::Offset::UTC.to_datetime(at).date())
-}
-
-fn refresh_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
+fn refresh_worker_usage(entries: &[InventoryEntry]) -> Option<Vec<AccountPlan>> {
     let endpoint = crate::control_link::current_endpoint()?;
     let params = paneflow_serve::usage::probe::refresh_params(
         entries
@@ -236,36 +180,14 @@ fn refresh_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
         paneflow_ipc_client::host_control::REQUEST_DEADLINE,
     ) {
         Ok(snapshot) => {
-            let usage = worker_usage(&snapshot);
-            if usage.plans.is_none() {
+            let plans = worker_plans(&snapshot);
+            if plans.is_none() {
                 log::debug!("paneflow: the worker refresh carried no plan usage");
             }
-            Some(usage)
+            plans
         }
         Err(error) => {
             log::debug!("paneflow: the worker did not refresh plan usage: {error}");
-            None
-        }
-    }
-}
-
-fn import_worker_usage(entries: &[InventoryEntry]) -> Option<WorkerUsage> {
-    let endpoint = crate::control_link::current_endpoint()?;
-    let mut params = paneflow_serve::usage::probe::refresh_params(
-        entries
-            .iter()
-            .map(|entry| (entry.account.agent, entry.account.config_dir.as_path())),
-    );
-    params["force"] = Value::Bool(true);
-    match crate::control_link::request(
-        &endpoint,
-        paneflow_serve::protocol::METHOD_USAGE_IMPORT,
-        params,
-        paneflow_ipc_client::host_control::REQUEST_DEADLINE,
-    ) {
-        Ok(snapshot) => Some(worker_usage(&snapshot)),
-        Err(error) => {
-            log::warn!("paneflow: the worker did not start the activity import: {error}");
             None
         }
     }
@@ -355,10 +277,10 @@ impl PaneFlowApp {
                 .insert(probe_key(&entry.account), now_ms);
         }
         cx.spawn(async move |this, cx| {
-            let usage = smol::unblock(move || refresh_worker_usage(&stale)).await;
+            let plans = smol::unblock(move || refresh_worker_usage(&stale)).await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(usage) = usage {
-                    app.apply_snapshot(usage, cx);
+                if let Some(plans) = plans {
+                    app.apply_plans(plans, cx);
                 }
             });
         })
@@ -461,10 +383,10 @@ impl PaneFlowApp {
                 .insert(probe_key(&entry.account), now_ms);
         }
         cx.spawn(async move |this, cx| {
-            let usage = smol::unblock(move || refresh_worker_usage(&unchecked)).await;
+            let plans = smol::unblock(move || refresh_worker_usage(&unchecked)).await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(usage) = usage {
-                    app.apply_snapshot(usage, cx);
+                if let Some(plans) = plans {
+                    app.apply_plans(plans, cx);
                 }
             });
             smol::Timer::after(Duration::from_millis(ACCOUNT_CHECK_MS)).await;
@@ -509,18 +431,18 @@ impl PaneFlowApp {
         let generation = self.usage.inventory_generation;
         let home = self.usage.home.clone();
         cx.spawn(async move |this, cx| {
-            let (entries, offset, usage) = smol::unblock(move || {
+            let (entries, offset, plans) = smol::unblock(move || {
                 let entries = read_inventory(&origins, home.as_deref());
                 let offset = paneflow_serve::usage::local_utc_offset_secs(now_ms() / 1000);
-                let usage = refresh_worker
+                let plans = refresh_worker
                     .then(|| refresh_worker_usage(&entries))
                     .flatten();
-                (entries, offset, usage)
+                (entries, offset, plans)
             })
             .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(usage) = usage {
-                    app.apply_snapshot(usage, cx);
+                if let Some(plans) = plans {
+                    app.apply_plans(plans, cx);
                 }
                 if app.usage.inventory_generation != generation {
                     return;
@@ -543,47 +465,14 @@ impl PaneFlowApp {
         if let Some(plans) = worker_plans(usage) {
             self.apply_plans(plans, cx);
         }
-        if let Some(import) = worker_import(usage) {
-            self.apply_import(import, cx);
-        }
-        let revision = usage.get("ledger_revision").and_then(Value::as_u64);
-        if revision.is_some()
-            && revision != self.usage.ledger_revision
-            && self.settings_section == Some(SettingsSection::Usage)
-        {
-            self.reload_usage_ledger(cx);
-        }
     }
 
-    fn apply_snapshot(&mut self, usage: WorkerUsage, cx: &mut Context<Self>) {
-        if let Some(plans) = usage.plans {
-            self.apply_plans(plans, cx);
-        }
-        if let Some(import) = usage.import {
-            self.apply_import(import, cx);
-        }
-        if let Some((ledger, revision)) = usage.ledger {
-            self.usage.ledger_revision = revision;
-            while self.usage.register_focus.len() < ledger.len() {
-                self.usage.register_focus.push(cx.focus_handle());
-                self.usage.register_scroll.push(ScrollHandle::new());
-                if let Some(scroll) = self.usage.register_scroll.last() {
-                    page::scroll_to_today(scroll);
-                }
-            }
-            if ledger != self.usage.ledger {
-                self.usage.ledger = ledger;
-                cx.notify();
-            }
-        }
-    }
-
-    pub(crate) fn reload_usage_ledger(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_usage_plans(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let usage = smol::unblock(read_worker_snapshot).await;
+            let plans = smol::unblock(read_worker_snapshot).await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(usage) = usage {
-                    app.apply_snapshot(usage, cx);
+                if let Some(plans) = plans {
+                    app.apply_plans(plans, cx);
                 }
             });
         })
@@ -591,43 +480,13 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn open_usage_page(&mut self, cx: &mut Context<Self>) {
-        self.usage.hover_day = None;
-        self.usage.register_cursor = None;
-        for scroll in &self.usage.register_scroll {
-            page::scroll_to_today(scroll);
-        }
         self.reload_usage_inventory(true, false, cx);
-        self.reload_usage_ledger(cx);
+        self.reload_usage_plans(cx);
     }
 
     pub(crate) fn refresh_usage_page(&mut self, cx: &mut Context<Self>) {
         self.reload_usage_inventory(true, true, cx);
         cx.notify();
-    }
-
-    pub(crate) fn import_past_activity(&mut self, cx: &mut Context<Self>) {
-        if self.usage.import.running {
-            return;
-        }
-        self.usage.import.running = true;
-        self.usage.import.files = 0;
-        cx.notify();
-        let entries = self.usage.inventory.clone();
-        cx.spawn(async move |this, cx| {
-            let usage = smol::unblock(move || import_worker_usage(&entries)).await;
-            let _ = this.update(cx, |app, cx| match usage {
-                Some(usage) => app.apply_snapshot(usage, cx),
-                None => app.apply_import(ImportStatus::default(), cx),
-            });
-        })
-        .detach();
-    }
-
-    fn apply_import(&mut self, import: ImportStatus, cx: &mut Context<Self>) {
-        if import != self.usage.import {
-            self.usage.import = import;
-            cx.notify();
-        }
     }
 
     fn apply_plans(&mut self, plans: Vec<AccountPlan>, cx: &mut Context<Self>) {
@@ -686,12 +545,6 @@ impl PaneFlowApp {
         }
         let view = self.sidebar_usage_view();
         let stops = view.as_ref().map_or(0, |view| view.blocks.len() + 1);
-        let private_key = self
-            .usage
-            .cursor
-            .and_then(|cursor| view.as_ref()?.blocks.get(cursor))
-            .filter(|block| crate::settings::private_text::is_private(&block.label))
-            .map(|block| block.key.clone());
         match event.keystroke.key.as_str() {
             "escape" => self.close_usage_bubble(window, cx),
             "up" | "down" => {
@@ -701,12 +554,6 @@ impl PaneFlowApp {
             }
             "enter" | "space" if self.usage.cursor == stops.checked_sub(1) => {
                 self.open_usage_settings(window, cx);
-            }
-            "enter" | "space" if private_key.is_some() => {
-                if let Some(key) = private_key {
-                    self.private_reveals.toggle(&key);
-                }
-                cx.notify();
             }
             _ => return,
         }
@@ -874,51 +721,63 @@ mod tests {
     }
 
     #[test]
-    fn test_the_import_status_of_the_worker_frame_reaches_the_page_labels() {
+    fn test_an_outdated_week_held_in_the_other_slot_never_shows_a_second_week() {
         let home = tempfile::tempdir().unwrap();
-        let now_ms = 1_793_457_000_000;
-        let mut worker = paneflow_serve::usage::Usage::open(home.path(), now_ms);
-        assert!(worker.begin_import(true));
-        worker.import_progress(1);
-        let frame = worker
-            .take_changed_frame()
-            .expect("the progress is published");
-        let running = worker_import(&frame[paneflow_serve::usage::FRAME_TYPE])
-            .expect("the app reads the import status of the frame");
-        assert!(running.running);
-        assert_eq!(
-            page::import_progress_label(running.files),
-            "Importing past activity\u{2026} 1 file"
-        );
-        worker.finish_import(
-            Some(paneflow_serve::usage::backfill::ImportOutcome {
-                files: 10_000,
-                limited_days: Some(30),
-                ..Default::default()
-            }),
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let now_ms: u64 = 1_793_457_000_000;
+        let now = now_ms / 1000;
+        let plans_path = paneflow_home::usage_plans_path_in(home.path());
+        std::fs::create_dir_all(plans_path.parent().unwrap()).unwrap();
+        let week = |used: u64, resets_at: u64| {
+            serde_json::json!({
+                "used_percent": used,
+                "window_secs": 7 * 86_400,
+                "resets_at": resets_at,
+            })
+        };
+        let held = serde_json::json!({
+            "version": 1,
+            "accounts": [{
+                "agent": "codex",
+                "config_dir": codex.to_string_lossy(),
+                "label": "codex",
+                "state": "reported",
+                "primary": week(59, now + 4 * 86_400),
+                "secondary": week(10, now - 3 * 86_400),
+                "received_at_ms": now_ms,
+                "updated_at_ms": now_ms,
+            }],
+        });
+        std::fs::write(&plans_path, held.to_string()).unwrap();
+        let worker = paneflow_serve::usage::Usage::open(home.path(), now_ms);
+        let plans = worker_plans(&worker.snapshot()).expect("the snapshot carries the plans");
+        let view = usage_view(&UsageInputs {
+            defaults: &[],
+            inventory: &[],
+            plans: &plans,
+            agents: None,
+            active_space: None,
+            home: Some(home.path()),
             now_ms,
-        );
-        let finished = worker_usage(&worker.snapshot())
-            .import
-            .expect("the snapshot carries the import status");
-        assert!(!finished.running);
-        assert_eq!(
-            finished
-                .limited_days
-                .map(page::import_limit_label)
-                .as_deref(),
-            Some("Imported the last 30 days")
-        );
+            utc_offset_secs: 0,
+        })
+        .expect("the Codex account gives a view");
+        let model::BlockBody::Windows(rows) = &view.blocks[0].body else {
+            panic!("windows");
+        };
+        let shown: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.label, row.percent.as_str()))
+            .collect();
+        assert_eq!(shown, [("Week", "59%")]);
     }
 
     #[test]
-    fn test_the_worker_snapshot_fills_the_usage_page_tiles_and_registers() {
-        use paneflow_serve::usage::ledger::{LedgerAccount, TurnInput, TurnSignal};
-
+    fn test_the_worker_snapshot_fills_the_usage_page_tiles() {
         let home = tempfile::tempdir().unwrap();
         let claude = home.path().join(".claude");
-        let projects = claude.join("projects").join("C--work");
-        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::create_dir_all(&claude).unwrap();
         let now_ms = now_ms();
         let mut worker = paneflow_serve::usage::Usage::open(home.path(), now_ms);
         let relayed = serde_json::json!({
@@ -930,56 +789,10 @@ mod tests {
             },
         });
         assert!(worker.apply_plan_limits(&relayed, now_ms));
-        let stamp = jiff::Timestamp::from_millisecond(i64::try_from(now_ms).unwrap())
-            .unwrap()
-            .to_string();
-        let transcript = projects.join("session.jsonl");
-        std::fs::write(
-            &transcript,
-            format!(
-                "{}\n",
-                serde_json::json!({
-                    "type": "assistant",
-                    "timestamp": stamp,
-                    "message": {"id": "msg_1", "usage": {"input_tokens": 30, "output_tokens": 70}},
-                })
-            ),
-        )
-        .unwrap();
-        let account = LedgerAccount {
-            agent: UsageAgent::ClaudeCode.runtime_slug().to_string(),
-            config_dir: paneflow_agent_config::usage::accounts::canonical_account_dir(&claude)
-                .display()
-                .to_string(),
-        };
-        let signal = |input, at_ms, transcript: Option<String>| TurnSignal {
-            session: "pane-1".into(),
-            account: account.clone(),
-            input,
-            at_ms,
-            order: at_ms,
-            transcript,
-        };
-        let ends = worker.apply_turn_signals(&[
-            signal(TurnInput::Prompt, now_ms - 60_000, None),
-            signal(
-                TurnInput::Stop,
-                now_ms,
-                Some(transcript.display().to_string()),
-            ),
-        ]);
-        assert_eq!(ends.transcripts.len(), 1, "the Stop transcript is claimed");
-        for read in ends.transcripts {
-            let cursor = worker.token_cursor(&read.path);
-            let pass = paneflow_serve::usage::read_transcript(&read, cursor, now_ms).unwrap();
-            assert!(worker.record_tokens(&read.account, pass));
-        }
-
-        let usage = worker_usage(&worker.snapshot());
         let mut origins = vec![AccountOrigin::process_default(DEFAULT_ORIGIN_NAME)];
         origins[0].env.clear();
         let inventory = read_inventory(&origins, Some(home.path()));
-        let plans = usage.plans.expect("the snapshot carries the plans");
+        let plans = worker_plans(&worker.snapshot()).expect("the snapshot carries the plans");
         let tiles = usage_view(&UsageInputs {
             defaults: &[],
             inventory: &inventory,
@@ -995,35 +808,5 @@ mod tests {
             &tiles.blocks[0].body,
             model::BlockBody::Windows(rows) if rows.len() == 2
         ));
-
-        let (ledger, revision) = usage.ledger.expect("the snapshot carries the ledger");
-        assert!(revision.is_some());
-        let today = jiff::Zoned::now().date();
-        assert_eq!(
-            day_at(
-                now_ms,
-                paneflow_serve::usage::local_utc_offset_secs(now_ms / 1000)
-            ),
-            today,
-            "the app derives the worker's local day from the offset it reads off the render thread"
-        );
-        let inputs = |metric| activity::ActivityInputs {
-            ledger: &ledger,
-            inventory: &inventory,
-            home: Some(home.path()),
-            today,
-            metric,
-        };
-        let turns = activity::activity_view(&inputs(Metric::Turns));
-        assert_eq!(turns.registers.len(), 1);
-        assert_eq!(turns.registers[0].agent_name, "Claude Code");
-        assert_eq!(turns.registers[0].total, "1 turn in the last year");
-        let tokens = activity::activity_view(&inputs(Metric::Tokens));
-        assert_eq!(tokens.registers[0].total, "100 tokens in the last year");
-        assert!(
-            tokens.detail(today).ends_with("Claude Code 100 tokens"),
-            "{}",
-            tokens.detail(today)
-        );
     }
 }

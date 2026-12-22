@@ -368,21 +368,18 @@ to the surfaces named:
 | `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every theme; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
 | `#1a6ff6` at 0.30 to 0.07, light 0.16 to 0.04 | Sidebar star banner wash, a left-to-right gradient interpolated in Oklab; glyph `#8fb8ff`, light `#1a6ff6` (`star_banner_wash`, `star_banner_glyph_color`) | The update blue, so the one invitation in the app reads as a positive action and never as a status; the wash fades toward the dismiss button |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of theme |
-| `#D97757` | Claude Code logo in the usage capsule, bubble, and tiles; base of the Claude Code activity ramp | Brand mark color, identical in every theme |
+| `#D97757` | Claude Code logo in the usage capsule, bubble, and Settings card | Brand mark color, identical in every theme |
 
 Plan usage has three levels, set by the used fraction of a window in
 `UsageLevel::for_fraction` (`crates/paneflow-agent-config/src/usage/model.rs`):
 `Normal` below 0.80 takes `accent_color`, `Warn` from 0.80 takes the callout warning
 hue above, and `Critical` from 0.95 takes `danger_color`. `level_color` in
-`src-app/src/ui_primitives/ring.rs` maps them for the ring and the tile
-legend; the meters of Settings › Agents and of the usage bubble map them
+`src-app/src/ui_primitives/ring.rs` maps them for the ring; the
+meters of Settings › Agents, Settings › Usage and the usage bubble map them
 through `kit::MeterTone::of` instead (`Normal` in the switch blue, `Warn` and
 `Critical` in the kit warning and danger inks). A level color only ever comes from a
 reported window: an account without a snapshot, billed through an API key, or
-reporting no limits draws the bare track and never tints the capsule. The
-activity registers use their own ramp, never the level colors: level 0 is
-`surface_hover_color`, and levels 1 to 4 mix the agent base (`#D97757` for Claude Code,
-`text_color` for every other agent) at 0.30, 0.52, 0.76, and 1.0.
+reporting no limits draws the bare track and never tints the capsule.
 
 ### 4.4 Geometry
 
@@ -404,8 +401,7 @@ activity registers use their own ramp, never the level colors: level 0 is
 | Session heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity: the new tab button on hover, the fold chevron on hover while open and always while folded |
 | Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
 | Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
-| Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; sizes 16 (stroke 2.5), 44 (4.5), and 76 (7); two concentric rings sit 3 px apart |
-| Usage register cell | 2 | round | none; 8 px cells, 2 px gap |
+| Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; 16 px, stroke 2.5 |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
 | Sidebar row glyphs revealed on hover (tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
 | Tab icon cards, shared row skin, secondary button, terminal search, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card and terminal search, 1 px `divider_color` |
@@ -566,15 +562,12 @@ finder and the path picker share that resolver. Folders keep their chevrons
 and never get an icon. `scripts/generate-file-icons.ts` regenerates both
 folders and the tables from a T3 Code checkout.
 
-The usage ring (`ring` and `concentric_rings` in
+The usage ring (`ring` in
 `src-app/src/ui_primitives/ring.rs`) is the one gauge glyph of the app: a track
 plus a value arc with round caps, drawn from twelve o'clock clockwise with
 `PathBuilder::stroke`. A value of 0 shows the track alone, 1.0 closes the
-circle, and anything outside [0, 1] is clamped. Below 8 px, or with a stroke
-of at least the radius, nothing is drawn. It has no motion, so reduced motion
-changes nothing. The 16 px size sits in the sidebar capsule, the 76 px
-concentric pair (week outside, session inside at 0.72, the agent logo in the
-middle) leads each Settings › Usage tile, and the 44 px size is reserved.
+circle, and anything outside [0, 1] is clamped. It has no motion, so reduced motion
+changes nothing. It sits in the sidebar capsule at 16 px.
 
 ### 4.8 Motion
 
@@ -1834,8 +1827,7 @@ by 32 copies on a 4 px Vogel disk at 0.08 each, so the real address is never
 painted while hidden. A click, Enter or Space shows that one address and
 another hides it, unpersisted; the change blurs or sharpens the real text over
 180 ms with a cubic ease-out (at once under reduced motion) before the
-stand-in takes its place. The usage bubble of 5.6 hides the same addresses
-and shares the reveals with this page, keyed by the account folder.
+stand-in takes its place. The usage bubble of 5.6 never shows an address.
 
 Clicking an agent opens its page under an `Agents › {name}` breadcrumb, and
 Escape closes the profile editor or the update method select, then returns to
@@ -1989,42 +1981,23 @@ While a plate loads, the mark shows its ink mixed 45 percent into its ground.
 The Usage page (`src-app/src/app/usage/page.rs`), under Integrations after
 Agents with the 15 px `chart-bar-line` glyph, has the kit heading
 with `Updated {relative time}` at 12 px in the tertiary ink and a `Refresh`
-icon button at its trailing edge, which reprobes the accounts and reloads the
-ledger, over the page description. Under the `Plan limits` eyebrow,
-a two-column grid of tiles (kit cards, one column under 560 px of
-page width) shows each account: the 76 px concentric rings, the agent name in
-13 px Medium, the account label, a legend of swatch, window, percentage, and
-reset, and the pace line. A tile without data shows the state text of the
-bubble instead of a gauge. When accounts of both agents exist, or the only
+icon button at its trailing edge, which reprobes the accounts, over the page
+description. Under the `Plan limits` eyebrow,
+one kit card as wide as the column stacks a `kit::row` per account, split by
+`kit::rule`: the 32 px agent logo, the bubble's heading at 13 px Medium, then
+one line per window, 4 px apart: a `kit::fluid_meter` and the reset time
+(`Sun 11:00`) at 11 px tertiary, right-aligned in an 88 px slot. The full reset
+sentence is the line's tooltip. Emails and pace warnings stay out: the meter
+ink carries the level. An account without data shows the state text of the
+bubble instead of its meters. When accounts of both agents exist, or the only
 agent with an account is hidden from the sidebar, a `Sidebar` eyebrow follows
 with one kit card: a row per agent
 (the agent's 32 px mark tile, `{Agent} in the sidebar`, one line, the kit switch)
-that writes `usage.sidebar_agents`. The tiles and the registers always show
+that writes `usage.sidebar_agents`. The card always shows
 every account, whatever the switches say. Tab reaches the switches after
 `Refresh`, Enter or Space flips the focused one, and focus draws a 1.5 px
-`text_color` capsule ring at 0.35, 3 px outside the switch. Under the
-`Activity by agent` eyebrow, whose
-trailing edge holds a `Turns` | `Tokens` | `Active time` segmented control of
-full-radius pills (Turns by default, not persisted), one card stacks a register
-per account with activity in the last 53 weeks: Claude Code first, then Codex,
-then the rest alphabetically. Each register has a header row (14 px logo,
-agent name at 13 px Medium, account label at 11 px muted, total on the
-trailing edge) above a 53 by 7 grid of the 8 px cells of 4.4, Monday first,
-months above at 10.5 px muted and Mon, Wed, Fri on the left. One scale serves
-every register: levels 1 to 4 are the quartiles of the nonzero values of the
-shown metric, colored with the ramp of 4.3. The strip scrolls horizontally
-with the tab strip fades and opens on today. A detail line under the
-registers names the hovered or focused day for each agent, beside `One scale
-for all agents`. Each register is a keyboard grid: Tab enters on today, the
-arrows move by day or week, Home and End reach the ends of the row, and each
-cell is named `{Tuesday, August 18, 2026}: {41 turns}` or `no activity`.
-Below the card, one 12 px row in the tertiary ink, inset 17, reads `Claude Code keeps transcripts
-for 30 days by default.`, then the import state (`Importing past activity…
-{n} files` while the worker reads, `Imported the last {n} days` after an
-import cut short by its limits) and an `Import past activity` icon button
-with the download glyph, hidden while an import runs. With no account,
-a single card says so over a link row to Settings › Agents; with no activity
-anywhere, the register card is one row behind the chart disc.
+`text_color` capsule ring at 0.35, 3 px outside the switch. With no account,
+a single card says so over a link row to Settings › Agents.
 
 The General page holds `Defaults` (the editor, shell and on-quit selects as
 kit rows) and `Notifications` (the native notifications switch).
@@ -2098,28 +2071,21 @@ of the kit (`settings/kit.rs`) at menu density, without a card: every line
 starts on one 10 px content inset. Its header pairs the `Plan usage` title
 (13 Medium) with `Updated {relative time}` in a 12 px tertiary `kit::line`,
 taken from the oldest snapshot shown. One row per account follows, padded 8 px
-vertically, the active space's accounts first, split by `kit::rule`: a 24 px
-`kit::avatar_of` seeded by the account title, 8 px before a 13 Medium title
-top-aligned with it (the email when one is known, hidden as in
-Settings › Agents (5.5), otherwise the account label, truncated with a
-tooltip), the `In use` `kit::badge` on an account the active space or the
-defaults use, a 12 px tertiary line `{agent}` or `{agent} · {plan}`, then 4 px
-lower the account's windows, 4 px apart, each a `kit::meter` (52 px label,
-88 px bar, 34 px percentage) with the reset time in its tooltip. A week window
-whose projection needs attention adds one 12 px line: the 12 px warning glyph
-in the kit warning ink and `At this pace you reach the weekly limit
-{Mon 12:00}, {2 d 21 h} before it resets.` when it overshoots, or `Weekly
-limit reached. It resets {Thu 09:00}.` with the glyph in the danger ink once
-the week is used up. An on-track week adds nothing here; its `On track` line
-shows only in Settings › Usage. An account without limits shows one tertiary
+vertically, the active space's accounts first, split by `kit::rule`: the 16 px
+agent logo, 8 px before the agent name in 13 Medium (`{agent} · {account}` with
+the profile or space name only when the agent has several accounts), then 4 px
+lower the account's windows, 4 px apart, each a `kit::fluid_meter` (52 px
+label, a bar that fills the row, 34 px percentage) with the reset time in its
+tooltip. Emails and plan names stay out of the bubble: Settings › Agents
+shows them, and the meter ink alone carries the level here. An account without limits shows one tertiary
 sentence that says why and names the fix (no snapshot yet, API key billing,
-no limits reported, reset since the snapshot). A `kit::rule` with 4 px above
+no limits reported). A `kit::rule` with 4 px above
 and below separates the accounts from the last row, a 28 px menu row
 `Open usage settings` at 13 px with a 12 px tertiary chevron and the kit hover
 tint, that opens Settings › Usage. The list scrolls past 420 px with the header
 and the last row fixed. Up and Down move a 1.5 px `text_color` ring at 0.35 across
-the accounts and that row; Enter or Space on an account with a hidden email
-shows or hides it, and on the last row opens Settings › Usage. The hover and
+the accounts and that row; the account under it shows its reset times, and
+Enter or Space on the last row opens Settings › Usage. The hover and
 the ring are concentric with the bubble: their radius is the bubble's resolved
 radius minus its padding (14 - 4 = 10), never the menu row radius.
 

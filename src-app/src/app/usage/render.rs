@@ -1,13 +1,13 @@
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseUpEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, deferred, div, prelude::FluentBuilder, px, relative, svg,
+    MouseUpEvent, ParentElement, Role, StatefulInteractiveElement, Styled, Window, canvas,
+    deferred, div, prelude::FluentBuilder, px, svg,
 };
 use paneflow_agent_config::runtime_catalog::runtime_by_slug;
 use paneflow_agent_config::usage::model::UsageLevel;
 
 use super::model::{
-    AccountBlock, BlockBody, CapsuleView, Pace, UsageView, WindowRow, bubble_list_max_height,
+    AccountBlock, BlockBody, CapsuleView, UsageView, WindowRow, bubble_list_max_height,
     capsule_shows_percent,
 };
 use crate::PaneFlowApp;
@@ -15,11 +15,10 @@ use crate::agent_launcher::TerminalAgent;
 
 use crate::settings::components::{MENU_RADIUS, menu_padding, menu_surface_filled, with_alpha};
 use crate::settings::kit::{self, Ink, MeterTone, Text};
-use crate::settings::private_text;
 use crate::theme::ColorPalette;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::TooltipDelayExt;
-use crate::ui_primitives::ring::{RingSize, level_color, ring};
+use crate::ui_primitives::ring::ring;
 use crate::ui_primitives::squircle::squircle_border;
 use crate::ui_primitives::{squircle_skin, text_tooltip};
 
@@ -31,7 +30,7 @@ const CONTENT_INSET: f32 = 10.;
 const HEADER_TOP: f32 = 8.;
 const HEADER_BOTTOM: f32 = 2.;
 const ROW_PADDING_Y: f32 = 8.;
-const AVATAR_SIZE: f32 = 24.;
+const LOGO_SIZE: f32 = 16.;
 const LEAD_GAP: f32 = 8.;
 const BODY_TOP: f32 = 4.;
 const METER_STACK_GAP: f32 = 4.;
@@ -39,11 +38,9 @@ const METER_NOTE_GAP: f32 = 2.;
 const DIVIDER_MARGIN: f32 = 4.;
 const CHEVRON_SIZE: f32 = 12.;
 const OPEN_SETTINGS_GROUP: &str = "usage-open-settings-row";
-const SMALL_TEXT: f32 = 11.5;
 const FOCUS_RING_ALPHA: f32 = 0.35;
 const FOCUS_RING_WIDTH: f32 = 1.5;
 const OPEN_SETTINGS_LABEL: &str = "Open usage settings";
-const IN_USE_LABEL: &str = "In use";
 
 impl PaneFlowApp {
     pub(crate) fn render_usage_capsule(
@@ -107,7 +104,7 @@ impl PaneFlowApp {
                 cx.stop_propagation();
             }
         }))
-        .child(ring(RingSize::Small, value, level, ui))
+        .child(ring(value, level, ui))
         .when(focused, |capsule| {
             capsule.child(focus_ring(px(CAPSULE_RADIUS), ui))
         })
@@ -158,12 +155,11 @@ impl PaneFlowApp {
             if index > 0 {
                 accounts = accounts.child(kit::rule(ink));
             }
-            accounts = accounts.child(self.render_usage_account(
+            accounts = accounts.child(render_usage_account(
                 index,
                 block,
                 cursor == Some(index),
                 ink,
-                cx,
             ));
         }
         let inner_radius = nested_row_radius();
@@ -297,93 +293,50 @@ impl PaneFlowApp {
         .with_priority(3)
         .into_any_element()
     }
-
-    fn render_usage_account(
-        &self,
-        index: usize,
-        block: &AccountBlock,
-        focused: bool,
-        ink: Ink,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ui = crate::theme::active_palette();
-        let detail = account_detail(block);
-        let private = private_text::is_private(&block.label);
-        let hidden = private && !self.private_reveals.is_shown(&block.key);
-        let title = if private {
-            let key = block.key.clone();
-            private_text::private_text(
-                &block.key,
-                &block.label,
-                &self.private_reveals,
-                ink.primary,
-                ink.accent,
-            )
-            .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.private_reveals.toggle(&key);
-                cx.notify();
-            }))
-            .into_any_element()
-        } else {
-            let label: SharedString = block.label.clone().into();
-            div()
-                .id(("usage-account-label", index))
-                .min_w_0()
-                .when(!focused, |title| title.truncate())
-                .delayed_tooltip(text_tooltip(label.clone()))
-                .child(label)
-                .into_any_element()
-        };
-        let mut text = Text::new(block.label.clone())
-            .drawn_as(title)
-            .line(kit::line(ink, detail.clone()));
-        if block.in_use {
-            text = text.badge(kit::badge(ink, IN_USE_LABEL));
-        }
-        let body = match &block.body {
-            BlockBody::Message(message) => kit::line(ink, message.clone()).into_any_element(),
-            BlockBody::Windows(rows) => {
-                let mut meters = div().flex().flex_col().gap(px(METER_STACK_GAP));
-                for (window, row) in rows.iter().enumerate() {
-                    meters = meters.child(render_meter(index, window, row, focused, ink));
-                }
-                meters.into_any_element()
-            }
-        };
-        let text = text.line(div().pt(px(BODY_TOP)).child(body));
-        let name = if hidden {
-            detail
-        } else {
-            format!("{detail}, {}", block.label)
-        };
-        div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(px(LEAD_GAP))
-            .px(px(CONTENT_INSET))
-            .py(px(ROW_PADDING_Y))
-            .child(kit::avatar_of(&block.label, AVATAR_SIZE))
-            .child(text.render(ink))
-            .id(("usage-account", index))
-            .relative()
-            .role(Role::Group)
-            .aria_label(name)
-            .when(focused, |row| {
-                row.aria_active_descendant()
-                    .child(nested_focus_ring(nested_row_radius(), ui))
-            })
-            .into_any_element()
-    }
 }
 
-fn account_detail(block: &AccountBlock) -> String {
-    let agent = block.agent.display_name();
-    match &block.plan {
-        Some(plan) => format!("{agent} · {plan}"),
-        None => agent.to_string(),
-    }
+fn render_usage_account(index: usize, block: &AccountBlock, focused: bool, ink: Ink) -> AnyElement {
+    let ui = crate::theme::active_palette();
+    let heading = block.heading();
+    let body = match &block.body {
+        BlockBody::Message(message) => kit::line(ink, message.clone()).into_any_element(),
+        BlockBody::Windows(rows) => {
+            let mut meters = div().flex().flex_col().gap(px(METER_STACK_GAP));
+            for (window, row) in rows.iter().enumerate() {
+                meters = meters.child(render_meter(index, window, row, focused, ink));
+            }
+            meters.into_any_element()
+        }
+    };
+    let title = div().truncate().child(heading.clone());
+    let text = Text::new(heading.clone())
+        .drawn_as(title.into_any_element())
+        .line(div().pt(px(BODY_TOP)).child(body));
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(LEAD_GAP))
+        .px(px(CONTENT_INSET))
+        .py(px(ROW_PADDING_Y))
+        .child(
+            div()
+                .flex_none()
+                .h(px(kit::LINE_MD))
+                .flex()
+                .items_center()
+                .child(runtime_logo(block.agent.runtime_slug(), LOGO_SIZE, ui)),
+        )
+        .child(text.render(ink))
+        .id(("usage-account", index))
+        .relative()
+        .role(Role::Group)
+        .aria_label(heading)
+        .when(focused, |row| {
+            row.aria_active_descendant()
+                .child(nested_focus_ring(nested_row_radius(), ui))
+        })
+        .into_any_element()
 }
 
 fn nested_row_radius() -> gpui::Pixels {
@@ -413,86 +366,21 @@ fn render_meter(
         .role(Role::Meter)
         .aria_label(format!("{} {}, {}", row.label, row.percent, row.reset))
         .delayed_tooltip(text_tooltip(row.reset.clone()))
-        .child(kit::meter(
+        .child(kit::fluid_meter(
             ink,
             row.label,
             row.fraction,
             row.percent.clone(),
             MeterTone::of(row.level),
         ));
-    let mut stack = div().flex().flex_col().gap(px(METER_NOTE_GAP)).child(meter);
-    match &row.reset_note {
-        Some(note) => stack = stack.child(kit::line(ink, note.clone())),
-        None if focused => stack = stack.child(kit::line(ink, row.reset.clone())),
-        None => {}
-    }
-    if let Some(pace) = row
-        .pace
-        .as_ref()
-        .filter(|pace| !matches!(pace, Pace::OnTrack(_)))
-    {
-        stack = stack.child(kit_pace_line(pace, ink));
-    }
-    stack.into_any_element()
-}
-
-fn kit_pace_line(pace: &Pace, ink: Ink) -> AnyElement {
-    let (alert, text_color, text) = match pace {
-        Pace::Reached(text) => (Some(ink.danger), ink.primary, text),
-        Pace::ReachesLimit(text) => (Some(ink.warning), ink.primary, text),
-        Pace::OnTrack(text) => (None, ink.tertiary, text),
-    };
     div()
         .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(6.))
-        .text_size(px(kit::SIZE_SM))
-        .line_height(px(kit::LINE_SM))
-        .text_color(text_color)
-        .when_some(alert, |line, color| {
-            line.child(
-                svg()
-                    .mt(px(2.))
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/triangle-alert.svg")
-                    .text_color(color),
-            )
+        .flex_col()
+        .gap(px(METER_NOTE_GAP))
+        .child(meter)
+        .when(focused, |stack| {
+            stack.child(kit::line(ink, row.reset.clone()))
         })
-        .child(div().flex_1().min_w_0().child(text.clone()))
-        .into_any_element()
-}
-
-pub(super) fn pace_line(pace: &Pace, ui: ColorPalette) -> AnyElement {
-    let (alert, text_color, text) = match pace {
-        Pace::Reached(text) => (
-            Some(level_color(UsageLevel::Critical, ui)),
-            ui.text_color,
-            text,
-        ),
-        Pace::ReachesLimit(text) => (Some(level_color(UsageLevel::Warn, ui)), ui.text_color, text),
-        Pace::OnTrack(text) => (None, ui.text_muted_color, text),
-    };
-    div()
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(6.))
-        .text_size(px(SMALL_TEXT))
-        .line_height(relative(1.4))
-        .text_color(text_color)
-        .when_some(alert, |line, color| {
-            line.child(
-                svg()
-                    .mt(px(2.))
-                    .size(px(12.))
-                    .flex_none()
-                    .path("icons/triangle-alert.svg")
-                    .text_color(color),
-            )
-        })
-        .child(div().flex_1().min_w_0().child(text.clone()))
         .into_any_element()
 }
 

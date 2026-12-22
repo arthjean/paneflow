@@ -5,8 +5,7 @@ use paneflow_agent_config::usage::accounts::{
     OriginKind, UsageAccount, UsageAgent, account_dir_key,
 };
 use paneflow_agent_config::usage::model::{
-    Projection, UsageLevel, WindowReading, WindowState, clock_text, duration_text, reset_text,
-    weekday_clock_text,
+    UsageLevel, WindowReading, WindowState, clock_text, reset_text,
 };
 use paneflow_agent_config::usage::status_line::StatusLineState;
 use paneflow_serve::usage::plans::{AccountPlan, PlanState};
@@ -78,9 +77,18 @@ pub(crate) struct AccountBlock {
     pub(crate) agent: UsageAgent,
     pub(crate) key: String,
     pub(crate) label: String,
-    pub(crate) plan: Option<String>,
-    pub(crate) in_use: bool,
+    pub(crate) sibling_name: Option<String>,
     pub(crate) body: BlockBody,
+}
+
+impl AccountBlock {
+    pub(crate) fn heading(&self) -> String {
+        let agent = self.agent.display_name();
+        match &self.sibling_name {
+            Some(name) => format!("{agent} · {name}"),
+            None => agent.to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,21 +104,14 @@ pub(crate) struct WindowRow {
     pub(crate) level: UsageLevel,
     pub(crate) percent: String,
     pub(crate) reset: String,
-    pub(crate) reset_note: Option<String>,
-    pub(crate) pace: Option<Pace>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Pace {
-    Reached(String),
-    ReachesLimit(String),
-    OnTrack(String),
+    pub(crate) resets: Option<String>,
 }
 
 struct Row<'a> {
     agent: UsageAgent,
     key: String,
     label: String,
+    sibling_name: Option<String>,
     dir: String,
     api_billing: bool,
     status_line: StatusLineState,
@@ -422,6 +423,7 @@ fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
             agent: entry.account.agent,
             key: account_dir_key(&entry.account.config_dir),
             label: entry.account.label.clone(),
+            sibling_name: Some(origin_names(&entry.account)),
             dir: display_dir(&entry.account.config_dir, inputs.home),
             api_billing: entry.account.api_billing,
             status_line: entry.status_line,
@@ -445,6 +447,7 @@ fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
                 agent,
                 key: account_dir_key(dir),
                 label: shown.clone(),
+                sibling_name: Some(shown.clone()),
                 dir: shown,
                 api_billing: false,
                 status_line: StatusLineState::Missing,
@@ -456,6 +459,12 @@ fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
     let (mut ordered, others): (Vec<Row<'a>>, Vec<Row<'a>>) =
         rows.into_iter().partition(|row| row.active);
     ordered.extend(others);
+    let agents: Vec<UsageAgent> = ordered.iter().map(|row| row.agent).collect();
+    for row in &mut ordered {
+        if agents.iter().filter(|agent| **agent == row.agent).count() < 2 {
+            row.sibling_name = None;
+        }
+    }
     ordered
 }
 
@@ -468,11 +477,7 @@ fn build(row: Row<'_>, now: u64, offset: i32) -> Built {
         agent: row.agent,
         key: row.key.clone(),
         label: label.clone(),
-        plan: row
-            .plan
-            .filter(|_| !row.api_billing)
-            .and_then(|plan| plan.plan.clone()),
-        in_use: row.active,
+        sibling_name: row.sibling_name.clone(),
         body,
     };
     let message = |text: String| Built {
@@ -524,15 +529,14 @@ fn build(row: Row<'_>, now: u64, offset: i32) -> Built {
 }
 
 fn window_row(reading: &WindowReading, now: u64, offset: i32) -> WindowRow {
-    let reset_note = (reading.state == WindowState::ResetSinceSnapshot).then(|| {
-        format!(
+    let resets = (reading.state != WindowState::ResetSinceSnapshot)
+        .then(|| reset_text(reading.resets_at, now, offset));
+    let reset = match &resets {
+        Some(resets) => format!("Resets {resets}"),
+        None => format!(
             "Reset at {}. Updates at your next message.",
             clock_text(reading.resets_at, offset)
-        )
-    });
-    let reset = match &reset_note {
-        Some(note) => note.clone(),
-        None => format!("Resets {}", reset_text(reading.resets_at, now, offset)),
+        ),
     };
     WindowRow {
         label: reading.label.as_str(),
@@ -540,25 +544,7 @@ fn window_row(reading: &WindowReading, now: u64, offset: i32) -> WindowRow {
         level: reading.level,
         percent: percent_text(reading.fraction),
         reset,
-        reset_note,
-        pace: reading.projection.map(|projection| match projection {
-            Projection::Reached => Pace::Reached(format!(
-                "Weekly limit reached. It resets {}.",
-                reset_text(reading.resets_at, now, offset)
-            )),
-            Projection::ReachesLimit {
-                at,
-                before_reset_secs,
-            } => Pace::ReachesLimit(format!(
-                "At this pace you reach the weekly limit {}, {} before it resets.",
-                weekday_clock_text(at, offset),
-                duration_text(before_reset_secs)
-            )),
-            Projection::OnTrack { percent_at_reset } => Pace::OnTrack(format!(
-                "On track: about {}% of the week used when it resets.",
-                percent_at_reset.round() as u32
-            )),
-        }),
+        resets,
     }
 }
 
@@ -1350,65 +1336,27 @@ mod tests {
         };
         assert_eq!(rows[0].percent, "0%");
         assert_eq!(
-            rows[0].reset_note.as_deref(),
-            Some("Reset at 09:00. Updates at your next message.")
+            rows[0].reset,
+            "Reset at 09:00. Updates at your next message."
         );
-        assert_eq!(rows[0].pace, None);
+        assert_eq!(rows[0].resets, None);
         assert_eq!(view.updated.as_deref(), Some("Updated 3 h ago"));
     }
 
     #[test]
-    fn test_the_week_projection_reads_as_a_sentence() {
+    fn test_a_running_week_names_its_reset() {
         let inventory = [entry(claude_default())];
-        let over = [plan(
+        let plans = [plan(
             UsageAgent::ClaudeCode,
             "/home/a/.claude",
             [None, Some(window(54., WEEK, WEEK_RESET))],
             NOW_MS,
         )];
-        let BlockBody::Windows(rows) = &view(&inventory, &over, None).blocks[0].body else {
+        let BlockBody::Windows(rows) = &view(&inventory, &plans, None).blocks[0].body else {
             panic!("windows");
         };
-        assert_eq!(
-            rows[0].pace,
-            Some(Pace::ReachesLimit(
-                "At this pace you reach the weekly limit Mon 12:00, 2 d 21 h before it resets."
-                    .into()
-            ))
-        );
         assert_eq!(rows[0].reset, "Resets Thu 09:00");
-
-        let calm = [plan(
-            UsageAgent::ClaudeCode,
-            "/home/a/.claude",
-            [None, Some(window(21., WEEK, WEEK_RESET))],
-            NOW_MS,
-        )];
-        let BlockBody::Windows(rows) = &view(&inventory, &calm, None).blocks[0].body else {
-            panic!("windows");
-        };
-        assert_eq!(
-            rows[0].pace,
-            Some(Pace::OnTrack(
-                "On track: about 66% of the week used when it resets.".into()
-            ))
-        );
-
-        let full = [plan(
-            UsageAgent::ClaudeCode,
-            "/home/a/.claude",
-            [None, Some(window(100., WEEK, WEEK_RESET))],
-            NOW_MS,
-        )];
-        let BlockBody::Windows(rows) = &view(&inventory, &full, None).blocks[0].body else {
-            panic!("windows");
-        };
-        assert_eq!(
-            rows[0].pace,
-            Some(Pace::Reached(
-                "Weekly limit reached. It resets Thu 09:00.".into()
-            ))
-        );
+        assert_eq!(rows[0].resets.as_deref(), Some("Thu 09:00"));
     }
 
     #[test]
@@ -1425,6 +1373,40 @@ mod tests {
         assert_eq!(
             view.blocks[1].label,
             Path::new("/tmp/adhoc-claude").display().to_string()
+        );
+    }
+
+    #[test]
+    fn test_the_bubble_names_the_agent_and_tells_its_accounts_apart_without_an_email() {
+        let mut signed_in = plan(
+            UsageAgent::ClaudeCode,
+            "/home/a/.claude",
+            [None, Some(window(71., WEEK, WEEK_RESET))],
+            NOW_MS,
+        );
+        signed_in.email = Some("arthur@example.com".into());
+        signed_in.plan = Some("Claude Ultra".into());
+        let plans = [signed_in];
+        let work = account(
+            UsageAgent::ClaudeCode,
+            "/home/a/.claude-work",
+            "me@work.example",
+            &[(OriginKind::Space, "Work")],
+        );
+        let headings = |inventory: &[InventoryEntry]| -> Vec<String> {
+            view(inventory, &plans, None)
+                .blocks
+                .iter()
+                .map(AccountBlock::heading)
+                .collect()
+        };
+        assert_eq!(
+            headings(&[entry(claude_default()), entry(codex_default())]),
+            ["Claude Code", "Codex"]
+        );
+        assert_eq!(
+            headings(&[entry(claude_default()), entry(work)]),
+            ["Claude Code · Default", "Claude Code · Work"]
         );
     }
 

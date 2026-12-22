@@ -9,32 +9,9 @@ use paneflow_agent_config::usage::model::UsageLevel;
 use crate::settings::components::with_alpha;
 use crate::theme::ColorPalette;
 
-const MIN_DIAMETER: f32 = 8.;
-const CONCENTRIC_GAP: f32 = 3.;
+const DIAMETER: f32 = 16.;
+const STROKE: f32 = 2.5;
 const TRACK_ALPHA: f32 = 0.13;
-const INNER_ARC_ALPHA: f32 = 0.72;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum RingSize {
-    Small,
-    Large,
-}
-
-impl RingSize {
-    pub(crate) const fn diameter(self) -> f32 {
-        match self {
-            Self::Small => 16.,
-            Self::Large => 76.,
-        }
-    }
-
-    pub(crate) const fn stroke(self) -> f32 {
-        match self {
-            Self::Small => 2.5,
-            Self::Large => 7.,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ArcSweep {
@@ -61,11 +38,7 @@ pub(crate) fn arc_sweep(value: f64) -> Option<ArcSweep> {
     })
 }
 
-pub(crate) fn drawable(diameter: f32, stroke: f32) -> bool {
-    diameter >= MIN_DIAMETER && stroke > 0. && stroke < diameter / 2.
-}
-
-pub(crate) fn level_color(level: UsageLevel, ui: ColorPalette) -> Hsla {
+fn level_color(level: UsageLevel, ui: ColorPalette) -> Hsla {
     match level {
         UsageLevel::Normal => ui.accent_color,
         UsageLevel::Warn => hsla(40.0 / 360.0, 0.85, 0.55, 1.0),
@@ -81,58 +54,21 @@ struct Gauge {
     color: Hsla,
 }
 
-pub(crate) fn ring(size: RingSize, value: f64, level: UsageLevel, ui: ColorPalette) -> AnyElement {
+pub(crate) fn ring(value: f64, level: UsageLevel, ui: ColorPalette) -> AnyElement {
     let gauge = Gauge {
-        radius: (size.diameter() - size.stroke()) / 2.,
-        stroke: size.stroke(),
+        radius: (DIAMETER - STROKE) / 2.,
+        stroke: STROKE,
         value,
         color: level_color(level, ui),
     };
-    ring_canvas(size, vec![gauge], ui)
-}
-
-pub(crate) fn concentric_rings(
-    size: RingSize,
-    outer: (f64, UsageLevel),
-    inner: (f64, UsageLevel),
-    ui: ColorPalette,
-) -> AnyElement {
-    let stroke = size.stroke();
-    let outer_radius = (size.diameter() - stroke) / 2.;
-    let gauges = vec![
-        Gauge {
-            radius: outer_radius,
-            stroke,
-            value: outer.0,
-            color: level_color(outer.1, ui),
-        },
-        Gauge {
-            radius: outer_radius - stroke - CONCENTRIC_GAP,
-            stroke,
-            value: inner.0,
-            color: with_alpha(level_color(inner.1, ui), INNER_ARC_ALPHA),
-        },
-    ];
-    ring_canvas(size, gauges, ui)
-}
-
-fn ring_canvas(size: RingSize, gauges: Vec<Gauge>, ui: ColorPalette) -> AnyElement {
-    let diameter = size.diameter();
     let track = with_alpha(ui.text_color, TRACK_ALPHA);
     div()
         .flex_none()
-        .size(px(diameter))
+        .size(px(DIAMETER))
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| {
-                    if !drawable(diameter, size.stroke()) {
-                        return;
-                    }
-                    for gauge in &gauges {
-                        paint_gauge(bounds, *gauge, track, window);
-                    }
-                },
+                move |bounds, _, window, _| paint_gauge(bounds, gauge, track, window),
             )
             .size_full(),
         )
@@ -366,15 +302,7 @@ mod tests {
             _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
             let ui = crate::theme::active_palette();
-            div()
-                .flex()
-                .child(ring(RingSize::Small, self.value, UsageLevel::Normal, ui))
-                .child(concentric_rings(
-                    RingSize::Large,
-                    (self.value, UsageLevel::Warn),
-                    (self.value, UsageLevel::Critical),
-                    ui,
-                ))
+            div().flex().child(ring(self.value, UsageLevel::Normal, ui))
         }
     }
 
@@ -395,35 +323,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_rendered_rings_paint_at_most_two_paths_per_gauge(cx: &mut gpui::TestAppContext) {
+    fn test_a_rendered_ring_paints_at_most_two_paths(cx: &mut gpui::TestAppContext) {
         let open = arc_sweep(0.54).unwrap();
         let track = (GaugeLayer::Track, GaugeShape::Circle);
         let value = (GaugeLayer::Value, GaugeShape::Arc(open));
-        assert_eq!(
-            painted_layers(cx, 0.54),
-            vec![track, value, track, value, track, value]
-        );
+        assert_eq!(painted_layers(cx, 0.54), vec![track, value]);
         let full = (GaugeLayer::Value, GaugeShape::Circle);
-        assert_eq!(
-            painted_layers(cx, 1.),
-            vec![track, full, track, full, track, full]
-        );
+        assert_eq!(painted_layers(cx, 1.), vec![track, full]);
         for value in [0., f64::NAN, f64::INFINITY] {
-            assert_eq!(
-                painted_layers(cx, value),
-                vec![track, track, track],
-                "{value}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_a_tiny_ring_or_a_stroke_wider_than_the_radius_draws_nothing() {
-        assert!(!drawable(7.5, 1.));
-        assert!(!drawable(16., 8.));
-        assert!(!drawable(16., 9.));
-        for size in [RingSize::Small, RingSize::Large] {
-            assert!(drawable(size.diameter(), size.stroke()));
+            assert_eq!(painted_layers(cx, value), vec![track], "{value}");
         }
     }
 }
