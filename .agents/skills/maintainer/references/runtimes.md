@@ -53,7 +53,7 @@ The captures under `runtimes/claude-code/fixtures/screens/` and `runtimes/codex/
 Run:
 
 ```powershell
-cargo test -p paneflow-agent-config --locked
+cargo nextest run --locked -p paneflow-agent-config
 cargo check -p paneflow-shim -p paneflow-ai-hook -p paneflow-app --locked
 ```
 

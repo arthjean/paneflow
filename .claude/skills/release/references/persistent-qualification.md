@@ -242,20 +242,20 @@ matrix cell or the D-cell. Missing coverage is a release blocker, not an
 inferred pass.
 
 The idle-control test idles for 3 s on a 500 ms idle slice by default and
-runs in every `cargo test`. With `PANEFLOW_TEST_IDLE_SECS` set it idles that
+runs in every test pass. With `PANEFLOW_TEST_IDLE_SECS` set it idles that
 long on the shipped 30 s slice instead: its 61 s, 300 s, and 1,800 s runs are
 the same test:
 
 ```bash
-PANEFLOW_TEST_IDLE_SECS=61 cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
-PANEFLOW_TEST_IDLE_SECS=300 cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
-PANEFLOW_TEST_IDLE_SECS=1800 cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
+PANEFLOW_TEST_IDLE_SECS=61 cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
+PANEFLOW_TEST_IDLE_SECS=300 cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
+PANEFLOW_TEST_IDLE_SECS=1800 cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
 ```
 
 ```powershell
-$env:PANEFLOW_TEST_IDLE_SECS = "61"; cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
-$env:PANEFLOW_TEST_IDLE_SECS = "300"; cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
-$env:PANEFLOW_TEST_IDLE_SECS = "1800"; cargo test -p paneflow-host --locked --lib -- --exact server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once
+$env:PANEFLOW_TEST_IDLE_SECS = "61"; cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
+$env:PANEFLOW_TEST_IDLE_SECS = "300"; cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
+$env:PANEFLOW_TEST_IDLE_SECS = "1800"; cargo nextest run --locked -p paneflow-host --lib -E 'test(=server::tests::a_control_connection_idle_for_over_a_minute_still_delivers_the_first_key_once)'
 Remove-Item Env:PANEFLOW_TEST_IDLE_SECS
 ```
 

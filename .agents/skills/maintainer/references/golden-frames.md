@@ -11,7 +11,7 @@ so the bytes are reproducible across platforms and the diff is human-reviewable.
 ## Regenerate (after an intentional rendering change)
 
 ```bash
-PANEFLOW_BLESS_GOLDEN=1 cargo test -p paneflow-app golden_frame
+PANEFLOW_BLESS_GOLDEN=1 cargo nextest run --locked -p paneflow-app --bin paneflow golden_frame
 ```
 
 Then review the `git diff` on `src-app/src/terminal/element/golden/`: every changed line must map to the
@@ -20,7 +20,7 @@ rendering change you made. Commit the regenerated goldens with that change.
 ## Assert (default)
 
 ```bash
-cargo test -p paneflow-app golden_frame
+cargo nextest run --locked -p paneflow-app --bin paneflow golden_frame
 ```
 
 A drift fails the test with the fixture name and the regenerate command.

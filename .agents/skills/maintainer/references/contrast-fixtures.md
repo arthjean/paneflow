@@ -51,6 +51,6 @@ anchors must carry the theme seeds and the grey ramp must run monotonically from
 background to foreground on all ten preset variants, asserted in
 `src-app/src/theme/palette.rs`.
 
-Regenerate them with `PANEFLOW_BLESS_GOLDEN=1 cargo test -p paneflow-app corpus`
+Regenerate them with `PANEFLOW_BLESS_GOLDEN=1 cargo nextest run --locked -p paneflow-app --bin paneflow corpus`
 and review the diff: every changed number must map to the palette or preset
 change you made.

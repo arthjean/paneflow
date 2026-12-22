@@ -398,7 +398,7 @@ RUSTUP_TOOLCHAIN=1.96.1 scripts/build-libghostty-macos.sh --allow-hash-drift --v
 ```
 
 Once the manifest carries the new `archive_sha256`, the same build without
-`--allow-hash-drift` must pass. `cargo test -p paneflow-libghostty-sys` then
+`--allow-hash-drift` must pass. `cargo nextest run --locked -p paneflow-libghostty-sys` then
 validates the tree against the manifest.
 
 ## Observing the engine on macOS
@@ -452,7 +452,7 @@ rather than per-target ones.
 committed tree against the manifest on every host, not only on Darwin, because
 `ArtifactBundle::validate` is pure path and checksum work. A corrupted archive
 or a manifest digest that drifts from the committed bytes fails
-`cargo test -p paneflow-libghostty-sys` on Linux.
+`cargo nextest run --locked -p paneflow-libghostty-sys` on Linux.
 
 `THIRD_PARTY_NOTICES.md` carries the macOS archive fingerprint and names
 macOS arm64 alongside Linux and Windows, so `notice_sha256` moves whenever a

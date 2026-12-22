@@ -11,10 +11,17 @@ repository root, with the toolchain in [rust-toolchain.toml](rust-toolchain.toml
 
 ```bash
 cargo fmt --check
-cargo clippy --locked -p <crate> --all-targets -- -D warnings
-cargo nextest run --locked -p <crate> <test name or module>
+bash scripts/queue.sh cargo clippy --locked -p <crate> --all-targets -- -D warnings
+bash scripts/queue.sh cargo nextest run --locked -p <crate> <test name or module>
 ```
 
+- Start every Cargo command that compiles or runs tests through
+  `scripts/queue.sh`, from any worktree. It lets one run at a time on the
+  machine, in order of arrival, so agents do not slow each other into
+  timeouts. It prints what it waits for: waiting is not a hang. For a long
+  wait, run it in the background.
+- Run tests with nextest, not `cargo test`, unless a documented command says
+  otherwise. Some tests fail without its process isolation.
 - Run the tests that cover your change. One pass is enough: rerun a test only
   after changing the code it covers, or when the change is about a flaky test.
 - Name the test binary to link only one: `--bin paneflow` for the app's own
@@ -28,9 +35,8 @@ cargo nextest run --locked -p <crate> <test name or module>
 - Do not add a benchmark, a duration limit, or a size limit, and do not measure
   performance unless the user asks (R2.3).
 
-Install nextest with `cargo install cargo-nextest --locked` if needed. Some
-tests depend on its process isolation. If `cargo fmt` changes files, re-stage
-them.
+Install nextest with `cargo install cargo-nextest --locked` if needed. If
+`cargo fmt` changes files, re-stage them.
 
 | When | Additional check |
 |---|---|
