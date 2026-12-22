@@ -153,11 +153,21 @@ fn unopened(asked: &Path, error: &std::io::Error) -> String {
 pub(super) use pinned::{Workdir, admit};
 
 #[cfg(unix)]
-pub(super) fn admit(plan: &SandboxPlan) -> Result<(), String> {
+pub(super) struct Workdir(PathBuf);
+
+#[cfg(unix)]
+impl Workdir {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn admit(plan: &SandboxPlan) -> Result<Workdir, String> {
     let resolved = std::fs::canonicalize(&plan.cwd).map_err(|error| unopened(&plan.cwd, &error))?;
     match refusal(&resolved, &[Place::state_home(&plan.home)]) {
         Some(why) => Err(refused(&plan.cwd, &why)),
-        None => Ok(()),
+        None => Ok(Workdir(resolved)),
     }
 }
 

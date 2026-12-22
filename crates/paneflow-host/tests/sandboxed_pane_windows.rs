@@ -684,10 +684,19 @@ fn a_sandboxed_windows_pane_never_opens_the_home_folder_or_paneflow_to_its_progr
     for untouched in [profiles.path(), &user, &keys, fixture.home.path(), &scripts] {
         assert!(!is_open_to_a_sandbox(untouched), "{}", untouched.display());
     }
+    assert_eq!(
+        paneflow_home::sandboxed_folders_in(fixture.home.path()).unwrap(),
+        Vec::<PathBuf>::new(),
+        "a folder no sandboxed pane opened keeps its hooks and filters"
+    );
     let worktree = fixture.home.path().join("worktrees").join("app").join("w");
     std::fs::create_dir_all(&worktree).unwrap();
     fixture.create_in(Some(&worktree), BTreeMap::new()).unwrap();
     assert!(is_open_to_a_sandbox(&worktree));
+    assert_eq!(
+        paneflow_home::sandboxed_folders_in(fixture.home.path()).unwrap(),
+        [worktree.canonicalize().unwrap()]
+    );
     assert!(!is_open_to_a_sandbox(worktree.parent().unwrap()));
 }
 

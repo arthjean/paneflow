@@ -676,8 +676,10 @@ impl<S: Service> Api<S> {
         principal: &S::Principal,
         revision: u32,
         method: &str,
-        payload: Value,
+        mut payload: Value,
     ) -> Result<Value, ApiError> {
+        paneflow_api::params::require_object(&mut payload)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, format!("{method}: {error}")))?;
         let history = self.hub.history();
         let since = history.request_since(method, &payload);
         if since > revision {
@@ -949,10 +951,7 @@ impl<S: Service> Api<S> {
                 return refused(ApiError::new(ErrorCode::BadRequest, refusal.to_string()));
             }
         };
-        let payload = match body.get("payload") {
-            None | Some(Value::Null) => Value::Object(Map::new()),
-            Some(payload) => payload.clone(),
-        };
+        let payload = body.get("payload").cloned().unwrap_or_default();
         let principal = self.service.admit(&post.peer, None);
         let client_id = format!("call:{}", uuid::Uuid::new_v4());
         let answered = self.answer(&client_id, &principal, revision, method, payload);
@@ -1208,10 +1207,10 @@ fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Resu
             .push(Outgoing::Text(error_response(id, seq, &error)));
         return Ok(());
     };
-    let payload = match message.get_mut("payload") {
-        None | Some(Value::Null) => Value::Object(Map::new()),
-        Some(payload) => payload.take(),
-    };
+    let payload = message
+        .get_mut("payload")
+        .map(Value::take)
+        .unwrap_or_default();
     let ordered = connection.api.service.ordered(&method);
     let job: Job = Box::new(move || {
         let text = call.connection.response(&call.id, &method, payload, seq);

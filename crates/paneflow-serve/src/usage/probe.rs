@@ -103,6 +103,10 @@ pub enum ProbeError {
     WorkDir(std::io::Error),
     #[error("the probe could not start: {0}")]
     Spawn(ProcError),
+    #[error("a sandboxed pane can write the account folder {}", .0.display())]
+    WritableFromASandbox(PathBuf),
+    #[error("cannot read the list of sandboxed folders: {0}")]
+    SandboxedFolders(std::io::Error),
     #[error("the probe gave no answer within {0:?}")]
     Timeout(Duration),
     #[error("the probe exited before it answered")]
@@ -202,6 +206,11 @@ pub fn probe_account(
     user_home: Option<&Path>,
     now_secs: u64,
 ) -> Result<ProbeOutcome, ProbeError> {
+    if paneflow_home::sandbox_can_write(paneflow_home, config_dir)
+        .map_err(ProbeError::SandboxedFolders)?
+    {
+        return Err(ProbeError::WritableFromASandbox(config_dir.to_path_buf()));
+    }
     let program = ProbeProgram::binary(
         resolve_binary(agent, paneflow_home)?,
         probe_work_dir(paneflow_home)?,

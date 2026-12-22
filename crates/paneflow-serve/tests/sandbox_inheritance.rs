@@ -168,8 +168,12 @@ impl Bench {
     }
 
     fn assert_refused_as_sandboxed(&self, parent: &SessionId) {
-        for method in ["layout.apply", "layout.adopt", "action.invoke"] {
-            let answer = self.call(&pane(parent), method, json!({}));
+        for (method, params) in [
+            ("layout.apply", json!({})),
+            ("layout.adopt", json!({})),
+            ("action.invoke", json!({"name": "anything"})),
+        ] {
+            let answer = self.call(&pane(parent), method, params);
             assert!(
                 answer
                     .as_ref()
@@ -350,6 +354,27 @@ fn a_saved_sandboxed_pane_in_the_home_folder_says_why_it_does_not_start_and_keep
 }
 
 #[test]
+fn no_worker_method_reads_params_that_name_no_field() {
+    let mut bench = Bench::new();
+    bench.open_worker_with_a_plain_workspace();
+    let catalog = paneflow_api::catalog().unwrap();
+    let methods: Vec<&str> = catalog
+        .owned_by(paneflow_api::Owner::Worker)
+        .map(paneflow_api::Descriptor::name)
+        .collect();
+    assert!(methods.contains(&"workspace.create") && methods.contains(&"action.invoke"));
+    for method in methods {
+        let refused = bench
+            .call(&Principal::Window, method, json!([]))
+            .unwrap_err();
+        assert!(
+            refused.contains("params must be an object"),
+            "{method}: {refused}"
+        );
+    }
+}
+
+#[test]
 fn a_pane_the_server_no_longer_knows_counts_as_sandboxed() {
     let mut bench = Bench::new();
     bench.open_worker_with_a_plain_workspace();
@@ -360,9 +385,10 @@ fn a_pane_the_server_no_longer_knows_counts_as_sandboxed() {
         "nothing says how the caller was confined, so its pane gets the strictest sandbox"
     );
     bench.assert_refused_as_sandboxed(&removed);
-    let mut created = json!({"shell": "cmd.exe", "sandbox": false});
-    bench.core().confine_spawn(&pane(&removed), &mut created);
-    assert_eq!(created["sandbox"], true, "{created}");
+    let created = bench
+        .core()
+        .confined_as(&pane(&removed), CreateSession::default());
+    assert!(created.sandbox && created.sandbox_unix_scope, "{created:?}");
 }
 
 #[test]

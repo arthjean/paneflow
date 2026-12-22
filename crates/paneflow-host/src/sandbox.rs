@@ -65,23 +65,34 @@ impl SandboxPlan {
     pub fn wrap(&self, shell: &str, args: &[String]) -> Result<Wrapped, String> {
         #[cfg(target_os = "linux")]
         {
-            workdir::admit(self)?;
+            self.record(&workdir::admit(self)?)?;
             linux::wrap(self, shell, args)
         }
         #[cfg(target_os = "macos")]
         {
-            workdir::admit(self)?;
+            self.record(&workdir::admit(self)?)?;
             macos::wrap(self, shell, args)
         }
         #[cfg(windows)]
         {
-            windows::wrap(self, &workdir::admit(self)?, shell, args)
+            let workdir = workdir::admit(self)?;
+            self.record(&workdir)?;
+            windows::wrap(self, &workdir, shell, args)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (shell, args);
             Err("Sandbox 'paneflow' is not available on this platform".into())
         }
+    }
+
+    pub fn record_admitted_folder(&self) -> Result<(), String> {
+        self.record(&workdir::admit(self)?)
+    }
+
+    fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {
+        paneflow_home::record_sandboxed_folder(&self.home, workdir.path())
+            .map_err(|error| format!("a sandboxed pane cannot start: {error}"))
     }
 
     pub fn with_pathname_unix_scope(mut self, scope: bool) -> Self {

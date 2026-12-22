@@ -348,27 +348,25 @@ fn a_launch_env_request_sandboxes_the_pane_across_a_restart_and_an_unknown_one_i
         .cloned()
         .unwrap();
     assert_eq!(row["sandboxed"], json!(true), "{listed}");
-    let mut child = json!({"shell": "/bin/sh", "sandbox": false});
-    fixture.host.confine_spawn(
+    let asked = CreateSession {
+        shell: Some("/bin/sh".into()),
+        ..CreateSession::default()
+    };
+    let child = fixture.host.confined_as(
         &paneflow_api::Principal::Pane {
             session: session.to_string(),
             workspace: None,
         },
-        &mut child,
+        asked.clone(),
     );
-    assert_eq!(
-        (
-            child["sandbox"].clone(),
-            child["sandbox_unix_scope"].clone()
-        ),
-        (json!(true), json!(true)),
-        "a session a sandboxed pane creates through the host keeps its sandbox: {child}"
+    assert!(
+        child.sandbox && child.sandbox_unix_scope,
+        "a session a sandboxed pane creates through the host keeps its sandbox: {child:?}"
     );
-    let mut outside = json!({"shell": "/bin/sh"});
-    fixture
+    let outside = fixture
         .host
-        .confine_spawn(&paneflow_api::Principal::External, &mut outside);
-    assert!(outside.get("sandbox").is_none());
+        .confined_as(&paneflow_api::Principal::External, asked.clone());
+    assert_eq!(outside, asked);
     fixture.host.stop(&session, None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     while fixture.host.pane_endpoint_open(&session) {

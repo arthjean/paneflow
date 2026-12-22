@@ -50,6 +50,7 @@ mod restore_burst;
 mod sandboxed_pane;
 #[path = "../../paneflow-host/tests/sandboxed_pane_macos.rs"]
 mod sandboxed_pane_macos;
+mod sandboxed_pane_requests;
 #[path = "../../paneflow-host/tests/sandboxed_pane_windows.rs"]
 mod sandboxed_pane_windows;
 mod workspace_view;

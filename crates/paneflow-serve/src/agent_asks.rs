@@ -286,6 +286,7 @@ impl crate::server::Worker {
         connection: ConnectionId,
         key_revision: Option<u64>,
     ) -> Result<Invoked, ServeError> {
+        crate::authority::refuse_in_sandbox(self, principal, "a configured action")?;
         let mut context = params.ctx.take().unwrap_or_default();
         context.client_id = self.run_client(&context, principal, connection)?;
         let wait_ms = agent_run_wait(params.wait_ms.take())?;

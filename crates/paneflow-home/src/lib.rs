@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 mod endpoint;
 mod pane;
 mod read;
+mod sandboxed;
 mod write;
 
 #[cfg(unix)]
@@ -21,6 +22,9 @@ pub use pane::{
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,
     read_regular_capped, read_regular_string_capped, secure_home_dir, too_large,
+};
+pub use sandboxed::{
+    record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in, sandboxed_folders_path_in,
 };
 pub use write::{StagedWrite, resolve_write_target, stage_write, write_atomically};
 

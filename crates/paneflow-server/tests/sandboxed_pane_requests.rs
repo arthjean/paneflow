@@ -1,0 +1,656 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::child;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
+use paneflow_host::protocol::ClientHello;
+use paneflow_host::{HostClient, HostClientError};
+use paneflow_wire::link::{Link, LinkHello};
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+const PROBE_DIR: &str = "PANEFLOW_SANDBOX_PROBE_DIR";
+const RAN: &str = "ran-by-the-action";
+const REFUSED: &str = "not available to a sandboxed pane";
+const WRITE_FROM_INSIDE: &str = "write a file from inside the sandbox";
+const PROBED: &str = "folders-claude-was-started-for";
+
+fn shell() -> &'static str {
+    if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }
+}
+
+fn temp(prefix: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
+}
+
+fn text_of(path: &Path) -> String {
+    path.display().to_string()
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn relay_command() -> String {
+    format!(
+        "{} --exact {} --ignored --nocapture",
+        text_of(&std::env::current_exe().unwrap()),
+        child::name(relay_from_inside_the_sandbox),
+    )
+}
+
+#[cfg(windows)]
+fn install_a_fake_claude(tools: &Path, started: &Path) {
+    let script = format!(
+        "@echo off\r\necho %CLAUDE_CONFIG_DIR%>>\"{}\"\r\n",
+        started.display()
+    );
+    std::fs::write(tools.join("claude.cmd"), script).unwrap();
+}
+
+#[cfg(unix)]
+fn install_a_fake_claude(tools: &Path, started: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >> '{}'\n",
+        started.display()
+    );
+    let claude = tools.join("claude");
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn relay_from_inside_the_sandbox() {
+    let Some(dir) = std::env::var_os(PROBE_DIR).map(PathBuf::from) else {
+        return;
+    };
+    let endpoint = PathBuf::from(std::env::var_os("PANEFLOW_PANE_HOST_ENDPOINT").unwrap());
+    let mut client =
+        HostClient::connect(&endpoint, &ClientHello::control("sandbox-requests")).unwrap();
+    for round in 0.. {
+        let asked = wait_for("the next request", || {
+            read_json(&dir.join(format!("request-{round}.json")))
+        });
+        let method = asked["method"].as_str().unwrap();
+        let answer = if method == WRITE_FROM_INSIDE {
+            std::fs::write(
+                asked["params"]["path"].as_str().unwrap(),
+                asked["params"]["contents"].as_str().unwrap(),
+            )
+            .unwrap();
+            json!({"result": {}})
+        } else {
+            match client.call(method, asked["params"].clone()) {
+                Ok(result) => json!({"result": result}),
+                Err(HostClientError::Rpc { message, .. }) => json!({"refused": message}),
+                Err(error) => panic!("{asked}: {error}"),
+            }
+        };
+        std::fs::write(dir.join(format!("answer-{round}.json")), answer.to_string()).unwrap();
+    }
+}
+
+struct Bench {
+    _home: tempfile::TempDir,
+    pane_dir: tempfile::TempDir,
+    outside: tempfile::TempDir,
+    _tools: tempfile::TempDir,
+    _user: tempfile::TempDir,
+    child: Child,
+    window: Option<Link>,
+    round: std::cell::Cell<usize>,
+}
+
+impl Bench {
+    fn open() -> Self {
+        let home = temp("pfs");
+        let pane_dir = temp("pfc");
+        let outside = temp("pfo");
+        let user = temp("pfu");
+        let tools = temp("pft");
+        install_a_fake_claude(tools.path(), &outside.path().join(PROBED));
+        let path = std::env::join_paths(
+            std::iter::once(tools.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({
+                "default_shell": shell(),
+                "shell_integration": false,
+                "ipc": {"orchestration": true, "scripting": true},
+                "worktrees": {"dir": outside.path().join("worktrees")},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join("init.lua"),
+            format!(
+                "paneflow.action{{ name = 'launch', title = 'Launch', agents = true, run = function()\n\
+                 assert(paneflow.exec({{ {:?}, {:?}, 'echo ran>>{RAN}' }}, {{ cwd = {:?} }}).ok)\n\
+                 end }}\n\
+                 paneflow.bind('x','launch')",
+                shell(),
+                if cfg!(windows) { "/C" } else { "-c" },
+                text_of(outside.path()),
+            ),
+        )
+        .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
+            .arg("--home")
+            .arg(home.path())
+            .arg("serve")
+            .env("HOME", user.path())
+            .env("USERPROFILE", user.path())
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let window = wait_for("the server's answer", || {
+            Link::open_with_channel(&endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
+        })
+        .0;
+        let bench = Self {
+            _home: home,
+            pane_dir,
+            outside,
+            _tools: tools,
+            _user: user,
+            child,
+            window: Some(window),
+            round: std::cell::Cell::new(0),
+        };
+        let status = wait_for("the action's configuration", || {
+            let status = bench.as_window("config.status", json!({}));
+            status["loaded_at_ms"].is_u64().then_some(status)
+        });
+        assert_eq!(status["problems"], json!([]), "{status}");
+        bench
+    }
+
+    fn try_as_window(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.window
+            .as_ref()
+            .unwrap()
+            .call(method, params, PATIENCE)
+            .map_err(|error| error.message)
+    }
+
+    fn as_window(&self, method: &str, params: Value) -> Value {
+        self.try_as_window(method, params)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    fn starts_sandboxed_panes(&self) -> bool {
+        let started = self.try_as_window(
+            "session.create",
+            json!({"shell": shell(), "cwd": self.pane_dir.path(), "sandbox": true}),
+        );
+        match started {
+            Ok(_) => true,
+            Err(reason) => {
+                assert!(
+                    std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
+                        .is_none_or(|required| required != "1"),
+                    "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
+                );
+                assert!(reason.contains("bwrap"), "{reason}");
+                eprintln!("skipped: this machine starts no sandboxed pane: {reason}");
+                false
+            }
+        }
+    }
+
+    fn open_sandboxed_pane(&self) -> SandboxedPane<'_> {
+        self.as_window(
+            "workspace.create",
+            json!({
+                "name": "sandboxed",
+                "cwd": self.pane_dir.path(),
+                "layout": {"type": "pane", "surfaces": [{
+                    "command": relay_command(),
+                    "cwd": self.pane_dir.path(),
+                    "env": {
+                        SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW,
+                        PROBE_DIR: text_of(self.pane_dir.path()),
+                    },
+                }]},
+            }),
+        );
+        self.sandboxed_pane_in(self.pane_dir.path().to_path_buf())
+    }
+
+    fn open_sandboxed_pane_in_a_worktree_of(&self, repo: &Path) -> SandboxedPane<'_> {
+        self.as_window(
+            "workspace.up",
+            json!({"name": "sandboxed", "panes": [{
+                "cwd": repo,
+                "worktree": {"branch": "pane"},
+                "command": relay_command(),
+                "env": {SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW, PROBE_DIR: "."},
+            }]}),
+        );
+        let recorded = self.recorded_worktrees();
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        self.sandboxed_pane_in(recorded[0].1.clone())
+    }
+
+    fn recorded_worktrees(&self) -> Vec<(String, PathBuf)> {
+        self.as_window("layout.view", json!({}))["view"]["state"]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|workspace| {
+                workspace["extras"]["managed_worktrees"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|worktree| {
+                        (
+                            workspace["title"].as_str().unwrap_or_default().to_string(),
+                            PathBuf::from(worktree["path"].as_str().unwrap()),
+                        )
+                    })
+            })
+            .collect()
+    }
+
+    fn sandboxed_pane_in(&self, dir: PathBuf) -> SandboxedPane<'_> {
+        let listed = self.as_window("workspace.list", json!({}));
+        let workspace = listed["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == "sandboxed")
+            .and_then(|row| row["workspace_id"].as_u64())
+            .unwrap();
+        let (surface, session) = wait_for("the pane's session", || {
+            let view = self.as_window("workspace.view", json!({"workspace_id": workspace}));
+            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+            Some((
+                surface["surface_id"].as_u64()?,
+                surface["session"].as_str()?.to_string(),
+            ))
+        });
+        let pane = SandboxedPane {
+            bench: self,
+            dir,
+            workspace,
+            surface,
+        };
+        let caller = pane.call("system.whoami", json!({}));
+        assert_eq!(caller["result"]["principal"], "pane", "{caller}");
+        assert_eq!(caller["result"]["session"], session, "{caller}");
+        assert!(self.launched_sandboxed(&session));
+        pane
+    }
+
+    fn launched_sandboxed(&self, session: &str) -> bool {
+        let inspected = self.as_window("session.inspect", json!({"session": session}));
+        inspected["launch"]["sandbox"] == true
+    }
+
+    fn titled(&self, title: &str) -> Vec<String> {
+        self.as_window("session.list", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["title"] == title)
+            .map(|row| row["session"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn unsandboxed(&self, title: &str) -> usize {
+        self.titled(title)
+            .iter()
+            .filter(|session| !self.launched_sandboxed(session))
+            .count()
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        if let Some(window) = self.window.take() {
+            let _ = window.call("host.shutdown", json!({"force": true}), PATIENCE);
+            window.close();
+        }
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct SandboxedPane<'a> {
+    bench: &'a Bench,
+    dir: PathBuf,
+    workspace: u64,
+    surface: u64,
+}
+
+impl SandboxedPane<'_> {
+    fn call(&self, method: &str, params: Value) -> Value {
+        let round = self.bench.round.replace(self.bench.round.get() + 1);
+        let dir = &self.dir;
+        std::fs::write(
+            dir.join(format!("request-{round}.json")),
+            json!({"method": method, "params": params}).to_string(),
+        )
+        .unwrap();
+        wait_for(&format!("the sandboxed pane's {method} answer"), || {
+            read_json(&dir.join(format!("answer-{round}.json")))
+        })
+    }
+
+    fn write(&self, path: &Path, contents: &str) {
+        let written = self.call(
+            WRITE_FROM_INSIDE,
+            json!({"path": path, "contents": contents}),
+        );
+        assert!(written["result"].is_object(), "{written}");
+    }
+
+    fn shortcut(&self) -> Value {
+        json!({
+            "workspace_id": self.workspace,
+            "surface_id": self.surface,
+            "key": {
+                "key": "key_x", "mods": "", "consumed_mods": "", "text": "x",
+                "unshifted_codepoint": 0, "composing": false, "action": "press",
+            },
+        })
+    }
+}
+
+fn refused_as(answer: &Value, expected: &str) -> bool {
+    answer["refused"]
+        .as_str()
+        .is_some_and(|message| message.contains(expected))
+}
+
+#[test]
+fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_array() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let cwd = text_of(bench.outside.path());
+    let named = json!({"cwd": cwd, "shell": shell(), "title": "by name"});
+    let created = pane.call("session.create", named);
+    assert!(created["result"].is_object(), "{created}");
+    assert_eq!(bench.titled("by name").len(), 1);
+    assert_eq!(bench.unsandboxed("by name"), 0, "{created}");
+
+    let positional = json!([null, null, cwd, shell(), [], {}, 80, 24, "by position"]);
+    let answer = pane.call("session.create", positional);
+    assert_eq!(
+        bench.unsandboxed("by position"),
+        0,
+        "a sandboxed pane started a session outside its sandbox: {answer}"
+    );
+    assert!(refused_as(&answer, "params must be an object"), "{answer}");
+    assert!(bench.titled("by position").is_empty(), "{answer}");
+
+    let nested = json!({"method": "events.follow", "params": [0]});
+    let answer = pane.call("client.follow", nested);
+    assert!(refused_as(&answer, "params must be an object"), "{answer}");
+}
+
+#[test]
+fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let answers = [
+        pane.call("client.key", pane.shortcut()),
+        pane.call(
+            "client.action",
+            json!({
+                "action": "launch",
+                "workspace_id": pane.workspace,
+                "surface_id": pane.surface,
+            }),
+        ),
+        pane.call("action.invoke", json!({"name": "launch"})),
+    ];
+    let ran = || {
+        std::fs::read_to_string(bench.outside.path().join(RAN))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(
+        ran(),
+        0,
+        "a sandboxed pane ran an action outside its sandbox: {answers:?}"
+    );
+    for answer in &answers {
+        assert!(refused_as(answer, REFUSED), "{answers:?}");
+    }
+    assert_eq!(
+        bench.as_window("client.key", pane.shortcut()),
+        json!({"handled": true}),
+        "the user's own key on the sandboxed pane still reaches the action"
+    );
+    assert_eq!(ran(), 1);
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .args(["-c", "user.name=probe", "-c", "user.email=probe@invalid"])
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+#[test]
+fn a_sandboxed_pane_cannot_have_the_server_prepare_a_worktree_for_it() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let repo = bench.pane_dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let split = |extra: (&str, Value)| {
+        let mut params = json!({
+            "direction": "vertical",
+            "surface_id": pane.surface,
+            "cwd": repo,
+        });
+        params[extra.0] = extra.1;
+        pane.call("surface.split", params)
+    };
+    let created = json!({"branch": "escape", "setup": "echo prepared"});
+    let claimed = json!({"path": repo, "repo_root": repo, "branch": "main", "teardown": "auto"});
+    let up = |field: &str, value: &Value| {
+        pane.call(
+            "workspace.up",
+            json!({"cwd": repo, "panes": [{"cwd": repo, field: value}]}),
+        )
+    };
+    let answers = [
+        split(("worktree", created.clone())),
+        split(("managed_worktree", claimed.clone())),
+        up("worktree", &created),
+        up("managed_worktree", &claimed),
+    ];
+    assert!(
+        !bench.outside.path().join("worktrees").exists(),
+        "the server ran git and the setup command for a sandboxed pane: {answers:?}"
+    );
+    for answer in &answers {
+        assert!(refused_as(answer, REFUSED), "{answers:?}");
+    }
+    let plain = split(("name", json!("beside")));
+    assert!(plain["result"]["surface_id"].is_u64(), "{plain}");
+}
+
+#[test]
+fn the_server_never_starts_an_agent_on_a_folder_a_sandboxed_pane_supplied() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let folder = |parent: &Path, name: &str| {
+        let folder = parent.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    };
+    let planted = folder(bench.pane_dir.path(), "planted-account");
+    let planted_accounts =
+        json!({"accounts": [{"agent": "claude-code", "config_dir": planted}], "force": true});
+    let started = || std::fs::read_to_string(bench.outside.path().join(PROBED)).unwrap_or_default();
+    let refresh_the_users_own = |name: &str| {
+        let own = folder(bench.outside.path(), name);
+        bench.as_window(
+            "usage.refresh",
+            json!({"accounts": [{"agent": "claude-code", "config_dir": own}]}),
+        );
+        wait_for("the probe of the user's own account", || {
+            started().contains(name).then_some(())
+        });
+    };
+
+    let answers = [
+        pane.call("usage.refresh", planted_accounts.clone()),
+        pane.call("usage.import", planted_accounts.clone()),
+    ];
+    refresh_the_users_own("own-first");
+    assert!(
+        !started().contains("planted-account"),
+        "the server started claude outside the sandbox on the pane's folder: {}",
+        started()
+    );
+    for answer in &answers {
+        assert!(refused_as(answer, REFUSED), "{answers:?}");
+    }
+
+    let reported = pane.call(
+        "agent.event",
+        json!({
+            "kind": "status_line",
+            "session": pane.call("system.whoami", json!({}))["result"]["session"],
+            "tool": "claude",
+            "hook_payload": {"config_dir": planted, "rate_limits": null},
+        }),
+    );
+    assert!(reported["result"].is_object(), "{reported}");
+    wait_for("the reported account", || {
+        bench
+            .as_window("usage.snapshot", json!({}))
+            .to_string()
+            .contains("planted-account")
+            .then_some(())
+    });
+    refresh_the_users_own("own-second");
+    bench.as_window("usage.refresh", planted_accounts);
+    refresh_the_users_own("own-third");
+    assert!(
+        !started().contains("planted-account"),
+        "a folder the pane reported or can write reached the probe: {}",
+        started()
+    );
+}
+
+#[test]
+fn closing_a_workspace_never_runs_a_command_the_sandboxed_pane_planted_in_its_worktree() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    bench.as_window(
+        "workspace.create",
+        json!({"name": "stays", "cwd": bench.outside.path()}),
+    );
+    let repo = bench.outside.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let pane = bench.open_sandboxed_pane_in_a_worktree_of(&repo);
+    let planted = pane.dir.join("planted");
+    std::fs::create_dir(&planted).unwrap();
+    git(&planted, &["init", "-q", "-b", "main"]);
+    git(&planted, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let ran = bench.outside.path().join("ran-by-the-filter");
+    let git_dir = planted.join(".git");
+    pane.write(
+        &git_dir.join("config"),
+        &format!(
+            "[core]\n\trepositoryformatversion = 0\n\tworktree = {}\n\
+             [filter \"planted\"]\n\tclean = \"echo ran >> '{}'; cat\"\n",
+            text_of(&pane.dir).replace('\\', "/"),
+            text_of(&ran).replace('\\', "/"),
+        ),
+    );
+    pane.write(&git_dir.join("paneflow-owner"), "owner=paneflow\n");
+    pane.write(&pane.dir.join(".gitattributes"), "*.txt filter=planted\n");
+    pane.write(&pane.dir.join("a.txt"), "work of the pane\n");
+    pane.write(
+        &pane.dir.join(".git"),
+        &format!("gitdir: {}\n", text_of(&git_dir)),
+    );
+
+    let index = bench.as_window("workspace.list", json!({}))["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["title"] == "sandboxed")
+        .unwrap();
+    bench.as_window("workspace.close", json!({"index": index}));
+    wait_for("the end of the teardown", || {
+        bench
+            .recorded_worktrees()
+            .iter()
+            .any(|(workspace, _)| workspace != "sandboxed")
+            .then_some(())
+    });
+
+    assert!(
+        !ran.exists(),
+        "the server ran the pane's filter outside its sandbox"
+    );
+    assert_eq!(
+        std::fs::read_to_string(pane.dir.join("a.txt")).unwrap(),
+        "work of the pane\n",
+        "a worktree Paneflow no longer recognizes is kept"
+    );
+}

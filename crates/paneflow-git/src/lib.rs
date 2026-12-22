@@ -11,6 +11,7 @@ pub mod directory_env;
     reason = "test fixtures fail the test that calls them"
 )]
 pub mod fixture;
+pub mod hardening;
 mod raw_diff;
 pub mod repo;
 mod snapshot;

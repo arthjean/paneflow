@@ -1,0 +1,451 @@
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use paneflow_process::ProcError;
+
+use crate::command::{
+    GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
+    git, is_probe,
+};
+
+const CONFIG_QUERY_DEADLINE: Duration = Duration::from_secs(5);
+
+const CONFIG_QUERY_STDOUT_CAP: u64 = 1024 * 1024;
+
+const FILE_QUERY_DEADLINE: Duration = Duration::from_secs(60);
+
+const FILE_QUERY_STDOUT_CAP: u64 = 256 * 1024 * 1024;
+
+pub(crate) const SANDBOX_REACHES_IT: &str = "a sandboxed pane can write this repository";
+
+const LFS_DRIVER: &str = "lfs";
+
+const CONFIG_WITHOUT_COMMANDS: &[(&str, &str)] = &[
+    ("core.fsmonitor", "false"),
+    ("submodule.recurse", "false"),
+    ("safe.bareRepository", "explicit"),
+];
+
+struct Repository {
+    cwd: PathBuf,
+    git_dir: Option<PathBuf>,
+    work_tree: Option<PathBuf>,
+}
+
+impl Repository {
+    fn named_by(command: &Command) -> Self {
+        let cwd = command
+            .get_current_dir()
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        Self {
+            git_dir: named_directory(command, "GIT_DIR", "--git-dir=", &cwd),
+            work_tree: named_directory(command, "GIT_WORK_TREE", "--work-tree=", &cwd),
+            cwd,
+        }
+    }
+
+    fn discovered_roots(&self) -> Vec<PathBuf> {
+        real_path(&self.cwd)
+            .ancestors()
+            .filter(|dir| dir.join(".git").symlink_metadata().is_ok())
+            .map(Path::to_path_buf)
+            .collect()
+    }
+
+    fn is_within_reach_of(&self, folders: &[PathBuf]) -> bool {
+        let mut read_by_git = vec![self.cwd.clone()];
+        let mut work_tree = self.work_tree.clone();
+        match &self.git_dir {
+            Some(git_dir) => read_by_git.extend(with_common_dir(git_dir)),
+            None => {
+                let roots = self.discovered_roots();
+                for root in &roots {
+                    read_by_git.push(root.clone());
+                    if let Some(git_dir) = crate::worktree::repo_git_dir(root) {
+                        read_by_git.extend(with_common_dir(&git_dir));
+                    }
+                }
+                work_tree = work_tree.or_else(|| roots.into_iter().next());
+            }
+        }
+        read_by_git.extend(work_tree.clone());
+        let work_tree = work_tree.map(|dir| real_path(&dir));
+        let read_by_git: Vec<PathBuf> = read_by_git.iter().map(|path| real_path(path)).collect();
+        folders.iter().any(|folder| {
+            read_by_git.iter().any(|path| path.starts_with(folder))
+                || work_tree
+                    .as_ref()
+                    .is_some_and(|work_tree| folder.starts_with(work_tree))
+        })
+    }
+
+    fn keeps_its_work_tree(&self, configured: &str) -> bool {
+        if self.work_tree.is_some() {
+            return true;
+        }
+        let root = self.discovered_roots().into_iter().next();
+        let git_dir = self
+            .git_dir
+            .clone()
+            .or_else(|| crate::worktree::repo_git_dir(root.as_deref()?));
+        match (root, git_dir) {
+            (Some(root), Some(git_dir)) => real_path(&git_dir.join(configured)) == real_path(&root),
+            _ => false,
+        }
+    }
+}
+
+fn named_directory(command: &Command, key: &str, option: &str, cwd: &Path) -> Option<PathBuf> {
+    let from_env = command
+        .get_envs()
+        .find(|(name, _)| *name == key)
+        .and_then(|(_, value)| value)
+        .map(OsStr::to_os_string);
+    let from_args = || {
+        command.get_args().find_map(|arg| {
+            arg.to_str()
+                .and_then(|arg| arg.strip_prefix(option))
+                .map(OsString::from)
+        })
+    };
+    from_env.or_else(from_args).map(|dir| cwd.join(dir))
+}
+
+fn with_common_dir(git_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(git_dir.to_path_buf()).chain(crate::repo::resolve_main_git_dir(git_dir))
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+struct Reached {
+    because: String,
+}
+
+impl Reached {
+    fn refusal(&self, reason: impl std::fmt::Display) -> ProcError {
+        ProcError::Spawn(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{}, and {reason}", self.because),
+        ))
+    }
+}
+
+fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
+    let because = match paneflow_home::sandboxed_folders_in(&home()?) {
+        Ok(folders) if repository.is_within_reach_of(&folders) => SANDBOX_REACHES_IT.to_string(),
+        Ok(_) => return None,
+        Err(error) => {
+            log::warn!("git: {error}");
+            format!("Paneflow has to assume that {SANDBOX_REACHES_IT} ({error})")
+        }
+    };
+    Some(Reached { because })
+}
+
+pub(crate) fn withhold_repository_commands(command: &mut Command) -> Result<bool, ProcError> {
+    let repository = Repository::named_by(command);
+    let Some(reached) = reached_from_a_sandbox(&repository) else {
+        return Ok(false);
+    };
+    let configured = Configured::read(&repository, &reached)?;
+    if let Some(work_tree) = &configured.work_tree
+        && !repository.keeps_its_work_tree(work_tree)
+    {
+        return Err(reached.refusal(format!(
+            "its core.worktree names another folder: {work_tree}"
+        )));
+    }
+    let mut settings: Vec<(String, String)> = CONFIG_WITHOUT_COMMANDS
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    settings.push((
+        "core.hooksPath".to_string(),
+        crate::command::empty_hooks_dir().display().to_string(),
+    ));
+    for hook in &configured.hooks {
+        settings.push((format!("hook.{hook}.enabled"), "false".to_string()));
+    }
+    let withheld = if is_probe(command) {
+        NEUTRALIZED_FILTER_SETTINGS
+    } else {
+        REFUSING_FILTER_SETTINGS
+    };
+    for driver in &configured.filters {
+        for (setting, value) in withheld {
+            settings.push((format!("filter.{driver}.{setting}"), (*value).to_string()));
+        }
+    }
+    crate::command::push_config(command, settings);
+    command.env("GIT_NO_LAZY_FETCH", "1");
+    Ok(true)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FilteredFiles<'a> {
+    WrittenBySwitchingTo(&'a str),
+    WrittenByANewCheckoutOf(&'a str),
+    StoredFrom { git_dir: &'a Path },
+}
+
+pub(crate) fn refuse_files_of_withheld_filters(
+    folder: &Path,
+    files: FilteredFiles<'_>,
+) -> Result<(), String> {
+    let mut repository = Repository {
+        cwd: folder.to_path_buf(),
+        git_dir: None,
+        work_tree: None,
+    };
+    if let FilteredFiles::StoredFrom { git_dir } = files {
+        repository.git_dir = Some(git_dir.to_path_buf());
+        repository.work_tree = Some(folder.to_path_buf());
+    } else if let Some(root) = repository.discovered_roots().into_iter().next() {
+        repository.cwd = root;
+    }
+    let Some(reached) = reached_from_a_sandbox(&repository) else {
+        return Ok(());
+    };
+    let withheld = Configured::read(&repository, &reached)
+        .map_err(|error| error.to_string())?
+        .filters;
+    if withheld.is_empty() {
+        return Ok(());
+    }
+    let named = files_of_a_filter(&repository, files, &withheld).map_err(|error| {
+        reached
+            .refusal(format!(
+                "Paneflow cannot tell which files use the filters its own configuration sets ({}): {error}",
+                withheld.iter().cloned().collect::<Vec<_>>().join(", ")
+            ))
+            .to_string()
+    })?;
+    match named {
+        None => Ok(()),
+        Some((file, driver)) => Err(reached
+            .refusal(format!(
+                "its own configuration sets the filter \"{driver}\", which {file} uses. Paneflow does not run that filter, and the file would be wrong without it. Run git in a terminal if you trust this repository"
+            ))
+            .to_string()),
+    }
+}
+
+fn files_of_a_filter(
+    repository: &Repository,
+    files: FilteredFiles<'_>,
+    drivers: &BTreeSet<String>,
+) -> Result<Option<(String, String)>, String> {
+    let changed_here = ["diff-files", "--name-only", "-z", "--ignore-submodules=all"];
+    let (listed, attribute_sources) = match files {
+        FilteredFiles::WrittenBySwitchingTo(target) => {
+            let target = resolved_commit(repository, target)?;
+            let range = ["diff-tree", "-r", "--name-only", "-z", "--no-renames"];
+            let written = match ask(repository, range.into_iter().chain(["HEAD", &target]), None) {
+                Ok(written) => written,
+                Err(_) => files_in(repository, &target)?,
+            };
+            let changed = ask(repository, changed_here, None)?;
+            ([written, changed].concat(), vec![Some(target), None])
+        }
+        FilteredFiles::WrittenByANewCheckoutOf(target) => {
+            let target = resolved_commit(repository, target)?;
+            (files_in(repository, &target)?, vec![Some(target)])
+        }
+        FilteredFiles::StoredFrom { .. } => {
+            let stored = ["ls-files", "-z", "-c", "-o", "--exclude-standard"];
+            (ask(repository, stored, None)?, vec![None])
+        }
+    };
+    if listed.is_empty() {
+        return Ok(None);
+    }
+    for source in attribute_sources {
+        let source = source.map(|commit| format!("--source={commit}"));
+        let query = ["check-attr", "-z", "--stdin"]
+            .into_iter()
+            .chain(source.as_deref())
+            .chain(["filter"]);
+        let attributes = ask(repository, query, Some(listed.clone()))?;
+        let fields: Vec<&[u8]> = attributes.split(|byte| *byte == 0).collect();
+        let named = fields.as_chunks::<3>().0.iter().find(|[_, _, driver]| {
+            std::str::from_utf8(driver).is_ok_and(|driver| drivers.contains(driver))
+        });
+        if let Some([file, _, driver]) = named {
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            return Ok(Some((text(file), text(driver))));
+        }
+    }
+    Ok(None)
+}
+
+fn resolved_commit(repository: &Repository, target: &str) -> Result<String, String> {
+    let named = |name: String| {
+        let commit = format!("{name}^{{commit}}");
+        let verify = ["rev-parse", "--verify", "--quiet", "--end-of-options"];
+        ask(
+            repository,
+            verify.into_iter().chain([commit.as_str()]),
+            None,
+        )
+    };
+    let tracked = || {
+        let pattern = format!("refs/remotes/*/{target}");
+        let list = ["for-each-ref", "--count=1", "--format=%(objectname)"];
+        ask(repository, list.into_iter().chain([pattern.as_str()]), None)
+    };
+    let found = named(format!("refs/heads/{target}"))
+        .or_else(|_| named(target.to_string()))
+        .or_else(|_| tracked())?;
+    let commit = String::from_utf8_lossy(&found).trim().to_string();
+    if commit.is_empty() {
+        return Err(format!("{target} names no commit"));
+    }
+    Ok(commit)
+}
+
+fn files_in(repository: &Repository, commit: &str) -> Result<Vec<u8>, String> {
+    let list = ["ls-tree", "-r", "--full-tree", "--name-only", "-z", commit];
+    ask(repository, list, None)
+}
+
+fn ask<'a>(
+    repository: &Repository,
+    args: impl IntoIterator<Item = &'a str>,
+    stdin: Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let args: Vec<&str> = args.into_iter().collect();
+    let mut query = git(GitProfile::Probe, &args);
+    query.current_dir(&repository.cwd);
+    if let Some(git_dir) = &repository.git_dir {
+        query.env("GIT_DIR", git_dir);
+    }
+    if let Some(work_tree) = &repository.work_tree {
+        query.env("GIT_WORK_TREE", work_tree);
+    }
+    let (output, truncated) = crate::command::run_feeding_stdin_keeping_stdout_head(
+        query,
+        stdin.unwrap_or_default(),
+        FILE_QUERY_DEADLINE,
+        FILE_QUERY_STDOUT_CAP,
+    )
+    .map_err(|error| format!("git {} failed: {error}", args[0]))?;
+    if truncated {
+        return Err(format!("git {} listed too much to check", args[0]));
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Configured {
+    filters: BTreeSet<String>,
+    hooks: BTreeSet<String>,
+    work_tree: Option<String>,
+}
+
+impl Configured {
+    fn read(repository: &Repository, reached: &Reached) -> Result<Self, ProcError> {
+        let mut query = git(
+            GitProfile::Probe,
+            ["config", "--list", "--show-scope", "-z"],
+        );
+        query.current_dir(&repository.cwd);
+        if let Some(git_dir) = &repository.git_dir {
+            query.env("GIT_DIR", git_dir);
+        }
+        crate::command::record_spawn(&query);
+        let output = paneflow_process::run_with_timeout(
+            query,
+            CONFIG_QUERY_DEADLINE,
+            CONFIG_QUERY_STDOUT_CAP,
+        )?;
+        if !output.status.success() {
+            return Err(reached.refusal(format!(
+                "its configuration cannot be read: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Self::parse(&output.stdout).map_err(|reason| reached.refusal(reason))
+    }
+
+    fn parse(listing: &[u8]) -> Result<Self, &'static str> {
+        let mut configured = Self::default();
+        let fields: Vec<&[u8]> = listing.split(|byte| *byte == 0).collect();
+        for [scope, entry] in fields.as_chunks::<2>().0 {
+            if !REPOSITORY_CONFIG_SCOPES
+                .iter()
+                .any(|repository| repository.as_bytes() == *scope)
+            {
+                continue;
+            }
+            let entry = std::str::from_utf8(entry).map_err(|_| "its configuration is not UTF-8")?;
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            if key.starts_with("includeif.") {
+                return Err("its configuration includes another file on a condition");
+            }
+            if key == "core.worktree" {
+                configured.work_tree = Some(value.to_string());
+            }
+            if runs_a_command_for_lfs(key) {
+                configured.filters.insert(LFS_DRIVER.to_string());
+            }
+            let named = |section: &str| {
+                key.strip_prefix(section)
+                    .and_then(|rest| rest.rsplit_once('.'))
+                    .map(|(name, _)| name.to_string())
+            };
+            configured.filters.extend(named("filter."));
+            configured.hooks.extend(named("hook."));
+        }
+        Ok(configured)
+    }
+}
+
+fn runs_a_command_for_lfs(key: &str) -> bool {
+    key.starts_with("lfs.extension.")
+        || key.starts_with("lfs.customtransfer.")
+        || (key.starts_with("lfs.") && key.ends_with("standalonetransferagent"))
+        || (key.starts_with("credential.") && key.ends_with("helper"))
+        || matches!(key, "core.sshcommand" | "core.askpass" | "core.gitproxy")
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn home() -> Option<PathBuf> {
+    paneflow_home::paneflow_home()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn home() -> Option<PathBuf> {
+    TEST_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .or_else(paneflow_home::paneflow_home)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_HOME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_sandboxed_folders_from(home: &Path) {
+    *TEST_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(home.to_path_buf());
+}
+
+#[cfg(test)]
+#[path = "hardening_tests.rs"]
+mod tests;

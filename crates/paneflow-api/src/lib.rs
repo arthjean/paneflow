@@ -9,6 +9,7 @@ pub mod help;
 pub mod history;
 #[macro_use]
 pub mod methods;
+pub mod params;
 pub mod policy;
 pub mod principal;
 pub mod schema;

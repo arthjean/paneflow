@@ -649,6 +649,7 @@ impl PaneFlowApp {
         app.restore_dock_sessions(cx);
         if startup.runs_desktop_services() {
             app.spawn_restore_probe(cx);
+            app.report_an_unreadable_sandbox_list(cx);
             app.spawn_recents_prune(cx);
             app.refresh_pull_requests(cx);
             app.refresh_owned_sessions(cx);

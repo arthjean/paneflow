@@ -1594,6 +1594,24 @@ mod tests {
         running.stop();
     }
 
+    fn stored_unsandboxed_pane(home: &Path) -> paneflow_config::schema::SessionId {
+        let session = paneflow_config::schema::SessionId::new();
+        let manifest = serde_json::from_value(json!({
+            "schema": 1,
+            "session": session,
+            "generation": 1,
+            "host_instance": paneflow_config::schema::HostInstanceToken::new(),
+            "cwd": home,
+            "launch": {"shell": "sh", "cols": 80, "rows": 24},
+            "lifecycle": {"state": "lost"},
+            "created_at_ms": crate::state::now_ms(),
+            "updated_at_ms": crate::state::now_ms(),
+        }))
+        .expect("a manifest");
+        paneflow_host::manifest::write_manifest(home, &manifest).expect("the pane is stored");
+        session
+    }
+
     #[test]
     fn an_action_run_from_an_agent_pane_runs_as_that_agent_in_its_own_pane() {
         use paneflow_api::Principal;
@@ -1606,6 +1624,8 @@ mod tests {
              paneflow.action{ name = 'secret', title = 'Secret', run = function() return 'hidden' end }\n",
         )
         .expect("init.lua");
+        let agent = stored_unsandboxed_pane(home.path());
+        let shell = stored_unsandboxed_pane(home.path());
         let running = open_with_config(home.path(), "{}");
         let worker = running.worker();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1616,7 +1636,6 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let agent = paneflow_config::schema::SessionId::new();
         apply(
             worker,
             CoreFrame::Session(Box::new(running_row(&agent, "agent"))),
@@ -1660,7 +1679,7 @@ mod tests {
             refused.message
         );
         let shell = Principal::Pane {
-            session: paneflow_config::schema::SessionId::new().to_string(),
+            session: shell.to_string(),
             workspace: None,
         };
         assert_eq!(

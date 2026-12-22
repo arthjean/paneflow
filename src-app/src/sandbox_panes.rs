@@ -31,6 +31,13 @@ fn remember_sandboxed(requests: SandboxRequests) {
     }
 }
 
+pub(crate) fn unreadable_list_notice(home: &Path) -> Option<String> {
+    let error = paneflow_home::sandboxed_folders_in(home).err()?;
+    Some(format!(
+        "{error}. Until then, sandboxed panes do not start and Paneflow's Git commands ignore the hooks of every repository"
+    ))
+}
+
 pub(crate) fn start() {
     let Some(home) = paneflow_home::paneflow_home() else {
         return;
@@ -86,6 +93,24 @@ fn track_loop(host: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_says_which_list_it_cannot_read_and_what_stops_until_it_can() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(unreadable_list_notice(home.path()), None);
+        let list = paneflow_home::sandboxed_folders_path_in(home.path());
+        std::fs::write(&list, [0xff]).unwrap();
+
+        let notice = unreadable_list_notice(home.path()).unwrap();
+
+        for expected in [
+            list.display().to_string().as_str(),
+            "delete it",
+            "sandboxed panes do not start",
+        ] {
+            assert!(notice.contains(expected), "{expected}: {notice}");
+        }
+    }
 
     #[gpui::test]
     fn an_ended_sandboxed_pane_keeps_its_sandbox_in_the_tab_and_the_saved_layout(

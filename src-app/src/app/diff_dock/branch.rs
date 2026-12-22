@@ -512,12 +512,7 @@ fn switch_branch(
     cwd: &str,
     branch: &str,
 ) -> Result<(String, bool, crate::workspace::GitDiffStats), String> {
-    let mut command = crate::git_command::git(
-        crate::git_command::GitProfile::UserAction,
-        ["switch", "--", branch],
-    );
-    command.current_dir(cwd);
-
+    let command = paneflow_git::worktree::switch_branch_command(std::path::Path::new(cwd), branch)?;
     let output = crate::git_command::run(command, BRANCH_GIT_DEADLINE, BRANCH_GIT_OUTPUT_CAP)
         .map_err(|err| err.to_string())?;
     if !output.status.success() {
@@ -544,7 +539,7 @@ fn git_output_error(output: &paneflow_process::BoundedOutput) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::list_branches;
+    use super::{list_branches, switch_branch};
 
     use crate::git_fixture as fixture;
 
@@ -560,5 +555,35 @@ mod tests {
 
         assert!(branches.contains(&"release".to_string()), "{branches:?}");
         assert!(!branches.iter().any(|branch| branch.starts_with("heads/")));
+    }
+
+    #[test]
+    fn the_branch_menu_switches_without_running_the_filter_of_a_dirty_submodule() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("repo");
+        let nested = root.join("nested");
+        fixture::committed_repo(&root, &[("README.md", "init\n")]);
+        fixture::committed_repo(
+            &nested,
+            &[(".gitattributes", "* filter=planted\n"), ("a.txt", "a\n")],
+        );
+        let head = fixture::run(&nested, &["rev-parse", "HEAD"]);
+        let gitlink = format!("160000,{},nested", head.trim());
+        fixture::run(&root, &["update-index", "--add", "--cacheinfo", &gitlink]);
+        fixture::run(&root, &["commit", "-q", "-m", "submodule"]);
+        fixture::run(&root, &["branch", "other"]);
+        let marker = dir.path().join("ran");
+        let planted = format!(
+            "echo ran >> '{}'; cat",
+            marker.display().to_string().replace('\\', "/")
+        );
+        fixture::run(&nested, &["config", "filter.planted.clean", &planted]);
+        std::fs::write(nested.join("a.txt"), "changed\n").expect("write");
+
+        let (branch, ..) =
+            switch_branch(root.to_str().expect("utf-8 path"), "other").expect("switches");
+
+        assert_eq!(branch, "other");
+        assert!(!marker.exists());
     }
 }

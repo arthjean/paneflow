@@ -9,7 +9,7 @@ use crate::common;
 
 use common::{TIMEOUT, default_server};
 use paneflow_wire::client::{Control, Opened, call_once, hello, post_json};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn a_successful_call_answers_200_with_its_payload() {
@@ -41,6 +41,36 @@ fn a_failing_call_answers_the_error_status_with_code_message_and_status() {
     let unknown = call_once(server.path(), &json!({"method": "nope"}), TIMEOUT).unwrap();
     assert_eq!(unknown.status, 404);
     assert_eq!(unknown.json().unwrap()["error"]["code"], "method_not_found");
+}
+
+#[test]
+fn a_payload_is_named_fields_or_nothing_on_both_routes() {
+    let server = default_server();
+    let Opened::Welcome(mut control) =
+        Control::open(server.path(), &hello(1, 1, None), TIMEOUT).unwrap()
+    else {
+        panic!("expected a welcome");
+    };
+    let mut answers = |payload: Value| {
+        let call = json!({"api_revision": 1, "method": "echo", "payload": payload});
+        let over_call = call_once(server.path(), &call, TIMEOUT).unwrap();
+        let mut over_control = control.call("echo", payload).unwrap();
+        let mut over_call = over_call.json().unwrap();
+        ["payload", "error"].map(|field| {
+            assert_eq!(over_call[field], over_control[field]);
+            over_control[field].take();
+            over_call[field].take()
+        })
+    };
+    let [nothing, error] = answers(Value::Null);
+    assert_eq!((nothing, error), (json!({}), Value::Null));
+    for payload in [json!([]), json!(["s"]), json!("s"), json!(1), json!(false)] {
+        let [answered, error] = answers(payload);
+        assert_eq!(answered, Value::Null, "the service answered: {error}");
+        assert_eq!(error["code"], "bad_request", "{error}");
+    }
+    let missing = call_once(server.path(), &json!({"method": "echo"}), TIMEOUT).unwrap();
+    assert_eq!(missing.json().unwrap(), json!({"payload": {}}));
 }
 
 #[test]

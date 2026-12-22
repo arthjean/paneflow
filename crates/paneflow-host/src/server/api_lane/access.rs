@@ -187,6 +187,15 @@ mod tests {
             )
             .unwrap();
             assert_eq!(post.json().unwrap()["payload"], who["payload"]);
+            let over_control = control.call("session.list", json!([])).unwrap();
+            let over_call = call_once(
+                &endpoint(access),
+                &json!({"api_revision":1,"method":"session.list","payload":[]}),
+                wait,
+            )
+            .unwrap();
+            assert_eq!(over_control["error"]["code"], "bad_request");
+            assert_eq!(over_call.json().unwrap()["error"], over_control["error"]);
         }
         let mut first = connect(&a, None);
         let mut second = connect(&b, Some(first.reconnect_token()));

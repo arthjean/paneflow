@@ -10,6 +10,7 @@ use paneflow_layout::{
 };
 use serde_json::{Value, json};
 
+use crate::authority::refuse_in_sandbox;
 use crate::layout_authority::orchestration_refused;
 use crate::registry::{Call, ServeError};
 use crate::server::Worker;
@@ -456,6 +457,9 @@ fn split(
     }
     if params.worktree.is_some() && params.managed_worktree.is_some() {
         return Err(invalid("worktree and managed_worktree are exclusive"));
+    }
+    if params.worktree.is_some() || params.managed_worktree.is_some() {
+        refuse_in_sandbox(worker, &authority.principal, "a worktree")?;
     }
     let state = worker.layout.current_state();
     let (ws_index, anchor_tab, anchor) = anchor_pane(&state, params.surface_id)?;
@@ -1254,6 +1258,9 @@ pub(crate) fn workspace_up(
             return Err(invalid(format!(
                 "pane {i}: worktree and managed_worktree are exclusive"
             )));
+        }
+        if spec.worktree.is_some() || spec.managed_worktree.is_some() {
+            refuse_in_sandbox(worker, &call.authority.principal, "a worktree")?;
         }
         requests.push(
             spec.worktree

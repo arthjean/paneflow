@@ -620,6 +620,7 @@ fn answer_request(
     aliases: &std::sync::Mutex<ConnectionAliases>,
     permissions: crate::control::ControlPermissions,
     (id, method, params): (&Value, &str, &Value),
+    caller: &Principal,
     typed_input: bool,
     client: &str,
 ) -> Result<Value, Value> {
@@ -634,7 +635,7 @@ fn answer_request(
     match answered {
         Some(Ok(result)) => Ok(result),
         Some(Err(error)) => Err(control_error_to_envelope(id, error)),
-        None => match dispatch(host, method, params, typed_input) {
+        None => match dispatch(host, caller, method, params, typed_input) {
             Ok(result) => {
                 if method == "session.input" && !typed_input {
                     audit_control_input(client, params, &result);
@@ -1200,6 +1201,7 @@ fn text_frame(text: &str, from: u64) -> (&str, Option<u64>) {
 
 fn dispatch(
     host: &SessionHost,
+    caller: &Principal,
     method: &str,
     params: &Value,
     attaches: bool,
@@ -1246,7 +1248,7 @@ fn dispatch(
         "session.create" => {
             let request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| DispatchError::Params(format!("invalid create request: {e}")))?;
-            Ok(to_value(&host.create(request)?))
+            Ok(to_value(&host.create_for(caller, request)?))
         }
         "session.inspect" => {
             let session = param_session(params)?;

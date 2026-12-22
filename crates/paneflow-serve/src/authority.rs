@@ -87,17 +87,30 @@ pub(crate) fn refusal_error(method: &str, principal: &Principal, refusal: Refusa
     }
 }
 
-pub const REFUSED_IN_SANDBOX: &[&str] = &["layout.apply", "layout.adopt", "action.invoke"];
+pub const REFUSED_IN_SANDBOX: &[&str] = &[
+    "layout.apply",
+    "layout.adopt",
+    "usage.refresh",
+    "usage.import",
+];
 
-fn refused_in_sandbox(worker: &Worker, principal: &Principal, method: &str) -> Option<ServeError> {
-    if !REFUSED_IN_SANDBOX.contains(&method) {
-        return None;
+pub(crate) fn refuse_in_sandbox(
+    worker: &Worker,
+    principal: &Principal,
+    what: &str,
+) -> Result<(), ServeError> {
+    if worker
+        .core
+        .host()
+        .sandbox_inherited_from(principal)
+        .is_none()
+    {
+        return Ok(());
     }
-    worker.core.host().sandbox_inherited_from(principal)?;
-    Some(ServeError {
+    Err(ServeError {
         code: ERR_PRINCIPAL_REFUSED,
         message: format!(
-            "{method} is not available to a sandboxed pane: Paneflow cannot keep what it starts in the sandbox"
+            "{what} is not available to a sandboxed pane: Paneflow cannot keep what it starts in the sandbox"
         ),
         data: Some(serde_json::json!({
             "reason": paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
@@ -112,8 +125,8 @@ pub(crate) fn authorize_call(
     descriptor: &Descriptor,
     params: &mut Value,
 ) -> Result<Authority, ServeError> {
-    if let Some(refused) = refused_in_sandbox(worker, principal, descriptor.name()) {
-        return Err(refused);
+    if REFUSED_IN_SANDBOX.contains(&descriptor.name()) {
+        refuse_in_sandbox(worker, principal, descriptor.name())?;
     }
     let policy = worker.policy.current();
     let (grants, generation) = worker.caller_grants(principal);

@@ -79,6 +79,21 @@ impl Entry {
         paneflow_api::schema::validate(schema, params)
             .map_err(|violation| ServeError::invalid_params(violation.message))
     }
+
+    fn admit(
+        &self,
+        worker: &Worker,
+        params: &Value,
+        caller: &Principal,
+    ) -> Result<(Value, Authority), ServeError> {
+        let mut params = params.clone();
+        paneflow_api::params::require_object(&mut params)
+            .map_err(|error| ServeError::invalid_params(format!("{}: {error}", self.name())))?;
+        let valid = self.validate(&params);
+        let authority = authorize_call(worker, caller, &self.descriptor, &mut params)?;
+        valid?;
+        Ok((params, authority))
+    }
 }
 
 fn decode<P: serde::de::DeserializeOwned>(raw: &Value) -> Result<P, ServeError> {
@@ -254,10 +269,7 @@ impl Registry {
         let entry = self
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
-        let sent = params;
-        let mut params = params.clone();
-        let authority = authorize_call(worker, acting, &entry.descriptor, &mut params)?;
-        entry.validate(sent)?;
+        let (params, authority) = entry.admit(worker, params, acting)?;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => handler(worker, params, ConnectionId::INTERNAL, &authority),
@@ -283,10 +295,7 @@ impl Registry {
             .get(method)
             .ok_or_else(|| ServeError::method_not_found(method))?;
         let principal = worker.principal_of(connection);
-        let sent = params;
-        let mut params = params.clone();
-        let authority = authorize_call(worker, &principal, &entry.descriptor, &mut params)?;
-        entry.validate(sent)?;
+        let (params, authority) = entry.admit(worker, params, &principal)?;
         let params = &params;
         match &entry.serve {
             Serve::Ready(handler) => handler(worker, params, connection, &authority),
@@ -321,10 +330,7 @@ impl Registry {
                 "{method} is not a stream; call it instead of following it"
             )));
         }
-        let mut authorized = params.clone();
-        let authority = authorize_call(worker, acting, &entry.descriptor, &mut authorized)?;
-        entry.validate(params)?;
-        Ok((authorized, authority))
+        entry.admit(worker, params, acting)
     }
 }
 

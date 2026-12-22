@@ -507,6 +507,26 @@ impl PaneFlowApp {
         .detach();
     }
 
+    pub(crate) fn report_an_unreadable_sandbox_list(&self, cx: &mut Context<Self>) {
+        let Some(home) = paneflow_home::paneflow_home() else {
+            return;
+        };
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let notice =
+                smol::unblock(move || crate::sandbox_panes::unreadable_list_notice(&home)).await;
+            if let Some(notice) = notice {
+                let _ = this.update(cx, |_, cx| {
+                    show_session_message(
+                        "Paneflow cannot read its list of sandboxed folders",
+                        &notice,
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    }
+
     fn drop_missing_restored_paths(&mut self, missing: &[PathBuf], cx: &mut Context<Self>) {
         let plan = restored_path_fallbacks(&self.workspaces, missing);
         for &(ws_idx, tab_idx) in &plan.unbound_tabs {

@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 use crate::command::{GitProfile, git};
+use crate::hardening::{FilteredFiles, refuse_files_of_withheld_filters};
 
 const GIT_DEADLINE: Duration = Duration::from_secs(10);
 const ADD_DEADLINE: Duration = Duration::from_secs(120);
@@ -285,35 +287,52 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-fn current_branch(worktree_path: &Path) -> Option<String> {
-    probe_git(
-        worktree_path,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        GIT_DEADLINE,
-    )
-    .ok()
-    .filter(|b| !b.is_empty())
+struct Checkout<'a> {
+    path: &'a Path,
+    git_dir: PathBuf,
+}
+
+impl Checkout<'_> {
+    fn git(&self, profile: GitProfile, args: &[&str]) -> std::process::Command {
+        let mut command = git(profile, args);
+        command
+            .current_dir(self.path)
+            .env("GIT_DIR", &self.git_dir)
+            .env("GIT_WORK_TREE", self.path);
+        command
+    }
+
+    fn head(&self) -> Result<String, String> {
+        let args = ["rev-parse", "--verify", "HEAD"];
+        answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
+    }
+
+    fn branch(&self) -> Option<String> {
+        let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+        answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
+            .ok()
+            .filter(|branch| !branch.is_empty())
+    }
 }
 
 pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snapshot, String> {
-    let head = probe_git(
+    let checkout = Checkout {
+        path: worktree_path,
+        git_dir: registered_git_dir(repo_root, worktree_path)?,
+    };
+    let head = checkout.head()?;
+    let branch = checkout.branch();
+    refuse_files_of_withheld_filters(
         worktree_path,
-        &["rev-parse", "--verify", "HEAD"],
-        GIT_DEADLINE,
+        FilteredFiles::StoredFrom {
+            git_dir: &checkout.git_dir,
+        },
     )?;
-    let branch = current_branch(worktree_path);
-    let git_dir = worktree_git_dir(worktree_path).ok_or_else(|| {
-        format!(
-            "cannot locate the git dir of {}: no `.git` pointer file",
-            worktree_path.display()
-        )
-    })?;
-    let index = git_dir.join("paneflow-snapshot-index");
+    let index = checkout.git_dir.join("paneflow-snapshot-index");
     let _ = std::fs::remove_file(&index);
     let index_s = index.to_string_lossy().into_owned();
-    let mut add = git(GitProfile::UserAction, ["add", "-A", "--", "."]);
-    add.current_dir(worktree_path)
-        .env("GIT_INDEX_FILE", &index_s);
+    let mut add = checkout.git(GitProfile::UserAction, &["add", "-A", "--", "."]);
+    add.env("GIT_INDEX_FILE", &index_s);
     let out = crate::command::run(add, ADD_DEADLINE, STDOUT_CAP)
         .map_err(|e| format!("git add -A failed: {e}"))?;
     if !out.status.success() {
@@ -323,10 +342,8 @@ pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snaps
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let mut write_tree = git(GitProfile::UserAction, ["write-tree"]);
-    write_tree
-        .current_dir(worktree_path)
-        .env("GIT_INDEX_FILE", &index_s);
+    let mut write_tree = checkout.git(GitProfile::UserAction, &["write-tree"]);
+    write_tree.env("GIT_INDEX_FILE", &index_s);
     let tree = crate::command::run(write_tree, ADD_DEADLINE, STDOUT_CAP)
         .map_err(|e| format!("git write-tree failed: {e}"))
         .and_then(|out| {
@@ -454,6 +471,12 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             path.display()
         ));
     }
+    for written in [&snapshot.head, &snapshot.commit] {
+        refuse_files_of_withheld_filters(
+            repo_root,
+            FilteredFiles::WrittenByANewCheckoutOf(written),
+        )?;
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -525,6 +548,7 @@ pub fn snapshot_and_remove(
     repo_root: &Path,
     worktree_path: &Path,
 ) -> Result<Option<Snapshot>, String> {
+    registered_git_dir(repo_root, worktree_path)?;
     migrate_owner_marker(worktree_path);
     if !has_owner_marker(worktree_path) {
         return Err(format!(
@@ -664,7 +688,15 @@ fn git_in(
 ) -> Result<String, String> {
     let mut cmd = git(profile, args);
     cmd.current_dir(repo);
-    let out = crate::command::run(cmd, deadline, STDOUT_CAP)
+    answer(cmd, args, deadline)
+}
+
+fn answer(
+    command: std::process::Command,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<String, String> {
+    let out = crate::command::run(command, deadline, STDOUT_CAP)
         .map_err(|e| format!("git {} failed: {e}", args.join(" ")))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -825,7 +857,13 @@ pub fn validate_branch_name(repo_root: &Path, branch: &str) -> Result<(), String
         GIT_DEADLINE,
     )
     .map(|_| ())
-    .map_err(|_| format!("'{branch}' is not a valid branch name"))
+    .map_err(|error| {
+        if error.contains(crate::hardening::SANDBOX_REACHES_IT) {
+            error
+        } else {
+            format!("'{branch}' is not a valid branch name")
+        }
+    })
 }
 
 pub fn validate_new_branch_name(repo_root: &Path, branch: &str) -> Result<(), String> {
@@ -911,6 +949,7 @@ pub fn create_detached_checkout(
             path.display()
         ));
     }
+    refuse_files_of_withheld_filters(repo_root, FilteredFiles::WrittenByANewCheckoutOf(&sha))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -937,14 +976,27 @@ pub fn switch_checkout(repo_root: &Path, branch: &str, base: Option<&str>) -> Re
     let branch = branch.trim();
     if branch.is_empty() {
         let commit = resolve_base_commit(repo_root, base)?;
-        return run_git(repo_root, &["switch", "--detach", &commit], ADD_DEADLINE).map(|_| ());
+        return switch(repo_root, &commit, &["--detach", &commit]);
     }
     validate_branch_name(repo_root, branch)?;
     if branch_exists(repo_root, branch) {
-        return run_git(repo_root, &["switch", branch], ADD_DEADLINE).map(|_| ());
+        return switch(repo_root, branch, &[branch]);
     }
     let commit = resolve_base_commit(repo_root, base)?;
-    run_git(repo_root, &["switch", "-c", branch, &commit], ADD_DEADLINE).map(|_| ())
+    switch(repo_root, &commit, &["-c", branch, &commit])
+}
+
+fn switch(checkout: &Path, target: &str, args: &[&str]) -> Result<(), String> {
+    refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(target))?;
+    let args = [&["switch", "--quiet"], args].concat();
+    run_git(checkout, &args, ADD_DEADLINE).map(|_| ())
+}
+
+pub fn switch_branch_command(checkout: &Path, branch: &str) -> Result<Command, String> {
+    refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(branch))?;
+    let mut command = git(GitProfile::UserAction, ["switch", "--quiet", "--", branch]);
+    command.current_dir(checkout);
+    Ok(command)
 }
 
 pub fn create_branch_here(
@@ -953,7 +1005,8 @@ pub fn create_branch_here(
     branch: &str,
 ) -> Result<(), String> {
     validate_new_branch_name(repo_root, branch)?;
-    run_git(worktree_path, &["switch", "-c", branch], ADD_DEADLINE).map(|_| ())
+    let args = ["switch", "--quiet", "-c", branch];
+    run_git(worktree_path, &args, ADD_DEADLINE).map(|_| ())
 }
 
 pub fn add_worktree(
@@ -963,6 +1016,16 @@ pub fn add_worktree(
     create_branch: bool,
     base: Option<&str>,
 ) -> Result<(), String> {
+    let base = base.map(str::trim).filter(|b| !b.is_empty());
+    let checked_out = if create_branch {
+        base.unwrap_or("HEAD")
+    } else {
+        branch
+    };
+    refuse_files_of_withheld_filters(
+        repo_root,
+        FilteredFiles::WrittenByANewCheckoutOf(checked_out),
+    )?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -973,7 +1036,7 @@ pub fn add_worktree(
         args.push("-b");
     }
     args.push(branch);
-    if create_branch && let Some(base) = base.map(str::trim).filter(|b| !b.is_empty()) {
+    if create_branch && let Some(base) = base {
         args.push(base);
     }
     run_git(repo_root, &args, ADD_DEADLINE)?;
@@ -1355,6 +1418,7 @@ pub fn close_teardown(
 }
 
 const OWNER_MARKER_FILE: &str = "paneflow-owner";
+const GITDIR_FILE_CAP: u64 = 64 * 1024;
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1383,6 +1447,51 @@ pub fn worktree_git_dir(worktree_path: &Path) -> Option<PathBuf> {
     })
 }
 
+fn is_the_git_dir_of(git_dir: &Path, worktree_path: &Path) -> bool {
+    let Ok(contents) = crate::repo::read_capped(&git_dir.join("gitdir"), GITDIR_FILE_CAP) else {
+        return false;
+    };
+    let pointer = git_dir.join(contents.trim_end_matches(['\r', '\n']));
+    pointer
+        .parent()
+        .is_some_and(|named| same_directory(named, worktree_path))
+}
+
+fn same_directory(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+pub fn registered_git_dir(repo_root: &Path, worktree_path: &Path) -> Result<PathBuf, String> {
+    let registry = repo_git_dir(repo_root)
+        .and_then(|git_dir| crate::repo::resolve_main_git_dir(&git_dir))
+        .ok_or_else(|| format!("{} is not a git repository", repo_root.display()))?
+        .join("worktrees");
+    let registered = std::fs::read_dir(&registry)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|git_dir| is_the_git_dir_of(git_dir, worktree_path))
+        .ok_or_else(|| {
+            format!(
+                "{} is not a worktree of {}",
+                worktree_path.display(),
+                repo_root.display()
+            )
+        })?;
+    if worktree_git_dir(worktree_path).is_some_and(|named| same_directory(&named, &registered)) {
+        Ok(registered)
+    } else {
+        Err(format!(
+            "its .git file no longer names the git directory {}",
+            registered.display()
+        ))
+    }
+}
+
 pub fn owner_marker_path(worktree_path: &Path) -> Option<PathBuf> {
     worktree_git_dir(worktree_path).map(|dir| dir.join(OWNER_MARKER_FILE))
 }
@@ -1401,9 +1510,12 @@ pub fn migrate_owner_marker(worktree_path: &Path) -> bool {
     if !legacy.is_file() {
         return false;
     }
-    let Some(marker) = owner_marker_path(worktree_path) else {
+    let Some(git_dir) =
+        worktree_git_dir(worktree_path).filter(|git_dir| is_the_git_dir_of(git_dir, worktree_path))
+    else {
         return false;
     };
+    let marker = git_dir.join(OWNER_MARKER_FILE);
     if !marker.is_file() {
         let Ok(contents) = std::fs::read(&legacy) else {
             return false;
@@ -1553,6 +1665,16 @@ pub mod test_support {
 mod tests {
     use super::*;
     use crate::fixture;
+
+    fn current_branch(checkout: &Path) -> Option<String> {
+        probe_git(
+            checkout,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            GIT_DEADLINE,
+        )
+        .ok()
+        .filter(|branch| !branch.is_empty())
+    }
 
     fn managed(path: &str) -> ManagedWorktree {
         ManagedWorktree {
@@ -1935,6 +2057,11 @@ mod tests {
         let git_dir = tmp.path().join("repo/.git/worktrees/feat-x");
         let worktree = tmp.path().join("repo.worktrees/feat-x");
         link_fake_git_dir(&worktree, &git_dir);
+        std::fs::write(
+            git_dir.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .expect("back pointer");
         let legacy = legacy_owner_marker_path(&worktree);
         std::fs::write(&legacy, "owner=paneflow\nbranch=feat/x\n").expect("legacy marker");
 
@@ -2927,6 +3054,11 @@ mod tests {
         let path = repo.parent().unwrap().join(format!("wt-{name}"));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", path.join(".git").display()),
+        )
+        .unwrap();
         if marked {
             std::fs::write(admin.join(OWNER_MARKER_FILE), "owner=paneflow\n").unwrap();
         }

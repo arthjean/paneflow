@@ -1055,6 +1055,7 @@ impl HostApi {
             &aliases,
             permissions,
             (&Value::Null, method, params),
+            &caller.principal,
             crate::protocol::InputOrigin::of_principal(&caller.principal)
                 == crate::protocol::InputOrigin::Typed,
             &caller.client,
@@ -1336,10 +1337,9 @@ impl HostApi {
                 ),
             ));
         }
-        let stream_params = match asked.params {
-            None | Some(Value::Null) => serde_json::json!({}),
-            Some(params) => params,
-        };
+        let mut stream_params = asked.params.unwrap_or_default();
+        paneflow_api::params::require_object(&mut stream_params)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, format!("{method}: {error}")))?;
         if method == METHOD_APPROVAL_FOLLOW {
             return self.follow_approvals(call, stream_params);
         }
@@ -1928,9 +1928,6 @@ impl Service for HostApi {
         }
         if let Some(envelope) = refuse_resume_from_outside(&id, method, principal, &params) {
             return Err(api_error(&envelope));
-        }
-        if method == "session.create" {
-            host.confine_spawn(principal, &mut params);
         }
         let envelope = match method {
             "host.shutdown" => {

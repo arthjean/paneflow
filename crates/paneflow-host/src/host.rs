@@ -904,6 +904,20 @@ impl SessionHost {
                     continue;
                 }
             };
+            if manifest.launch.sandbox
+                && let Err(error) = crate::sandbox::SandboxPlan::new(
+                    &self.home,
+                    manifest.session.as_str(),
+                    Path::new(&manifest.cwd),
+                    [],
+                )
+                .record_admitted_folder()
+            {
+                log::warn!(
+                    "paneflow-host: {} is not recorded as a sandboxed folder: {error}",
+                    manifest.cwd
+                );
+            }
             let adopted_at = now_ms();
             let mut rewrite = false;
             if manifest.lifecycle.holds_ownership() {
@@ -1289,17 +1303,24 @@ impl SessionHost {
             })
     }
 
-    pub fn confine_spawn(&self, caller: &paneflow_api::Principal, params: &mut serde_json::Value) {
-        let Some(inherited) = self.sandbox_inherited_from(caller) else {
-            return;
-        };
-        let Some(object) = params.as_object_mut() else {
-            return;
-        };
-        object.insert("sandbox".into(), serde_json::Value::Bool(true));
-        if inherited.unix_scope {
-            object.insert("sandbox_unix_scope".into(), serde_json::Value::Bool(true));
+    pub fn confined_as(
+        &self,
+        caller: &paneflow_api::Principal,
+        mut request: CreateSession,
+    ) -> CreateSession {
+        if let Some(inherited) = self.sandbox_inherited_from(caller) {
+            request.sandbox = true;
+            request.sandbox_unix_scope |= inherited.unix_scope;
         }
+        request
+    }
+
+    pub fn create_for(
+        &self,
+        caller: &paneflow_api::Principal,
+        request: CreateSession,
+    ) -> Result<SessionSummary, HostError> {
+        self.create(self.confined_as(caller, request))
     }
 
     pub fn use_sandbox_helper(&self, helper: PathBuf) {

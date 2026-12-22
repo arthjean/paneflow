@@ -45,7 +45,7 @@ const WORKTREE_READING_SUBCOMMANDS: &[&str] =
 
 const FILTER_QUERY_KEYS: &str = r"^(filter\..*\.(clean|smudge|process|required)|include\.path|includeif\..*\.path|core\.repositoryformatversion|extensions\.worktreeconfig)$";
 
-const REPOSITORY_CONFIG_SCOPES: &[&str] = &["local", "worktree"];
+pub(crate) const REPOSITORY_CONFIG_SCOPES: &[&str] = &["local", "worktree"];
 
 const UNCACHEABLE_INCLUDE_CONDITIONS: &[&str] = &["onbranch:", "hasconfig:"];
 
@@ -53,11 +53,18 @@ const FILTER_CACHE_CAPACITY: usize = 64;
 
 const RACY_CONFIG_WINDOW: Duration = Duration::from_secs(2);
 
-const NEUTRALIZED_FILTER_SETTINGS: &[(&str, &str)] = &[
+pub(crate) const NEUTRALIZED_FILTER_SETTINGS: &[(&str, &str)] = &[
     ("clean", ""),
     ("smudge", ""),
     ("process", ""),
     ("required", "false"),
+];
+
+pub(crate) const REFUSING_FILTER_SETTINGS: &[(&str, &str)] = &[
+    ("clean", ""),
+    ("smudge", ""),
+    ("process", ""),
+    ("required", "true"),
 ];
 
 const FILTER_QUERY_DEADLINE: Duration = Duration::from_secs(5);
@@ -124,7 +131,7 @@ fn subcommand_index<S: AsRef<OsStr>>(args: &[S]) -> Option<usize> {
     None
 }
 
-fn is_probe(command: &Command) -> bool {
+pub(crate) fn is_probe(command: &Command) -> bool {
     command
         .get_envs()
         .any(|(key, value)| key == PROBE_ENV[0].0 && value == Some(OsStr::new(PROBE_ENV[0].1)))
@@ -149,6 +156,15 @@ fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_p
     }
     let cwd = command.get_current_dir().map(Path::to_path_buf);
     neutralize_filters_configured_in(command, cwd.as_deref())
+}
+
+fn withhold_commands_named_by_the_repository(
+    command: &mut Command,
+) -> Result<(), paneflow_process::ProcError> {
+    if crate::hardening::withhold_repository_commands(command)? {
+        return Ok(());
+    }
+    neutralize_repository_filters(command)
 }
 
 fn carries_config_overrides(command: &Command) -> bool {
@@ -176,20 +192,35 @@ pub(crate) fn filter_drivers_in(
 }
 
 pub(crate) fn neutralize_filters(command: &mut Command, drivers: &BTreeSet<String>) {
-    let inherited = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|count| count.parse::<usize>().ok())
+    push_config(
+        command,
+        drivers.iter().flat_map(|driver| {
+            NEUTRALIZED_FILTER_SETTINGS
+                .iter()
+                .map(move |(setting, value)| {
+                    (format!("filter.{driver}.{setting}"), (*value).to_string())
+                })
+        }),
+    );
+}
+
+pub(crate) fn push_config(
+    command: &mut Command,
+    settings: impl IntoIterator<Item = (String, String)>,
+) {
+    let on_the_command = command
+        .get_envs()
+        .find(|(key, _)| *key == "GIT_CONFIG_COUNT")
+        .and_then(|(_, value)| value)
+        .map(OsStr::to_os_string);
+    let mut count = on_the_command
+        .or_else(|| std::env::var_os("GIT_CONFIG_COUNT"))
+        .and_then(|count| count.to_str()?.parse::<usize>().ok())
         .unwrap_or(0);
-    let mut count = inherited;
-    for driver in drivers {
-        for (setting, value) in NEUTRALIZED_FILTER_SETTINGS {
-            command.env(
-                format!("GIT_CONFIG_KEY_{count}"),
-                format!("filter.{driver}.{setting}"),
-            );
-            command.env(format!("GIT_CONFIG_VALUE_{count}"), value);
-            count += 1;
-        }
+    for (key, value) in settings {
+        command.env(format!("GIT_CONFIG_KEY_{count}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
     }
     command.env("GIT_CONFIG_COUNT", count.to_string());
 }
@@ -440,7 +471,7 @@ pub fn run(
     stdout_cap: u64,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    neutralize_repository_filters(&mut command)?;
+    withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_keeping_stderr_tail(command, deadline, stdout_cap)
 }
@@ -451,7 +482,7 @@ pub fn run_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    neutralize_repository_filters(&mut command)?;
+    withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_keeping_stdout_head(command, deadline, stdout_cap)
 }
@@ -463,7 +494,7 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    neutralize_repository_filters(&mut command)?;
+    withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
         command, stdin, deadline, stdout_cap,
