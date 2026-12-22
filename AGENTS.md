@@ -11,15 +11,10 @@ repository root, with the toolchain in [rust-toolchain.toml](rust-toolchain.toml
 
 ```bash
 cargo fmt --check
-bash scripts/queue.sh cargo clippy --locked -p <crate> --all-targets -- -D warnings
-bash scripts/queue.sh cargo nextest run --locked -p <crate> <test name or module>
+cargo clippy --locked -p <crate> --all-targets -- -D warnings
+cargo nextest run --locked -p <crate> <test name or module>
 ```
 
-- Start every Cargo command that compiles or runs tests through
-  `scripts/queue.sh`, from any worktree. It lets one run at a time on the
-  machine, in order of arrival, so agents do not slow each other into
-  timeouts. It prints what it waits for: waiting is not a hang. For a long
-  wait, run it in the background.
 - Run tests with nextest, not `cargo test`, unless a documented command says
   otherwise. Some tests fail without its process isolation.
 - Run the tests that cover your change. One pass is enough: rerun a test only
