@@ -5,12 +5,14 @@ use crate::child;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paneflow_host::data_stream::{Replica, StreamMessage, restore_snapshot, split_snapshot};
 use paneflow_host::host::{CellSize, CreateSession, SessionAppearance};
 use paneflow_host::protocol::{ClientHello, MAX_OUTPUT_TAIL_BYTES};
-use paneflow_host::{HostClient, SessionGeneration, SessionId};
+use paneflow_host::server::ServerHandle;
+use paneflow_host::{HostClient, HostTimings, SessionGeneration, SessionHost, SessionId};
 use paneflow_terminal_ghostty as ghostty;
 use paneflow_wire::client::{Control, Opened};
 use paneflow_wire::data::{
@@ -58,7 +60,7 @@ fn stop_child(home: &Path, mut server: Child) {
 
 struct Harness {
     _home: tempfile::TempDir,
-    _server: Server,
+    _server: Box<dyn std::any::Any>,
     endpoint: PathBuf,
     client: HostClient,
     lane: Box<Control>,
@@ -79,6 +81,46 @@ fn harness() -> Harness {
         home: home.path().to_path_buf(),
         child: Some(child),
     };
+    harness_of(home, Box::new(server))
+}
+
+struct InProcessServer {
+    host: Arc<SessionHost>,
+    server: Option<ServerHandle>,
+}
+
+impl Drop for InProcessServer {
+    fn drop(&mut self) {
+        let _ = self.host.request_shutdown(true);
+        if let Some(server) = self.server.take() {
+            let _ = server.stop();
+        }
+    }
+}
+
+fn harness_holding(output_tail_bytes: usize) -> Harness {
+    let home = tempfile::tempdir().expect("a home");
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = SessionHost::open(
+        home.path(),
+        &endpoint,
+        HostTimings {
+            output_tail_bytes,
+            ..HostTimings::default()
+        },
+    )
+    .expect("the host opens");
+    let server = ServerHandle::spawn(Arc::clone(&host), endpoint).expect("the server starts");
+    harness_of(
+        home,
+        Box::new(InProcessServer {
+            host,
+            server: Some(server),
+        }),
+    )
+}
+
+fn harness_of(home: tempfile::TempDir, server: Box<dyn std::any::Any>) -> Harness {
     let endpoint = paneflow_home::host_endpoint_path(home.path());
     let deadline = Instant::now() + PATIENCE;
     let client = loop {
@@ -837,10 +879,11 @@ fn a_surface_closed_before_its_snapshot_closes_the_stream_with_4000() {
 
 #[test]
 fn a_resume_past_the_held_output_is_rejected_with_1013() {
-    let mut harness = harness();
-    let big = harness._home.path().join("twelve-mib.txt");
+    const HELD_BYTES: usize = 64 * 1024;
+    let mut harness = harness_holding(HELD_BYTES);
+    let big = harness._home.path().join("four-times-the-held-output.txt");
     let line = format!("{}\r\n", "y".repeat(126));
-    std::fs::write(&big, line.repeat(12 * 1024 * 1024 / line.len())).unwrap();
+    std::fs::write(&big, line.repeat(4 * HELD_BYTES / line.len())).unwrap();
     let (session, generation) = harness.create(&["replay", &big.display().to_string()]);
     harness.wait_text(&session, "fixture replay");
     let mut reader = harness.open(&session);
@@ -850,35 +893,25 @@ fn a_resume_past_the_held_output_is_rejected_with_1013() {
     reader.stream.take().expect("open").drop_without_close();
     harness.client.input(&session, generation, b"go\r").unwrap();
     harness.wait_text(&session, "fixture replay done");
-    let socket = DataStream::open_raw(
-        &harness.endpoint,
-        TERMINAL_SUBPROTOCOL,
-        &Handshake::Resume {
-            token: welcome.token,
-            count,
-        }
-        .encode(),
-        PATIENCE,
-    )
-    .unwrap();
-    let mut socket = socket;
-    let deadline = Instant::now() + PATIENCE;
-    let mut reply = None;
-    loop {
-        match socket.reader().read(MAX_STREAM_MESSAGE, deadline).unwrap() {
-            MessageRead::Message(Message::Binary(bytes)) => reply = Some(bytes),
-            MessageRead::Message(Message::Close(reason)) => {
-                assert_eq!(
-                    reply.as_deref(),
-                    Some([REJECT, Reject::Unavailable as u8].as_slice())
-                );
-                assert_eq!(reason.map(|(code, _)| code), Some(CLOSE_RECONNECT));
-                return;
-            }
-            MessageRead::Idle => {}
-            _ => panic!("unexpected frame"),
-        }
+    let resume = Handshake::Resume {
+        token: welcome.token,
+        count,
     }
+    .encode();
+    let deadline = Instant::now() + PATIENCE;
+    let (reply, closed_with) = loop {
+        let answer = raw_reply(&harness.endpoint, &resume);
+        if answer.0 != [REJECT, Reject::AlreadyConnected as u8] {
+            break answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server kept the stream connected"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(reply, [REJECT, Reject::Unavailable as u8]);
+    assert_eq!(closed_with.map(|(code, _)| code), Some(CLOSE_RECONNECT));
 }
 
 const FLOOD_BYTES: u64 = 32 * 1024 * 1024;

@@ -79,7 +79,7 @@ pub(crate) struct CallbackState {
     keeps_recent_requests: Cell<bool>,
     size: Cell<WindowSize>,
     color_scheme: Cell<ColorScheme>,
-    last_working_directory: RefCell<Option<String>>,
+    program_facts: RefCell<crate::ProgramFacts>,
     allocator: *const sys::GhosttyAllocator,
     overscan_request: Cell<Overscan>,
     main_render_state: RefCell<OwnedHandle<sys::GhosttyRenderState>>,
@@ -120,7 +120,7 @@ impl CallbackState {
             keeps_recent_requests: Cell::new(false),
             size: Cell::new(size),
             color_scheme: Cell::new(color_scheme),
-            last_working_directory: RefCell::new(None),
+            program_facts: RefCell::new(crate::ProgramFacts::default()),
             allocator,
             overscan_request: Cell::new(Overscan::default()),
             main_render_state: RefCell::new(main_render_state),
@@ -244,13 +244,14 @@ impl CallbackState {
     }
 
     pub(crate) fn push_working_directory(&self, cwd: String) {
-        let mut last = self.last_working_directory.borrow_mut();
-        if last.as_deref() == Some(cwd.as_str()) {
+        if self.program_facts.borrow().working_directory.as_deref() == Some(cwd.as_str()) {
             return;
         }
-        *last = Some(cwd.clone());
-        drop(last);
         self.push(BackendEvent::WorkingDirectory(cwd));
+    }
+
+    pub(crate) fn program_facts(&self) -> std::cell::Ref<'_, crate::ProgramFacts> {
+        self.program_facts.borrow()
     }
 
     pub(crate) fn keep_recent_requests(&self) {
@@ -284,6 +285,11 @@ impl CallbackState {
 
     pub(crate) fn push(&self, event: BackendEvent) {
         self.note_request(&event);
+        if matches!(event, BackendEvent::Progress(_)) && self.program_status.borrow().has_reported()
+        {
+            return;
+        }
+        self.program_facts.borrow_mut().note(&event);
         let mut events = self.events.borrow_mut();
         match event {
             BackendEvent::WritePty(bytes) => {
@@ -324,9 +330,6 @@ impl CallbackState {
                 events.push_back(BackendEvent::WorkingDirectory(cwd));
             }
             BackendEvent::Progress(report) => {
-                if self.program_status.borrow().has_reported() {
-                    return;
-                }
                 events.retain(|event| !matches!(event, BackendEvent::Progress(_)));
                 events.push_back(BackendEvent::Progress(report));
             }

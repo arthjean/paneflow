@@ -54,7 +54,7 @@ pub(crate) fn isolated_child(home: &std::path::Path, args: &[&str]) -> Command {
     command
 }
 
-fn ran_in_its_own_home<R>(pin: impl FnOnce() -> R) -> bool {
+pub(crate) fn ran_in_its_own_home<R>(pin: impl FnOnce() -> R) -> bool {
     if std::env::var_os(CHILD_ENV).is_some() {
         return false;
     }

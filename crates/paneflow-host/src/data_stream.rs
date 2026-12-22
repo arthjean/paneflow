@@ -27,6 +27,7 @@ pub enum StreamMessage {
         exit_code: Option<i64>,
     },
     Missed(MissedRequests),
+    Facts(CurrentFacts),
     Unknown,
 }
 
@@ -68,14 +69,88 @@ impl MissedRequests {
             last_copy: recent.last_copy.as_ref().and_then(|asked| {
                 Some(MissedCopy {
                     number: since(asked.number)?,
-                    age_ms: u64::try_from(asked.asked_at.elapsed().as_millis())
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(1),
+                    age_ms: age_ms(asked.asked_at),
                     text: asked.text.clone(),
                 })
             }),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CurrentFacts {
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub progress: Option<CurrentProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CurrentProgress {
+    pub state: CurrentProgressState,
+    pub percent: Option<u8>,
+    pub age_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurrentProgressState {
+    Set,
+    Error,
+    Indeterminate,
+    Pause,
+}
+
+impl CurrentProgress {
+    fn of(progress: &ghostty::ProgramProgress) -> Option<Self> {
+        Some(Self {
+            state: match progress.report.state {
+                ghostty::ProgressState::Remove => return None,
+                ghostty::ProgressState::Set => CurrentProgressState::Set,
+                ghostty::ProgressState::Error => CurrentProgressState::Error,
+                ghostty::ProgressState::Indeterminate => CurrentProgressState::Indeterminate,
+                ghostty::ProgressState::Pause => CurrentProgressState::Pause,
+            },
+            percent: progress.report.percent,
+            age_ms: age_ms(progress.reported_at),
+        })
+    }
+
+    pub fn report(&self) -> ghostty::ProgressReport {
+        ghostty::ProgressReport {
+            state: match self.state {
+                CurrentProgressState::Set => ghostty::ProgressState::Set,
+                CurrentProgressState::Error => ghostty::ProgressState::Error,
+                CurrentProgressState::Indeterminate => ghostty::ProgressState::Indeterminate,
+                CurrentProgressState::Pause => ghostty::ProgressState::Pause,
+            },
+            percent: self.percent,
+        }
+    }
+}
+
+impl From<&ghostty::ProgramFacts> for CurrentFacts {
+    fn from(facts: &ghostty::ProgramFacts) -> Self {
+        Self {
+            title: facts.title.clone(),
+            cwd: facts.working_directory.clone(),
+            progress: facts.progress.as_ref().and_then(CurrentProgress::of),
+        }
+    }
+}
+
+fn age_ms(since: std::time::Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}
+
+pub fn facts_message(facts: &CurrentFacts) -> Value {
+    json!({
+        "type": "facts",
+        "title": facts.title,
+        "cwd": facts.cwd,
+        "progress": facts.progress,
+    })
 }
 
 pub fn missed_message(missed: &MissedRequests) -> Value {
@@ -206,6 +281,8 @@ pub fn parse_message(message: &Value) -> StreamMessage {
         },
         Some("missed") => serde_json::from_value(message.clone())
             .map_or(StreamMessage::Unknown, StreamMessage::Missed),
+        Some("facts") => serde_json::from_value(message.clone())
+            .map_or(StreamMessage::Unknown, StreamMessage::Facts),
         _ => StreamMessage::Unknown,
     }
 }
@@ -253,9 +330,10 @@ pub fn apply_message(
             terminal.reset();
             Ok(())
         }
-        StreamMessage::ChildExited { .. } | StreamMessage::Missed(_) | StreamMessage::Unknown => {
-            Ok(())
-        }
+        StreamMessage::ChildExited { .. }
+        | StreamMessage::Missed(_)
+        | StreamMessage::Facts(_)
+        | StreamMessage::Unknown => Ok(()),
     }
 }
 
@@ -671,6 +749,25 @@ mod tests {
         assert_eq!(message["foreground"], "aabbcc");
         assert_eq!(message["scheme"], "dark");
         assert_eq!(parse_message(&message), StreamMessage::Theme(appearance));
+    }
+
+    #[test]
+    fn the_largest_facts_message_reaches_the_client_whole() {
+        let facts = CurrentFacts {
+            title: Some("\u{1}".repeat(ghostty::MAX_METADATA_BYTES)),
+            cwd: Some("\u{1}".repeat(ghostty::MAX_METADATA_BYTES)),
+            progress: Some(CurrentProgress {
+                state: CurrentProgressState::Indeterminate,
+                percent: Some(100),
+                age_ms: u64::MAX,
+            }),
+        };
+        let nonce = paneflow_wire::data::random_nonce();
+        let received = InbandScanner::new(nonce).feed(&encode(nonce, &facts_message(&facts)));
+        let [Piece::Message(message)] = received.as_slice() else {
+            panic!("the message was dropped: {} pieces", received.len());
+        };
+        assert_eq!(parse_message(message), StreamMessage::Facts(facts));
     }
 
     #[test]

@@ -17,7 +17,7 @@ mod path_picker;
 pub(crate) use path_picker::project_files;
 pub(crate) mod program_resume;
 mod pty_session;
-pub(crate) use pty_session::is_executable_path_title;
+pub(crate) use paneflow_terminal_ghostty::is_executable_path_title;
 mod scroll_motion;
 pub(crate) use scroll_motion::platform_of_this_session;
 mod scrollbar_reveal;

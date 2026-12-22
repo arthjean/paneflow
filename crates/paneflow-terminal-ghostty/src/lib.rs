@@ -14,6 +14,7 @@ mod limits;
 mod model;
 #[cfg(ghostty_native)]
 mod osc7;
+mod program_facts;
 pub mod program_status;
 mod recent_requests;
 mod search;
@@ -85,6 +86,7 @@ pub use model::{
     TerminalAppearance, TerminalMemoryUsage, UnderlineStyle, UnknownSequenceKind, WideCell,
     WindowSize,
 };
+pub use program_facts::{ProgramFacts, ProgramProgress, is_executable_path_title};
 pub use recent_requests::{
     MAX_RECENT_NOTIFICATIONS, RecentCopy, RecentNotification, RecentRequests,
 };

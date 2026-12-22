@@ -617,23 +617,27 @@ impl TerminalState {
                 self.output_generation = self.output_generation.saturating_add(1);
             }
             GhosttyUiEvent::Title(events) => {
-                if let Some(title) = events.take_title()
-                    && !is_executable_path_title(&title)
-                {
+                if let Some(title) = events.take_title() {
                     self.title = title;
                 }
             }
             GhosttyUiEvent::WorkingDirectory(events) => {
-                if let Some(cwd) = events.take_working_directory()
+                if let Some(folder) = events.take_working_directory()
                     && !self.remote
                 {
-                    self.reported_cwd = Some(cwd.clone());
-                    self.current_cwd = Some(cwd);
+                    let read_from_the_process = folder
+                        .reported_in_skipped_text
+                        .then(|| self.cwd_now())
+                        .flatten()
+                        .map(|cwd| cwd.to_string_lossy().into_owned());
+                    self.reported_cwd = Some(folder.path.clone());
+                    self.current_cwd = Some(read_from_the_process.unwrap_or(folder.path));
                 }
             }
             GhosttyUiEvent::Progress(events) => {
-                if let Some(report) = events.take_progress() {
-                    self.record_progress(report, std::time::Instant::now());
+                if let Some(progress) = events.take_progress() {
+                    self.record_progress(progress.report, progress.reported_at);
+                    self.expire_stale_progress(Instant::now());
                 }
             }
             GhosttyUiEvent::Notification(events) => {
@@ -1119,13 +1123,6 @@ impl TerminalState {
     }
 }
 
-pub(crate) fn is_executable_path_title(title: &str) -> bool {
-    let p = std::path::Path::new(title);
-    p.is_absolute()
-        && p.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-}
-
 fn neutral_progress(
     report: paneflow_terminal_ghostty::ProgressReport,
 ) -> crate::terminal::types::ProgressReport {
@@ -1148,23 +1145,6 @@ impl Drop for TerminalState {
     fn drop(&mut self) {
         self.ghostty.shutdown();
         self.child_pid = 0;
-    }
-}
-
-#[cfg(all(test, windows))]
-mod title_filter_tests {
-    use super::is_executable_path_title;
-
-    #[test]
-    fn drops_shell_self_path_title_but_keeps_human_labels() {
-        assert!(is_executable_path_title(
-            r"C:\Program Files\PowerShell\7\pwsh.exe"
-        ));
-        assert!(is_executable_path_title(r"C:\Windows\System32\cmd.exe"));
-        assert!(!is_executable_path_title("Claude Code"));
-        assert!(!is_executable_path_title(r"C:\dev\paneflow"));
-        assert!(!is_executable_path_title(""));
-        assert!(!is_executable_path_title("pwsh.exe"));
     }
 }
 

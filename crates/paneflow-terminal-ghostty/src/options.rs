@@ -476,6 +476,44 @@ mod tests {
     }
 
     #[test]
+    fn program_facts_hold_the_last_value_the_program_set_or_cleared() {
+        let mut terminal = terminal(20, 4);
+        let mut after = |output: &[u8]| {
+            terminal.feed(output).expect("the reports parse");
+            let facts = terminal.program_facts();
+            (
+                facts.title,
+                facts.working_directory,
+                facts.progress.and_then(|progress| progress.report.percent),
+            )
+        };
+        let shown = |title: &str, folder: &str, percent| {
+            (Some(title.to_owned()), Some(folder.to_owned()), percent)
+        };
+        assert_eq!(after(b"plain"), (None, None, None));
+        assert_eq!(
+            after(b"\x1b]2;one\x07\x1b]7;file:///one\x07\x1b]9;4;1;10\x07"),
+            shown("one", "/one", Some(10))
+        );
+        assert_eq!(
+            after(b"\x1b]2;two\x07\x1b]7;file:///two\x07\x1b]9;4;1;20\x07"),
+            shown("two", "/two", Some(20))
+        );
+        assert_eq!(
+            after(b"\x1b]2;\x07\x1b]9;4;0\x07"),
+            shown("", "/two", None)
+        );
+        #[cfg(windows)]
+        let named_after_the_shell = b"\x1b]2;C:\\Windows\\System32\\cmd.exe\x07";
+        #[cfg(windows)]
+        assert_eq!(after(named_after_the_shell), shown("", "/two", None));
+        after(b"\x1b]2;three\x07\x1b]9;4;1;30\x07");
+        #[cfg(windows)]
+        assert_eq!(after(named_after_the_shell), shown("three", "/two", Some(30)));
+        assert_eq!(after(b"\x1bc"), shown("", "/two", None));
+    }
+
+    #[test]
     fn a_desktop_notification_carries_its_title_and_body() {
         let mut terminal = terminal(20, 4);
         terminal

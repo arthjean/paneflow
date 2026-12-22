@@ -571,7 +571,8 @@ impl Source {
 
     fn open_with(&self, checkpoint: Checkpoint, ended: Option<&serde_json::Value>) -> Prefix {
         use crate::data_stream::{
-            MissedRequests, encode, missed_message, resize_message, theme_message,
+            CurrentFacts, MissedRequests, encode, facts_message, missed_message, resize_message,
+            theme_message,
         };
         let nonce = self.record.nonce;
         let mut bytes = checkpoint.snapshot;
@@ -588,6 +589,10 @@ impl Source {
                 .map(|seen| MissedRequests::after(seen, &checkpoint.requests))
                 .unwrap_or_default();
             bytes.extend(encode(nonce, &missed_message(&missed)));
+            bytes.extend(encode(
+                nonce,
+                &facts_message(&CurrentFacts::from(&checkpoint.facts)),
+            ));
         }
         if let Some(ended) = ended {
             bytes.extend(encode(nonce, ended));
@@ -1005,16 +1010,25 @@ mod tests {
             let mut unread = sent.as_slice();
             let (_, rest) =
                 split_snapshot(|buffer| std::io::Read::read(&mut unread, buffer)).unwrap();
-            let missed = InbandScanner::new(opening.welcome.nonce)
+            let messages: Vec<_> = InbandScanner::new(opening.welcome.nonce)
                 .feed(&[rest.as_slice(), unread].concat())
                 .into_iter()
-                .find_map(|piece| match piece {
-                    Piece::Message(message) => match parse_message(&message) {
-                        StreamMessage::Missed(missed) => Some(missed),
-                        _ => None,
-                    },
+                .filter_map(|piece| match piece {
+                    Piece::Message(message) => Some(parse_message(&message)),
                     Piece::Bytes(_) => None,
-                });
+                })
+                .collect();
+            assert_eq!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, StreamMessage::Facts(_))),
+                behind.is_some(),
+                "only a stream that replaces one restates the current facts"
+            );
+            let missed = messages.into_iter().find_map(|message| match message {
+                StreamMessage::Missed(missed) => Some(missed),
+                _ => None,
+            });
             (opening, missed)
         };
         let prints = |output: &str| {

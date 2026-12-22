@@ -116,6 +116,7 @@ pub struct Checkpoint {
     pub appearance: Option<SessionAppearance>,
     pub runtime_id: u64,
     pub requests: ghostty::RecentRequests,
+    pub facts: ghostty::ProgramFacts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2567,6 +2568,7 @@ fn checkpoint(
         appearance: None,
         runtime_id: 0,
         requests: terminal.recent_requests(),
+        facts: terminal.program_facts(),
     })
 }
 

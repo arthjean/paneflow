@@ -1527,6 +1527,10 @@ pub(super) fn run_attached_runtime(
                 );
                 requests_seen.start_stream(&terminal);
             }
+            Ok(Some(RuntimeMessage::ProgramFacts {
+                facts,
+                asked_for_at,
+            })) => show_program_facts(&inner, facts, asked_for_at),
             Ok(Some(RuntimeMessage::HostStream(message))) => {
                 apply_host_stream_message(&inner, &mut terminal, &mut publish_gate, &message);
             }
@@ -1728,6 +1732,7 @@ fn apply_host_stream_message(
         data_stream::StreamMessage::Theme(_)
         | data_stream::StreamMessage::ChildExited { .. }
         | data_stream::StreamMessage::Missed(_)
+        | data_stream::StreamMessage::Facts(_)
         | data_stream::StreamMessage::Unknown => return,
     };
     if let Err(error) = applied {
@@ -1875,6 +1880,10 @@ fn forward_stream_bytes(
                                 asked_for_at: decoder.asked_for_at,
                             }
                         }
+                        data_stream::StreamMessage::Facts(facts) => RuntimeMessage::ProgramFacts {
+                            facts,
+                            asked_for_at: decoder.asked_for_at,
+                        },
                         message => RuntimeMessage::HostStream(message),
                     };
                     if !send_control_until(mailbox, link, message) {
@@ -4971,7 +4980,9 @@ paneflow.bind('y','broken')
                 .inner
                 .ui_events
                 .take_progress()
-                .is_some_and(|report| report.state == ghostty::ProgressState::Indeterminate);
+                .is_some_and(|progress| {
+                    progress.report.state == ghostty::ProgressState::Indeterminate
+                });
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(progressed, "the program progress reached the attached pane");
@@ -4988,7 +4999,7 @@ paneflow.bind('y','broken')
                     .inner
                     .ui_events
                     .take_progress()
-                    .map(|report| report.state)
+                    .map(|progress| progress.report.state)
             });
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -5999,6 +6010,19 @@ paneflow.bind('y','broken')
             self.runs(PRINT_OUTPUT);
         }
 
+        #[cfg(windows)]
+        fn runs_commands_without_naming_them_in_the_title(&self) {
+            std::fs::write(
+                self.home.path().join(TITLE_KEEPER),
+                "@echo off\r\necho TITLE_KEPT\r\n:next\r\nset /p command=\r\n%command%\r\ngoto next\r\n",
+            )
+            .expect("the script");
+            self.runs(&[".", TITLE_KEEPER].join(std::path::MAIN_SEPARATOR_STR));
+            eventually("the script never started", || {
+                self.text().contains("TITLE_KEPT")
+            });
+        }
+
         fn just_printed(&self, marker: &str) -> bool {
             let journal = self.host.data_source(self.session(), None).unwrap().2;
             let recent = journal.end_offset().saturating_sub(4096);
@@ -6661,5 +6685,192 @@ paneflow.bind('y','broken')
         });
         assert_eq!(pane.notified(), ["build finished"]);
         pane.state.ghostty_session().shutdown();
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ShownFacts {
+        title: String,
+        folder: Option<String>,
+        percent: Option<u8>,
+    }
+
+    impl ShownFacts {
+        fn of(title: &str, folder: &str, percent: Option<u8>) -> Self {
+            Self {
+                title: title.to_owned(),
+                folder: Some(folder.to_owned()),
+                percent,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    const TITLE_KEEPER: &str = "keep-title.cmd";
+    const FACTS_READ_IN_TIME: &str =
+        "\x1b]2;old title\x07\x1b]7;file:///old_folder\x07\x1b]9;4;1;40\x07";
+
+    #[gpui::test]
+    fn a_window_whose_pane_fell_behind_shows_the_title_folder_and_progress_of_the_skipped_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        a_window_catches_up_with_facts(
+            cx,
+            "\x1b]2;new title\x07\x1b]7;file:///new_folder\x07\x1b]9;4;1;70\x07",
+            &ShownFacts::of("new title", "/new_folder", Some(70)),
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_whose_pane_fell_behind_clears_the_title_and_progress_the_skipped_text_cleared(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        a_window_catches_up_with_facts(
+            cx,
+            "\x1b]2;\x07\x1b]9;4;0\x07",
+            &ShownFacts::of("", "/old_folder", None),
+        );
+    }
+
+    #[test]
+    fn facts_never_bring_back_an_old_progress_nor_touch_what_the_program_never_set() {
+        use data_stream::{CurrentFacts, CurrentProgress, CurrentProgressState};
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let mut events = state.take_backend_events();
+        let inner = state.ghostty_session().inner.clone();
+        let progress = |percent, age: Duration| {
+            Some(CurrentProgress {
+                state: CurrentProgressState::Set,
+                percent: Some(percent),
+                age_ms: u64::try_from(age.as_millis()).unwrap(),
+            })
+        };
+        let mut after = |facts: CurrentFacts| {
+            show_program_facts(&inner, facts, Instant::now());
+            take_events(&mut state, &mut events);
+            ShownFacts {
+                title: state.title.clone(),
+                folder: state.reported_cwd.clone(),
+                percent: state.progress.and_then(|report| report.percent),
+            }
+        };
+
+        assert_eq!(
+            after(CurrentFacts {
+                title: Some("set".into()),
+                cwd: Some("/set".into()),
+                progress: progress(40, Duration::ZERO),
+            }),
+            ShownFacts::of("set", "/set", Some(40))
+        );
+        assert_eq!(
+            after(CurrentFacts {
+                progress: progress(70, crate::terminal::pty_session::PROGRESS_STALE_AFTER),
+                ..CurrentFacts::default()
+            }),
+            ShownFacts::of("set", "/set", None)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            after(CurrentFacts {
+                title: Some(r"C:\WINDOWS\system32\cmd.exe".into()),
+                ..CurrentFacts::default()
+            }),
+            ShownFacts::of("set", "/set", None),
+            "a title that only names the shell never replaces the one shown"
+        );
+    }
+
+    #[test]
+    fn a_folder_reported_in_skipped_text_never_hides_the_one_read_from_the_process() {
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let mut events = state.take_backend_events();
+        let inner = state.ghostty_session().inner.clone();
+        state.child_pid = std::process::id();
+        let read_from_the_process = cfg!(unix)
+            .then(|| std::env::current_dir().unwrap())
+            .map(|cwd| cwd.to_string_lossy().into_owned());
+
+        show_program_facts(
+            &inner,
+            data_stream::CurrentFacts {
+                cwd: Some("/reported".into()),
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        take_events(&mut state, &mut events);
+        state.child_pid = 0;
+
+        assert_eq!(state.reported_cwd.as_deref(), Some("/reported"));
+        assert_eq!(
+            state.current_cwd,
+            read_from_the_process.or(Some("/reported".into()))
+        );
+    }
+
+    fn a_window_catches_up_with_facts(
+        cx: &mut gpui::TestAppContext,
+        skipped: &str,
+        expected: &ShownFacts,
+    ) {
+        use crate::terminal::TerminalView;
+
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = a_shell_whose_panes_fall_behind_after_64_kib();
+        let state = shell.attached_state();
+        let pane = state.ghostty_session();
+        let (view, cx) =
+            cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+        let becomes = |expected: &ShownFacts, cx: &mut gpui::VisualTestContext| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                let shown = view.read_with(cx, |view, _| ShownFacts {
+                    title: view.terminal.title.clone(),
+                    folder: view.terminal.reported_cwd.clone(),
+                    percent: view.terminal.progress.and_then(|report| report.percent),
+                });
+                if shown == *expected || Instant::now() >= deadline {
+                    assert_eq!(shown, *expected);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        #[cfg(windows)]
+        shell.runs_commands_without_naming_them_in_the_title();
+        shell.types(&[FACTS_READ_IN_TIME]);
+        becomes(&ShownFacts::of("old title", "/old_folder", Some(40)), cx);
+        for attempt in 0.. {
+            let behind = cut_off(
+                &shell,
+                &pane,
+                || {
+                    cx.run_until_parked();
+                    view.read_with(cx, |view, _| view.terminal.host_link.clone())
+                },
+                |bytes| shell.floods(bytes),
+            );
+            let end = format!("ASKED_WHILE_BEHIND_{attempt}_END");
+            let asked = Instant::now();
+            shell.asks(&[skipped], &end);
+            drop(behind);
+            eventually("the pane never caught up", || {
+                cx.run_until_parked();
+                pane.screen_text()
+                    .is_some_and(|screen| screen.contains(&end))
+            });
+            let caught_up_before_the_progress_went_stale =
+                asked.elapsed() < crate::terminal::pty_session::PROGRESS_STALE_AFTER / 2;
+            if caught_up_before_the_progress_went_stale {
+                break;
+            }
+        }
+        becomes(expected, cx);
+        pane.shutdown();
     }
 }

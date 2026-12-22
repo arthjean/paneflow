@@ -51,6 +51,12 @@ impl<T> Default for CoalescedSlot<T> {
 }
 
 #[derive(Debug)]
+pub(in crate::terminal) struct ProgramFolder {
+    pub(in crate::terminal) path: String,
+    pub(in crate::terminal) reported_in_skipped_text: bool,
+}
+
+#[derive(Debug)]
 pub(in crate::terminal) struct ProgramCopy {
     pub(in crate::terminal) text: String,
     pub(in crate::terminal) skipped_since: Option<Instant>,
@@ -102,8 +108,8 @@ pub(crate) struct UiEventState {
     wakeup_queued: AtomicBool,
     service_output_queued: AtomicBool,
     title: Mutex<CoalescedSlot<String>>,
-    working_directory: Mutex<CoalescedSlot<String>>,
-    progress: Mutex<CoalescedSlot<ghostty::ProgressReport>>,
+    working_directory: Mutex<CoalescedSlot<ProgramFolder>>,
+    progress: Mutex<CoalescedSlot<ghostty::ProgramProgress>>,
     notifications: Mutex<NotificationSlot>,
     clipboard: Mutex<ClipboardSlot>,
     effects_overflow_warned_at: Mutex<Option<Instant>>,
@@ -135,11 +141,11 @@ impl UiEventState {
         Self::take(&self.title)
     }
 
-    pub(in crate::terminal) fn take_working_directory(&self) -> Option<String> {
+    pub(in crate::terminal) fn take_working_directory(&self) -> Option<ProgramFolder> {
         Self::take(&self.working_directory)
     }
 
-    pub(in crate::terminal) fn take_progress(&self) -> Option<ghostty::ProgressReport> {
+    pub(in crate::terminal) fn take_progress(&self) -> Option<ghostty::ProgramProgress> {
         Self::take(&self.progress)
     }
 
@@ -223,6 +229,9 @@ pub(super) fn queue_service_output_ready(inner: &SessionInner) {
 }
 
 fn queue_title(inner: &SessionInner, title: String) {
+    if ghostty::is_executable_path_title(&title) {
+        return;
+    }
     if UiEventState::store(&inner.ui_events.title, title) {
         let _ = inner
             .events_tx
@@ -230,16 +239,25 @@ fn queue_title(inner: &SessionInner, title: String) {
     }
 }
 
-fn queue_working_directory(inner: &SessionInner, cwd: String) {
-    if UiEventState::store(&inner.ui_events.working_directory, cwd) {
+fn queue_working_directory(inner: &SessionInner, folder: ProgramFolder) {
+    if UiEventState::store(&inner.ui_events.working_directory, folder) {
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::WorkingDirectory(inner.ui_events.clone()));
     }
 }
 
-fn queue_progress(inner: &SessionInner, report: ghostty::ProgressReport) {
-    if UiEventState::store(&inner.ui_events.progress, report) {
+const NO_PROGRESS: ghostty::ProgressReport = ghostty::ProgressReport {
+    state: ghostty::ProgressState::Remove,
+    percent: None,
+};
+
+fn queue_progress(inner: &SessionInner, report: ghostty::ProgressReport, reported_at: Instant) {
+    let progress = ghostty::ProgramProgress {
+        report,
+        reported_at,
+    };
+    if UiEventState::store(&inner.ui_events.progress, progress) {
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::Progress(inner.ui_events.clone()));
@@ -319,6 +337,33 @@ pub(super) fn deliver_missed_requests(
     {
         queue_clipboard(inner, asked.text, Some(skipped_since));
     }
+}
+
+pub(super) fn show_program_facts(
+    inner: &SessionInner,
+    facts: paneflow_host::data_stream::CurrentFacts,
+    asked_for_at: Instant,
+) {
+    if let Some(title) = facts.title {
+        queue_title(inner, title);
+    }
+    if let Some(path) = facts.cwd {
+        queue_working_directory(
+            inner,
+            ProgramFolder {
+                path,
+                reported_in_skipped_text: true,
+            },
+        );
+    }
+    let (report, reported_at) = facts
+        .progress
+        .and_then(|progress| {
+            let age = Duration::from_millis(progress.age_ms);
+            Some((progress.report(), asked_for_at.checked_sub(age)?))
+        })
+        .unwrap_or((NO_PROGRESS, asked_for_at));
+    queue_progress(inner, report, reported_at);
 }
 
 fn warn_effects_overflow(inner: &SessionInner, dropped_events: usize, dropped_bytes: usize) {
@@ -405,22 +450,24 @@ pub(super) fn handle_engine_events_to(
             ghostty::BackendEvent::Reset => {
                 drain.program_reset = true;
                 queue_title(inner, String::new());
-                queue_progress(
-                    inner,
-                    ghostty::ProgressReport {
-                        state: ghostty::ProgressState::Remove,
-                        percent: None,
-                    },
-                );
+                queue_progress(inner, NO_PROGRESS, Instant::now());
             }
             ghostty::BackendEvent::SemanticPrompt { .. } => {}
             ghostty::BackendEvent::WritePty(bytes) => reply_sink(&bytes)?,
             ghostty::BackendEvent::ClipboardStore(text) => queue_clipboard(inner, text, None),
             ghostty::BackendEvent::Title(title) => queue_title(inner, title),
             ghostty::BackendEvent::WorkingDirectory(cwd) => {
-                queue_working_directory(inner, cwd);
+                queue_working_directory(
+                    inner,
+                    ProgramFolder {
+                        path: cwd,
+                        reported_in_skipped_text: false,
+                    },
+                );
             }
-            ghostty::BackendEvent::Progress(report) => queue_progress(inner, report),
+            ghostty::BackendEvent::Progress(report) => {
+                queue_progress(inner, report, Instant::now());
+            }
             ghostty::BackendEvent::DesktopNotification { title, body } => {
                 queue_notification(inner, sanitized_notification(title, body));
             }
@@ -556,7 +603,7 @@ mod tests {
                 .inner
                 .ui_events
                 .take_progress()
-                .map(|report| report.state),
+                .map(|progress| progress.report.state),
             Some(ghostty::ProgressState::Remove)
         );
     }

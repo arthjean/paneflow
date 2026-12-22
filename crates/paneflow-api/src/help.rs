@@ -173,7 +173,7 @@ pub fn llms_txt(help: &Value) -> String {
     ));
     let data = &protocol["data"];
     out.push_str(&format!(
-        "- Data: `data.connect` returns a one-time ticket; `GET {}` upgrades to a binary WebSocket with the subprotocol `{}`, opened by HELLO `0x01` and the ticket. The stream starts with a snapshot of the terminal, then carries its bytes; resize, theme, clear, reset and child exit travel in-band as `ESC _ {};<nonce>;<json> ESC \\`. A dropped stream resumes by byte count for {} s. A HELLO that appends the token of the stream it replaces also gets, after the snapshot, a `missed` message: the notifications and the last clipboard copy the program asked for since the snapshot of that stream, numbered in order from 1, with the age of that copy in `age_ms`.\n",
+        "- Data: `data.connect` returns a one-time ticket; `GET {}` upgrades to a binary WebSocket with the subprotocol `{}`, opened by HELLO `0x01` and the ticket. The stream starts with a snapshot of the terminal, then carries its bytes; resize, theme, clear, reset and child exit travel in-band as `ESC _ {};<nonce>;<json> ESC \\`. A dropped stream resumes by byte count for {} s. A HELLO that appends the token of the stream it replaces also gets, after the snapshot, a `missed` message: the notifications and the last clipboard copy the program asked for since the snapshot of that stream, numbered in order from 1, with the age of that copy in `age_ms`; then a `facts` message: the current `title`, `cwd` (null when the program never set them) and `progress` (null when there is none), with the age of that progress in `age_ms`.\n",
         text(&data["path"]),
         text(&data["subprotocol"]),
         text(&data["inband_prefix"]),

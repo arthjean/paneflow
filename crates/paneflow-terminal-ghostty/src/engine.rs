@@ -184,6 +184,10 @@ impl DisplayTerminal {
         self.callbacks.drain()
     }
 
+    pub fn program_facts(&self) -> crate::ProgramFacts {
+        self.callbacks.program_facts().clone()
+    }
+
     pub fn keep_recent_requests(&mut self) {
         self.callbacks.keep_recent_requests();
     }

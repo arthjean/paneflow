@@ -76,6 +76,10 @@ pub(super) enum RuntimeMessage {
         missed: paneflow_host::data_stream::MissedRequests,
         asked_for_at: Instant,
     },
+    ProgramFacts {
+        facts: paneflow_host::data_stream::CurrentFacts,
+        asked_for_at: Instant,
+    },
     #[cfg(test)]
     StallForTest(Duration),
     #[cfg(test)]

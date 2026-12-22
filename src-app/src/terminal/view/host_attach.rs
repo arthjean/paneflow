@@ -516,6 +516,7 @@ impl TerminalView {
         fresh.custom_name = self.terminal.custom_name.take();
         fresh.font_size_override = self.terminal.font_size_override;
         fresh.detected_agent = self.terminal.detected_agent;
+        fresh.set_terminal_focused(self.was_focused);
         let previous = std::mem::replace(&mut self.terminal, fresh);
         drop(previous);
         self.needs_initial_clear
@@ -904,5 +905,99 @@ mod tests {
         ] {
             assert_eq!(resume_intent(&waiting, SessionIntent::Create, None), None);
         }
+    }
+
+    #[gpui::test]
+    fn a_program_relaunched_in_the_focused_pane_copies_at_once_when_the_policy_allows_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app::layout_pins::{assert_isolated_home, ran_in_its_own_home};
+        use paneflow_config::schema::Osc52ClipboardConfig;
+        use std::time::{Duration, Instant};
+
+        if ran_in_its_own_home(
+            a_program_relaunched_in_the_focused_pane_copies_at_once_when_the_policy_allows_it,
+        ) {
+            return;
+        }
+        assert_isolated_home();
+        cx.executor().allow_parking();
+        let home = paneflow_home::paneflow_home().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let config = serde_json::from_value(
+            serde_json::json!({"default_shell": shell, "shell_integration": false}),
+        )
+        .unwrap();
+        cx.update(|cx| crate::config_snapshot::publish(&config, cx));
+        std::fs::write(
+            home.join("output.txt"),
+            "\x1b]9;copy asked\x07\x1b]52;c;Y29waWVk\x07",
+        )
+        .unwrap();
+        let server = crate::test_server::TestServer::start(&home);
+
+        for (policy, expected) in [
+            (Osc52ClipboardConfig::Off, "before"),
+            (Osc52ClipboardConfig::Copy, "copied"),
+        ] {
+            let state = TerminalState::new_display_only(24, 80);
+            let (view, cx) =
+                cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+            let heard = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hears = heard.clone();
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.focus(&view.read(cx).focus_handle.clone(), cx);
+                cx.subscribe(&view, move |_, event: &TerminalEvent, _| {
+                    if matches!(event, TerminalEvent::ProgramNotification { .. }) {
+                        hears.set(true);
+                    }
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+            view.update(cx, |view, cx| {
+                assert!(view.was_focused);
+                view.terminal.osc52_policy = policy;
+                view.terminal
+                    .mark_host_link(HostLinkState::Ended(host_link::HostLinkEnd::missing()));
+                view.relaunch_in(home.clone(), cx);
+            });
+            let mut asked = false;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !heard.get() {
+                cx.run_until_parked();
+                view.update(cx, |view, _| {
+                    if !asked && view.terminal.host_link == HostLinkState::Attached {
+                        let print = if cfg!(windows) { "type" } else { "cat" };
+                        view.write_text(&format!("{print} output.txt\r")).unwrap();
+                        asked = true;
+                    }
+                });
+                assert!(
+                    Instant::now() < deadline,
+                    "the relaunched program never printed: {:?}",
+                    view.read_with(cx, |view, _| view.terminal.host_link.clone())
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let copied = |cx: &mut gpui::VisualTestContext| {
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default()
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while policy == Osc52ClipboardConfig::Copy
+                && copied(cx) != expected
+                && Instant::now() < deadline
+            {
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(copied(cx), expected, "osc52_clipboard {policy:?}");
+            view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        }
+        server.stop();
     }
 }
