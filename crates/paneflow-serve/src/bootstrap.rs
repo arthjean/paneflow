@@ -22,6 +22,7 @@ pub enum Probe {
     Running(Box<WorkerIdentity>),
     Unreachable(String),
     Busy(String),
+    Unanswered(String),
     Faulted(String),
 }
 
@@ -64,6 +65,7 @@ fn probe_within_windows(
         HostProbe::Running(probe) => probe,
         HostProbe::Busy(reason) => Probe::Busy(reason),
         HostProbe::Unreachable(error) => Probe::Unreachable(error.to_string()),
+        HostProbe::Unanswered(reason) => Probe::Unanswered(reason),
         HostProbe::Faulted(reason) | HostProbe::Incompatible(reason) => Probe::Faulted(reason),
     }
 }
@@ -161,7 +163,7 @@ pub fn ensure_worker_with(
         Probe::Faulted(reason) => {
             return Err(WorkerBootstrapError::EndpointFaulted { endpoint, reason });
         }
-        Probe::Unreachable(_) => {}
+        Probe::Unreachable(_) | Probe::Unanswered(_) => {}
     }
     let server = start(CLIENT_NAME)?;
     let started = Instant::now();
@@ -186,7 +188,7 @@ pub fn ensure_worker_with(
             Probe::Busy(reason) => {
                 return Err(WorkerBootstrapError::EndpointBusy { endpoint, reason });
             }
-            Probe::Faulted(reason) => {
+            Probe::Unanswered(reason) | Probe::Faulted(reason) => {
                 return Err(WorkerBootstrapError::EndpointFaulted { endpoint, reason });
             }
             Probe::Unreachable(_) => {}
@@ -396,7 +398,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_worker_that_never_answers_is_faulted_rather_than_absent() {
+    fn a_worker_that_never_answers_is_unanswered_rather_than_absent() {
         let home = tempfile::tempdir().unwrap();
         let worker = SilentWorker::bind(home.path());
         let outcome = probe_within(
@@ -404,7 +406,7 @@ mod tests {
             &worker.endpoint,
             Instant::now() + Duration::from_millis(200),
         );
-        assert!(matches!(outcome, Probe::Faulted(_)), "{outcome:?}");
+        assert!(matches!(outcome, Probe::Unanswered(_)), "{outcome:?}");
     }
 
     #[cfg(unix)]

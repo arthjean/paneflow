@@ -75,8 +75,10 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
     if matches!(command, ServerCommand::Restart(_)) {
         let controller = std::env::current_exe()
             .map_err(|error| CliError::runtime(format!("cannot locate paneflow: {error}")))?;
-        paneflow_host::bootstrap::restart_host_with(&home, CLIENT_NAME, || {
-            crate::host_bootstrap::prepare(&controller, &home)
+        announcing_a_wait(&home, || {
+            paneflow_host::bootstrap::restart_host_with(&home, CLIENT_NAME, || {
+                crate::host_bootstrap::prepare(&controller, &home)
+            })
         })
         .map_err(|error| CliError::runtime(error.to_string()))?;
     } else {
@@ -84,6 +86,25 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
             .map_err(CliError::runtime)?;
     }
     Ok(EXIT_OK)
+}
+
+const QUIET_WAIT: Duration = Duration::from_secs(1);
+
+pub(super) fn announcing_a_wait<T>(home: &Path, replace: impl FnOnce() -> T) -> T {
+    let (running, finished) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if finished.recv_timeout(QUIET_WAIT) == Err(RecvTimeoutError::Timeout) {
+                eprintln!(
+                    "paneflow: waiting for the Paneflow server of {}. This can take a few minutes.",
+                    home.display()
+                );
+            }
+        });
+        let outcome = replace();
+        drop(running);
+        outcome
+    })
 }
 
 const CLIENT_KIND: &str = "cli";
@@ -150,8 +171,10 @@ fn start_local(endpoint: &Path) -> Result<Server, CliError> {
     })?;
     let controller = std::env::current_exe()
         .map_err(|error| unreachable(format!("cannot locate the paneflow executable: {error}")))?;
-    crate::host_bootstrap::ensure(&home, &controller, CLIENT_NAME)
-        .map_err(|error| unreachable(error.to_string()))?;
+    announcing_a_wait(&home, || {
+        crate::host_bootstrap::ensure(&home, &controller, CLIENT_NAME)
+    })
+    .map_err(|error| unreachable(error.to_string()))?;
     open(endpoint).map_err(|error| unreachable(error.message))
 }
 

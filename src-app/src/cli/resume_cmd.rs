@@ -83,7 +83,10 @@ fn probe_home(home: &Path) -> Result<(), CliError> {
                 home.display()
             )));
         }
-        Probe::Incompatible(message) | Probe::Busy(message) | Probe::Faulted(message) => {
+        Probe::Incompatible(message)
+        | Probe::Busy(message)
+        | Probe::Unanswered(message)
+        | Probe::Faulted(message) => {
             return Err(CliError::runtime(format!(
                 "the Paneflow host for {} does not answer: {message}",
                 home.display()

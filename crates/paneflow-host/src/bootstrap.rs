@@ -30,8 +30,11 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 const RESTORE_WAIT: Duration = Duration::from_secs(120);
 pub const RESTORE_LAUNCH_DRAIN: Duration = Duration::from_secs(30);
 pub const RETIRE_WAIT: Duration = Duration::from_secs(10);
+pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
+const REPLACEMENT_RECHECK: Duration = Duration::from_millis(500);
 const BOOTSTRAP_LOCK_WAIT: Duration = Duration::from_secs(15);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
+const STOPPING_CLIENT: &str = "paneflow-desktop-bootstrap";
 const STARTUP_POLL: Duration = Duration::from_millis(50);
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(25);
 pub const PROBE_PATIENCE: Duration = crate::protocol::REQUEST_DEADLINE;
@@ -85,7 +88,7 @@ impl BootstrapLock {
     fn acquire(home: &Path) -> Result<Self, BootstrapError> {
         let path = paneflow_home::host_dir_in(home).join(BOOTSTRAP_LOCK_FILE_NAME);
         let file = open_lock_file(&path).map_err(BootstrapError::Lock)?;
-        let deadline = Instant::now() + BOOTSTRAP_LOCK_WAIT;
+        let deadline = Instant::now() + replacement_wait() + BOOTSTRAP_LOCK_WAIT;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
@@ -121,6 +124,7 @@ pub enum Probe<T = Box<HostIdentity>> {
     Unreachable(io::Error),
     Incompatible(String),
     Busy(String),
+    Unanswered(String),
     Faulted(String),
 }
 
@@ -198,6 +202,17 @@ pub fn probe_within_windows<T>(
     }
 }
 
+#[cfg(windows)]
+fn has_no_listener(endpoint: &Path) -> bool {
+    paneflow_wire::Duplex::connect(endpoint, SHORTEST_PROBE)
+        .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+}
+
+#[cfg(not(windows))]
+fn has_no_listener(_endpoint: &Path) -> bool {
+    false
+}
+
 fn classify_probe<T>(
     home: &Path,
     endpoint: &Path,
@@ -231,6 +246,7 @@ fn classify_probe<T>(
         Err(HostClientError::Rpc { code, message, .. }) if code == crate::protocol::ERR_BUSY => {
             Probe::Busy(message)
         }
+        Err(other) if other.is_unanswered() => Probe::Unanswered(other.to_string()),
         Err(other) => Probe::Faulted(other.to_string()),
     }
 }
@@ -311,15 +327,19 @@ fn live_owner_of_refused_endpoint(
     if refusal.kind() != io::ErrorKind::ConnectionRefused || !socket_file_present(endpoint) {
         return None;
     }
+    live_recorded_owner(record)
+        .filter(|owner| Path::new(&owner.endpoint) == endpoint)
+        .map(|owner| owner.pid)
+}
+
+fn live_recorded_owner(record: &Path) -> Option<RecordedOwner> {
     let owner: RecordedOwner = read_json_record(record, MAX_INSTANCE_RECORD_BYTES)?;
     let process = crate::process::ProcessIdentity {
         pid: owner.pid,
         started_at: owner.process_started_at,
     };
-    (Path::new(&owner.endpoint) == endpoint
-        && process.started_at.is_some()
-        && process.verify() == crate::process::ProcessVerdict::Live)
-        .then_some(owner.pid)
+    (process.started_at.is_some() && process.verify() == crate::process::ProcessVerdict::Live)
+        .then_some(owner)
 }
 
 #[cfg(unix)]
@@ -354,6 +374,13 @@ pub enum BootstrapError {
         executable: PathBuf,
         source: io::Error,
     },
+    #[error("{}", home_still_held(home, *pid, *asked_to_stop, *waited))]
+    HomeStillHeld {
+        home: PathBuf,
+        pid: Option<u32>,
+        asked_to_stop: bool,
+        waited: Duration,
+    },
     #[error("the host at {0} is incompatible with this controller: {1}")]
     Incompatible(PathBuf, String),
     #[error("the endpoint {0} answered with something that is not a compatible host: {1}")]
@@ -378,6 +405,23 @@ pub enum BootstrapError {
     },
 }
 
+fn home_still_held(home: &Path, pid: Option<u32>, asked_to_stop: bool, waited: Duration) -> String {
+    let (holder, target) = match pid {
+        Some(pid) => (format!(" (process {pid})"), format!("process {pid}")),
+        None => (String::new(), "that process".to_string()),
+    };
+    let home = home.display();
+    if asked_to_stop {
+        format!(
+            "The previous Paneflow server{holder} still holds {home} {waited:?} after it was asked to stop. It was left running, and no new server was started. Wait for {target} to exit or end it yourself, then try again."
+        )
+    } else {
+        format!(
+            "The Paneflow server{holder} holds {home} but did not answer for {waited:?}. It may still be starting or stopping. This command did not ask it to stop, left it running, and started no new server. Wait a moment, then try again."
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostAdoption {
     pub identity: HostIdentity,
@@ -398,8 +442,132 @@ pub fn resolve_server_executable(controller_exe: &Path) -> Result<PathBuf, Boots
     }
 }
 
+struct PreviousServer<'a> {
+    home: &'a Path,
+    endpoint: &'a Path,
+    pid: Option<u32>,
+    asked_to_stop: bool,
+    limit: Duration,
+    deadline: Instant,
+}
+
+impl<'a> PreviousServer<'a> {
+    fn of(home: &'a Path, endpoint: &'a Path) -> Self {
+        let limit = replacement_wait();
+        Self {
+            home,
+            endpoint,
+            pid: None,
+            asked_to_stop: false,
+            limit,
+            deadline: Instant::now() + limit,
+        }
+    }
+
+    fn told_to_stop(self, pid: u32) -> Self {
+        Self {
+            pid: Some(pid),
+            asked_to_stop: true,
+            ..Self::of(self.home, self.endpoint)
+        }
+    }
+
+    fn answer_unless_ended(
+        &mut self,
+        hello: &ClientHello,
+    ) -> Result<Option<HostClient>, BootstrapError> {
+        let mut home_was_free = false;
+        loop {
+            let now = Instant::now();
+            let patience = self
+                .deadline
+                .clamp(now + FIRST_ANSWER_WINDOW, now + PROBE_PATIENCE);
+            let unanswered = match probe_within_windows(
+                self.home,
+                self.endpoint,
+                hello,
+                patience,
+                FIRST_ANSWER_WINDOW,
+                |client| client,
+            ) {
+                Probe::Running(client) => return Ok(Some(client)),
+                Probe::Unreachable(_) => None,
+                Probe::Unanswered(message) => Some(message),
+                Probe::Incompatible(message) => {
+                    log::warn!(
+                        "paneflow-host: the host on {} is incompatible with this controller and is left running: {message}",
+                        self.endpoint.display()
+                    );
+                    return Err(BootstrapError::Incompatible(
+                        self.endpoint.to_path_buf(),
+                        message,
+                    ));
+                }
+                Probe::Busy(message) => {
+                    return Err(BootstrapError::EndpointBusy(
+                        self.endpoint.to_path_buf(),
+                        message,
+                    ));
+                }
+                Probe::Faulted(message) => {
+                    return Err(BootstrapError::EndpointFaulted(
+                        self.endpoint.to_path_buf(),
+                        message,
+                    ));
+                }
+            };
+            let home_is_free = self.ended_within(REPLACEMENT_RECHECK)?;
+            match unanswered {
+                None if home_is_free => return Ok(None),
+                Some(message) if home_is_free && home_was_free => {
+                    return Err(BootstrapError::EndpointFaulted(
+                        self.endpoint.to_path_buf(),
+                        message,
+                    ));
+                }
+                _ => home_was_free = home_is_free,
+            }
+        }
+    }
+
+    fn ended_within(&mut self, slice: Duration) -> Result<bool, BootstrapError> {
+        if self.pid.is_none() {
+            self.pid = live_recorded_owner(&paneflow_home::host_instance_record_path_in(self.home))
+                .map(|owner| owner.pid);
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match OwnerLock::acquire(self.home, slice.min(left)) {
+            Ok(_) => Ok(true),
+            Err(OwnerLockError::Held(_)) if slice < left => Ok(false),
+            Err(OwnerLockError::Held(_)) => Err(BootstrapError::HomeStillHeld {
+                home: self.home.to_path_buf(),
+                pid: self.pid,
+                asked_to_stop: self.asked_to_stop,
+                waited: self.limit,
+            }),
+            Err(OwnerLockError::Io(error)) => Err(BootstrapError::Lock(error)),
+        }
+    }
+
+    fn await_end(mut self) -> Result<(), BootstrapError> {
+        self.ended_within(Duration::MAX)?;
+        while has_no_listener(self.endpoint) && Instant::now() < self.deadline {}
+        Ok(())
+    }
+}
+
+fn request_shutdown(client: &mut HostClient) -> Result<(), String> {
+    client
+        .call(
+            "host.shutdown",
+            serde_json::json!({"force": true, "save": true}),
+        )
+        .map(drop)
+        .map_err(|error| format!("host.shutdown: {error}"))
+}
+
 pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String> {
-    let hello = ClientHello::control("paneflow-desktop-bootstrap");
+    let hello = ClientHello::control(STOPPING_CLIENT);
     let mut client =
         HostClient::connect(endpoint, &hello).map_err(|error| format!("host.hello: {error}"))?;
     if paneflow_home::home_fingerprint(Path::new(&client.identity().home))
@@ -407,19 +575,17 @@ pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String
     {
         return Err("the endpoint belongs to another state home; its host was left running".into());
     }
-    client
-        .call(
-            "host.shutdown",
-            serde_json::json!({"force": true, "save": true}),
-        )
-        .map_err(|error| format!("host.shutdown: {error}"))?;
+    request_shutdown(&mut client)?;
     drop(client);
     let deadline = Instant::now() + RETIRE_WAIT;
     loop {
-        if matches!(
-            probe_within(home, endpoint, &hello, deadline),
-            Probe::Unreachable(_)
-        ) {
+        let slice = deadline.min(Instant::now() + FIRST_ANSWER_WINDOW);
+        if has_no_listener(endpoint)
+            || matches!(
+                probe_within(home, endpoint, &hello, slice),
+                Probe::Unreachable(_)
+            )
+        {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -505,27 +671,16 @@ pub fn ensure_host_with(
 ) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
+    let mut previous = PreviousServer::of(home, &endpoint);
     let _lock = BootstrapLock::acquire(home)?;
-    match probe(home, &endpoint, &hello) {
-        Probe::Running(identity) => {
-            return Ok(HostAdoption {
-                identity: *identity,
-                started: false,
-                executable: None,
-            });
-        }
-        Probe::Incompatible(message) => {
-            log::warn!(
-                "paneflow-host: the host on {} is incompatible with this controller and is left running: {message}",
-                endpoint.display()
-            );
-            return Err(BootstrapError::Incompatible(endpoint, message));
-        }
-        Probe::Busy(message) => return Err(BootstrapError::EndpointBusy(endpoint, message)),
-        Probe::Faulted(message) => return Err(BootstrapError::EndpointFaulted(endpoint, message)),
-        Probe::Unreachable(_) => {}
+    match previous.answer_unless_ended(&hello)? {
+        Some(client) => Ok(HostAdoption {
+            identity: client.identity().clone(),
+            started: false,
+            executable: None,
+        }),
+        None => start_host(home, client_name, lifetime, prepare()?, false),
     }
-    start_host(home, client_name, lifetime, prepare()?, false)
 }
 
 pub fn restore_wait() -> Duration {
@@ -537,6 +692,17 @@ pub fn restore_wait() -> Duration {
         return Duration::from_millis(ms).min(RESTORE_WAIT);
     }
     RESTORE_WAIT
+}
+
+fn replacement_wait() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PANEFLOW_TEST_REPLACEMENT_WAIT_MS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    REPLACEMENT_WAIT
 }
 
 fn legacy_client(home: &Path) -> Option<HostClient> {
@@ -584,10 +750,9 @@ pub fn migrate_legacy_host(
         ));
     }
     drop(client);
-    drop(
-        OwnerLock::acquire(home, RETIRE_WAIT)
-            .map_err(|error| BootstrapError::Prepare(error.to_string()))?,
-    );
+    PreviousServer::of(home, &host_endpoint_path(home))
+        .told_to_stop(confirmed.pid)
+        .await_end()?;
     start_host(
         home,
         client_name,
@@ -604,7 +769,15 @@ pub fn restart_host_with(
 ) -> Result<HostAdoption, BootstrapError> {
     let _lock = BootstrapLock::acquire(home)?;
     let executable = prepare()?;
-    stop_incompatible_host(home, &host_endpoint_path(home)).map_err(BootstrapError::Prepare)?;
+    let endpoint = host_endpoint_path(home);
+    let hello = ClientHello::control(STOPPING_CLIENT);
+    let mut previous = PreviousServer::of(home, &endpoint);
+    if let Some(mut client) = previous.answer_unless_ended(&hello)? {
+        request_shutdown(&mut client).map_err(BootstrapError::Prepare)?;
+        let pid = client.identity().pid;
+        drop(client);
+        previous.told_to_stop(pid).await_end()?;
+    }
     start_host(
         home,
         client_name,
@@ -684,7 +857,9 @@ fn start_host(
         )),
         Probe::Incompatible(message) => Err(BootstrapError::Incompatible(endpoint, message)),
         Probe::Busy(message) => Err(BootstrapError::EndpointBusy(endpoint, message)),
-        Probe::Faulted(message) => Err(BootstrapError::EndpointFaulted(endpoint, message)),
+        Probe::Unanswered(message) | Probe::Faulted(message) => {
+            Err(BootstrapError::EndpointFaulted(endpoint, message))
+        }
         Probe::Unreachable(error) => {
             Err(BootstrapError::EndpointFaulted(endpoint, error.to_string()))
         }
@@ -1425,6 +1600,34 @@ mod tests {
             Probe::Unreachable(_)
         ));
         let _ = server.stop();
+    }
+
+    #[test]
+    fn a_server_that_accepts_after_several_seconds_is_reported_running() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = host_endpoint_path(home.path());
+        let host = crate::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+            .unwrap();
+        let instance = host.identity().host_instance.clone();
+        let bound = endpoint.clone();
+        let (listening, listens) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            crate::serve(host, &bound, Default::default(), || {
+                listening.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(4));
+                Ok(())
+            })
+        });
+        listens.recv().unwrap();
+
+        let outcome = probe(home.path(), &endpoint, &ClientHello::local("late-accept"));
+
+        assert!(
+            matches!(&outcome, Probe::Running(identity) if identity.host_instance == instance),
+            "{outcome:?}"
+        );
+        stop_incompatible_host(home.path(), &endpoint).unwrap();
+        server.join().unwrap().unwrap();
     }
 
     #[test]

@@ -61,8 +61,10 @@ fn start(home: &Path) -> Result<i32, CliError> {
     }
     let controller = std::env::current_exe()
         .map_err(|e| CliError::runtime(format!("cannot locate the paneflow executable: {e}")))?;
-    let adoption = bootstrap::ensure_worker_with(home, |client| {
-        crate::host_bootstrap::ensure(home, &controller, client)
+    let adoption = super::server::announcing_a_wait(home, || {
+        bootstrap::ensure_worker_with(home, |client| {
+            crate::host_bootstrap::ensure(home, &controller, client)
+        })
     })
     .map_err(|e| CliError::runtime(e.to_string()))?;
     super::print_json(&json!({
@@ -121,6 +123,14 @@ fn status_report(home: &Path) -> (Value, i32) {
                 super::EXIT_RUNTIME,
             );
         }
+        Probe::Unanswered(message) => json!({
+            "state": "unanswered",
+            "home": home.display().to_string(),
+            "endpoint": endpoint.display().to_string(),
+            "message": format!(
+                "the server has not answered yet ({message}); it may be starting, restoring its sessions, or busy, so try again in a moment"
+            ),
+        }),
         Probe::Faulted(message) => json!({
             "state": "faulted",
             "home": home.display().to_string(),

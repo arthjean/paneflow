@@ -8,7 +8,7 @@ use paneflow_host::bootstrap::{LEGACY_HOST_EXECUTABLE_FILE_NAME, SERVER_EXECUTAB
 use serde_json::Value;
 
 use crate::support;
-use support::ServerProcess;
+use support::{InProcessServer, ServerProcess};
 
 fn isolated_home() -> tempfile::TempDir {
     #[cfg(windows)]
@@ -330,4 +330,503 @@ fn a_compatible_server_running_under_the_old_executable_name_is_joined_and_never
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+struct ServerHeldWhileStopping {
+    home: PathBuf,
+    server: Option<InProcessServer>,
+    pipe_in_use: Option<Box<dyn std::any::Any>>,
+}
+
+impl ServerHeldWhileStopping {
+    fn start(home: &Path) -> Self {
+        let server = InProcessServer::start(home);
+        server
+            .host
+            .genuine_callers()
+            .vouch_for_executable(Path::new(env!("CARGO_BIN_EXE_paneflow")))
+            .expect("the CLI belongs to this installation");
+        Self {
+            home: home.to_path_buf(),
+            server: Some(server),
+            pipe_in_use: None,
+        }
+    }
+
+    fn connect(&self) -> Result<paneflow_host::HostClient, paneflow_host::HostClientError> {
+        paneflow_host::HostClient::connect(
+            &paneflow_home::host_endpoint_path(&self.home),
+            &paneflow_host::ClientHello::local("held-server-test"),
+        )
+    }
+
+    fn no_server_answers(&self) -> bool {
+        self.connect()
+            .is_err_and(|error| error.is_endpoint_absent())
+    }
+
+    fn await_told_to_stop(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.no_server_answers() {
+            assert!(
+                Instant::now() < deadline,
+                "the held server still answers on its endpoint"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stop_and_hold(&self) {
+        self.connect()
+            .expect("the server answers")
+            .call(
+                "host.shutdown",
+                serde_json::json!({"force": true, "save": true}),
+            )
+            .expect("the server accepts its shutdown");
+        self.await_told_to_stop();
+    }
+
+    #[cfg(windows)]
+    fn keep_a_client_on_the_pipe(&mut self) {
+        let endpoint = paneflow_home::host_endpoint_path(&self.home);
+        let mut listener = paneflow_host::server::bind_owner_only(&endpoint, "held-pipe-test")
+            .expect("the retired pipe name is free");
+        let client = std::fs::File::open(&endpoint).expect("a client joins the pipe");
+        let accepted = listener.next().expect("the pipe accepts its client");
+        drop(listener);
+        self.pipe_in_use = Some(Box::new((client, accepted)));
+    }
+
+    fn finish_stopping(&mut self) {
+        drop(self.pipe_in_use.take());
+        drop(self.server.take());
+    }
+}
+
+const LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME: Duration = Duration::from_secs(3);
+
+struct RunningCli(Option<std::process::Child>);
+
+impl RunningCli {
+    fn start(home: &Path, args: &[&str]) -> Self {
+        Self::spawn(
+            Command::new(env!("CARGO_BIN_EXE_paneflow"))
+                .args(args)
+                .env(paneflow_home::HOME_ENV, home),
+        )
+    }
+
+    fn spawn(command: &mut Command) -> Self {
+        let child = command
+            .env_remove(paneflow_home::SERVER_ENV)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the paneflow CLI starts");
+        Self(Some(child))
+    }
+
+    fn run_for(&mut self, hold: Duration) {
+        let release = Instant::now() + hold;
+        let child = self.0.as_mut().expect("the paneflow CLI was started");
+        while Instant::now() < release && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn finish(mut self) -> std::process::Output {
+        self.0
+            .take()
+            .expect("the paneflow CLI was started")
+            .wait_with_output()
+            .expect("the paneflow CLI finishes")
+    }
+}
+
+impl Drop for RunningCli {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn paneflow_run_while_held(
+    held: &mut ServerHeldWhileStopping,
+    hold: Duration,
+    args: &[&str],
+) -> std::process::Output {
+    let mut command = RunningCli::start(&held.home, args);
+    if held.pipe_in_use.is_none() {
+        held.await_told_to_stop();
+    }
+    command.run_for(hold);
+    held.finish_stopping();
+    command.finish()
+}
+
+const LONGER_THAN_A_FIRST_UNANSWERED_PROBE: Duration = Duration::from_secs(5);
+
+struct Suspended(u32);
+
+impl Suspended {
+    fn process(pid: u64) -> Self {
+        let pid = u32::try_from(pid).unwrap();
+        set_suspended(pid, true);
+        Self(pid)
+    }
+}
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        set_suspended(self.0, false);
+    }
+}
+
+#[cfg(windows)]
+fn set_suspended(pid: u32, suspended: bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: HANDLE) -> i32;
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+    let status = unsafe {
+        let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        assert!(!process.is_null(), "cannot open process {pid}");
+        let status = if suspended {
+            NtSuspendProcess(process)
+        } else {
+            NtResumeProcess(process)
+        };
+        CloseHandle(process);
+        status
+    };
+    assert_eq!(status, 0, "cannot suspend or resume process {pid}");
+}
+
+#[cfg(unix)]
+fn set_suspended(pid: u32, suspended: bool) {
+    let signal = if suspended {
+        libc::SIGSTOP
+    } else {
+        libc::SIGCONT
+    };
+    let sent = unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), signal) };
+    assert_eq!(sent, 0, "cannot suspend or resume process {pid}");
+}
+
+#[test]
+fn a_restart_asks_a_stalled_server_to_stop_once_it_answers_again() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let started = answer(&paneflow(home, &["host", "start"]));
+    let stalled = started["identity"]["pid"].as_u64().unwrap();
+
+    let suspended = Suspended::process(stalled);
+    let mut restart = RunningCli::start(home, &["server", "restart", "--yes"]);
+    restart.run_for(LONGER_THAN_A_FIRST_UNANSWERED_PROBE);
+    drop(suspended);
+    let restarted = restart.finish();
+
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    assert_ne!(server_pid(home), stalled);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_server_never_asked_to_stop_is_kept_and_nobody_is_told_to_end_it() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let started = answer(&paneflow(home, &["host", "start"]));
+    let stalled = started["identity"]["pid"].as_u64().unwrap();
+
+    let suspended = Suspended::process(stalled);
+    let refused = RunningCli::spawn(
+        Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(["server", "restart", "--yes"])
+            .env(paneflow_home::HOME_ENV, home)
+            .env("PANEFLOW_TEST_REPLACEMENT_WAIT_MS", "2000"),
+    )
+    .finish();
+    drop(suspended);
+
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    for expected in [
+        format!("process {stalled}"),
+        home.display().to_string(),
+        "did not ask it to stop".to_string(),
+        "try again".to_string(),
+    ] {
+        assert!(stderr.contains(&expected), "missing {expected}: {stderr}");
+    }
+    assert!(!stderr.contains("end it"), "{stderr}");
+    assert_eq!(server_pid(home), stalled);
+}
+
+struct ServerStillRestoring {
+    restored: std::sync::mpsc::Sender<()>,
+    serving: std::thread::JoinHandle<std::io::Result<()>>,
+}
+
+impl ServerStillRestoring {
+    fn start(home: &Path) -> Self {
+        let endpoint = paneflow_home::host_endpoint_path(home);
+        let host = paneflow_host::SessionHost::open(home, &endpoint, Default::default())
+            .expect("the restoring server opens its home");
+        host.genuine_callers()
+            .vouch_for_executable(Path::new(env!("CARGO_BIN_EXE_paneflow")))
+            .expect("the CLI belongs to this installation");
+        let (restored, released) = std::sync::mpsc::channel();
+        let (bound, listening) = std::sync::mpsc::channel();
+        let serving = std::thread::spawn(move || {
+            let served = paneflow_host::serve(
+                std::sync::Arc::clone(&host),
+                &endpoint,
+                Default::default(),
+                || {
+                    let _ = bound.send(());
+                    let _ = released.recv();
+                    Ok(())
+                },
+            );
+            host.retire();
+            served
+        });
+        listening
+            .recv()
+            .expect("the restoring server holds its endpoint");
+        Self { restored, serving }
+    }
+}
+
+#[test]
+fn a_restart_during_a_session_restore_stops_the_server_once_it_is_restored() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let restoring = ServerStillRestoring::start(home);
+
+    let mut restart = RunningCli::start(home, &["server", "restart", "--yes"]);
+    restart.run_for(LONGER_THAN_A_FIRST_UNANSWERED_PROBE);
+    restoring.restored.send(()).unwrap();
+    let restarted = restart.finish();
+
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    restoring.serving.join().unwrap().unwrap();
+    assert_ne!(server_pid(home), u64::from(std::process::id()));
+}
+
+#[test]
+fn status_says_a_server_still_restoring_has_not_answered_yet() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let restoring = ServerStillRestoring::start(home);
+
+    let reports = ["host", "serve"].map(|part| RunningCli::start(home, &[part, "status"]));
+    for report in reports.map(|status| answer(&status.finish())) {
+        assert_eq!(report["state"], "unanswered", "{report}");
+        let fields: Vec<_> = report.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["state", "home", "endpoint", "message"], "{report}");
+        let message = report["message"].as_str().unwrap();
+        assert!(message.contains("has not answered yet"), "{report}");
+    }
+    restoring.restored.send(()).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_queued_behind_another_one_does_not_wait_a_second_full_limit() {
+    const LIMIT: Duration = Duration::from_secs(8);
+    const PAST_THE_LIMIT: Duration = Duration::from_secs(12);
+    const SHORTER_THAN_ANOTHER_LIMIT: Duration = Duration::from_secs(5);
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let silent = ServerStillRestoring::start(home);
+    let other_start = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(
+            paneflow_home::host_dir_in(home)
+                .join(paneflow_host::bootstrap::BOOTSTRAP_LOCK_FILE_NAME),
+        )
+        .unwrap();
+    other_start.lock().unwrap();
+
+    let mut queued = RunningCli::spawn(
+        Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(["host", "start"])
+            .env(paneflow_home::HOME_ENV, home)
+            .env(
+                "PANEFLOW_TEST_REPLACEMENT_WAIT_MS",
+                LIMIT.as_millis().to_string(),
+            ),
+    );
+    queued.run_for(PAST_THE_LIMIT);
+    drop(other_start);
+    queued.run_for(SHORTER_THAN_ANOTHER_LIMIT);
+    silent.restored.send(()).unwrap();
+    let refused = queued.finish();
+
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(stderr.contains("did not answer"), "{stderr}");
+}
+
+#[test]
+fn a_stop_succeeds_while_a_client_stays_connected_to_the_stopping_server() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let server = ServerStillRestoring::start(home);
+    server.restored.send(()).unwrap();
+    let client = paneflow_host::HostClient::connect(
+        &paneflow_home::host_endpoint_path(home),
+        &paneflow_host::ClientHello::local("lasting-client"),
+    )
+    .expect("a client joins the server");
+
+    let stopped = paneflow(home, &["server", "stop", "--yes"]);
+
+    drop(client);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    server.serving.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_restart_waits_for_the_previous_server_to_finish_stopping() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let mut previous = ServerHeldWhileStopping::start(home);
+    let _stops = StopsTheServer(home);
+
+    let restarted = paneflow_run_while_held(
+        &mut previous,
+        LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME,
+        &["server", "restart", "--yes"],
+    );
+
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&restarted.stderr).contains("waiting for the Paneflow server"),
+        "{restarted:?}"
+    );
+    assert_ne!(server_pid(home), u64::from(std::process::id()));
+}
+
+#[test]
+fn a_start_after_a_quit_waits_for_the_previous_server_to_finish_stopping() {
+    let temp = isolated_home();
+    let home = temp.path();
+    answer(&paneflow(home, &["host", "start"]));
+    assert!(
+        paneflow(home, &["server", "stop", "--yes"])
+            .status
+            .success()
+    );
+    let mut previous = ServerHeldWhileStopping::start(home);
+    let _stops = StopsTheServer(home);
+    previous.stop_and_hold();
+
+    let started = answer(&paneflow_run_while_held(
+        &mut previous,
+        LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME,
+        &["host", "start"],
+    ));
+
+    assert_eq!(started["started"], true, "{started}");
+    assert_eq!(started["identity"]["pid"], server_pid(home));
+    assert_ne!(server_pid(home), u64::from(std::process::id()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_waits_for_a_stopping_server_whose_pipe_still_has_a_client() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let mut previous = ServerHeldWhileStopping::start(home);
+    let _stops = StopsTheServer(home);
+    previous.stop_and_hold();
+    previous.keep_a_client_on_the_pipe();
+
+    let started = answer(&paneflow_run_while_held(
+        &mut previous,
+        paneflow_host::bootstrap::PROBE_PATIENCE + LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME,
+        &["host", "start"],
+    ));
+
+    assert_eq!(started["started"], true, "{started}");
+    assert_eq!(started["identity"]["pid"], server_pid(home));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_previous_server_that_never_finishes_is_named_left_alone_and_replaced_on_a_later_try() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let mut previous = ServerHeldWhileStopping::start(home);
+    let _stops = StopsTheServer(home);
+    let limited = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(args)
+            .env(paneflow_home::HOME_ENV, home)
+            .env("PANEFLOW_TEST_REPLACEMENT_WAIT_MS", "1000")
+            .env_remove(paneflow_home::SERVER_ENV)
+            .output()
+            .expect("the paneflow CLI runs")
+    };
+
+    for args in [&["server", "restart", "--yes"][..], &["host", "start"]] {
+        let refused = limited(args);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}: {refused:?}");
+        for expected in [
+            format!("process {}", std::process::id()),
+            home.display().to_string(),
+            "try again".to_string(),
+        ] {
+            assert!(
+                stderr.contains(&expected),
+                "{args:?} hides {expected}: {stderr}"
+            );
+        }
+        assert!(
+            previous.no_server_answers(),
+            "{args:?} started a second server beside the previous one"
+        );
+    }
+
+    previous.finish_stopping();
+    let restarted = limited(&["server", "restart", "--yes"]);
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    assert_ne!(server_pid(home), u64::from(std::process::id()));
 }
