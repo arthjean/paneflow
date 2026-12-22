@@ -2,7 +2,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use gpui::{
     AnyWindowHandle, ClipboardItem, CursorStyle, GraphicalEnvironment, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformWindow, WindowParams, WindowingModes,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformWindow, WindowParams, WindowingModes,
 };
 
 #[cfg(feature = "wayland")]
@@ -119,6 +119,14 @@ impl DisplayConnection {
             self,
             connection => connection.keyboard_layout(),
             headless => Box::new(LinuxKeyboardLayout::new("unknown".into()))
+        )
+    }
+
+    pub(crate) fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+        dispatch!(
+            self,
+            connection => connection.keyboard_mapper(),
+            headless => Rc::new(gpui::DummyKeyboardMapper)
         )
     }
 

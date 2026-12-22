@@ -161,4 +161,22 @@ mod tests {
         );
         assert!(cleared.lookup(chord).is_none());
     }
+
+    #[test]
+    fn a_shortcut_written_with_an_accented_letter_is_listed_beside_its_digit() {
+        let settings = HashMap::from([("ctrl-é".into(), "new_tab".into())]);
+        let map = Shortcuts::build(1, &Keymap::default(), settings);
+        assert!(map.errors.is_empty(), "{:?}", map.errors);
+        let action = |key: &str| map.lookup(Chord::parse(key)?).map(|row| row.action);
+        assert_eq!(action("ctrl-é").as_deref(), Some("new_tab"));
+        assert_ne!(Chord::parse("ctrl-é"), Chord::parse("ctrl-è"));
+        assert_eq!(action("ctrl-É").as_deref(), Some("new_tab"));
+        assert_eq!(Chord::parse("ctrl-eacute"), None);
+        let digit = if cfg!(target_os = "macos") {
+            "cmd-2"
+        } else {
+            "ctrl-2"
+        };
+        assert_eq!(action(digit).as_deref(), Some("select_workspace_2"));
+    }
 }

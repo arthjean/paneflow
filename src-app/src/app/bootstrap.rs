@@ -40,10 +40,12 @@ impl PaneFlowApp {
 
     fn follow_keyboard_layout(cx: &mut Context<Self>) {
         let mut layout_id = cx.keyboard_layout().id().to_string();
+        let app = cx.weak_entity();
         cx.on_keyboard_layout_change(move |cx| {
             if keybindings::keyboard_layout_changed(&mut layout_id, cx) {
                 cx.clear_key_bindings();
                 keybindings::register_editing_keys(cx);
+                let _ = app.update(cx, |app, cx| app.relabel_shortcuts(cx));
             }
         })
         .detach();

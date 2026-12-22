@@ -61,6 +61,17 @@
 #   wheel and its end was never seen. Any other device, including synaptics,
 #   evdev and Xwayland pointers, keeps the upstream line deltas. Leave, focus
 #   out and device change reset the stroke without an Ended.
+# - src/linux/keyboard.rs: `LinuxKeyboardMapper` maps the US digit row to what
+#   the same keys send on the active XKB layout, with and without Shift, and
+#   `Platform::keyboard_mapper` returns it for a Wayland or X11 connection.
+#   Upstream returns `DummyKeyboardMapper`, and a `Keystroke` carries no
+#   keycode, so an app could not tell which key bears a digit on a layout that
+#   types digits with Shift (AZERTY). Only a caller that asks for key
+#   equivalents sees a difference.
+# - src/linux/x11/client.rs: the XkbStateNotify handler reports a layout change
+#   before it looks for the focused window. Upstream returned first when no
+#   window had the focus, so switching the layout from another window left the
+#   app with the previous layout and its keyboard mapper.
 # - rustfmt.toml is a copy of the Zed root rustfmt.toml (edition and style
 #   edition 2024). The Windows CI leg runs `cargo fmt --all --check`, which
 #   also formats this path dependency, so the copy keeps upstream's rules

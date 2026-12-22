@@ -261,6 +261,20 @@ impl RemoteHosts {
         item.start(wake);
     }
 
+    pub(crate) fn relabel_shortcuts(&mut self, cx: &gpui::App) {
+        for item in &mut self.hosts {
+            item.shortcuts.relabel(cx);
+        }
+    }
+
+    pub(super) fn label_new_shortcuts(&mut self, cx: &gpui::App) {
+        for item in &mut self.hosts {
+            if !item.shortcuts.labels_follow_the_keyboard() {
+                item.shortcuts.relabel(cx);
+            }
+        }
+    }
+
     pub(super) fn process(&mut self, wake: &AppWake) -> bool {
         let mut changed = false;
         for item in &mut self.hosts {

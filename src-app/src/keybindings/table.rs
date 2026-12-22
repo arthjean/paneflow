@@ -1,12 +1,60 @@
-use gpui::{KeyBindingContextPredicate, KeyContext};
+use gpui::{App, KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke};
 use paneflow_api::methods::config::{BindingTarget, ClientBinding, ClientKeymap};
 use paneflow_host::client_key::Chord;
 
 use super::ShortcutEntry;
+use super::digit_key::{self, DigitKey};
+
+const A_DEFAULT_ON_THE_SYMBOL_BEATS_THE_DIGIT: bool = true;
+
+#[derive(Clone, Debug)]
+pub struct TypedShortcut {
+    as_typed: Keystroke,
+    as_digit: Option<Keystroke>,
+}
+
+impl TypedShortcut {
+    pub fn read(typed: &Keystroke, cx: &App) -> Self {
+        Self {
+            as_typed: named_by_its_character(typed),
+            as_digit: digit_key::as_digit_shortcut(typed, cx),
+        }
+    }
+
+    pub fn pressed(event: &KeyDownEvent, cx: &App) -> Self {
+        let typed = Self::read(&event.keystroke, cx);
+        Self {
+            as_digit: typed.as_digit.filter(|_| !event.prefer_character_input),
+            ..typed
+        }
+    }
+}
+
+fn named_by_its_character(typed: &Keystroke) -> Keystroke {
+    let mut chars = typed.key_char.iter().flat_map(|text| text.chars());
+    match (chord_of(typed), chars.next(), chars.next()) {
+        (None, Some(character), None) if !character.is_ascii() => Keystroke {
+            key: character.to_string(),
+            ..typed.clone()
+        },
+        _ => typed.clone(),
+    }
+}
+
+fn chord_of(keystroke: &Keystroke) -> Option<Chord> {
+    Chord::parse(&keystroke.unparse(super::host_os()))
+}
+
+pub struct MatchedShortcut<'a> {
+    pub row: &'a ClientBinding,
+    pub server_matches_it_too: bool,
+}
 
 pub struct ShortcutTable {
     keymap: ClientKeymap,
     chords: Vec<Option<Chord>>,
+    labels: Vec<String>,
+    labels_follow_the_keyboard: bool,
     entries: Vec<ShortcutEntry>,
 }
 
@@ -17,6 +65,8 @@ impl ShortcutTable {
             bindings: Vec::new(),
         },
         chords: Vec::new(),
+        labels: Vec::new(),
+        labels_follow_the_keyboard: false,
         entries: Vec::new(),
     };
 
@@ -31,15 +81,119 @@ impl ShortcutTable {
             .iter()
             .map(|row| Chord::parse(&row.binding.key))
             .collect();
+        let labels = keymap
+            .bindings
+            .iter()
+            .map(|row| super::format_keystroke(&row.binding.key))
+            .collect();
         Self {
             keymap,
             chords,
+            labels,
+            labels_follow_the_keyboard: false,
             entries,
         }
     }
 
     pub fn entries(&self) -> &[ShortcutEntry] {
         &self.entries
+    }
+
+    pub fn relabel(&mut self, cx: &App) {
+        let mut entries = std::mem::take(&mut self.entries);
+        for entry in &mut entries {
+            if let Some(raw) = &entry.raw_key {
+                entry.key = self.shown(raw, cx);
+            }
+            entry.extra_keys = entry
+                .extra_raw_keys
+                .iter()
+                .map(|raw| self.shown(raw, cx))
+                .collect();
+            entry.typed_as = entry
+                .raw_key
+                .iter()
+                .chain(&entry.extra_raw_keys)
+                .enumerate()
+                .flat_map(|(position, raw)| {
+                    let presses = self.presses_that_answer(raw, cx);
+                    presses.into_iter().map(move |press| (position, press))
+                })
+                .collect();
+        }
+        self.entries = entries;
+        self.labels_follow_the_keyboard = true;
+        self.labels = self
+            .keymap
+            .bindings
+            .iter()
+            .map(|row| self.shown(&row.binding.key, cx))
+            .collect();
+    }
+
+    pub fn labels_follow_the_keyboard(&self) -> bool {
+        self.labels_follow_the_keyboard
+    }
+
+    pub fn shown(&self, raw: &str, cx: &App) -> String {
+        let Some(written) = super::apply::written_keystroke(raw) else {
+            return super::format_keystroke(raw);
+        };
+        if let Some(symbol) = digit_key::us_symbol_of_a_shifted_digit(&written, cx) {
+            return super::format_keystroke(&symbol.unparse(super::host_os()));
+        }
+        let answers_without_shift = match digit_key::digit_key_without_shift(&written, cx) {
+            None => true,
+            Some(DigitKey::TypesText) => false,
+            Some(DigitKey::Sends(symbol)) => !self.symbol_beats_the_digit(&symbol),
+        };
+        if answers_without_shift || digit_key::types_text(&with_shift(&written), cx) {
+            super::format_keystroke(raw)
+        } else {
+            super::display::format_with_shift(raw)
+        }
+    }
+
+    fn presses_that_answer(&self, raw: &str, cx: &App) -> Vec<Keystroke> {
+        let Some(written) = super::apply::written_keystroke(raw) else {
+            return Vec::new();
+        };
+        if let Some(symbol) = digit_key::us_symbol_of_a_shifted_digit(&written, cx) {
+            let mut presses = digits_that_send(&symbol, cx);
+            presses.insert(0, symbol);
+            return presses;
+        }
+        let mut presses = super::display::as_written(raw);
+        match digit_key::digit_key_without_shift(&written, cx) {
+            None => presses.extend(digits_that_send(&written, cx)),
+            Some(digit) => {
+                let shifted = with_shift(&written);
+                if !digit_key::types_text(&shifted, cx) {
+                    presses.push(shifted);
+                }
+                if let DigitKey::Sends(symbol) = digit
+                    && !self.symbol_beats_the_digit(&symbol)
+                {
+                    presses.push(named_by_its_character(&symbol));
+                }
+            }
+        }
+        let respelled: Vec<_> = presses
+            .iter()
+            .filter_map(|press| other_spelling(press, cx))
+            .collect();
+        presses.extend(respelled);
+        presses
+    }
+
+    fn symbol_beats_the_digit(&self, typed: &Keystroke) -> bool {
+        chord_of(&named_by_its_character(typed)).is_some_and(|chord| {
+            self.keymap
+                .bindings
+                .iter()
+                .zip(&self.chords)
+                .any(|(row, key)| *key == Some(chord) && beats_the_digit(row))
+        })
     }
 
     pub fn label(&self, action: &str) -> Option<&str> {
@@ -62,14 +216,92 @@ impl ShortcutTable {
             .map(|(row, _)| row)
     }
 
+    pub fn typed(
+        &self,
+        typed: &TypedShortcut,
+        contexts: &[KeyContext],
+    ) -> Option<MatchedShortcut<'_>> {
+        let chord = chord_of(&typed.as_typed);
+        let as_typed = chord.and_then(|chord| self.binding(chord, contexts));
+        let as_digit = typed
+            .as_digit
+            .as_ref()
+            .and_then(chord_of)
+            .and_then(|chord| self.binding(chord, contexts));
+        match (as_typed, as_digit) {
+            (Some(row), None) => Some(row),
+            (Some(row), Some(_)) if beats_the_digit(row) => Some(row),
+            (_, Some(row)) => {
+                return Some(MatchedShortcut {
+                    row,
+                    server_matches_it_too: false,
+                });
+            }
+            (None, None) => None,
+        }
+        .map(|row| MatchedShortcut {
+            row,
+            server_matches_it_too: chord.is_some_and(Chord::has_a_wire_name),
+        })
+    }
+
+    pub fn name_to_save(&self, typed: &TypedShortcut) -> String {
+        typed
+            .as_digit
+            .as_ref()
+            .filter(|_| !self.symbol_beats_the_digit(&typed.as_typed))
+            .unwrap_or(&typed.as_typed)
+            .unparse(super::host_os())
+    }
+
     pub fn lua_label(&self, action: &str) -> Option<String> {
         self.keymap
             .bindings
             .iter()
-            .map(|row| &row.binding)
-            .find(|row| row.target == BindingTarget::Lua && row.action == action)
-            .map(|row| super::format_keystroke(&row.key))
+            .zip(&self.labels)
+            .find(|(row, _)| {
+                row.binding.target == BindingTarget::Lua && row.binding.action == action
+            })
+            .map(|(_, label)| label.clone())
     }
+}
+
+fn with_shift(written: &Keystroke) -> Keystroke {
+    let mut shifted = written.clone();
+    shifted.modifiers.shift = true;
+    shifted
+}
+
+fn other_spelling(press: &Keystroke, cx: &App) -> Option<Keystroke> {
+    super::apply::other_us_spelling(press).filter(|other| {
+        !digit_key::needs_shift(&press.key, cx) && !digit_key::needs_shift(&other.key, cx)
+    })
+}
+
+fn digits_that_send(symbol: &Keystroke, cx: &App) -> Vec<Keystroke> {
+    let Some(chord) = chord_of(symbol) else {
+        return Vec::new();
+    };
+    let mut modifiers = symbol.modifiers;
+    modifiers.shift = false;
+    (0..10)
+        .map(|digit| Keystroke {
+            modifiers,
+            key: digit.to_string(),
+            key_char: None,
+        })
+        .filter(|digit| {
+            matches!(
+                digit_key::digit_key_without_shift(digit, cx),
+                Some(DigitKey::Sends(sent))
+                    if chord_of(&named_by_its_character(&sent)) == Some(chord)
+            )
+        })
+        .collect()
+}
+
+fn beats_the_digit(row: &ClientBinding) -> bool {
+    A_DEFAULT_ON_THE_SYMBOL_BEATS_THE_DIGIT || row.binding.source != "default"
 }
 
 impl Default for ShortcutTable {
@@ -83,4 +315,334 @@ pub fn label_in<'a>(entries: &'a [ShortcutEntry], action: &str) -> Option<&'a st
         .iter()
         .find(|entry| entry.action_name == action && entry.key != "Unassigned")
         .map(|entry| entry.key.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::keyboards::{
+        AZERTY, KEYBOARDS, Keyboard, MACOS_CZECH, MACOS_FRENCH_PC, MACOS_SLOVAK,
+    };
+    use super::super::{ChordFit, format_keystroke, parse_keystroke};
+    use super::*;
+    use gpui::{Modifiers, TestAppContext};
+    use paneflow_api::default_bindings::{DEFAULTS, DefaultBinding, PLATFORM_DEFAULTS};
+    use paneflow_api::methods::config::KeyBindingRow;
+
+    fn table(set_by_the_user: &[(&str, &str)]) -> ShortcutTable {
+        let row = |key: &str, action: &str, source: &str, context: Option<&str>| ClientBinding {
+            binding: KeyBindingRow {
+                key: key.into(),
+                action: action.into(),
+                source: source.into(),
+                target: BindingTarget::Builtin,
+                args: None,
+            },
+            context: context.map(str::to_owned),
+        };
+        ShortcutTable::new(ClientKeymap {
+            revision: 1,
+            bindings: DEFAULTS
+                .iter()
+                .chain(PLATFORM_DEFAULTS)
+                .map(|d| row(d.key, d.action_name, "default", d.context))
+                .chain(
+                    set_by_the_user
+                        .iter()
+                        .map(|(key, action)| row(key, action, "init.lua:1", None)),
+                )
+                .collect(),
+        })
+    }
+
+    fn action(table: &ShortcutTable, typed: &KeyDownEvent, cx: &TestAppContext) -> Option<String> {
+        let typed = cx.read(|cx| TypedShortcut::pressed(typed, cx));
+        table
+            .typed(&typed, &[KeyContext::parse("Terminal").unwrap()])
+            .map(|matched| matched.row.binding.action.clone())
+    }
+
+    fn defaults_on_a_digit() -> Vec<(&'static DefaultBinding, usize, Modifiers)> {
+        DEFAULTS
+            .iter()
+            .chain(PLATFORM_DEFAULTS)
+            .filter_map(|default| {
+                let shortcut = parse_keystroke(default.key).unwrap();
+                let digit = shortcut.key.parse().ok()?;
+                Some((default, digit, shortcut.modifiers))
+            })
+            .collect()
+    }
+
+    fn needing_shift(keyboard: &Keyboard) -> &'static [&'static str] {
+        let ctrl_alt = !cfg!(target_os = "macos");
+        match keyboard.name {
+            "Windows, French" if ctrl_alt => &[
+                "secondary-6",
+                "secondary-alt-2",
+                "secondary-alt-3",
+                "secondary-alt-4",
+            ],
+            "Windows, Belgian" if ctrl_alt => &[
+                "secondary-alt-1",
+                "secondary-alt-2",
+                "secondary-alt-3",
+                "secondary-alt-4",
+            ],
+            "Windows, Belgian" | "macOS, French" => &[],
+            _ => &["secondary-6"],
+        }
+    }
+
+    #[gpui::test]
+    fn azerty_answers_the_defaults_written_with_a_digit_and_shows_the_ones_that_need_shift(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = table(&[]);
+        let defaults = defaults_on_a_digit();
+        assert_eq!(defaults.len(), 14);
+        for keyboard in AZERTY {
+            cx.set_global(keyboard);
+            cx.read(|cx| table.relabel(cx));
+            let mut need_shift = Vec::new();
+            for (default, digit, modifiers) in &defaults {
+                let name = format!("{} on {}", default.key, keyboard.name);
+                let direct = action(&table, &keyboard.press(*digit, *modifiers), cx);
+                let shown = table.label(default.action_name).unwrap();
+                if direct.as_deref() == Some(default.action_name) {
+                    assert_eq!(shown, format_keystroke(default.key), "{name}");
+                    continue;
+                }
+                need_shift.push(default.key);
+                let shifted = super::super::display::format_with_shift(default.key);
+                assert_eq!(shown, shifted, "{name}");
+                assert_eq!(
+                    action(&table, &keyboard.press_with_shift(*digit, *modifiers), cx).as_deref(),
+                    Some(default.action_name),
+                    "{name}, with Shift"
+                );
+            }
+            assert_eq!(need_shift, needing_shift(&keyboard), "{}", keyboard.name);
+        }
+    }
+
+    #[gpui::test]
+    fn no_keyboard_loses_a_default_written_with_a_symbol(cx: &mut TestAppContext) {
+        let table = table(&[]);
+        for keyboard in KEYBOARDS {
+            cx.set_global(keyboard);
+            let mut answered = Vec::new();
+            for default in DEFAULTS.iter().chain(PLATFORM_DEFAULTS) {
+                let keystroke = parse_keystroke(default.key).unwrap();
+                if keystroke.key.len() > 1 || keystroke.key.as_bytes()[0].is_ascii_alphanumeric() {
+                    continue;
+                }
+                let typed = KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert_eq!(
+                    action(&table, &typed, cx).as_deref(),
+                    Some(default.action_name),
+                    "{} on {}",
+                    default.key,
+                    keyboard.name
+                );
+                answered.push(default.key);
+            }
+            for key in ["--", "-=", "-/", "-,", "-[", "-]"] {
+                assert!(answered.contains(&format!("secondary{key}").as_str()));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_macos_numpad_operator_keeps_its_shortcut_on_a_layout_with_shifted_digits(
+        cx: &mut TestAppContext,
+    ) {
+        let table = table(&[]);
+        for (keyboard, digit, numpad_key, expected) in [
+            (MACOS_FRENCH_PC, 6, "-", "font_size_decrease"),
+            (MACOS_CZECH, 1, "+", "split_equalize"),
+            (MACOS_SLOVAK, 1, "+", "split_equalize"),
+        ] {
+            cx.set_global(keyboard);
+            let numpad = KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: cx.read(Modifiers::secondary_key),
+                    key: numpad_key.into(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert_eq!(
+                keyboard.press(digit, numpad.keystroke.modifiers).keystroke,
+                numpad.keystroke,
+                "macOS reports both keys alike"
+            );
+            assert_eq!(action(&table, &numpad, cx).as_deref(), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    fn a_symbol_the_user_binds_wins_over_the_digit_of_its_key(cx: &mut TestAppContext) {
+        let mut table = table(&[("ctrl-É", "new_tab"), ("ctrl-&", "close_tab")]);
+        for keyboard in &AZERTY[..3] {
+            cx.set_global(*keyboard);
+            cx.read(|cx| table.relabel(cx));
+            for (digit, chord, bound) in [(2, "ctrl-é", "new_tab"), (1, "ctrl-&", "close_tab")] {
+                let typed = keyboard.press(digit, Modifiers::control());
+                assert_eq!(action(&table, &typed, cx).as_deref(), Some(bound));
+                let saved = cx.read(|cx| table.name_to_save(&TypedShortcut::pressed(&typed, cx)));
+                assert_eq!(saved, chord, "{}", keyboard.name);
+                if cfg!(not(target_os = "macos")) {
+                    assert_eq!(
+                        table.label(&format!("select_workspace_{digit}")),
+                        Some(format!("Ctrl+Shift+{digit}").as_str()),
+                        "{}",
+                        keyboard.name
+                    );
+                }
+            }
+            let recorded = keyboard.press(4, Modifiers::control());
+            assert_eq!(
+                cx.read(|cx| table.name_to_save(&TypedShortcut::pressed(&recorded, cx))),
+                "ctrl-4"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn settings_find_a_shortcut_by_the_keys_that_really_run_it(cx: &mut TestAppContext) {
+        let mut table = table(&[
+            ("ctrl-shift-6", "new_tab"),
+            ("ctrl-shift-7", "close_tab"),
+            ("ctrl-é", "toggle_zoom"),
+        ]);
+        let secondary = cx.read(Modifiers::secondary_key);
+        let ctrl_alt = Modifiers {
+            alt: true,
+            ..Modifiers::control()
+        };
+        for keyboard in KEYBOARDS {
+            cx.set_global(keyboard);
+            cx.read(|cx| table.relabel(cx));
+            for digit in 0..10 {
+                for modifiers in [Modifiers::control(), secondary, ctrl_alt] {
+                    for shift in [false, true] {
+                        let pressed = if shift {
+                            keyboard.press_with_shift(digit, modifiers)
+                        } else {
+                            keyboard.press(digit, modifiers)
+                        };
+                        let named = Keystroke {
+                            modifiers: Modifiers { shift, ..modifiers },
+                            key: digit.to_string(),
+                            key_char: None,
+                        }
+                        .unparse(super::super::host_os());
+                        let query = super::super::ChordPattern::parse(&named).unwrap();
+                        let found: Vec<_> = table
+                            .entries()
+                            .iter()
+                            .filter(|entry| {
+                                entry.typed_as.iter().any(|(_, press)| {
+                                    query.fit(press) == Some(super::super::ChordFit::Exact)
+                                })
+                            })
+                            .map(|entry| entry.action_name)
+                            .collect();
+                        let name = format!("{named} on {}", keyboard.name);
+                        let text = cx.read(|cx| digit_key::types_a_character(&named, cx));
+                        assert_eq!(text, pressed.prefer_character_input, "{name}");
+                        if text {
+                            continue;
+                        }
+                        match action(&table, &pressed, cx) {
+                            Some(run) => {
+                                assert!(found.contains(&run.as_str()), "{name}: {found:?}")
+                            }
+                            None => assert!(found.is_empty(), "{name}: {found:?}"),
+                        }
+                    }
+                }
+            }
+        }
+        cx.set_global(AZERTY[0]);
+        cx.read(|cx| table.relabel(cx));
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(table.label("select_workspace_6"), Some("Ctrl+Shift+6"));
+            assert_eq!(table.label("new_tab"), Some("Ctrl+^"));
+            assert_eq!(table.label("close_tab"), Some("Ctrl+&"));
+        }
+    }
+
+    #[gpui::test]
+    fn settings_find_a_shortcut_by_either_spelling_of_its_symbol(cx: &mut TestAppContext) {
+        let mut table = table(&[("ctrl-shift-7", "close_tab"), ("ctrl-*", "new_tab")]);
+        let exact = |table: &ShortcutTable, query: &str| {
+            let query = super::super::ChordPattern::parse(query).unwrap();
+            table
+                .entries()
+                .iter()
+                .filter(|entry| {
+                    let mut presses = entry.typed_as.iter();
+                    presses.any(|(_, press)| query.fit(press) == Some(ChordFit::Exact))
+                })
+                .map(|entry| entry.action_name)
+                .collect::<Vec<_>>()
+        };
+        for keyboard in [None, Some(AZERTY[0])] {
+            if let Some(keyboard) = keyboard {
+                cx.set_global(keyboard);
+            }
+            cx.read(|cx| table.relabel(cx));
+            for (query, action) in [
+                ("secondary++", "split_equalize"),
+                ("secondary-+", "split_equalize"),
+                ("secondary+shift+=", "split_equalize"),
+                ("secondary+shift++", "split_equalize"),
+                ("secondary+-", "font_size_decrease"),
+                ("secondary+=", "font_size_increase"),
+                ("ctrl+&", "close_tab"),
+                ("ctrl+*", "new_tab"),
+            ] {
+                assert_eq!(exact(&table, query), [action], "{query} on {keyboard:?}");
+            }
+            for (query, on_qwerty, on_azerty) in [
+                ("secondary+shift+7", "close_tab", "select_workspace_7"),
+                ("secondary+shift+8", "new_tab", "select_workspace_8"),
+            ] {
+                let query = query.replace(
+                    "secondary",
+                    if keyboard.is_none() {
+                        "ctrl"
+                    } else {
+                        "secondary"
+                    },
+                );
+                let action = if keyboard.is_none() {
+                    on_qwerty
+                } else {
+                    on_azerty
+                };
+                assert_eq!(exact(&table, &query), [action], "{query} on {keyboard:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_unbound_azerty_digit_key_matches_nothing(cx: &mut TestAppContext) {
+        let table = table(&[]);
+        for keyboard in AZERTY {
+            cx.set_global(keyboard);
+            for digit in 5..9 {
+                let mut modifiers = cx.read(Modifiers::secondary_key);
+                modifiers.alt = true;
+                let typed = keyboard.press(digit, modifiers);
+                assert_eq!(action(&table, &typed, cx), None, "{typed:?}");
+            }
+        }
+    }
 }

@@ -962,6 +962,21 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_plus_shortcut_keeps_the_one_on_minus() {
+        let mut m = shortcuts(&[("ctrl--", "toggle_zoom"), ("ctrl+shift+=", "new_tab")]);
+        merge_shortcut(&mut m, "ctrl-+", "close_pane");
+        assert_eq!(
+            m,
+            shortcuts(&[("ctrl--", "toggle_zoom"), ("ctrl-+", "close_pane")])
+        );
+        merge_shortcut(&mut m, "ctrl--", "new_tab");
+        assert_eq!(
+            m,
+            shortcuts(&[("ctrl--", "new_tab"), ("ctrl-+", "close_pane")])
+        );
+    }
+
+    #[test]
     fn replaces_non_object_terminal_value() {
         let mut j = json!({"terminal": "garbage"});
         apply_terminal_field(&mut j, "cursor_shape", json!("block"));

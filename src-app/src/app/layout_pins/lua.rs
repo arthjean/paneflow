@@ -582,6 +582,260 @@ fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside,
+    ) {
+        return;
+    }
+    use crate::keybindings::keyboards::AZERTY;
+    use paneflow_host::client_key::Chord;
+
+    let home = paneflow_home::paneflow_home().unwrap();
+    let path = paneflow_home::config_path_in(&home);
+    let original = std::fs::read(&path).ok();
+    cx.update(crate::keybindings::register_editing_keys);
+    let secondary = cx.read(gpui::Modifiers::secondary_key);
+    let (app, cx) = mount(cx);
+    let terminal = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal.clone(), ws_id, cx);
+            app.add_workspace_in(Workspace::with_id(ws_id, "beta", pane), None, cx);
+            app.select_workspace_through_model(1, cx);
+            app.focus_active_pane(window, cx);
+            terminal
+        })
+    });
+    cx.run_until_parked();
+    cx.set_global(AZERTY[0]);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the keymap", |app, _| {
+        app.lua_config_reachable() && app.shortcut_for_action("new_tab").is_some()
+    });
+    for (action, key) in [
+        ("select_workspace_1", "secondary-1"),
+        ("select_workspace_6", "secondary-shift-6"),
+        ("font_size_decrease", "secondary--"),
+    ] {
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).shortcut_for_action(action).map(str::to_owned)),
+            Some(crate::keybindings::format_keystroke(key)),
+            "Settings and the menus show what answers"
+        );
+    }
+    let search = |query: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.shortcut_search_input
+                    .update(cx, |input, cx| input.set_value(query, cx));
+                app.shortcut_search_changed(cx);
+                let hits = app.shortcut_rows.iter().flat_map(|section| &section.hits);
+                let found: Vec<_> = hits
+                    .map(|hit| app.effective_shortcuts[hit.index].action_name)
+                    .collect();
+                (found, app.shortcut_empty_note(cx).1)
+            })
+        })
+    };
+    for (query, action) in [
+        ("secondary-shift-6", "select_workspace_6"),
+        ("secondary--", "font_size_decrease"),
+        ("secondary-shift-1", "select_workspace_1"),
+    ] {
+        let shown = crate::keybindings::format_keystroke(query);
+        assert_eq!(
+            search(&shown, cx).0.first(),
+            Some(&action),
+            "searching {shown}"
+        );
+    }
+    for (query, note) in [
+        ("ctrl+alt+shift+7", "It is free to assign."),
+        ("ctrl+alt+7", "It types a character on this keyboard."),
+    ] {
+        assert_eq!(search(query, cx), (Vec::new(), Some(note)), "{query}");
+    }
+    let plus = gpui::Keystroke {
+        modifiers: secondary,
+        key: "+".into(),
+        key_char: None,
+    };
+    let shown_plus = crate::keybindings::format_keystroke("secondary-+");
+    let (shown, conflict) = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.settings_focus.focus(window, cx);
+            app.shortcut_key_search = true;
+            assert!(app.handle_shortcut_page_key(&plus, window, cx));
+            let shown = app.shortcut_search_input.read(cx).value();
+            app.start_shortcut_recording("toggle_zoom");
+            app.handle_shortcut_recording(&plus, window, cx);
+            let conflict = app.shortcut_conflict.as_ref();
+            let conflict =
+                conflict.map(|conflict| (conflict.label.clone(), conflict.owner.clone()));
+            app.cancel_shortcut_recording();
+            (shown, conflict)
+        })
+    });
+    assert_eq!(shown, shown_plus);
+    assert_eq!(search(&shown, cx).0.first(), Some(&"split_equalize"));
+    let evens = cx.update(|_, cx| {
+        let entries = &app.read(cx).effective_shortcuts;
+        let evens = entries
+            .iter()
+            .find(|entry| entry.action_name == "split_equalize");
+        evens.map(|entry| (shown_plus, entry.description.clone()))
+    });
+    assert_eq!(conflict, evens);
+    search("", cx);
+    let typed_in_beta = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| terminal.read(cx).terminal.queued_key_input_for_test())
+    };
+
+    for keyboard in AZERTY {
+        cx.set_global(keyboard);
+        for in_a_terminal in [true, false] {
+            let what = format!("{}, in a terminal: {in_a_terminal}", keyboard.name);
+            let focus = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.focus_active_pane(window, cx);
+                        if !in_a_terminal {
+                            app.handle_focus_workspaces_sidebar(
+                                &crate::FocusWorkspacesSidebar,
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                });
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.update(|window, _| window
+                        .context_stack()
+                        .last()
+                        .is_some_and(|context| context.contains("Terminal"))),
+                    in_a_terminal
+                );
+            };
+            for (digit, workspace) in [(1, 0), (2, 1)] {
+                focus(cx);
+                cx.simulate_event(keyboard.press(digit, secondary));
+                pump_until(&app, cx, &format!("workspace {digit}, {what}"), |app, _| {
+                    app.active_idx == workspace
+                });
+            }
+            focus(cx);
+            cx.update(|_, cx| {
+                terminal.update(cx, |view, _| view.terminal.font_size_override = Some(30.));
+            });
+            cx.simulate_event(keyboard.press(0, secondary));
+            pump_until(&app, cx, &format!("the font reset, {what}"), |_, cx| {
+                terminal.read(cx).terminal.font_size_override.is_none()
+            });
+            let sent = typed_in_beta(cx);
+            assert!(sent.is_empty(), "{what}: {sent:?}");
+        }
+    }
+
+    let size = |cx: &gpui::App| {
+        let own = terminal.read(cx).terminal.font_size_override;
+        own.unwrap_or_else(crate::terminal::element::global_font_size)
+    };
+    cx.set_global(AZERTY[0]);
+    let before = cx.update(|_, cx| size(cx));
+    cx.simulate_event(AZERTY[0].press(6, secondary));
+    pump_until(&app, cx, "a smaller font outside a terminal", |_, cx| {
+        size(cx) == before - 1.
+    });
+
+    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
+    cx.run_until_parked();
+    let ctrl_alt = gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::control()
+    };
+    cx.simulate_event(AZERTY[0].press(6, secondary));
+    cx.set_global(AZERTY[2]);
+    cx.simulate_event(AZERTY[2].press(5, ctrl_alt));
+    let sent = typed_in_beta(cx);
+    assert_eq!(
+        sent.iter().map(Chord::from_input).collect::<Vec<_>>(),
+        [Chord::parse("secondary--"), Chord::parse("ctrl-alt-(")],
+        "the server matches the first, and the second reaches the program"
+    );
+
+    let record = |keyboard: crate::keybindings::keyboards::Keyboard,
+                  digit,
+                  modifiers,
+                  cx: &mut VisualTestContext| {
+        cx.set_global(keyboard);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.start_shortcut_recording("toggle_zoom");
+                let typed = keyboard.press(digit, modifiers).keystroke;
+                app.handle_shortcut_recording(&typed, window, cx);
+                let conflict = app.shortcut_conflict.as_ref();
+                let label = conflict.map(|conflict| conflict.label.clone());
+                let still_recording = app.recording_shortcut.is_some();
+                app.cancel_shortcut_recording();
+                (label, still_recording)
+            })
+        })
+    };
+    for (digit, key) in [(1, "secondary-1"), (6, "secondary--")] {
+        assert_eq!(
+            record(AZERTY[2], digit, secondary, cx),
+            (Some(crate::keybindings::format_keystroke(key)), true),
+        );
+    }
+    assert_eq!(record(AZERTY[0], 5, ctrl_alt, cx), (None, true));
+    let refusal = format!(
+        "{} types a character on this keyboard. Press another shortcut.",
+        crate::keybindings::format_keystroke("ctrl-alt-5")
+    );
+    assert!(cx.update(|_, cx| {
+        let app = app.read(cx);
+        let mut toasts = app.toast.iter().chain(&app.toast_queue);
+        toasts.any(|toast| toast.message == refusal)
+    }));
+
+    std::fs::write(
+        &path,
+        json!({"shortcuts": {
+            "secondary-é": "font_size_increase",
+            "ctrl-alt-3": "font_size_decrease",
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let written = crate::keybindings::format_keystroke("secondary-é");
+    pump_until(&app, cx, "the shortcut written with é", |app, _| {
+        app.shortcut_for_action("font_size_increase") == Some(written.as_str())
+    });
+    cx.simulate_event(AZERTY[0].press(3, ctrl_alt));
+    terminal.update(cx, |view, cx| view.commit_text("#", cx));
+    let sent = typed_in_beta(cx);
+    assert_eq!(sent.len(), 3, "AltGr types its character: {sent:?}");
+    assert_eq!(sent[2].text, "#");
+    for keyboard in AZERTY {
+        cx.set_global(keyboard);
+        cx.update(|window, cx| app.update(cx, |app, cx| app.focus_active_pane(window, cx)));
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| size(cx));
+        cx.simulate_event(keyboard.press(2, secondary));
+        pump_until(&app, cx, "a larger font", |_, cx| size(cx) == before + 1.);
+    }
+    worker.stop();
+    match original {
+        Some(bytes) => std::fs::write(path, bytes).unwrap(),
+        None => std::fs::remove_file(path).unwrap(),
+    }
+}
+
+#[gpui::test]
 fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconnect(
     cx: &mut TestAppContext,
 ) {

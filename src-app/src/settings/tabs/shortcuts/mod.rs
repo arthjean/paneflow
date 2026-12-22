@@ -196,12 +196,7 @@ fn chords(entry: &ShortcutEntry) -> Vec<String> {
         return Vec::new();
     }
     std::iter::once(entry.key.clone())
-        .chain(
-            entry
-                .extra_raw_keys
-                .iter()
-                .map(|raw| keybindings::format_keystroke(raw)),
-        )
+        .chain(entry.extra_keys.iter().cloned())
         .collect()
 }
 
@@ -349,8 +344,16 @@ impl PaneFlowApp {
         }
         if self.shortcut_key_search {
             if keystroke.key != "escape" {
-                let raw = keystroke.unparse(keybindings::host_os());
-                let shown = keybindings::format_keystroke(&raw);
+                let shortcuts = &self.lua_config.shortcuts;
+                let shown = match keybindings::digit_shortcut_lost_to_text(keystroke, cx) {
+                    Some(lost) => {
+                        keybindings::format_keystroke(&lost.unparse(keybindings::host_os()))
+                    }
+                    None => {
+                        let typed = keybindings::TypedShortcut::read(keystroke, cx);
+                        shortcuts.shown(&shortcuts.name_to_save(&typed), cx)
+                    }
+                };
                 self.shortcut_search_input
                     .update(cx, |input, cx| input.set_value(shown, cx));
             }
@@ -722,15 +725,23 @@ impl PaneFlowApp {
             .into_any_element()
     }
 
-    fn render_shortcut_empty_state(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn shortcut_empty_note(&self, cx: &App) -> (String, Option<&'static str>) {
         let query = self.shortcut_search_text(cx).trim().to_string();
-        let (message, detail) = match self.shortcut_filter.sole_chord().and_then(|c| c.raw()) {
+        match self.shortcut_filter.sole_chord().and_then(|c| c.raw()) {
             Some(raw) => (
                 format!("Nothing uses {}", keybindings::format_keystroke(&raw)),
-                Some("It is free to assign."),
+                Some(if keybindings::types_a_character(&raw, cx) {
+                    "It types a character on this keyboard."
+                } else {
+                    "It is free to assign."
+                }),
             ),
             None => (format!("No shortcut matches \u{201c}{query}\u{201d}"), None),
-        };
+        }
+    }
+
+    fn render_shortcut_empty_state(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        let (message, detail) = self.shortcut_empty_note(cx);
         list_column(
             div()
                 .w_full()
@@ -1150,6 +1161,8 @@ mod tests {
             key: key.to_string(),
             raw_key: None,
             extra_raw_keys: Vec::new(),
+            extra_keys: Vec::new(),
+            typed_as: Vec::new(),
             customized: false,
             description: description.to_string(),
             action_name: "probe",

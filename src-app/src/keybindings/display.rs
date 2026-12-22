@@ -11,6 +11,8 @@ pub struct ShortcutEntry {
     pub key: String,
     pub raw_key: Option<String>,
     pub extra_raw_keys: Vec<String>,
+    pub extra_keys: Vec<String>,
+    pub typed_as: Vec<(usize, Keystroke)>,
     pub customized: bool,
     pub description: String,
     pub action_name: &'static str,
@@ -35,6 +37,21 @@ fn split_keystroke(raw_key: &str) -> (&str, &str) {
             None => ("", raw_key),
         },
     }
+}
+
+pub fn as_written(raw_key: &str) -> Vec<Keystroke> {
+    let mut keystrokes: Vec<_> = super::apply::written_keystroke(raw_key)
+        .into_iter()
+        .chain(super::apply::canonical_keystroke(raw_key))
+        .collect();
+    keystrokes.dedup();
+    keystrokes
+}
+
+pub(super) fn format_with_shift(raw_key: &str) -> String {
+    let normalized = super::apply::normalize_keystroke(raw_key);
+    let (modifiers, key) = split_keystroke(&normalized);
+    format_keystroke(&format!("{modifiers}-shift-{key}"))
 }
 
 pub fn format_keystroke(key: &str) -> String {
@@ -176,6 +193,8 @@ pub fn effective_shortcuts(keymap: &ClientKeymap) -> Vec<ShortcutEntry> {
                 key: "Unassigned".to_string(),
                 raw_key: None,
                 extra_raw_keys: Vec::new(),
+                extra_keys: Vec::new(),
+                typed_as: Vec::new(),
                 customized: !default_keys(meta.name).is_empty(),
                 description: action_description(meta.name).to_string(),
                 action_name: meta.name,
@@ -198,6 +217,16 @@ fn bound_entry(
         key: format_keystroke(primary),
         raw_key: Some((*primary).to_string()),
         extra_raw_keys: extras.iter().map(|key| (*key).to_string()).collect(),
+        extra_keys: extras.iter().map(|key| format_keystroke(key)).collect(),
+        typed_as: std::iter::once(primary)
+            .chain(extras.iter().copied())
+            .enumerate()
+            .flat_map(|(position, raw)| {
+                as_written(raw)
+                    .into_iter()
+                    .map(move |keystroke| (position, keystroke))
+            })
+            .collect(),
         customized,
         description: meta.description.to_string(),
         action_name: meta.name,

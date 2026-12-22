@@ -572,7 +572,20 @@ impl PaneFlowApp {
             return;
         }
 
-        let new_key = keystroke.unparse(keybindings::host_os());
+        if let Some(lost) = keybindings::digit_shortcut_lost_to_text(keystroke, cx) {
+            let shown = keybindings::format_keystroke(&lost.unparse(keybindings::host_os()));
+            self.shortcut_conflict = None;
+            self.show_toast(
+                format!("{shown} types a character on this keyboard. Press another shortcut."),
+                cx,
+            );
+            return;
+        }
+
+        let new_key = self
+            .lua_config
+            .shortcuts
+            .name_to_save(&keybindings::TypedShortcut::read(keystroke, cx));
         let confirmed = self
             .shortcut_conflict
             .as_ref()
@@ -591,7 +604,7 @@ impl PaneFlowApp {
                 });
             if let Some(owner) = owner {
                 self.shortcut_conflict = Some(crate::settings::tabs::shortcuts::ShortcutConflict {
-                    label: keybindings::format_keystroke(&new_key),
+                    label: self.lua_config.shortcuts.shown(&new_key, cx),
                     key: new_key,
                     owner: owner.description.clone(),
                 });

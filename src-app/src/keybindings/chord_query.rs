@@ -1,6 +1,6 @@
 use gpui::{Keystroke, OperatingSystem};
 
-use super::apply::{canonical_keystroke, host_os};
+use super::apply::{SHIFTED_SYMBOLS, host_os};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ChordFit {
@@ -83,18 +83,15 @@ fn key_name(name: &str) -> Option<String> {
     Some(canonical.to_string())
 }
 
+const SEPARATORS: [char; 2] = ['+', '-'];
+
 fn split_parts(text: &str) -> Option<(Vec<&str>, &str)> {
-    let separator = if text.contains('+') { '+' } else { '-' };
-    let doubled = format!("{separator}{separator}");
-    let (head, key) = match text.strip_suffix(doubled.as_str()) {
-        Some(head) => (head, &text[head.len() + 1..]),
-        None => match text.rsplit_once(separator) {
-            Some((head, key)) => (head, key),
-            None => return None,
-        },
+    let (head, key) = match text.strip_suffix(SEPARATORS) {
+        Some(head) if head.is_empty() || head.ends_with(SEPARATORS) => (head, &text[head.len()..]),
+        _ => text.rsplit_once(SEPARATORS)?,
     };
     let parts = head
-        .split(separator)
+        .split(SEPARATORS)
         .filter(|part| !part.is_empty())
         .collect();
     Some((parts, key))
@@ -115,7 +112,9 @@ impl ChordPattern {
             rest = &rest[first.len_utf8()..];
         }
         let rest = if symbols {
-            rest.strip_prefix('+').unwrap_or(rest)
+            rest.strip_prefix('+')
+                .filter(|key| !key.is_empty())
+                .unwrap_or(rest)
         } else {
             rest
         };
@@ -183,9 +182,17 @@ impl ChordPattern {
         {
             return None;
         }
-        let held = Held::of(keystroke);
+        let symbol_holds_shift = SHIFTED_SYMBOLS
+            .iter()
+            .any(|(_, symbol)| self.key.as_deref() == Some(symbol));
+        let named = |held: Held| Held {
+            shift: held.shift && !symbol_holds_shift,
+            ..held
+        };
+        let held = named(Held::of(keystroke));
         self.readings(os)
             .into_iter()
+            .map(named)
             .filter_map(|reading| {
                 if reading == held {
                     Some(ChordFit::Exact)
@@ -198,8 +205,8 @@ impl ChordPattern {
             .min()
     }
 
-    pub fn fit_raw(&self, raw: &str) -> Option<ChordFit> {
-        canonical_keystroke(raw).and_then(|keystroke| self.fit_on(&keystroke, host_os()))
+    pub fn fit(&self, keystroke: &Keystroke) -> Option<ChordFit> {
+        self.fit_on(keystroke, host_os())
     }
 
     pub fn raw(&self) -> Option<String> {
@@ -325,6 +332,15 @@ mod tests {
             Some(ChordFit::Exact)
         );
         assert_eq!(fit("ctrl+minus", "ctrl--", linux), Some(ChordFit::Exact));
+        for plus in ["ctrl++", "ctrl-+", "ctrl+plus", "ctrl+shift++"] {
+            assert_eq!(fit(plus, "ctrl-+", linux), Some(ChordFit::Exact), "{plus}");
+            assert_eq!(fit(plus, "ctrl--", linux), None, "{plus}");
+        }
+        let mac = OperatingSystem::Mac;
+        for (shown, key) in [("\u{2318}+", "cmd-+"), ("\u{2318}-", "cmd--")] {
+            assert_eq!(fit(shown, key, mac), Some(ChordFit::Exact), "{shown}");
+            assert_eq!(fit(shown, "cmd-k", mac), None, "{shown}");
+        }
     }
 
     #[test]

@@ -629,6 +629,7 @@ impl PaneFlowApp {
         }
         self.sync_unsaved_hold(cx);
         if self.remote_hosts.process(&self.app_wake) {
+            self.remote_hosts.label_new_shortcuts(cx);
             cx.notify();
         }
         if let Some(message) = self.remote_hosts.take_detached_refusal() {

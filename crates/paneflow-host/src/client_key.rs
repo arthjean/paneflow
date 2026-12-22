@@ -44,9 +44,16 @@ impl Chord {
                     Key::Character(c)
                 }
             }
-            _ => parse_code(rest).ok()?,
+            _ => match only_char(rest).filter(|c| !c.is_ascii() && !c.is_control()) {
+                Some(c) => Key::Character(lowercase(c)),
+                None => parse_code(rest).ok()?,
+            },
         };
         Some(Self(key, mods))
+    }
+
+    pub fn has_a_wire_name(self) -> bool {
+        code(self.0, false).is_ok()
     }
 
     pub fn from_input(input: &KeyInput) -> Option<Self> {
@@ -63,6 +70,16 @@ impl Chord {
         );
         Some(Self(input.key, mods))
     }
+}
+
+fn only_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+fn lowercase(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    lower.next().filter(|_| lower.next().is_none()).unwrap_or(c)
 }
 
 pub fn us_key_of_shifted_symbol(symbol: char) -> Option<char> {

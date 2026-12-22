@@ -546,27 +546,27 @@ impl PaneFlowApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        use paneflow_host::client_key::Chord;
+        use crate::keybindings::TypedShortcut;
+
         let contexts = window.context_stack();
+        let in_a_terminal = contexts
+            .last()
+            .is_some_and(|context| context.contains("Terminal") && !context.contains("Search"));
         if (detached.is_none() && self.recording_shortcut.is_some())
-            || contexts
-                .last()
-                .is_some_and(|context| context.contains("Terminal") && !context.contains("Search"))
+            || (in_a_terminal && event.prefer_character_input)
         {
             return;
         }
-        let Some(chord) = Chord::parse(&event.keystroke.unparse(crate::keybindings::host_os()))
-        else {
-            return;
-        };
+        let typed = TypedShortcut::pressed(event, cx);
         let remote = detached
             .is_none()
             .then(|| self.remote_hosts.shortcuts())
             .flatten();
         let Some(row) = remote
             .unwrap_or(&self.lua_config.shortcuts)
-            .binding(chord, &contexts)
-            .cloned()
+            .typed(&typed, &contexts)
+            .filter(|matched| !(in_a_terminal && matched.server_matches_it_too))
+            .map(|matched| matched.row.clone())
         else {
             return;
         };
@@ -664,6 +664,12 @@ impl PaneFlowApp {
 
     fn update_keymap(&mut self, keymap: ClientKeymap, cx: &mut Context<Self>) {
         self.lua_config.shortcuts = crate::keybindings::ShortcutTable::new(keymap);
+        self.relabel_shortcuts(cx);
+    }
+
+    pub(crate) fn relabel_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.remote_hosts.relabel_shortcuts(cx);
+        self.lua_config.shortcuts.relabel(cx);
         let entries = self.lua_config.shortcuts.entries().to_vec();
         self.update_shortcut_labels(entries, cx);
     }

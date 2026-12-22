@@ -1,7 +1,10 @@
 mod apply;
 mod chord_query;
 mod defaults;
+mod digit_key;
 mod display;
+#[cfg(test)]
+pub mod keyboards;
 mod registry;
 mod table;
 
@@ -9,11 +12,14 @@ mod table;
 pub use apply::parse_keystroke;
 pub use apply::{host_os, keyboard_layout_changed, keystrokes_conflict, register_editing_keys};
 pub use chord_query::{ChordFit, ChordPattern};
+pub use digit_key::{digit_shortcut_lost_to_text, types_a_character};
+#[cfg(test)]
+pub use display::as_written;
 pub use display::{
     ShortcutEntry, default_keys, effective_shortcuts, format_keystroke, is_bare_modifier,
 };
 pub use registry::ShortcutGroup;
-pub use table::{ShortcutTable, label_in};
+pub use table::{ShortcutTable, TypedShortcut, label_in};
 
 pub const APP_KEY_CONTEXT: &str = "Paneflow";
 

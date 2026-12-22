@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::app::command_palette::matcher::{Rank, match_entry};
-use crate::keybindings::{self, ChordFit, ChordPattern, ShortcutEntry, ShortcutGroup};
+use crate::keybindings::{ChordFit, ChordPattern, ShortcutEntry, ShortcutGroup};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ShortcutFilter {
@@ -31,25 +31,12 @@ pub(crate) struct ShortcutSection {
 
 const UNASSIGNED_TERMS: &str = "unassigned none";
 
-fn raw_chords(entry: &ShortcutEntry) -> impl Iterator<Item = &str> {
-    entry
-        .raw_key
-        .as_deref()
-        .into_iter()
-        .chain(entry.extra_raw_keys.iter().map(String::as_str))
-}
-
 fn key_text(entry: &ShortcutEntry) -> String {
     if entry.raw_key.is_none() {
         return UNASSIGNED_TERMS.to_string();
     }
     let shown = std::iter::once(entry.key.clone())
-        .chain(
-            entry
-                .extra_raw_keys
-                .iter()
-                .map(|raw| keybindings::format_keystroke(raw)),
-        )
+        .chain(entry.extra_keys.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ");
     format!("{shown} {}", entry.search_key).to_lowercase()
@@ -99,9 +86,10 @@ impl ShortcutFilter {
         let mut chord = ChordFit::Exact;
         let mut matched_chords = Vec::new();
         for pattern in &self.chords {
-            let best = raw_chords(entry)
-                .enumerate()
-                .filter_map(|(position, raw)| pattern.fit_raw(raw).map(|fit| (fit, position)))
+            let best = entry
+                .typed_as
+                .iter()
+                .filter_map(|(position, press)| pattern.fit(press).map(|fit| (fit, *position)))
                 .min()?;
             chord = chord.max(best.0);
             matched_chords.push(best.1);
@@ -188,9 +176,18 @@ mod tests {
 
     fn entry(description: &str, raw: Option<&str>, group: ShortcutGroup) -> ShortcutEntry {
         ShortcutEntry {
-            key: raw.map_or_else(|| "Unassigned".to_string(), keybindings::format_keystroke),
+            key: raw.map_or_else(
+                || "Unassigned".to_string(),
+                crate::keybindings::format_keystroke,
+            ),
             raw_key: raw.map(str::to_string),
             extra_raw_keys: Vec::new(),
+            extra_keys: Vec::new(),
+            typed_as: raw
+                .into_iter()
+                .flat_map(crate::keybindings::as_written)
+                .map(|press| (0, press))
+                .collect(),
             customized: false,
             description: description.to_string(),
             action_name: Box::leak(

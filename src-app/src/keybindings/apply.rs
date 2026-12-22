@@ -4,10 +4,16 @@ use super::defaults::PLATFORM_DEFAULTS;
 use super::registry::{action_from_name, context_for_action};
 #[cfg(test)]
 use gpui::{Action, KeyBinding, KeyBindingContextPredicate};
-use gpui::{App, Keystroke, OperatingSystem};
+use gpui::{App, Keystroke, Modifiers, OperatingSystem};
+use paneflow_host::client_key::Chord;
 
 pub(super) fn normalize_keystroke(keystrokes: &str) -> String {
-    keystrokes.replace('+', "-")
+    match keystrokes.strip_suffix('+') {
+        Some(modifiers) if modifiers.is_empty() || modifiers.ends_with(['+', '-']) => {
+            modifiers.replace('+', "-") + "+"
+        }
+        _ => keystrokes.replace('+', "-"),
+    }
 }
 
 pub fn host_os() -> OperatingSystem {
@@ -31,7 +37,7 @@ fn parse_keystroke_on(source: &str, os: OperatingSystem) -> Result<Keystroke, St
     }
 }
 
-const SHIFTED_SYMBOLS: [(&str, &str); 21] = [
+pub(super) const SHIFTED_SYMBOLS: [(&str, &str); 21] = [
     ("`", "~"),
     ("1", "!"),
     ("2", "@"),
@@ -54,6 +60,26 @@ const SHIFTED_SYMBOLS: [(&str, &str); 21] = [
     (".", ">"),
     ("/", "?"),
 ];
+
+pub(super) fn other_us_spelling(keystroke: &Keystroke) -> Option<Keystroke> {
+    SHIFTED_SYMBOLS
+        .into_iter()
+        .find_map(|(us_key, symbol)| {
+            if keystroke.key == symbol {
+                Some((us_key, true))
+            } else {
+                (keystroke.modifiers.shift && keystroke.key == us_key).then_some((symbol, false))
+            }
+        })
+        .map(|(key, shift)| Keystroke {
+            modifiers: Modifiers {
+                shift,
+                ..keystroke.modifiers
+            },
+            key: key.to_string(),
+            key_char: None,
+        })
+}
 
 fn as_delivered_on(mut keystroke: Keystroke, os: OperatingSystem) -> Keystroke {
     if os != OperatingSystem::Mac || !keystroke.modifiers.shift {
@@ -83,13 +109,20 @@ fn chords_as_delivered(normalized: &str) -> Option<String> {
         .map(|chords| chords.join(" "))
 }
 
+pub(super) fn written_keystroke(keystrokes: &str) -> Option<Keystroke> {
+    Keystroke::parse_with_os(&normalize_keystroke(keystrokes), host_os())
+        .ok()
+        .filter(|keystroke| !keystroke.key.is_empty())
+}
+
 pub(super) fn canonical_keystroke(keystrokes: &str) -> Option<Keystroke> {
     parse_keystroke(&normalize_keystroke(keystrokes)).ok()
 }
 
 pub fn keystrokes_conflict(a: &str, b: &str) -> bool {
     match (canonical_keystroke(a), canonical_keystroke(b)) {
-        (Some(ka), Some(kb)) => ka == kb,
+        (Some(ka), Some(kb)) if ka == kb => true,
+        (Some(_), Some(_)) => Chord::parse(a).is_some_and(|chord| Chord::parse(b) == Some(chord)),
         _ => a == b,
     }
 }
@@ -151,6 +184,49 @@ mod tests {
     }
 
     #[test]
+    fn a_plus_after_a_separator_is_the_key_for_the_app_and_the_server() {
+        for (written, read, shown) in [
+            (
+                "ctrl+shift+a",
+                "ctrl-shift-a",
+                ["Ctrl+Shift+A", "\u{2303}\u{21e7}A"],
+            ),
+            (
+                "ctrl-shift-a",
+                "ctrl-shift-a",
+                ["Ctrl+Shift+A", "\u{2303}\u{21e7}A"],
+            ),
+            ("ctrl-+", "ctrl-+", ["Ctrl++", "\u{2303}+"]),
+            ("ctrl++", "ctrl-+", ["Ctrl++", "\u{2303}+"]),
+            ("ctrl--", "ctrl--", ["Ctrl+-", "\u{2303}-"]),
+            ("ctrl+-", "ctrl--", ["Ctrl+-", "\u{2303}-"]),
+            (
+                "ctrl+alt++",
+                "ctrl-alt-+",
+                ["Ctrl+Alt++", "\u{2303}\u{2325}+"],
+            ),
+        ] {
+            let app = written_keystroke(written).expect(written);
+            assert_eq!(app.unparse(host_os()), read, "{written}");
+            let on_the_server = Chord::parse(written);
+            assert!(on_the_server.is_some(), "{written}");
+            for keystroke in [Some(app), canonical_keystroke(written)] {
+                assert_eq!(
+                    keystroke.and_then(|keystroke| Chord::parse(&keystroke.unparse(host_os()))),
+                    on_the_server,
+                    "{written}"
+                );
+            }
+            let shown = shown[usize::from(cfg!(target_os = "macos"))];
+            assert_eq!(super::super::format_keystroke(written), shown, "{written}");
+        }
+        for unfinished in ["ctrl+", "ctrl-"] {
+            assert_eq!(written_keystroke(unfinished), None, "{unfinished}");
+            assert_eq!(Chord::parse(unfinished), None, "{unfinished}");
+        }
+    }
+
+    #[test]
     fn on_macos_a_shifted_symbol_binds_the_character_shift_produces() {
         let equalize =
             parse_keystroke_on("secondary-shift-=", OperatingSystem::Mac).expect("parses");
@@ -188,6 +264,13 @@ mod tests {
         assert!(keystrokes_conflict("ctrl+shift+f", "ctrl-shift-f"));
         assert!(keystrokes_conflict("shift-ctrl-f", "ctrl-shift-f"));
         assert!(!keystrokes_conflict("ctrl-shift-f", "ctrl-shift-g"));
+        assert!(keystrokes_conflict("ctrl-&", "ctrl-shift-7"));
+        assert!(!keystrokes_conflict("ctrl-&", "ctrl-7"));
+        assert!(keystrokes_conflict("ctrl-+", "ctrl-shift-="));
+        assert!(keystrokes_conflict("ctrl-+", "ctrl++"));
+        assert!(keystrokes_conflict("ctrl--", "ctrl+-"));
+        assert!(!keystrokes_conflict("ctrl-+", "ctrl--"));
+        assert!(!keystrokes_conflict("ctrl-+", "ctrl-="));
     }
 
     #[cfg(not(target_os = "macos"))]

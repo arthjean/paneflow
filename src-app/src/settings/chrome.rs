@@ -937,6 +937,8 @@ mod tests {
             key: key.to_string(),
             raw_key: None,
             extra_raw_keys: Vec::new(),
+            extra_keys: Vec::new(),
+            typed_as: Vec::new(),
             customized: false,
             description: description.to_string(),
             action_name: "probe",
