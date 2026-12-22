@@ -5,6 +5,8 @@ use super::{NO_FALLBACK, NoParams};
 use crate::descriptor::{Audience, Gate, Owner, Reply};
 
 pub const PAIRED_PREFIX: &str = "paired:";
+pub const LABEL_MAX_CHARS: usize = 64;
+pub const ADDRESS_MARK: &str = "://";
 
 pub struct SshAddress<'a> {
     pub destination: String,
@@ -88,6 +90,16 @@ fn valid_endpoint(address: &str, paired: bool) -> bool {
         (scheme, host_port(authority)),
         ("ws", Some((_, Some(_)))) | ("wss", Some((_, None)))
     )
+}
+
+pub fn label_from_name(name: &str) -> String {
+    let label: String = name
+        .trim()
+        .replace(ADDRESS_MARK, "-")
+        .chars()
+        .take(LABEL_MAX_CHARS)
+        .collect();
+    label.trim_end().to_string()
 }
 
 pub fn labels_match(left: &str, right: &str) -> bool {
@@ -182,5 +194,29 @@ method! {
         params: RemoveParams,
         result: Removed,
         examples: [({"id":"host:1"} => {"removed":true,"hash":"v2"})],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_becomes_a_label_the_host_list_accepts() {
+        let at_the_limit = "m".repeat(LABEL_MAX_CHARS);
+        let accented = "é".repeat(LABEL_MAX_CHARS + 1);
+        let space_at_the_cut = format!("{} tail", "m".repeat(LABEL_MAX_CHARS - 1));
+        for (name, label) in [
+            ("Studio", "Studio"),
+            (" Studio ", "Studio"),
+            ("wss://studio", "wss-studio"),
+            ("://", "-"),
+            ("://://", "--"),
+            (&at_the_limit, &at_the_limit),
+            (&accented, &"é".repeat(LABEL_MAX_CHARS)),
+            (&space_at_the_cut, &"m".repeat(LABEL_MAX_CHARS - 1)),
+        ] {
+            assert_eq!(label_from_name(name), label);
+        }
     }
 }

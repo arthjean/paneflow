@@ -9,6 +9,8 @@ use paneflow_api::methods::host::{
     PairedDevices, PairingOpenResult, PairingRequest, ServerStatusResult,
 };
 use paneflow_host::pairing::{Device, Pending};
+use paneflow_wire::ErrorCode;
+use paneflow_wire::link::LinkError;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -121,6 +123,19 @@ fn join(link: &str) -> Result<Pending, &'static str> {
         })
 }
 
+fn not_saved(error: &LinkError) -> &'static str {
+    log::warn!("pairing: could not save the server: {error}");
+    if error.is_transport() {
+        "Paired, but could not save the server. Could not reach the local server."
+    } else if error.code == ErrorCode::Conflict.as_str() {
+        "Paired, but could not save the server. Check for a duplicate name."
+    } else if error.code == ErrorCode::Internal.as_str() {
+        "Paired, but could not save the server. Could not read or update the server list."
+    } else {
+        "Paired, but could not save the server. The local server refused it."
+    }
+}
+
 fn finish(pending: Pending, home: &Path) -> Result<String, &'static str> {
     let entry = pending.wait(home).map_err(|error| match error.kind() {
         ErrorKind::PermissionDenied => "The server declined or closed this request.",
@@ -128,10 +143,11 @@ fn finish(pending: Pending, home: &Path) -> Result<String, &'static str> {
     })?;
     let local =
         control_link::link(&paneflow_home::host_endpoint_path(home)).map_err(|_| UNAVAILABLE)?;
+    let label = entry.label();
     entry
-        .register(&local, entry.name())
-        .map_err(|_| "Paired, but could not save the server. Check for a duplicate name.")?;
-    Ok(format!("Paired with {}.", entry.name()))
+        .register(&local, &label)
+        .map_err(|error| not_saved(&error))?;
+    Ok(format!("Paired with {label}."))
 }
 
 impl PaneFlowApp {
@@ -443,6 +459,75 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
     use crate::test_server::TestServer;
+    use paneflow_api::methods::hosts::label_from_name;
+
+    fn pairing_homes() -> (tempfile::TempDir, tempfile::TempDir) {
+        let owner = tempfile::tempdir().unwrap();
+        std::fs::write(
+            paneflow_home::config_path_in(owner.path()),
+            r#"{"server":{"pairing":{"listen":["127.0.0.1:0"]}}}"#,
+        )
+        .unwrap();
+        (owner, tempfile::tempdir().unwrap())
+    }
+
+    fn pair_with_server_named(
+        name: &str,
+        owner: &Path,
+        joining: &Path,
+    ) -> Result<String, &'static str> {
+        let opened = call(owner, "server.pairing.open", json!({"name":name})).unwrap();
+        let client = join(opened["link"].as_str().unwrap()).unwrap();
+        let id = client.request.device_id.clone();
+        Action::Decide("server.pairing.confirm", id)
+            .run(owner)
+            .unwrap();
+        finish(client, joining)
+    }
+
+    #[test]
+    fn settings_save_a_paired_server_whose_name_breaks_the_label_rules() {
+        let (owner, joining) = pairing_homes();
+        let _owner = TestServer::start(owner.path());
+        let _joining = TestServer::start(joining.path());
+        let hosted_mac = "sat12-dp147-f08e825b-839c-46bb-b073-d9286cdbeaa4-A2D8741DA3A6.local";
+        assert_eq!(hosted_mac.len(), 67);
+        for (name, label) in [
+            (hosted_mac, &hosted_mac[..64]),
+            (" Studio ", "Studio"),
+            ("wss://studio", "wss-studio"),
+        ] {
+            assert_eq!(
+                pair_with_server_named(name, owner.path(), joining.path()),
+                Ok(format!("Paired with {label}."))
+            );
+            let saved = call(joining.path(), "hosts.list", json!({})).unwrap();
+            assert_eq!(saved["hosts"].as_array().unwrap().len(), 1);
+            assert_eq!(saved["hosts"][0]["label"], label);
+        }
+    }
+
+    #[test]
+    fn settings_tell_why_a_paired_server_was_not_saved() {
+        let (owner, joining) = pairing_homes();
+        let _owner = TestServer::start(owner.path());
+        let _joining = TestServer::start(joining.path());
+        call(
+            joining.path(),
+            "hosts.put",
+            json!({"host":{"label":"studio","endpoints":["ssh://lab"]}}),
+        )
+        .unwrap();
+        assert_eq!(
+            pair_with_server_named("Studio", owner.path(), joining.path()).unwrap_err(),
+            "Paired, but could not save the server. Check for a duplicate name."
+        );
+        std::fs::write(paneflow_home::hosts_path_in(joining.path()), "not a list").unwrap();
+        assert_eq!(
+            pair_with_server_named("Studio", owner.path(), joining.path()).unwrap_err(),
+            "Paired, but could not save the server. Could not read or update the server list."
+        );
+    }
 
     #[test]
     fn settings_pair_two_servers_and_revoke_the_device() {
@@ -479,7 +564,10 @@ mod tests {
             assert!(pending(home).unwrap().is_none());
             let result = finish(client, other.path());
             if confirm {
-                assert_eq!(result.unwrap(), format!("Paired with {}.", machine_name()));
+                assert_eq!(
+                    result.unwrap(),
+                    format!("Paired with {}.", label_from_name(&machine_name()))
+                );
                 assert_eq!(devices[&id], machine_name());
                 assert!(
                     Action::Decide("server.pairing.remove", id)

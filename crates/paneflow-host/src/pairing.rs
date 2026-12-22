@@ -5,7 +5,7 @@ mod transport;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use paneflow_api::methods::host::PairingRequest;
-use paneflow_api::methods::hosts::PAIRED_PREFIX;
+use paneflow_api::methods::hosts::{PAIRED_PREFIX, label_from_name};
 use paneflow_wire::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -465,6 +465,9 @@ pub struct Entry(Credentials);
 impl Entry {
     pub fn name(&self) -> &str {
         &self.0.name
+    }
+    pub fn label(&self) -> String {
+        label_from_name(self.name())
     }
     pub fn fingerprint(&self) -> String {
         BASE64.encode(self.0.pin)

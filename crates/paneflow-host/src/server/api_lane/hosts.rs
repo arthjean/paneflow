@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::PoisonError;
 
 use paneflow_api::methods::hosts::{
-    Host, HostList, PAIRED_PREFIX, PutParams, RemoveParams, labels_match, paired_endpoint,
-    remote_endpoint,
+    ADDRESS_MARK, Host, HostList, LABEL_MAX_CHARS, PAIRED_PREFIX, PutParams, RemoveParams,
+    labels_match, paired_endpoint, remote_endpoint,
 };
 use paneflow_wire::{ApiError, ErrorCode};
 use serde_json::{Value, json};
@@ -30,16 +30,19 @@ fn put(
     local_owner: bool,
 ) -> Result<(Value, bool), ApiError> {
     let PutParams { host } = serde_json::from_value(params).map_err(|e| invalid("host", e))?;
-    if host.label.contains("://") {
+    if host.label.contains(ADDRESS_MARK) {
         return Err(invalid(
             "host.label",
-            ":// is reserved for server addresses",
+            format!("{ADDRESS_MARK} is reserved for server addresses"),
         ));
     }
-    if host.label.is_empty() || host.label.trim() != host.label || host.label.chars().count() > 64 {
+    if host.label.is_empty()
+        || host.label.trim() != host.label
+        || host.label.chars().count() > LABEL_MAX_CHARS
+    {
         return Err(invalid(
             "host.label",
-            "expected 1 to 64 characters without surrounding whitespace",
+            format!("expected 1 to {LABEL_MAX_CHARS} characters without surrounding whitespace"),
         ));
     }
     if let Some(pin) = host
