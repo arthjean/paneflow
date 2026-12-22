@@ -74,7 +74,8 @@ pub(crate) struct LayoutSync {
     closing_tabs: BTreeSet<u64>,
     divider: Divider,
     unsaved: UnsavedHold,
-    requests: u64,
+    #[cfg(test)]
+    sent: Vec<Request>,
     status_reread: bool,
     render_due: bool,
     rereads: BTreeMap<u64, Reread>,
@@ -105,7 +106,8 @@ impl Default for LayoutSync {
             closing_tabs: BTreeSet::new(),
             divider: Divider::default(),
             unsaved: UnsavedHold::default(),
-            requests: 0,
+            #[cfg(test)]
+            sent: Vec::new(),
             status_reread: false,
             render_due: false,
             rereads: BTreeMap::new(),
@@ -143,7 +145,12 @@ impl LayoutSync {
 
     #[cfg(test)]
     pub(crate) fn requests_sent(&self) -> u64 {
-        self.requests
+        self.sent.len() as u64
+    }
+
+    #[cfg(test)]
+    pub(crate) fn changes_sent(&self) -> Vec<String> {
+        self.sent.iter().filter_map(Request::change).collect()
     }
 
     #[cfg(test)]
@@ -174,7 +181,8 @@ impl LayoutSync {
         let Some(link) = self.link.as_ref() else {
             return false;
         };
-        self.requests += 1;
+        #[cfg(test)]
+        self.sent.push(request.clone());
         link.send(request);
         true
     }

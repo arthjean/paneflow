@@ -51,6 +51,24 @@ pub(crate) enum Request {
     Keymap,
 }
 
+#[cfg(test)]
+impl Request {
+    pub(crate) fn change(&self) -> Option<String> {
+        match self {
+            Self::Apply { ops, .. } => Some(
+                ops.iter()
+                    .map(|op| op["op"].as_str().expect("a layout op names itself"))
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            ),
+            Self::HoldUnsaved { .. } => Some("hold_unsaved".to_string()),
+            Self::View { .. } | Self::Detached { .. } | Self::List | Self::Hosts | Self::Keymap => {
+                None
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Connected {
     pub(crate) rows: Vec<WorkspaceRow>,

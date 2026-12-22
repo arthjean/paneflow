@@ -13,6 +13,7 @@ use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+const NO_CHANGE: [&str; 0] = [];
 
 fn mount(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>) {
     let rig = Rig::mount(cx);
@@ -186,6 +187,15 @@ fn window_snapshot(rig: &mut Rig<'_>) -> Snapshot {
         .update(|_, cx| rig.app.read(cx).layout.model().snapshot())
 }
 
+fn changes_sent(rig: &mut Rig<'_>) -> Vec<String> {
+    rig.cx
+        .update(|_, cx| rig.app.read(cx).layout.sync.changes_sent())
+}
+
+fn changes_since(rig: &mut Rig<'_>, sent: usize) -> Vec<String> {
+    changes_sent(rig).split_off(sent)
+}
+
 fn pump(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -342,9 +352,7 @@ fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_s
 
     rig.focus("a");
     let shown_a = rig.pane("a").entity_id();
-    let sent = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let sent = changes_sent(&mut rig).len();
     let shown = gesture(
         &mut rig,
         |app, window, cx| app.handle_split_v(&SplitVertically, window, cx),
@@ -352,12 +360,12 @@ fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_s
     );
     assert_eq!(shown, 1, "a split shows nothing before the server answers");
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        sent + 1,
+        changes_since(&mut rig, sent),
+        ["split"],
         "a split is one layout.apply"
     );
     assert_converged(&mut rig, &home);
+    assert_eq!(changes_since(&mut rig, sent), ["split"]);
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
     assert_eq!(
         rig.pane("a").entity_id(),
@@ -571,6 +579,11 @@ fn pin_a_layout_saved_by_a_stopping_quit_opens_with_one_new_terminal_per_pane(
         rig.requests(),
         ["create a", "create b", "create c"],
         "each saved pane starts one new terminal"
+    );
+    assert_eq!(
+        changes_sent(&mut rig),
+        ["bind_session", "bind_session", "bind_session"],
+        "the window offers one session for each saved pane"
     );
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
     assert_eq!(rig.shape(0, 1), "c");
@@ -910,25 +923,22 @@ fn pin_a_divider_drag_sends_one_request_and_the_released_ratio_reaches_the_serve
     split(&mut rig);
     assert_converged(&mut rig, &home);
 
-    let sent = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let sent = changes_sent(&mut rig).len();
     let drag = rig.drag_divider(&[], 0.3, 0.7);
     rig.act(|app, _, cx| app.process_layout_client(cx));
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        sent,
+        changes_since(&mut rig, sent),
+        NO_CHANGE,
         "the divider follows the pointer without a request"
     );
     rig.release_divider(drag);
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        sent + 1,
+        changes_since(&mut rig, sent),
+        ["set_ratios"],
         "the release sends one request"
     );
     assert_converged(&mut rig, &home);
+    assert_eq!(changes_since(&mut rig, sent), ["set_ratios"]);
     let ratios = ratios_of(&server_view(&home));
     assert_eq!(ratios.len(), 2);
     assert!(
@@ -973,9 +983,7 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     assert_converged(&mut rig, &home);
     assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b+c*)");
 
-    let sent = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let sent = changes_sent(&mut rig).len();
     let source = rig.pane_id("b");
     let surface = rig.drag_surface_id("c");
     rig.emit(
@@ -987,12 +995,12 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
         },
     );
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        sent + 1,
+        changes_since(&mut rig, sent),
+        ["move_surface"],
         "a drop is one request"
     );
     assert_converged(&mut rig, &home);
+    assert_eq!(changes_since(&mut rig, sent), ["move_surface"]);
     assert_eq!(rig.shape(0, 0), "V(0.500 a+c*, 0.500 b)");
 
     while rig.cx.update(|_, cx| shown_surfaces(rig.app.read(cx)))
@@ -1661,18 +1669,16 @@ fn pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold(
     rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
     pump(&mut rig, "the close", |app| shown_panes(app) == 1);
     assert_converged(&mut rig, &home);
-    let sent = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let sent = changes_sent(&mut rig).len();
     rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        sent + 1,
+        changes_since(&mut rig, sent),
+        ["undo_close"],
         "an undo is one layout.apply to the server that holds the closed pane"
     );
     pump(&mut rig, "the undone close", |app| shown_panes(app) == 2);
     assert_converged(&mut rig, &home);
+    assert_eq!(changes_since(&mut rig, sent), ["undo_close"]);
     finish(&mut rig, server);
 }
 
@@ -1925,18 +1931,15 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
             .expect("beta's only pane")
     });
     wait_for_detached_inventory(&mut rig);
-    let requests = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent());
+    let sent = changes_sent(&mut rig).len();
     rig.act(|app, window, cx| app.toggle_detached_pane(pane, window, cx));
     assert!(
         rig.cx
             .update(|_, cx| rig.app.read(cx).unsaved_dialog.is_some())
     );
     assert_eq!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).layout.sync.requests_sent()),
-        requests,
+        changes_since(&mut rig, sent),
+        NO_CHANGE,
         "the last pane waits for the user's decision before submitting a detach"
     );
     rig.act(|app, window, cx| app.close_unsaved_dialog(window, cx));
