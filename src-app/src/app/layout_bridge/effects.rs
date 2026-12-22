@@ -201,7 +201,13 @@ impl PaneFlowApp {
             (None, None) => self.new_terminal_cwd(None),
         };
         let view = cx.new(|cx| {
-            TerminalView::spawned(app_ws, spawn, None, TerminalSurfaceProfile::Normal, cx)
+            TerminalView::spawned(
+                app_ws,
+                spawn,
+                definition.env.clone(),
+                TerminalSurfaceProfile::Normal,
+                cx,
+            )
         });
         view.update(cx, |view, _| {
             view.terminal.custom_name = definition.custom_name.clone();
@@ -232,7 +238,16 @@ impl PaneFlowApp {
             .and_then(|held| held.cwd.clone())
             .or_else(|| definition.cwd.clone().map(PathBuf::from));
         let view = crate::layout_ids::assigning_surface(surface.0, || {
-            cx.new(|cx| TerminalView::attach_existing(app_ws, cwd, session.clone(), None, cx))
+            cx.new(|cx| {
+                TerminalView::attach_existing(
+                    app_ws,
+                    cwd,
+                    definition.env.clone(),
+                    session.clone(),
+                    None,
+                    cx,
+                )
+            })
         });
         view.update(cx, |view, _| {
             view.terminal.custom_name = definition.custom_name.clone();

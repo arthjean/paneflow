@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_api::Principal;
-use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW, SessionId};
+use paneflow_config::schema::{
+    SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW,
+    SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE, SessionId,
+};
 use paneflow_host::manifest::SessionLaunch;
 use paneflow_host::worker_lane::LaneCaller;
 use paneflow_host::{CreateSession, HostError, HostTimings, SessionHost};
+use paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
 use serde_json::{Value, json};
 
 pub fn stand_in_helper(dir: &Path) -> PathBuf {
@@ -286,6 +290,81 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
     bench.open_worker();
     assert!(bench.pane_split_by(&parent).sandbox);
     bench.assert_refused_as_sandboxed(&parent);
+}
+
+#[test]
+fn the_layout_keeps_the_sandbox_of_a_pane_after_its_record_and_its_server_are_gone() {
+    let mut bench = Bench::new();
+    bench.open_worker_with_a_plain_workspace();
+    let shown = bench.launch(true, true);
+    let launched = bench.core().inspect(&shown).unwrap().manifest;
+    let folder = launched
+        .launch
+        .sandbox_folder
+        .unwrap_or_else(|| PathBuf::from(launched.cwd));
+    let view = bench
+        .call(&Principal::Window, "layout.view", json!({}))
+        .unwrap();
+    let beside = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["id"];
+    bench
+        .call(
+            &Principal::Window,
+            "layout.apply",
+            json!({"ops": [{
+                "op": "split",
+                "target": beside,
+                "direction": "vertical",
+                "edge": "after",
+                "focus": false,
+                "pane": {"id": PLACEHOLDER_FLOOR, "active": 0, "surfaces": [{
+                    "id": PLACEHOLDER_FLOOR + 1,
+                    "definition": {"surface_type": "terminal", "session": shown}
+                }]}
+            }]}),
+        )
+        .unwrap();
+    let asked = json!({
+        SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE,
+        SANDBOX_FOLDER_ENV: folder,
+    });
+    let answered = bench
+        .call(&Principal::Window, "layout.view", json!({}))
+        .unwrap();
+    assert_eq!(
+        surface_showing(&answered, &shown)["env"],
+        asked,
+        "the layout holds the sandbox as soon as it shows the pane"
+    );
+    bench.close_core();
+    std::fs::remove_file(paneflow_host::manifest::manifest_path(
+        bench.home.path(),
+        &shown,
+    ))
+    .unwrap();
+    bench.open_core();
+    bench.open_worker();
+    assert!(bench.core().inspect(&shown).is_err());
+    let reopened = bench
+        .call(&Principal::Window, "layout.view", json!({}))
+        .unwrap();
+    assert_eq!(surface_showing(&reopened, &shown)["env"], asked);
+}
+
+fn surface_showing(value: &Value, session: &SessionId) -> Value {
+    match value {
+        Value::Object(fields) if value["session"] == session.as_str() => json!(fields),
+        Value::Object(fields) => fields
+            .values()
+            .map(|field| surface_showing(field, session))
+            .find(|found| !found.is_null())
+            .unwrap_or_default(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| surface_showing(item, session))
+            .find(|found| !found.is_null())
+            .unwrap_or_default(),
+        _ => Value::Null,
+    }
 }
 
 #[test]

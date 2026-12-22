@@ -1340,6 +1340,34 @@ impl SessionHost {
         })
     }
 
+    pub fn sandboxes_of(&self, sessions: &[SessionId]) -> HashMap<SessionId, InheritedSandbox> {
+        let known = self.lock_sessions();
+        sessions
+            .iter()
+            .filter_map(|session| {
+                let manifest = known
+                    .get(session)?
+                    .manifest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let launch = &manifest.launch;
+                launch.sandbox.then(|| {
+                    let opened = || {
+                        (manifest.lifecycle != SessionLifecycle::Starting)
+                            .then(|| PathBuf::from(&manifest.cwd))
+                    };
+                    let sandbox = InheritedSandbox {
+                        profile: paneflow_config::schema::ProfileSandbox {
+                            unix_scope: launch.sandbox_unix_scope,
+                        },
+                        folder: launch.sandbox_folder.clone().or_else(opened),
+                    };
+                    (session.clone(), sandbox)
+                })
+            })
+            .collect()
+    }
+
     pub fn confined_as(
         &self,
         caller: &paneflow_api::Principal,

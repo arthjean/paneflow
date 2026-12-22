@@ -324,6 +324,7 @@ impl RemoteHosts {
                                 TerminalView::attach_existing(
                                     workspace,
                                     None,
+                                    None,
                                     session.clone(),
                                     Some((sid.0, link.clone())),
                                     cx,
@@ -902,6 +903,7 @@ mod tests {
             let terminal = cx.new(|cx| {
                 TerminalView::attach_existing(
                     ws.id.0,
+                    None,
                     None,
                     session.clone(),
                     Some((sid.0, link.clone())),

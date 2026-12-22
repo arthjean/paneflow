@@ -15,6 +15,22 @@ pub(crate) struct SandboxRequest {
     pub(crate) folder: Option<String>,
 }
 
+impl SandboxRequest {
+    pub(crate) fn of(launched: &paneflow_host::manifest::SessionManifest) -> Option<Self> {
+        let launch = &launched.launch;
+        launch.sandbox.then(|| Self {
+            profile: paneflow_config::schema::ProfileSandbox {
+                unix_scope: launch.sandbox_unix_scope,
+            }
+            .request_value(),
+            folder: Some(launch.sandbox_folder.as_ref().map_or_else(
+                || launched.cwd.clone(),
+                |folder| folder.display().to_string(),
+            )),
+        })
+    }
+}
+
 type SandboxRequests = std::collections::BTreeMap<String, SandboxRequest>;
 
 static SANDBOXED: std::sync::RwLock<SandboxRequests> =

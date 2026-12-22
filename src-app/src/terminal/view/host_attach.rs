@@ -346,6 +346,7 @@ impl TerminalView {
                     cx.emit(TerminalEvent::HostLinkResolved);
                     match outcome {
                         AttachOutcome::Attached(hosted) => {
+                            view.launch.keep_sandbox(hosted.sandbox.as_ref());
                             view.saved_scrollback = None;
                             view.needs_initial_clear
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -357,6 +358,7 @@ impl TerminalView {
                             }
                         }
                         AttachOutcome::Ended(end, final_text) => {
+                            view.launch.keep_sandbox(end.sandbox());
                             match final_text {
                                 Some(final_text)
                                     if final_text.available && !final_text.text.is_empty() =>
@@ -482,7 +484,6 @@ impl TerminalView {
         self.launch.cwd = Some(cwd);
         self.launch.confine_to = None;
         self.launch.fallback_to = None;
-        self.launch.forget_sandbox_folder();
         self.relaunch_pending = true;
         self.relaunch_when_ended(cx);
     }
@@ -490,6 +491,8 @@ impl TerminalView {
     pub(super) fn relaunch_when_ended(&mut self, cx: &mut Context<Self>) {
         if self.relaunch_pending && matches!(self.terminal.host_link, HostLinkState::Ended(_)) {
             self.relaunch_pending = false;
+            self.launch.forget_sandbox_folder();
+            self.shows_an_earlier_session = false;
             self.start_hosted_session(SessionIntent::Create, true, cx);
         }
     }
@@ -502,6 +505,9 @@ impl TerminalView {
     ) {
         if self.terminal.remote {
             return;
+        }
+        if intent == SessionIntent::Create && self.shows_an_earlier_session {
+            self.launch.refuse_a_sandbox_without_a_known_folder();
         }
         let surface_id = self.launch.surface_id;
         let (params, shell_notice) = self
@@ -742,6 +748,7 @@ mod tests {
                 TerminalView::attach_existing(
                     workspace,
                     None,
+                    None,
                     server.session.clone(),
                     Some((surface, server.link.clone())),
                     cx,
@@ -794,6 +801,7 @@ mod tests {
         let missing = cx.new(|cx| {
             TerminalView::attach_existing(
                 workspace,
+                None,
                 None,
                 b.session.clone(),
                 Some((surface, a.link.clone())),

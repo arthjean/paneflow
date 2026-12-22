@@ -403,6 +403,7 @@ pub struct TerminalView {
     attach_started_at: std::time::Instant,
     exit_runtime: Option<std::time::Duration>,
     relaunch_pending: bool,
+    shows_an_earlier_session: bool,
     recover_on_restore: bool,
     deferred_launch: Option<DeferredLaunch>,
     conversation: conversation::Conversation,
@@ -673,6 +674,7 @@ impl TerminalView {
     pub(crate) fn attach_existing(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
+        user_env: Option<std::collections::HashMap<String, String>>,
         session: paneflow_config::schema::SessionId,
         remote: Option<(u64, paneflow_wire::link::Link)>,
         cx: &mut Context<Self>,
@@ -681,7 +683,7 @@ impl TerminalView {
             Some((surface_id, link)) => {
                 Self::attach_remote(workspace_id, surface_id, session, link, cx)
             }
-            None => Self::attach_restored(workspace_id, cwd, None, session, cx),
+            None => Self::attach_restored(workspace_id, cwd, user_env, session, cx),
         }
     }
 
@@ -785,6 +787,7 @@ impl TerminalView {
             return view;
         }
         let surface_id = launch.surface_id;
+        let shows_an_earlier_session = session.is_some();
         let config = crate::config_snapshot::current(cx);
         launch.space_env = crate::space_env::workspace_env(&config, launch.workspace_id);
         let (params, shell_notice) = launch.spawn_params(surface_id, &config);
@@ -798,6 +801,7 @@ impl TerminalView {
             terminal.session_id = session;
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
+        view.shows_an_earlier_session = shows_an_earlier_session;
         if let Some(awaits) = deferred {
             view.deferred_launch = Some(DeferredLaunch {
                 intent,
@@ -1040,6 +1044,7 @@ impl TerminalView {
             attach_started_at: std::time::Instant::now(),
             exit_runtime: None,
             relaunch_pending: false,
+            shows_an_earlier_session: false,
             recover_on_restore: false,
             deferred_launch: None,
             conversation: conversation::Conversation::default(),
@@ -1161,6 +1166,38 @@ impl HostedLaunch {
         self.user_env
             .as_ref()?
             .get(paneflow_config::schema::SANDBOX_FOLDER_ENV)
+    }
+
+    fn asks_for_a_sandbox(&self) -> bool {
+        self.user_env
+            .as_ref()
+            .is_some_and(|env| env.contains_key(paneflow_config::schema::SANDBOX_REQUEST_ENV))
+    }
+
+    fn keep_sandbox(&mut self, launched: Option<&crate::sandbox_panes::SandboxRequest>) {
+        let Some(launched) = launched else {
+            return;
+        };
+        let kept = self.user_env.get_or_insert_default();
+        kept.insert(
+            paneflow_config::schema::SANDBOX_REQUEST_ENV.to_string(),
+            launched.profile.to_string(),
+        );
+        if let Some(folder) = &launched.folder {
+            kept.insert(
+                paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
+                folder.clone(),
+            );
+        }
+    }
+
+    fn refuse_a_sandbox_without_a_known_folder(&mut self) {
+        if self.asks_for_a_sandbox() && self.saved_sandbox_folder().is_none() {
+            self.user_env.get_or_insert_default().insert(
+                paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
+                String::new(),
+            );
+        }
     }
 
     fn forget_sandbox_folder(&mut self) {
@@ -2682,7 +2719,14 @@ mod tests {
             let (workspace, surface) = (self.workspace, self.surface);
             let (session, link) = (self.session.clone(), self.viewer_link.clone());
             move |_, cx| {
-                TerminalView::attach_existing(workspace, None, session, Some((surface, link)), cx)
+                TerminalView::attach_existing(
+                    workspace,
+                    None,
+                    None,
+                    session,
+                    Some((surface, link)),
+                    cx,
+                )
             }
         }
 
@@ -2802,7 +2846,14 @@ mod tests {
             let (workspace, surface) = (self.workspace, self.surface);
             let (session, viewer) = (self.session.clone(), link.clone());
             let build = move |_, cx: &mut Context<TerminalView>| {
-                TerminalView::attach_existing(workspace, None, session, Some((surface, viewer)), cx)
+                TerminalView::attach_existing(
+                    workspace,
+                    None,
+                    None,
+                    session,
+                    Some((surface, viewer)),
+                    cx,
+                )
             };
             (build, takes, link)
         }

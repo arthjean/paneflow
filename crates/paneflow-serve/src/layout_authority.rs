@@ -9,7 +9,10 @@ use paneflow_api::methods::layout::{
     HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
     NOT_ATTACHED, SweepParams, Swept, UNSAVED, UnsavedTab, View,
 };
-use paneflow_config::schema::{SessionGeneration, SessionId, SessionState};
+use paneflow_config::schema::{
+    SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SessionState,
+    SurfaceDefinition,
+};
 use paneflow_host::{HostError, RemovedAfterStop};
 use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
@@ -643,6 +646,42 @@ fn model_from_file(path: &Path) -> (Model, Loaded) {
     }
 }
 
+fn shown_terminals(
+    state: &paneflow_layout::State,
+) -> impl Iterator<Item = (&paneflow_layout::Surface, &SessionId)> {
+    state
+        .workspaces
+        .iter()
+        .flat_map(paneflow_layout::Workspace::panes)
+        .flat_map(|pane| &pane.surfaces)
+        .filter_map(|surface| Some((surface, surface.session()?)))
+}
+
+fn launched_in(
+    sandbox: &paneflow_host::host::InheritedSandbox,
+    shown: &SurfaceDefinition,
+) -> SurfaceDefinition {
+    let mut definition = shown.clone();
+    let env = definition.env.get_or_insert_default();
+    env.insert(
+        SANDBOX_REQUEST_ENV.to_string(),
+        sandbox.profile.request_value().to_string(),
+    );
+    match sandbox.default_cwd() {
+        Some(folder) => env.insert(SANDBOX_FOLDER_ENV.to_string(), folder),
+        None => env.remove(SANDBOX_FOLDER_ENV),
+    };
+    definition
+}
+
+fn awaits_its_sandbox_folder(state: &paneflow_layout::State) -> bool {
+    shown_terminals(state).any(|(surface, _)| {
+        surface.definition.env.as_ref().is_some_and(|env| {
+            env.contains_key(SANDBOX_REQUEST_ENV) && !env.contains_key(SANDBOX_FOLDER_ENV)
+        })
+    })
+}
+
 fn session_sessions(model: &Model) -> HashSet<SessionId> {
     let mut sessions = layout_sessions(model.state());
     sessions.extend(model.held_sessions());
@@ -1025,6 +1064,7 @@ impl LayoutAuthority {
         if committed.is_err() {
             Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
+        self.record_sandboxes();
         self.wake.notify_all();
         committed
     }
@@ -1644,6 +1684,7 @@ impl LayoutAuthority {
         if committed.is_err() {
             Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
+        self.record_sandboxes();
         self.wake.notify_all();
         committed
     }
@@ -1748,6 +1789,35 @@ impl LayoutAuthority {
         })
     }
 
+    fn record_sandboxes(&self) {
+        let shown: Vec<SessionId> = shown_terminals(self.lock().model.state())
+            .map(|(_, session)| session.clone())
+            .collect();
+        let launched = self.host.host().sandboxes_of(&shown);
+        if launched.is_empty() {
+            return;
+        }
+        let mut core = self.lock();
+        let outdated: Vec<Op> = shown_terminals(core.model.state())
+            .filter_map(|(surface, session)| {
+                let sandbox = launched.get(session)?;
+                let definition = launched_in(sandbox, &surface.definition);
+                (definition.env != surface.definition.env).then(|| Op::UpdateSurface {
+                    surface: surface.id,
+                    definition: Box::new(definition),
+                })
+            })
+            .collect();
+        for op in outdated {
+            match core.model.apply(op, crate::state::now_ms()) {
+                Ok(_) => Self::mark_dirty(&mut core),
+                Err(error) => {
+                    log::warn!("paneflow-serve: a pane's sandbox is not in the layout: {error}")
+                }
+            }
+        }
+    }
+
     fn take_write(&self, core: &mut Core) -> Option<(SessionState, u64, bool)> {
         core.dirty_since?;
         core.dirty_since = None;
@@ -1811,6 +1881,7 @@ impl LayoutAuthority {
     }
 
     pub(crate) fn checkpoint(&self) -> Result<(), String> {
+        self.record_sandboxes();
         let mut core = self.wait_for_writer();
         if core.aside_pending {
             return Err(format!(
@@ -1832,6 +1903,7 @@ impl LayoutAuthority {
     }
 
     pub fn flush(&self) {
+        self.record_sandboxes();
         let taken = self.take_write(&mut self.wait_for_writer());
         if let Some((session, revision, aside)) = taken {
             self.write(&session, revision, aside);
@@ -1885,6 +1957,7 @@ impl LayoutAuthority {
     }
 
     fn run(&self) {
+        let mut sandboxes_read = Instant::now();
         loop {
             let (write, work) = {
                 let mut core = self.lock();
@@ -1902,7 +1975,9 @@ impl LayoutAuthority {
                     if !expired.is_empty() {
                         Self::mark_dirty(&mut core);
                     }
-                    if !core.writing && (due || !core.host_work.is_empty()) {
+                    let folder_due = sandboxes_read.elapsed() >= IDLE_WAKE
+                        && awaits_its_sandbox_folder(core.model.state());
+                    if !core.writing && (due || folder_due || !core.host_work.is_empty()) {
                         break;
                     }
                     let wait = Self::next_deadline(&core).max(Duration::from_millis(1));
@@ -1912,10 +1987,14 @@ impl LayoutAuthority {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
+                drop(core);
+                self.record_sandboxes();
+                sandboxes_read = Instant::now();
+                let mut core = self.lock();
                 let due = core
                     .dirty_since
                     .is_some_and(|since| since.elapsed() >= SAVE_DEBOUNCE);
-                let write = if due {
+                let write = if due && !core.writing {
                     self.take_write(&mut core)
                 } else {
                     None
@@ -1994,6 +2073,23 @@ mod tests {
             started.extend(request.session.clone());
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_moved_sandboxed_pane_leaves_its_old_folder_while_it_starts() {
+        let started_in = |folder: Option<&str>| paneflow_host::host::InheritedSandbox {
+            profile: paneflow_config::schema::ProfileSandbox { unix_scope: false },
+            folder: folder.map(PathBuf::from),
+        };
+        let folder_of = |definition: &SurfaceDefinition| {
+            definition.env.as_ref()?.get(SANDBOX_FOLDER_ENV).cloned()
+        };
+        let first = launched_in(&started_in(Some("worktree")), &SurfaceDefinition::default());
+        assert_eq!(folder_of(&first).as_deref(), Some("worktree"));
+        let starting = launched_in(&started_in(None), &first);
+        assert_eq!(folder_of(&starting), None, "the folder is read again later");
+        let moved = launched_in(&started_in(Some("repository")), &starting);
+        assert_eq!(folder_of(&moved).as_deref(), Some("repository"));
     }
 
     #[test]
