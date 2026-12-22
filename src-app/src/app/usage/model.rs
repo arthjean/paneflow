@@ -10,6 +10,8 @@ use paneflow_agent_config::usage::model::{
 use paneflow_agent_config::usage::status_line::StatusLineState;
 use paneflow_serve::usage::plans::{AccountPlan, PlanState};
 
+use crate::settings::private_text::is_private;
+
 pub(crate) const FILTER_MIN_WIDTH: f32 = 120.;
 pub(crate) const CAPSULE_FULL_WIDTH: f32 = 75.;
 const FOOTER_SETTINGS_WIDTH: f32 = crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_BUTTON_WIDTH;
@@ -400,6 +402,21 @@ fn origin_names(account: &UsageAccount) -> String {
     )
 }
 
+fn sibling_name(account: &UsageAccount, dir: &str) -> Option<String> {
+    let public: Vec<&str> = account
+        .origins
+        .iter()
+        .map(|origin| origin.name.as_str())
+        .filter(|name| !is_private(name))
+        .collect();
+    if public.is_empty() {
+        return (!is_private(dir)).then(|| dir.to_string());
+    }
+    Some(paneflow_agent_config::usage::accounts::origin_list(
+        public.into_iter(),
+    ))
+}
+
 fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
     let shown = |agent: UsageAgent| agent_shown(inputs.agents, agent);
     let space_has_accounts = inputs
@@ -419,16 +436,19 @@ fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
         .inventory
         .iter()
         .filter(|entry| shown(entry.account.agent))
-        .map(|entry| Row {
-            agent: entry.account.agent,
-            key: account_dir_key(&entry.account.config_dir),
-            label: entry.account.label.clone(),
-            sibling_name: Some(origin_names(&entry.account)),
-            dir: display_dir(&entry.account.config_dir, inputs.home),
-            api_billing: entry.account.api_billing,
-            status_line: entry.status_line,
-            active: active(&entry.account),
-            plan: plan_for(entry.account.agent, &entry.account.config_dir),
+        .map(|entry| {
+            let dir = display_dir(&entry.account.config_dir, inputs.home);
+            Row {
+                agent: entry.account.agent,
+                key: account_dir_key(&entry.account.config_dir),
+                label: entry.account.label.clone(),
+                sibling_name: sibling_name(&entry.account, &dir),
+                dir,
+                api_billing: entry.account.api_billing,
+                status_line: entry.status_line,
+                active: active(&entry.account),
+                plan: plan_for(entry.account.agent, &entry.account.config_dir),
+            }
         })
         .collect();
     for plan in inputs.plans {
@@ -447,7 +467,7 @@ fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
                 agent,
                 key: account_dir_key(dir),
                 label: shown.clone(),
-                sibling_name: Some(shown.clone()),
+                sibling_name: (!is_private(&shown)).then(|| shown.clone()),
                 dir: shown,
                 api_billing: false,
                 status_line: StatusLineState::Missing,
@@ -1408,6 +1428,28 @@ mod tests {
             headings(&[entry(claude_default()), entry(work)]),
             ["Claude Code · Default", "Claude Code · Work"]
         );
+        let named_after_its_email = |origins: &[(OriginKind, &str)]| {
+            entry(account(
+                UsageAgent::ClaudeCode,
+                "/home/a/.claude-work",
+                "me@work.example",
+                origins,
+            ))
+        };
+        let email_profile = (OriginKind::Profile, "me@work.example");
+        let folder = Path::new("/home/a/.claude-work").display();
+        for (origins, name) in [
+            (&[email_profile][..], format!("Claude Code · {folder}")),
+            (
+                &[email_profile, (OriginKind::Space, "Work")],
+                "Claude Code · Work".to_string(),
+            ),
+        ] {
+            assert_eq!(
+                headings(&[entry(claude_default()), named_after_its_email(origins)])[1],
+                name
+            );
+        }
     }
 
     #[test]

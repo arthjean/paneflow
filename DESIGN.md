@@ -2073,7 +2073,8 @@ starts on one 10 px content inset. Its header pairs the `Plan usage` title
 taken from the oldest snapshot shown. One row per account follows, padded 8 px
 vertically, the active space's accounts first, split by `kit::rule`: the 16 px
 agent logo, 8 px before the agent name in 13 Medium (`{agent} · {account}` with
-the profile or space name only when the agent has several accounts), then 4 px
+the profile or space name only when the agent has several accounts, the account
+folder when that name is an email), then 4 px
 lower the account's windows, 4 px apart, each a `kit::fluid_meter` (52 px
 label, a bar that fills the row, 34 px percentage) with the reset time in its
 tooltip. Emails and plan names stay out of the bubble: Settings › Agents
