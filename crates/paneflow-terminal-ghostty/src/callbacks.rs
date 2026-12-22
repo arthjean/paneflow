@@ -75,6 +75,8 @@ pub(crate) struct CallbackState {
     pending_unknown_sequence_events: Cell<usize>,
     pending_semantic_prompt_events: Cell<usize>,
     program_status: RefCell<crate::program_status::ProgramStatusRecords>,
+    recent_requests: RefCell<crate::RecentRequests>,
+    keeps_recent_requests: Cell<bool>,
     size: Cell<WindowSize>,
     color_scheme: Cell<ColorScheme>,
     last_working_directory: RefCell<Option<String>>,
@@ -114,6 +116,8 @@ impl CallbackState {
             pending_unknown_sequence_events: Cell::new(0),
             pending_semantic_prompt_events: Cell::new(0),
             program_status: RefCell::new(crate::program_status::ProgramStatusRecords::default()),
+            recent_requests: RefCell::new(crate::RecentRequests::default()),
+            keeps_recent_requests: Cell::new(false),
             size: Cell::new(size),
             color_scheme: Cell::new(color_scheme),
             last_working_directory: RefCell::new(None),
@@ -249,7 +253,37 @@ impl CallbackState {
         self.push(BackendEvent::WorkingDirectory(cwd));
     }
 
+    pub(crate) fn keep_recent_requests(&self) {
+        self.keeps_recent_requests.set(true);
+    }
+
+    pub(crate) fn recent_requests(&self) -> std::cell::Ref<'_, crate::RecentRequests> {
+        self.recent_requests.borrow()
+    }
+
+    fn note_request(&self, event: &BackendEvent) {
+        if !matches!(
+            event,
+            BackendEvent::ClipboardStore(_) | BackendEvent::DesktopNotification { .. }
+        ) {
+            return;
+        }
+        let mut recent = self.recent_requests.borrow_mut();
+        recent.seen += 1;
+        if !self.keeps_recent_requests.get() {
+            return;
+        }
+        match event {
+            BackendEvent::ClipboardStore(text) => recent.keep_copy(text),
+            BackendEvent::DesktopNotification { title, body } => {
+                recent.keep_notification(title, body);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn push(&self, event: BackendEvent) {
+        self.note_request(&event);
         let mut events = self.events.borrow_mut();
         match event {
             BackendEvent::WritePty(bytes) => {

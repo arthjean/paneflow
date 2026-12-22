@@ -26,7 +26,64 @@ pub enum StreamMessage {
     ChildExited {
         exit_code: Option<i64>,
     },
+    Missed(MissedRequests),
     Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissedRequests {
+    pub notifications: Vec<MissedNotification>,
+    pub last_copy: Option<MissedCopy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissedNotification {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissedCopy {
+    pub number: u64,
+    pub age_ms: u64,
+    pub text: String,
+}
+
+impl MissedRequests {
+    pub fn after(seen: u64, recent: &ghostty::RecentRequests) -> Self {
+        let since = |number: u64| number.checked_sub(seen).filter(|number| *number > 0);
+        Self {
+            notifications: recent
+                .notifications
+                .iter()
+                .filter_map(|asked| {
+                    Some(MissedNotification {
+                        number: since(asked.number)?,
+                        title: asked.title.clone(),
+                        body: asked.body.clone(),
+                    })
+                })
+                .collect(),
+            last_copy: recent.last_copy.as_ref().and_then(|asked| {
+                Some(MissedCopy {
+                    number: since(asked.number)?,
+                    age_ms: u64::try_from(asked.asked_at.elapsed().as_millis())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1),
+                    text: asked.text.clone(),
+                })
+            }),
+        }
+    }
+}
+
+pub fn missed_message(missed: &MissedRequests) -> Value {
+    json!({
+        "type": "missed",
+        "notifications": missed.notifications,
+        "last_copy": missed.last_copy,
+    })
 }
 
 pub fn resize_message(cols: u16, rows: u16, cell: CellSize) -> Value {
@@ -147,6 +204,8 @@ pub fn parse_message(message: &Value) -> StreamMessage {
         Some("child_exited") => StreamMessage::ChildExited {
             exit_code: message["exit_code"].as_i64(),
         },
+        Some("missed") => serde_json::from_value(message.clone())
+            .map_or(StreamMessage::Unknown, StreamMessage::Missed),
         _ => StreamMessage::Unknown,
     }
 }
@@ -194,7 +253,9 @@ pub fn apply_message(
             terminal.reset();
             Ok(())
         }
-        StreamMessage::ChildExited { .. } | StreamMessage::Unknown => Ok(()),
+        StreamMessage::ChildExited { .. } | StreamMessage::Missed(_) | StreamMessage::Unknown => {
+            Ok(())
+        }
     }
 }
 
@@ -610,6 +671,34 @@ mod tests {
         assert_eq!(message["foreground"], "aabbcc");
         assert_eq!(message["scheme"], "dark");
         assert_eq!(parse_message(&message), StreamMessage::Theme(appearance));
+    }
+
+    #[test]
+    fn the_largest_missed_message_reaches_the_client_whole() {
+        let missed = MissedRequests {
+            notifications: (0..ghostty::MAX_RECENT_NOTIFICATIONS)
+                .map(|_| MissedNotification {
+                    number: u64::MAX,
+                    title: "\u{1}".repeat(ghostty::MAX_METADATA_BYTES),
+                    body: "\u{1}".repeat(ghostty::MAX_METADATA_BYTES),
+                })
+                .collect(),
+            last_copy: Some(MissedCopy {
+                number: u64::MAX,
+                age_ms: u64::MAX,
+                text: "\u{1b}".repeat(ghostty::MAX_CLIPBOARD_BYTES),
+            }),
+        };
+        let nonce = paneflow_wire::data::random_nonce();
+        let mut scanner = InbandScanner::new(nonce);
+        let received: Vec<_> = encode(nonce, &missed_message(&missed))
+            .chunks(paneflow_wire::data::MAX_STREAM_MESSAGE)
+            .flat_map(|chunk| scanner.feed(chunk))
+            .collect();
+        let [Piece::Message(message)] = received.as_slice() else {
+            panic!("the message was dropped: {} pieces", received.len());
+        };
+        assert!(parse_message(message) == StreamMessage::Missed(missed));
     }
 
     #[test]

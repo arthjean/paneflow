@@ -141,8 +141,14 @@ impl Reject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handshake {
-    Hello { ticket: Ticket },
-    Resume { token: Token, count: u64 },
+    Hello {
+        ticket: Ticket,
+        behind: Option<Token>,
+    },
+    Resume {
+        token: Token,
+        count: u64,
+    },
 }
 
 impl Handshake {
@@ -150,6 +156,10 @@ impl Handshake {
         match *bytes.first()? {
             HELLO if bytes.len() >= HELLO_BYTES => Some(Self::Hello {
                 ticket: Ticket(bytes[1..HELLO_BYTES].try_into().ok()?),
+                behind: bytes
+                    .get(HELLO_BYTES..HELLO_BYTES + TICKET_BYTES)
+                    .and_then(|token| token.try_into().ok())
+                    .map(Ticket),
             }),
             RESUME if bytes.len() >= RESUME_BYTES => Some(Self::Resume {
                 token: Ticket(bytes[1..1 + TICKET_BYTES].try_into().ok()?),
@@ -161,9 +171,12 @@ impl Handshake {
 
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Hello { ticket } => {
+            Self::Hello { ticket, behind } => {
                 let mut bytes = vec![HELLO];
                 bytes.extend_from_slice(&ticket.0);
+                if let Some(token) = behind {
+                    bytes.extend_from_slice(&token.0);
+                }
                 bytes
             }
             Self::Resume { token, count } => {
@@ -218,7 +231,7 @@ pub enum Piece {
     Message(Value),
 }
 
-const MAX_INBAND_BYTES: usize = 64 * 1024;
+const MAX_INBAND_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct InbandScanner {
@@ -646,10 +659,20 @@ impl DataStream {
         ticket: Ticket,
         timeout: Duration,
     ) -> Result<Self, OpenError> {
+        Self::hello_behind(endpoint, subprotocol, ticket, None, timeout)
+    }
+
+    pub fn hello_behind(
+        endpoint: impl Into<Endpoint>,
+        subprotocol: &str,
+        ticket: Ticket,
+        behind: Option<Token>,
+        timeout: Duration,
+    ) -> Result<Self, OpenError> {
         Self::open(
             endpoint,
             subprotocol,
-            Handshake::Hello { ticket },
+            Handshake::Hello { ticket, behind },
             0,
             timeout,
         )
@@ -814,7 +837,11 @@ mod tests {
     #[test]
     fn the_handshake_messages_have_the_fixed_layouts_in_little_endian() {
         let ticket = Ticket([7; TICKET_BYTES]);
-        let hello = Handshake::Hello { ticket }.encode();
+        let hello = Handshake::Hello {
+            ticket,
+            behind: None,
+        }
+        .encode();
         assert_eq!(hello.len(), HELLO_BYTES);
         assert_eq!(hello[0], 0x01);
         let resume = Handshake::Resume {
@@ -828,8 +855,21 @@ mod tests {
         extended.extend_from_slice(b"later fields");
         assert_eq!(
             Handshake::parse(&extended),
-            Some(Handshake::Hello { ticket })
+            Some(Handshake::Hello {
+                ticket,
+                behind: None
+            })
         );
+        let behind = Handshake::Hello {
+            ticket,
+            behind: Some(Ticket([9; TICKET_BYTES])),
+        };
+        assert_eq!(
+            behind.encode()[..HELLO_BYTES],
+            hello,
+            "a server that knows no replaced stream reads the same ticket"
+        );
+        assert_eq!(Handshake::parse(&behind.encode()), Some(behind));
         assert_eq!(Handshake::parse(&hello[..10]), None);
         let welcome = Welcome {
             token: ticket,

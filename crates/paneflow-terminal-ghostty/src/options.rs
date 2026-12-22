@@ -435,6 +435,47 @@ mod tests {
     }
 
     #[test]
+    fn recent_requests_number_every_request_and_hold_the_newest_ones() {
+        use crate::recent_requests::MAX_RECENT_NOTIFICATIONS;
+        let mut counting = terminal(20, 4);
+        let mut keeping = terminal(20, 4);
+        keeping.keep_recent_requests();
+        let copies = 200;
+        let mut burst = Vec::new();
+        for number in 0..copies {
+            burst.extend(format!("\x1b]9;note {number}\x07").bytes());
+            burst.extend(b"\x1b]52;c;Zmlyc3Q=\x07");
+        }
+        burst.extend(b"\x1b]52;c;bGFzdA==\x07");
+        for terminal in [&mut counting, &mut keeping] {
+            for chunk in burst.chunks(7) {
+                terminal.feed(chunk).expect("a split burst");
+            }
+        }
+
+        let seen = 2 * copies + 1;
+        assert_eq!(counting.requests_seen(), seen);
+        assert_eq!(
+            counting.recent_requests(),
+            crate::RecentRequests {
+                seen,
+                ..crate::RecentRequests::default()
+            },
+            "a terminal that only counts holds no text"
+        );
+        let recent = keeping.recent_requests();
+        assert_eq!(recent.seen, seen);
+        assert_eq!(recent.notifications.len(), MAX_RECENT_NOTIFICATIONS);
+        let newest = recent.notifications.back().expect("the newest notification");
+        assert_eq!((newest.number, newest.body.as_str()), (seen - 2, "note 199"));
+        assert_eq!(
+            recent.last_copy.map(|copy| (copy.number, copy.text)),
+            Some((seen, "last".to_owned())),
+            "the last copy survives a burst past the event cap"
+        );
+    }
+
+    #[test]
     fn a_desktop_notification_carries_its_title_and_body() {
         let mut terminal = terminal(20, 4);
         terminal

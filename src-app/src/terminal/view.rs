@@ -374,7 +374,7 @@ pub struct TerminalView {
     pub(super) minimum_contrast: f32,
     was_focused: bool,
     action_origin: gpui::EntityId,
-    focus_subscriptions: Option<(gpui::WindowId, gpui::Subscription, gpui::Subscription)>,
+    focus_subscriptions: Option<(gpui::WindowId, [gpui::Subscription; 3])>,
     pub(super) ghostty_pressed_keys:
         std::collections::HashMap<String, paneflow_terminal_ghostty::KeyInput>,
     pub(super) ghostty_pending_text_key:
@@ -1081,17 +1081,17 @@ impl TerminalView {
     pub(crate) fn display_only_for_test(workspace_id: u64, cx: &mut Context<Self>) -> Self {
         let mut terminal = TerminalState::new_display_only(24, 80);
         drop(terminal.take_backend_events());
-        Self::display_only_from_state_for_test(workspace_id, terminal, cx)
+        Self::from_state_for_test(workspace_id, terminal, cx)
     }
 
     #[cfg(test)]
     fn pumped_display_only_for_test(workspace_id: u64, cx: &mut Context<Self>) -> Self {
         let terminal = TerminalState::new_display_only(24, 80);
-        Self::display_only_from_state_for_test(workspace_id, terminal, cx)
+        Self::from_state_for_test(workspace_id, terminal, cx)
     }
 
     #[cfg(test)]
-    fn display_only_from_state_for_test(
+    pub(crate) fn from_state_for_test(
         workspace_id: u64,
         terminal: TerminalState,
         cx: &mut Context<Self>,
@@ -1218,7 +1218,7 @@ impl TerminalView {
         } else {
             self.focus_subscriptions
                 .as_ref()
-                .map(|(window, _, _)| window.as_u64())
+                .map(|(window, _)| window.as_u64())
         }
     }
 
@@ -1777,7 +1777,7 @@ impl TerminalView {
         )
     }
 
-    fn apply_terminal_focus(&mut self, focused: bool) {
+    pub(super) fn apply_terminal_focus(&mut self, focused: bool) {
         if focused == self.was_focused {
             return;
         }
@@ -1904,6 +1904,7 @@ fn spawn_event_pump_task(
 
                             let clipboard_ops =
                                 std::mem::take(&mut view.terminal.pending_clipboard_ops);
+                            #[expect(clippy::disallowed_methods)]
                             for text in clipboard_ops {
                                 cx.write_to_clipboard(ClipboardItem::new_string(sanitize_osc52(
                                     &text,
@@ -2004,7 +2005,13 @@ impl Render for TerminalView {
                 view.apply_terminal_focus(false);
                 cx.notify();
             });
-            self.focus_subscriptions = Some((window_id, focus_in, focus_out));
+            let deactivated = cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() {
+                    view.apply_terminal_focus(false);
+                    cx.notify();
+                }
+            });
+            self.focus_subscriptions = Some((window_id, [focus_in, focus_out, deactivated]));
         }
 
         let window_active = window.is_window_active();

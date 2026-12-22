@@ -78,7 +78,7 @@ impl PaneFlowApp {
         else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(report.to_string()));
+        crate::user_clipboard::copy(cx, ClipboardItem::new_string(report.to_string()));
         self.show_toast("System info copied to the clipboard", cx);
     }
 

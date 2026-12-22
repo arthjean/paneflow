@@ -1015,16 +1015,18 @@ impl Render for TextArea {
             }))
             .on_action(cx.listener(|this, _: &TextInputCopy, _, cx| {
                 if !this.selection().is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.content[this.selection()].to_string(),
-                    ));
+                    crate::user_clipboard::copy(
+                        cx,
+                        ClipboardItem::new_string(this.content[this.selection()].to_string()),
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &TextInputCut, _, cx| {
                 if !this.selection().is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.content[this.selection()].to_string(),
-                    ));
+                    crate::user_clipboard::copy(
+                        cx,
+                        ClipboardItem::new_string(this.content[this.selection()].to_string()),
+                    );
                     this.replace(this.selection(), "", cx);
                 }
             }))

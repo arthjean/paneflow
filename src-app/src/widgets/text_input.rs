@@ -520,17 +520,19 @@ impl TextInput {
 
     pub fn copy_selection(&self, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            crate::user_clipboard::copy(
+                cx,
+                ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()),
+            );
         }
     }
 
     fn cut(&mut self, _: &TextInputCut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            crate::user_clipboard::copy(
+                cx,
+                ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()),
+            );
             self.replace_text_in_range(None, "", window, cx)
         }
     }

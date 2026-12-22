@@ -72,6 +72,11 @@ struct RecordState {
     connected: bool,
     dropped_at: Option<Instant>,
     unavailable: bool,
+    requests_at_snapshot: Option<u64>,
+}
+
+struct CatchUp {
+    requests_seen: Option<u64>,
 }
 
 struct StreamRecord {
@@ -86,6 +91,7 @@ struct StreamRecord {
     scope: Option<String>,
     subprotocol: String,
     stream: Option<StreamFollower>,
+    catch_up: Option<CatchUp>,
     state: Mutex<RecordState>,
 }
 
@@ -241,6 +247,23 @@ impl DataBook {
         })
     }
 
+    fn catch_up(&self, behind: &Token, issued: &Issued) -> CatchUp {
+        let requests_seen = lock(&self.streams)
+            .get(behind)
+            .filter(|record| {
+                record.session == issued.session
+                    && record.generation == issued.generation
+                    && record.caller == issued.caller
+                    && record.origin.same_grant(&issued.origin)
+            })
+            .and_then(|record| {
+                let mut state = record.state();
+                state.dropped_at = state.dropped_at.map(|_| Instant::now());
+                state.requests_at_snapshot
+            });
+        CatchUp { requests_seen }
+    }
+
     pub(super) fn sweep(&self) {
         let window = self.resume_window();
         lock(&self.streams).retain(|_, record| {
@@ -327,7 +350,12 @@ impl HostData {
         }
     }
 
-    fn hello(&self, ticket: &Ticket, subprotocol: &str) -> Result<Opening, Reject> {
+    fn hello(
+        &self,
+        ticket: &Ticket,
+        behind: Option<&Token>,
+        subprotocol: &str,
+    ) -> Result<Opening, Reject> {
         let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
         if !permitted(
             &self.host,
@@ -347,6 +375,7 @@ impl HostData {
                 &issued.caller,
             )
             .ok();
+        let catch_up = behind.map(|behind| self.book.catch_up(behind, &issued));
         let record = Arc::new(StreamRecord {
             client: issued.client,
             caller: issued.caller,
@@ -359,6 +388,7 @@ impl HostData {
             opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
             stream: source.map(|(_, _, stream)| stream.follow()),
+            catch_up,
             state: Mutex::new(RecordState {
                 token: Token::random(),
                 prefix: None,
@@ -366,6 +396,7 @@ impl HostData {
                 connected: true,
                 dropped_at: None,
                 unavailable: false,
+                requests_at_snapshot: None,
             }),
         });
         self.book.insert(Arc::clone(&record))?;
@@ -440,7 +471,9 @@ impl HostData {
     fn open_stream(&self, subprotocol: &str, handshake: Handshake) -> Result<Opening, Reject> {
         self.book.sweep();
         match handshake {
-            Handshake::Hello { ticket } => self.hello(&ticket, subprotocol),
+            Handshake::Hello { ticket, behind } => {
+                self.hello(&ticket, behind.as_ref(), subprotocol)
+            }
             Handshake::Resume { token, count } => self.resume(&token, count, subprotocol),
         }
     }
@@ -455,7 +488,7 @@ impl DataProvider for HostData {
     ) -> Result<Opening, Reject> {
         if matches!(self.origin, Origin::Local) {
             let caller = match &handshake {
-                Handshake::Hello { ticket } => lock(&self.book.tickets)
+                Handshake::Hello { ticket, .. } => lock(&self.book.tickets)
                     .get(ticket)
                     .map(|issued| issued.caller.clone()),
                 Handshake::Resume { token, .. } => lock(&self.book.streams)
@@ -537,7 +570,9 @@ impl Source {
     }
 
     fn open_with(&self, checkpoint: Checkpoint, ended: Option<&serde_json::Value>) -> Prefix {
-        use crate::data_stream::{encode, resize_message, theme_message};
+        use crate::data_stream::{
+            MissedRequests, encode, missed_message, resize_message, theme_message,
+        };
         let nonce = self.record.nonce;
         let mut bytes = checkpoint.snapshot;
         bytes.extend(encode(
@@ -547,6 +582,13 @@ impl Source {
         if let Some(appearance) = checkpoint.appearance.as_ref() {
             bytes.extend(encode(nonce, &theme_message(appearance)));
         }
+        if let Some(catch_up) = &self.record.catch_up {
+            let missed = catch_up
+                .requests_seen
+                .map(|seen| MissedRequests::after(seen, &checkpoint.requests))
+                .unwrap_or_default();
+            bytes.extend(encode(nonce, &missed_message(&missed)));
+        }
         if let Some(ended) = ended {
             bytes.extend(encode(nonce, ended));
         }
@@ -555,7 +597,9 @@ impl Source {
             bytes: Some(Arc::new(bytes)),
             log_start: checkpoint.offset,
         };
-        self.record.state().prefix = Some(prefix.clone());
+        let mut state = self.record.state();
+        state.requests_at_snapshot = Some(checkpoint.requests.seen);
+        state.prefix = Some(prefix.clone());
         prefix
     }
 
@@ -736,6 +780,13 @@ mod tests {
         )
     }
 
+    fn fresh(ticket: Ticket) -> Handshake {
+        Handshake::Hello {
+            ticket,
+            behind: None,
+        }
+    }
+
     #[test]
     fn concurrent_issuance_honors_both_limits_until_redemption_or_expiry() {
         let book = DataBook::default();
@@ -800,6 +851,7 @@ mod tests {
         let hello = || {
             data.hello(
                 &local_ticket(&data.book, &Principal::External).unwrap(),
+                None,
                 TERMINAL_SUBPROTOCOL,
             )
             .unwrap()
@@ -860,7 +912,7 @@ mod tests {
                 (&caller, "test"),
             )
             .unwrap();
-        let mut opening = data.hello(&ticket, TERMINAL_SUBPROTOCOL).unwrap();
+        let mut opening = data.hello(&ticket, None, TERMINAL_SUBPROTOCOL).unwrap();
         let token = opening.welcome.token;
         let record = Arc::clone(&lock(&data.book.streams)[&token]);
         while record
@@ -899,6 +951,135 @@ mod tests {
     }
 
     #[test]
+    fn only_the_caller_whose_stream_is_replaced_hears_what_it_missed() {
+        use crate::data_stream::{
+            InbandScanner, MissedRequests, Piece, StreamMessage, parse_message, split_snapshot,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-missed"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let created = host
+            .create(crate::CreateSession {
+                shell: Some(shell.to_string()),
+                cwd: Some(home.path().display().to_string()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap();
+        let (session, generation) = (created.manifest.session, created.manifest.generation);
+        let data = host_data(&host, DataBook::default());
+        let open = |caller: &Principal, behind: Option<Token>| {
+            let ticket = data
+                .book
+                .issue(
+                    session.clone(),
+                    generation,
+                    None,
+                    &Origin::Local,
+                    None,
+                    (caller, "test"),
+                )
+                .unwrap();
+            let mut opening = data
+                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket, behind })
+                .unwrap();
+            let record = Arc::clone(&lock(&data.book.streams)[&opening.welcome.token]);
+            let mut sent = Vec::new();
+            while record
+                .state()
+                .prefix
+                .as_ref()
+                .is_none_or(|prefix| prefix.bytes.is_some())
+            {
+                let before = sent.len();
+                let pulled = opening
+                    .source
+                    .pull(&mut sent, 64 * 1024, Duration::from_secs(1));
+                assert!(matches!(pulled, Pull::Bytes(_)), "{pulled:?}");
+                opening.source.delivered((sent.len() - before) as u64);
+            }
+            let mut unread = sent.as_slice();
+            let (_, rest) =
+                split_snapshot(|buffer| std::io::Read::read(&mut unread, buffer)).unwrap();
+            let missed = InbandScanner::new(opening.welcome.nonce)
+                .feed(&[rest.as_slice(), unread].concat())
+                .into_iter()
+                .find_map(|piece| match piece {
+                    Piece::Message(message) => match parse_message(&message) {
+                        StreamMessage::Missed(missed) => Some(missed),
+                        _ => None,
+                    },
+                    Piece::Bytes(_) => None,
+                });
+            (opening, missed)
+        };
+        let prints = |output: &str| {
+            std::fs::write(home.path().join("output.txt"), output).unwrap();
+            let command = if cfg!(windows) { "type" } else { "cat" };
+            host.input(
+                &session,
+                Some(generation),
+                format!("{command} output.txt\r").into_bytes(),
+            )
+            .unwrap();
+        };
+        let shows = |marker: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !host.text(&session).unwrap().text.contains(marker) {
+                assert!(Instant::now() < deadline, "{marker} never showed");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let caller = Principal::External;
+
+        prints("\x1b]52;c;b2xk\x07COPIED_BEFORE");
+        shows("COPIED_BEFORE");
+        let (mut first, unasked) = open(&caller, None);
+        assert_eq!(unasked, None, "a stream that replaces none hears nothing");
+        let before_the_copy = Instant::now();
+        prints("\x1b]52;c;bmV3\x07COPIED_AFTER");
+        shows("COPIED_AFTER");
+        let after_the_copy = Instant::now();
+
+        let token = first.welcome.token;
+        let mut second = None;
+        first.source.disconnected(false);
+        for _ in 0..3 {
+            if let Some(dropped_at) = &mut lock(&data.book.streams)[&token].state().dropped_at {
+                *dropped_at -= RESUME_WINDOW * 2 / 3;
+            }
+            let youngest = after_the_copy.elapsed();
+            let (opening, missed) = open(&caller, Some(token));
+            let copy = missed
+                .and_then(|missed| missed.last_copy)
+                .expect("each try asks again");
+            assert_eq!((copy.number, copy.text.as_str()), (1, "new"));
+            let age = Duration::from_millis(copy.age_ms);
+            let oldest = before_the_copy.elapsed() + Duration::from_millis(1);
+            assert!((youngest..=oldest).contains(&age), "{age:?}");
+            second = Some(opening);
+        }
+        let second = second.unwrap();
+        for (asker, asked, why) in [
+            (&Principal::Window, token, "another caller"),
+            (&caller, Token::random(), "a stream the server never opened"),
+            (
+                &caller,
+                second.welcome.token,
+                "a stream that missed nothing",
+            ),
+        ] {
+            let (_, missed) = open(asker, Some(asked));
+            assert_eq!(missed, Some(MissedRequests::default()), "{why}");
+        }
+        let _ = host.request_shutdown(true);
+    }
+
+    #[test]
     fn a_stale_concurrent_resume_leaves_the_new_token_usable() {
         let home = tempfile::tempdir().unwrap();
         let host = SessionHost::open(
@@ -910,7 +1091,7 @@ mod tests {
         let data = host_data(&host, DataBook::default());
         let ticket = local_ticket(&data.book, &Principal::External).unwrap();
         let mut initial = data
-            .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
+            .open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket))
             .unwrap();
         let old = initial.welcome.token;
         initial.source.disconnected(false);
@@ -941,7 +1122,7 @@ mod tests {
         .unwrap();
         let data = host_data(&host, DataBook::default());
         let issue = |caller: &Principal| local_ticket(&data.book, caller).unwrap();
-        let hello = |ticket| data.open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket });
+        let hello = |ticket| data.open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket));
         let mut streams = Vec::new();
         for id in 0..MAX_STREAMS / STREAMS_PER_CALLER {
             let caller = Principal::Pane {
@@ -985,7 +1166,7 @@ mod tests {
         let expired = host_data(&host, DataBook::with_lifetime(Duration::ZERO));
         let ticket = local_ticket(&shipped.book, &Principal::External).unwrap();
         let mut opened = shipped
-            .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket })
+            .open_stream(TERMINAL_SUBPROTOCOL, fresh(ticket))
             .expect("a fresh ticket opens a stream");
         let token = opened.welcome.token;
         opened.source.disconnected(false);
@@ -998,7 +1179,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(
             expired
-                .open_stream(TERMINAL_SUBPROTOCOL, Handshake::Hello { ticket: stale })
+                .open_stream(TERMINAL_SUBPROTOCOL, fresh(stale))
                 .err(),
             Some(Reject::Unknown),
             "an expired ticket"

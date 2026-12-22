@@ -72,6 +72,10 @@ pub(super) enum RuntimeMessage {
         snapshot: CheckpointPayload,
     },
     HostStream(paneflow_host::data_stream::StreamMessage),
+    MissedRequests {
+        missed: paneflow_host::data_stream::MissedRequests,
+        asked_for_at: Instant,
+    },
     #[cfg(test)]
     StallForTest(Duration),
     #[cfg(test)]

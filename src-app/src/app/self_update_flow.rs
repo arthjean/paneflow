@@ -249,7 +249,7 @@ impl PaneFlowApp {
         if let update::install_method::InstallMethod::ExternallyManaged { explanation } =
             &self.self_update.install_method
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(explanation.clone()));
+            crate::user_clipboard::copy(cx, ClipboardItem::new_string(explanation.clone()));
             self.push_toast(explanation.clone(), Vec::new(), TOAST_HOLD_MS * 4, cx);
             return;
         }
@@ -275,7 +275,10 @@ impl PaneFlowApp {
             }
 
             if matches!(manager, update::install_method::PackageManager::RpmOstree) {
-                cx.write_to_clipboard(ClipboardItem::new_string("rpm-ostree upgrade".to_string()));
+                crate::user_clipboard::copy(
+                    cx,
+                    ClipboardItem::new_string("rpm-ostree upgrade".to_string()),
+                );
                 self.push_toast(
                     "PaneFlow detects an immutable distribution. Update must be run via `rpm-ostree upgrade` at the system level - the update has been copied to your clipboard.".to_string(),
                     Vec::new(),
@@ -297,7 +300,7 @@ impl PaneFlowApp {
 
             if !run_pkexec {
                 let command = system_package_update_command(Some(manager), &version);
-                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                crate::user_clipboard::copy(cx, ClipboardItem::new_string(command.clone()));
                 self.show_toast(format!("Copied: {command}"), cx);
                 return;
             }
@@ -353,7 +356,7 @@ impl PaneFlowApp {
                                         Some(&manager_owned),
                                         &version,
                                     );
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                    crate::user_clipboard::copy(cx, ClipboardItem::new_string(
                                         command.clone(),
                                     ));
                                     app.self_update.self_update_status = update::SelfUpdateStatus::Idle;

@@ -4,7 +4,8 @@
         clippy::unwrap_used,
         clippy::expect_used,
         clippy::unwrap_in_result,
-        clippy::panic
+        clippy::panic,
+        clippy::disallowed_methods
     )
 )]
 
@@ -96,6 +97,7 @@ pub mod theme;
 mod tmux_compat;
 mod ui_primitives;
 mod update;
+mod user_clipboard;
 mod vibe_sessions;
 mod widgets;
 mod window_chrome;

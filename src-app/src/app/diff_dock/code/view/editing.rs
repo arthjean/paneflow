@@ -311,7 +311,7 @@ impl CodeView {
             return;
         };
         let text = doc.slice_string(range.clone());
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
         if cut {
             let caret = CodeSelection::at(range.start);
             self.splice_all(&[(range, String::new())], caret, EditGroup::Atomic, cx);

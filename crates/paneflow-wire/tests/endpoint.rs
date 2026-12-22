@@ -296,7 +296,9 @@ fn exercise(remote: bool) {
                     panic!("expected a data handshake");
                 };
                 let nonce = match Handshake::parse(&bytes).unwrap() {
-                    Handshake::Hello { ticket: received } if received == ticket => 1,
+                    Handshake::Hello {
+                        ticket: received, ..
+                    } if received == ticket => 1,
                     Handshake::Resume { token, count: 0 } if token == ticket => 2,
                     other => panic!("unexpected handshake {other:?}"),
                 };

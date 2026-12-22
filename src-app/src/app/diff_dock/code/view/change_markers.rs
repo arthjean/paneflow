@@ -233,7 +233,7 @@ impl CodeView {
 
     fn copy_popup_base(&mut self, cx: &mut Context<Self>) {
         if let Some(popup) = &self.popup {
-            cx.write_to_clipboard(ClipboardItem::new_string(popup.base_text.clone()));
+            crate::user_clipboard::copy(cx, ClipboardItem::new_string(popup.base_text.clone()));
         }
     }
 

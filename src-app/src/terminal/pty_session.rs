@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::channel::mpsc::UnboundedReceiver;
 
@@ -186,7 +187,7 @@ pub struct TerminalState {
     pub announced_ports: Vec<u16>,
     pub font_size_override: Option<f32>,
     pub osc52_mode: Osc52Mode,
-    terminal_focused: bool,
+    focused_since: Option<Instant>,
     clipboard_gate: Arc<ClipboardGate>,
     pub(super) shell_quoting: ShellQuoting,
     pub(super) pending_clipboard_ops: Vec<String>,
@@ -500,7 +501,7 @@ impl TerminalState {
             announced_ports: Vec::new(),
             font_size_override: None,
             osc52_mode: Osc52Mode::Disabled,
-            terminal_focused: false,
+            focused_since: None,
             clipboard_gate,
             shell_quoting,
             pending_clipboard_ops: Vec::new(),
@@ -644,8 +645,13 @@ impl TerminalState {
                 }
             }
             GhosttyUiEvent::Clipboard(events) => {
-                for text in events.take_clipboard() {
-                    self.deliver_clipboard_text(text);
+                for copy in events.take_clipboard() {
+                    if copy
+                        .skipped_since
+                        .is_none_or(|since| self.held_the_clipboard_since(since))
+                    {
+                        self.deliver_clipboard_text(copy.text);
+                    }
                 }
             }
             GhosttyUiEvent::ServiceOutputReady(events) => {
@@ -689,8 +695,13 @@ impl TerminalState {
         }
     }
 
+    fn held_the_clipboard_since(&self, moment: Instant) -> bool {
+        self.focused_since.is_some_and(|since| since <= moment)
+            && crate::user_clipboard::untouched_since(moment)
+    }
+
     fn deliver_clipboard_text(&mut self, text: String) {
-        if self.terminal_focused
+        if self.focused_since.is_some()
             && self.osc52_mode != Osc52Mode::Disabled
             && text.len() <= MAX_OSC52_BYTES
         {
@@ -901,7 +912,7 @@ impl TerminalState {
     }
 
     pub(super) fn set_terminal_focused(&mut self, focused: bool) {
-        self.terminal_focused = focused;
+        self.focused_since = focused.then(|| self.focused_since.unwrap_or_else(Instant::now));
         self.clipboard_gate.set_focused(focused);
     }
 

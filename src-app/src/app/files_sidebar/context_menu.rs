@@ -110,16 +110,21 @@ impl PaneFlowApp {
                 return;
             }
             FilesMenuAction::CopyPath => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    path.to_string_lossy().into_owned(),
-                ));
+                crate::user_clipboard::copy(
+                    cx,
+                    ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                );
                 self.show_toast("Copied path", cx);
                 return;
             }
             FilesMenuAction::CopyRelativePath => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    files_tree::workspace_relative_path(&target.root, &path),
-                ));
+                crate::user_clipboard::copy(
+                    cx,
+                    ClipboardItem::new_string(files_tree::workspace_relative_path(
+                        &target.root,
+                        &path,
+                    )),
+                );
                 self.show_toast("Copied relative path", cx);
                 return;
             }

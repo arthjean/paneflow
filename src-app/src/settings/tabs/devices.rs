@@ -366,7 +366,10 @@ impl PaneFlowApp {
                                 ink,
                             )
                             .on_activate(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
+                                crate::user_clipboard::copy(
+                                    cx,
+                                    ClipboardItem::new_string(link.clone()),
+                                )
                             }),
                         ),
                 );

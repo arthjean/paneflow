@@ -420,7 +420,7 @@ impl MarkdownView {
             return;
         }
         let bounded = truncate_for_clipboard(&payload);
-        cx.write_to_clipboard(ClipboardItem::new_string(bounded));
+        crate::user_clipboard::copy(cx, ClipboardItem::new_string(bounded));
     }
 
     fn context_around_match(&self) -> String {

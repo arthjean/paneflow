@@ -145,6 +145,7 @@ fn a_client_that_never_reads_but_keeps_sending_is_released_after_the_close_linge
         SUBPROTOCOL,
         &Handshake::Hello {
             ticket: Ticket([1; TICKET_BYTES]),
+            behind: None,
         }
         .encode(),
         TIMEOUT,

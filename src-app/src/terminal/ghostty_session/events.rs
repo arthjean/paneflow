@@ -50,9 +50,15 @@ impl<T> Default for CoalescedSlot<T> {
     }
 }
 
+#[derive(Debug)]
+pub(in crate::terminal) struct ProgramCopy {
+    pub(in crate::terminal) text: String,
+    pub(in crate::terminal) skipped_since: Option<Instant>,
+}
+
 #[derive(Debug, Default)]
 struct ClipboardSlot {
-    pending: VecDeque<String>,
+    pending: VecDeque<ProgramCopy>,
     queued: bool,
 }
 
@@ -146,7 +152,7 @@ impl UiEventState {
         slot.pending.drain(..).collect()
     }
 
-    pub(in crate::terminal) fn take_clipboard(&self) -> Vec<String> {
+    pub(in crate::terminal) fn take_clipboard(&self) -> Vec<ProgramCopy> {
         let mut slot = self
             .clipboard
             .lock()
@@ -270,7 +276,7 @@ fn queue_notification(inner: &SessionInner, notification: ProgramNotification) {
         .unbounded_send(GhosttyUiEvent::Notification(inner.ui_events.clone()));
 }
 
-fn queue_clipboard(inner: &SessionInner, text: String) {
+fn queue_clipboard(inner: &SessionInner, text: String, skipped_since: Option<Instant>) {
     if !inner.clipboard_gate.allows_store() {
         return;
     }
@@ -282,12 +288,36 @@ fn queue_clipboard(inner: &SessionInner, text: String) {
     if slot.pending.len() == MAX_CLIPBOARD_EVENTS {
         slot.pending.pop_front();
     }
-    slot.pending.push_back(text);
+    slot.pending.push_back(ProgramCopy {
+        text,
+        skipped_since,
+    });
     if !slot.queued {
         slot.queued = true;
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::Clipboard(inner.ui_events.clone()));
+    }
+}
+
+pub(super) fn deliver_missed_requests(
+    inner: &SessionInner,
+    already_seen: u64,
+    missed: paneflow_host::data_stream::MissedRequests,
+    asked_for_at: Instant,
+) {
+    let mut notifications = missed.notifications;
+    notifications.retain(|asked| asked.number > already_seen);
+    let newest = notifications
+        .len()
+        .saturating_sub(MAX_NOTIFICATIONS_PER_WINDOW);
+    for asked in notifications.drain(newest..) {
+        queue_notification(inner, sanitized_notification(asked.title, asked.body));
+    }
+    if let Some(asked) = missed.last_copy.filter(|asked| asked.number > already_seen)
+        && let Some(skipped_since) = asked_for_at.checked_sub(Duration::from_millis(asked.age_ms))
+    {
+        queue_clipboard(inner, asked.text, Some(skipped_since));
     }
 }
 
@@ -385,7 +415,7 @@ pub(super) fn handle_engine_events_to(
             }
             ghostty::BackendEvent::SemanticPrompt { .. } => {}
             ghostty::BackendEvent::WritePty(bytes) => reply_sink(&bytes)?,
-            ghostty::BackendEvent::ClipboardStore(text) => queue_clipboard(inner, text),
+            ghostty::BackendEvent::ClipboardStore(text) => queue_clipboard(inner, text, None),
             ghostty::BackendEvent::Title(title) => queue_title(inner, title),
             ghostty::BackendEvent::WorkingDirectory(cwd) => {
                 queue_working_directory(inner, cwd);
@@ -611,20 +641,22 @@ mod tests {
             gate.clone(),
         );
 
-        queue_clipboard(&session.inner, "unfocused".into());
+        queue_clipboard(&session.inner, "unfocused".into(), None);
         assert!(events_rx.try_recv().is_err());
 
         gate.set_policy(true);
         gate.set_focused(true);
-        queue_clipboard(&session.inner, "focused".into());
+        queue_clipboard(&session.inner, "focused".into(), None);
         let event_state = match events_rx.try_recv() {
             Ok(GhosttyUiEvent::Clipboard(state)) => state,
             other => panic!("expected a focused clipboard event, got {other:?}"),
         };
-        assert_eq!(event_state.take_clipboard(), ["focused"]);
+        let copies = event_state.take_clipboard();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].text, "focused");
 
         gate.set_focused(false);
-        queue_clipboard(&session.inner, "lost-focus".into());
+        queue_clipboard(&session.inner, "lost-focus".into(), None);
         assert!(events_rx.try_recv().is_err());
     }
 }

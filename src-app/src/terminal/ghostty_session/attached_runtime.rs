@@ -16,6 +16,59 @@ const CONTROL_REQUEST_SLOTS: usize = 64;
 const ABANDONED_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 const ABANDONED_STREAM_RETRY: Duration = Duration::from_millis(50);
 
+struct StreamDecoder {
+    scanner: InbandScanner,
+    behind: Option<data_stream::Token>,
+    asked_for_at: Instant,
+}
+
+impl StreamDecoder {
+    fn new(stream: &DataStream, behind: Option<data_stream::Token>, asked_for_at: Instant) -> Self {
+        Self {
+            scanner: InbandScanner::new(stream.nonce()),
+            behind,
+            asked_for_at,
+        }
+    }
+
+    fn last_stream_heard(&self, own: data_stream::Token) -> data_stream::Token {
+        self.behind.unwrap_or(own)
+    }
+}
+
+struct LostStream {
+    token: data_stream::Token,
+    received: u64,
+    decoder: StreamDecoder,
+    resumable: bool,
+}
+
+#[derive(Default)]
+struct RequestsSeen {
+    before_restore: u64,
+    counted_from: u64,
+}
+
+impl RequestsSeen {
+    fn on_last_stream(&self, terminal: &ghostty::DisplayTerminal) -> u64 {
+        self.before_restore + (terminal.requests_seen() - self.counted_from)
+    }
+
+    fn restore(&mut self, old: &ghostty::DisplayTerminal, new: &ghostty::DisplayTerminal) {
+        *self = Self {
+            before_restore: self.on_last_stream(old),
+            counted_from: new.requests_seen(),
+        };
+    }
+
+    fn start_stream(&mut self, terminal: &ghostty::DisplayTerminal) {
+        *self = Self {
+            before_restore: 0,
+            counted_from: terminal.requests_seen(),
+        };
+    }
+}
+
 struct ReconnectBackoff {
     first: Duration,
     longest: Duration,
@@ -1325,6 +1378,7 @@ pub(super) fn run_attached_runtime(
     let mut last_recent_output_refresh = None;
     let mut recent_output_pending = false;
     let mut runtime_failed = false;
+    let mut requests_seen = RequestsSeen::default();
     let mut last_autoscroll = Instant::now();
     let mut last_output_at = Instant::now();
     let mut paste_trace = BracketedPasteTrace::default();
@@ -1461,6 +1515,18 @@ pub(super) fn run_attached_runtime(
                         .unbounded_send(GhosttyUiEvent::HostLink(HostLinkState::Ended(end)));
                 }
             }
+            Ok(Some(RuntimeMessage::MissedRequests {
+                missed,
+                asked_for_at,
+            })) => {
+                deliver_missed_requests(
+                    &inner,
+                    requests_seen.on_last_stream(&terminal),
+                    missed,
+                    asked_for_at,
+                );
+                requests_seen.start_stream(&terminal);
+            }
             Ok(Some(RuntimeMessage::HostStream(message))) => {
                 apply_host_stream_message(&inner, &mut terminal, &mut publish_gate, &message);
             }
@@ -1479,6 +1545,7 @@ pub(super) fn run_attached_runtime(
                 drop(snapshot);
                 match restored {
                     Ok(restored) => {
+                        requests_seen.restore(&terminal, &restored);
                         terminal = restored;
                         recompression = super::recompression::HistoryRecompression::new(
                             Instant::now(),
@@ -1660,6 +1727,7 @@ fn apply_host_stream_message(
         }
         data_stream::StreamMessage::Theme(_)
         | data_stream::StreamMessage::ChildExited { .. }
+        | data_stream::StreamMessage::Missed(_)
         | data_stream::StreamMessage::Unknown => return,
     };
     if let Err(error) = applied {
@@ -1782,13 +1850,13 @@ enum Forwarded {
 }
 
 fn forward_stream_bytes(
-    scanner: &mut InbandScanner,
+    decoder: &mut StreamDecoder,
     bytes: &[u8],
     mailbox: &RuntimeMailbox,
     link: &HostLinkShared,
 ) -> Forwarded {
     let mut exited = false;
-    for piece in scanner.feed(bytes) {
+    for piece in decoder.scanner.feed(bytes) {
         match piece {
             Piece::Bytes(bytes) => {
                 if !push_host_output(mailbox, &bytes) {
@@ -1799,7 +1867,17 @@ fn forward_stream_bytes(
                 data_stream::StreamMessage::ChildExited { .. } => exited = true,
                 data_stream::StreamMessage::Unknown => {}
                 message => {
-                    if !send_control_until(mailbox, link, RuntimeMessage::HostStream(message)) {
+                    let message = match message {
+                        data_stream::StreamMessage::Missed(missed) => {
+                            decoder.behind = None;
+                            RuntimeMessage::MissedRequests {
+                                missed,
+                                asked_for_at: decoder.asked_for_at,
+                            }
+                        }
+                        message => RuntimeMessage::HostStream(message),
+                    };
+                    if !send_control_until(mailbox, link, message) {
                         return Forwarded::SinkClosed;
                     }
                 }
@@ -1901,11 +1979,14 @@ fn reopen_host_stream(
     attachment: &HostAttachment,
     mailbox: &RuntimeMailbox,
     link: &HostLinkShared,
-    resume: Option<(data_stream::Token, u64, InbandScanner)>,
+    lost: LostStream,
     backoff: &mut ReconnectBackoff,
     announce: &dyn Fn(HostLinkState),
-) -> Option<(DataStream, InbandScanner)> {
-    let mut resume = resume;
+) -> Option<(DataStream, StreamDecoder)> {
+    let behind = lost.decoder.last_stream_heard(lost.token);
+    let mut resume = lost
+        .resumable
+        .then_some((lost.token, lost.received, lost.decoder));
     let mut last_screen_deadline = None;
     loop {
         if link.stopped() {
@@ -1914,7 +1995,7 @@ fn reopen_host_stream(
             }
             return None;
         }
-        if let Some((token, count, scanner)) = resume.take() {
+        if let Some((token, count, decoder)) = resume.take() {
             match DataStream::resume(
                 attachment.route.endpoint(),
                 data_stream::TERMINAL_SUBPROTOCOL,
@@ -1922,10 +2003,10 @@ fn reopen_host_stream(
                 count,
                 STREAM_OPEN_DEADLINE,
             ) {
-                Ok(stream) => return Some((stream, scanner)),
+                Ok(stream) => return Some((stream, decoder)),
                 Err(paneflow_wire::data::OpenError::Rejected(..)) => {}
                 Err(_) => {
-                    resume = Some((token, count, scanner));
+                    resume = Some((token, count, decoder));
                     backoff.wait(link);
                 }
             }
@@ -1967,7 +2048,11 @@ fn reopen_host_stream(
             Some(end)
         };
         drop(client);
-        match attachment.route.open_stream(&attachment.session) {
+        let asked_for_at = Instant::now();
+        match attachment
+            .route
+            .open_stream_behind(&attachment.session, Some(behind))
+        {
             Ok(opened) => {
                 let HostStream {
                     snapshot,
@@ -1982,9 +2067,9 @@ fn reopen_host_stream(
                     stream.close(CLOSE_STREAM_DONE);
                     return None;
                 }
-                let mut scanner = InbandScanner::new(stream.nonce());
-                match forward_stream_bytes(&mut scanner, &pending, mailbox, link) {
-                    Forwarded::Streaming => return Some((stream, scanner)),
+                let mut decoder = StreamDecoder::new(&stream, Some(behind), asked_for_at);
+                match forward_stream_bytes(&mut decoder, &pending, mailbox, link) {
+                    Forwarded::Streaming => return Some((stream, decoder)),
                     Forwarded::Exited => {
                         stream.close(CLOSE_STREAM_DONE);
                         finish_after_close(attachment, link, mailbox);
@@ -2040,9 +2125,9 @@ fn follow_host_stream(
             .events_tx
             .unbounded_send(GhosttyUiEvent::HostLink(state));
     };
-    let mut scanner = InbandScanner::new(stream.nonce());
+    let mut decoder = StreamDecoder::new(&stream, None, Instant::now());
     let mut stream = stream;
-    match forward_stream_bytes(&mut scanner, &pending, &mailbox, link) {
+    match forward_stream_bytes(&mut decoder, &pending, &mailbox, link) {
         Forwarded::Streaming => {}
         Forwarded::Exited => {
             stream.close(CLOSE_STREAM_DONE);
@@ -2059,10 +2144,10 @@ fn follow_host_stream(
             stream.close(CLOSE_STREAM_DONE);
             return;
         }
-        let resume = match stream.read(FOLLOW_READ_SLICE) {
+        let resumable = match stream.read(FOLLOW_READ_SLICE) {
             StreamRead::Idle => continue,
             StreamRead::Bytes(bytes) => {
-                match forward_stream_bytes(&mut scanner, &bytes, &mailbox, link) {
+                match forward_stream_bytes(&mut decoder, &bytes, &mailbox, link) {
                     Forwarded::Streaming => continue,
                     Forwarded::Exited => {
                         stream.close(CLOSE_STREAM_DONE);
@@ -2081,21 +2166,27 @@ fn follow_host_stream(
                         finish_after_close(&attachment, link, &mailbox);
                         return;
                     }
-                    AfterClose::Reopen => None,
-                    AfterClose::Resume => Some((stream.token(), stream.received(), scanner)),
+                    AfterClose::Reopen => false,
+                    AfterClose::Resume => true,
                 }
             }
-            StreamRead::Dropped => Some((stream.token(), stream.received(), scanner)),
+            StreamRead::Dropped => true,
         };
-        if resume.is_some() {
+        if resumable {
             lose_link(link, &announce);
         } else {
             announce(HostLinkState::CatchingUp);
         }
-        match reopen_host_stream(&attachment, &mailbox, link, resume, &mut backoff, &announce) {
-            Some((reopened, reopened_scanner)) => {
+        let lost = LostStream {
+            token: stream.token(),
+            received: stream.received(),
+            decoder,
+            resumable,
+        };
+        match reopen_host_stream(&attachment, &mailbox, link, lost, &mut backoff, &announce) {
+            Some((reopened, reopened_decoder)) => {
                 stream = reopened;
-                scanner = reopened_scanner;
+                decoder = reopened_decoder;
                 link.attached.store(true, Ordering::Release);
                 link.resize_after_reconnect.store(true, Ordering::Release);
                 if let Some(control) = control.upgrade() {
@@ -2151,7 +2242,7 @@ mod tests {
         created: &paneflow_host::SessionSummary,
     ) -> (HostAttachment, HostStream) {
         let session = &created.manifest.session;
-        let stream = crate::terminal::host_link::open_host_stream(endpoint, session)
+        let stream = crate::terminal::host_link::open_host_stream(endpoint, session, None)
             .expect("the data stream opens");
         (
             HostAttachment {
@@ -2503,7 +2594,8 @@ mod tests {
             let session = serde_json::from_value(surface["session"].clone()).unwrap();
             let generation = client.inspect(&session).unwrap().manifest.generation;
             let stream =
-                crate::terminal::host_link::open_host_stream(&server.endpoint, &session).unwrap();
+                crate::terminal::host_link::open_host_stream(&server.endpoint, &session, None)
+                    .unwrap();
             let attachment = HostAttachment {
                 route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
                 hello,
@@ -5721,7 +5813,7 @@ paneflow.bind('y','broken')
         let (attachment, opened) = test_attachment(&endpoint, &hello, &created);
         let token = opened.stream.token();
         let received = opened.stream.received();
-        let scanner = InbandScanner::new(opened.stream.nonce());
+        let decoder = StreamDecoder::new(&opened.stream, None, Instant::now());
         opened.stream.drop_without_close();
         let link = HostLinkShared::default();
         link.stop.store(true, Ordering::Release);
@@ -5729,7 +5821,12 @@ paneflow.bind('y','broken')
             &attachment,
             &pending.mailbox,
             &link,
-            Some((token, received, scanner)),
+            LostStream {
+                token,
+                received,
+                decoder,
+                resumable: true,
+            },
             &mut ReconnectBackoff::new(RuntimeTimings::default()),
             &|_| {},
         );
@@ -5822,6 +5919,18 @@ paneflow.bind('y','broken')
             crate::terminal::pty_session::TerminalState,
             crate::terminal::pty_session::TerminalBackendEvents,
         ) {
+            let mut state = self.attached_state();
+            let events = state.take_backend_events();
+            (state, events)
+        }
+
+        fn attached_state(&mut self) -> crate::terminal::pty_session::TerminalState {
+            let stream = self.stream.take().unwrap_or_else(|| {
+                self.attachment
+                    .route
+                    .open_stream(self.session())
+                    .expect("another stream")
+            });
             let (mut state, pending) =
                 crate::terminal::pty_session::TerminalState::new_pending(80, 24);
             let quick_reconnect = RuntimeTimings {
@@ -5834,13 +5943,12 @@ paneflow.bind('y','broken')
                 .start_attached(
                     pending.ghostty.with_timings(quick_reconnect),
                     self.attachment.clone(),
-                    self.stream.take().expect("the opened stream"),
+                    stream,
                     10_000,
                 )
                 .expect("attached mirror");
-            let events = state.take_backend_events();
             state.promote();
-            (state, events)
+            state
         }
 
         fn session(&self) -> &paneflow_config::schema::SessionId {
@@ -5854,16 +5962,49 @@ paneflow.bind('y','broken')
         }
 
         fn prints(&self, bytes: usize, last: &str) -> String {
-            let line = format!("{}\r\n", "e".repeat(70));
             std::fs::write(
                 self.home.path().join("flood.txt"),
-                line.repeat(bytes / line.len()) + last + "\r\n",
+                filler(bytes) + last + "\r\n",
             )
             .expect("the flood file");
             #[cfg(windows)]
             return "type flood.txt".to_owned();
             #[cfg(unix)]
             return "cat flood.txt".to_owned();
+        }
+
+        fn writes(&self, parts: &[&str]) {
+            std::fs::write(self.home.path().join("output.txt"), parts.concat())
+                .expect("the output file");
+        }
+
+        fn floods(&self, bytes: usize) -> String {
+            let end = format!("FLOODED_{bytes}_END");
+            self.types(&[&filler(bytes), &end]);
+            eventually("the program never ended its flood", || {
+                self.just_printed(&end)
+            });
+            end
+        }
+
+        fn asks(&self, requests: &[&str], end: &str) {
+            self.types(&[&requests.concat(), end]);
+            eventually("the server never read the requests", || {
+                self.text().contains(end)
+            });
+        }
+
+        fn types(&self, parts: &[&str]) {
+            self.writes(parts);
+            self.runs(PRINT_OUTPUT);
+        }
+
+        fn just_printed(&self, marker: &str) -> bool {
+            let journal = self.host.data_source(self.session(), None).unwrap().2;
+            let recent = journal.end_offset().saturating_sub(4096);
+            journal
+                .read(recent, 4096)
+                .is_ok_and(|slice| String::from_utf8_lossy(&slice.data).contains(marker))
         }
 
         fn text(&self) -> String {
@@ -5899,6 +6040,11 @@ paneflow.bind('y','broken')
                 let _ = server.stop();
             }
         }
+    }
+
+    fn filler(bytes: usize) -> String {
+        let line = format!("{}\r\n", "e".repeat(70));
+        line.repeat(bytes / line.len())
     }
 
     fn prints_once(marker: &str) -> String {
@@ -6115,5 +6261,405 @@ paneflow.bind('y','broken')
         let shown = pane.screen_text().unwrap_or_default();
         assert!(!shown.contains("OLDER_THAN_THE_SNAPSHOT"), "{shown}");
         pane.shutdown();
+    }
+
+    struct Copy {
+        text: &'static str,
+        base64: &'static str,
+    }
+
+    const READ_COPY: Copy = Copy {
+        text: "read copy",
+        base64: "cmVhZCBjb3B5",
+    };
+    const REPLACED_COPY: Copy = Copy {
+        text: "replaced copy",
+        base64: "cmVwbGFjZWQgY29weQ==",
+    };
+    const LAST_COPY: Copy = Copy {
+        text: "last copy",
+        base64: "bGFzdCBjb3B5",
+    };
+
+    fn notifies(body: &str) -> String {
+        format!("\x1b]9;{body}\x07")
+    }
+
+    fn copies(copy: &Copy) -> String {
+        format!("\x1b]52;c;{}\x07", copy.base64)
+    }
+
+    fn a_shell_whose_panes_fall_behind_after_64_kib() -> HostedShell {
+        HostedShell::open(paneflow_host::HostTimings {
+            output_tail_bytes: 64 * 1024,
+            checkpoint_admission_deadline: Duration::from_millis(50),
+            ..paneflow_host::HostTimings::default()
+        })
+    }
+
+    struct CutOff {
+        _full_staging: Box<dyn std::any::Any>,
+    }
+
+    fn cut_off(
+        shell: &HostedShell,
+        pane: &GhosttySession,
+        mut link: impl FnMut() -> HostLinkState,
+        mut flood: impl FnMut(usize) -> String,
+    ) -> CutOff {
+        eventually("the pane never attached", || {
+            link() == HostLinkState::Attached
+        });
+        let mut bytes = 256 * 1024;
+        loop {
+            let held = pane.hold_runtime_for_test();
+            let end = flood(bytes);
+            let full_staging = [(); 2].map(|()| {
+                shell
+                    .host
+                    .checkpoint(shell.session(), None)
+                    .expect("a staging slot")
+            });
+            assert!(held.still_held());
+            held.release();
+            let mut cut = false;
+            eventually("the pane neither caught up nor was cut off", || {
+                cut = link() == HostLinkState::CatchingUp;
+                cut || pane
+                    .screen_text()
+                    .is_some_and(|screen| screen.contains(&end))
+            });
+            if cut {
+                return CutOff {
+                    _full_staging: Box::new(full_staging),
+                };
+            }
+            bytes *= 2;
+        }
+    }
+
+    const FLOOD_BYTES: usize = 1024 * 1024;
+    const PRINT_OUTPUT: &str = if cfg!(windows) {
+        "type output.txt"
+    } else {
+        "cat output.txt"
+    };
+
+    #[gpui::test]
+    fn a_window_whose_pane_fell_behind_notifies_and_copies_what_the_skipped_text_asked_for(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (notified, copied) = a_window_catches_up_after(cx, |_, _| {}, |_, _| {});
+        assert_eq!(notified, ["read in time", "build finished"]);
+        assert_eq!(copied, LAST_COPY.text);
+    }
+
+    #[gpui::test]
+    fn a_skipped_copy_never_replaces_what_the_user_copied_in_paneflow_since(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (notified, copied) = a_window_catches_up_after(
+            cx,
+            |_, _| {},
+            |_, cx| {
+                cx.update(|_, cx| {
+                    crate::user_clipboard::copy(cx, gpui::ClipboardItem::new_string("mine".into()));
+                });
+            },
+        );
+        assert_eq!(notified, ["read in time", "build finished"]);
+        assert_eq!(copied, "mine");
+    }
+
+    #[gpui::test]
+    fn a_skipped_copy_never_replaces_what_the_user_copied_in_another_app_since(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (notified, copied) = a_window_catches_up_after(
+            cx,
+            |_, _| {},
+            |_, cx| {
+                cx.deactivate_window();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("theirs".into()));
+                cx.update(|window, _| window.activate_window());
+                cx.run_until_parked();
+            },
+        );
+        assert_eq!(notified, ["read in time", "build finished"]);
+        assert_eq!(copied, "theirs");
+    }
+
+    #[gpui::test]
+    fn a_window_left_and_entered_again_without_drawing_a_frame_drops_a_skipped_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stop_drawing = |view: &gpui::Entity<crate::terminal::TerminalView>,
+                            cx: &mut gpui::VisualTestContext| {
+            cx.skip_drawing();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            view.update(cx, |view, _| view.apply_terminal_focus(true));
+        };
+        let (notified, copied) = a_window_catches_up_after(cx, stop_drawing, |view, cx| {
+            cx.deactivate_window();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("theirs".into()));
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            view.update(cx, |view, _| view.apply_terminal_focus(true));
+        });
+        assert_eq!(notified, ["read in time", "build finished"]);
+        assert_eq!(copied, "theirs");
+    }
+
+    fn a_window_catches_up_after(
+        cx: &mut gpui::TestAppContext,
+        before: impl FnOnce(&gpui::Entity<crate::terminal::TerminalView>, &mut gpui::VisualTestContext),
+        meanwhile: impl FnOnce(
+            &gpui::Entity<crate::terminal::TerminalView>,
+            &mut gpui::VisualTestContext,
+        ),
+    ) -> (Vec<String>, String) {
+        use crate::terminal::{TerminalEvent, TerminalView};
+        use gpui::Focusable as _;
+
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = a_shell_whose_panes_fall_behind_after_64_kib();
+        let state = shell.attached_state();
+        let pane = state.ghostty_session();
+        let notified = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = notified.clone();
+        let (view, cx) =
+            cx.add_window_view(|_, cx| TerminalView::from_state_for_test(1, state, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.focus_handle(cx), cx);
+            cx.subscribe(&view, move |_, event: &TerminalEvent, _| {
+                if let TerminalEvent::ProgramNotification { body, .. } = event {
+                    heard.borrow_mut().push(body.clone());
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        let copied = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        };
+
+        shell.types(&[&notifies("read in time"), &copies(&READ_COPY)]);
+        eventually("the pane never followed its program", || {
+            cx.run_until_parked();
+            !notified.borrow().is_empty() && copied(cx) == READ_COPY.text
+        });
+
+        before(&view, cx);
+        let behind = cut_off(
+            &shell,
+            &pane,
+            || {
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| view.terminal.host_link.clone())
+            },
+            |bytes| shell.floods(bytes),
+        );
+        shell.asks(
+            &[
+                &copies(&REPLACED_COPY),
+                &notifies("build finished"),
+                &copies(&LAST_COPY),
+            ],
+            "ASKED_WHILE_BEHIND",
+        );
+        meanwhile(&view, cx);
+        drop(behind);
+        eventually("the pane never caught up", || {
+            cx.run_until_parked();
+            pane.screen_text()
+                .is_some_and(|screen| screen.contains("ASKED_WHILE_BEHIND"))
+        });
+        shell.types(&["READ_AFTERWARDS"]);
+        eventually("the pane never read on after it caught up", || {
+            cx.run_until_parked();
+            pane.screen_text()
+                .is_some_and(|screen| screen.contains("READ_AFTERWARDS"))
+        });
+        cx.run_until_parked();
+
+        pane.shutdown();
+        let notified = notified.borrow().clone();
+        (notified, copied(cx))
+    }
+
+    struct WatchedPane {
+        state: crate::terminal::pty_session::TerminalState,
+        events: crate::terminal::pty_session::TerminalBackendEvents,
+    }
+
+    impl WatchedPane {
+        fn of(shell: &mut HostedShell, focused: bool) -> Self {
+            let mut state = shell.attached_state();
+            state.set_terminal_focused(focused);
+            let events = state.take_backend_events();
+            Self { state, events }
+        }
+
+        fn shows(&mut self, marker: &str) {
+            eventually(marker, || {
+                take_events(&mut self.state, &mut self.events);
+                self.state
+                    .ghostty_session()
+                    .screen_text()
+                    .is_some_and(|screen| screen.contains(marker))
+            });
+            take_events(&mut self.state, &mut self.events);
+        }
+
+        fn cut_off(&mut self, shell: &HostedShell, flood: impl FnMut(usize) -> String) -> CutOff {
+            let Self { state, events } = self;
+            let pane = state.ghostty_session();
+            cut_off(
+                shell,
+                &pane,
+                || {
+                    take_events(state, events);
+                    state.host_link.clone()
+                },
+                flood,
+            )
+        }
+
+        fn falls_behind_while(&mut self, shell: &HostedShell, output: &[&str], end: &str) {
+            let behind = self.cut_off(shell, |bytes| shell.floods(bytes));
+            shell.asks(output, end);
+            drop(behind);
+            self.shows(end);
+        }
+
+        fn notified(&self) -> Vec<&str> {
+            self.state
+                .pending_notifications
+                .iter()
+                .map(|asked| asked.body.as_str())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_pane_that_falls_behind_twice_and_one_that_never_does_each_hear_a_request_once() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings {
+            output_tail_bytes: FLOOD_BYTES / 4,
+            checkpoint_admission_deadline: Duration::from_millis(50),
+            ..paneflow_host::HostTimings::default()
+        });
+        let mut slow = WatchedPane::of(&mut shell, true);
+        let mut prompt = WatchedPane::of(&mut shell, true);
+        shell.types(&[&notifies("read"), &copies(&READ_COPY), "READ_IN_TIME"]);
+        slow.shows("READ_IN_TIME");
+        prompt.shows("READ_IN_TIME");
+
+        let half_of_what_the_server_keeps = filler(FLOOD_BYTES / 8);
+        for requests in [
+            [
+                copies(&REPLACED_COPY),
+                notifies("first build"),
+                copies(&LAST_COPY),
+            ]
+            .concat(),
+            [notifies("second build"), copies(&REPLACED_COPY)].concat(),
+        ] {
+            let flood = prompt.notified().len();
+            let behind = slow.cut_off(&shell, |bytes| {
+                let mut end = String::new();
+                for step in 0..bytes / half_of_what_the_server_keeps.len() + 1 {
+                    end = format!("STEP_{flood}_{bytes}_{step}_END");
+                    shell.types(&[&half_of_what_the_server_keeps, &end]);
+                    prompt.shows(&end);
+                }
+                end
+            });
+            let asked = format!("ASKED_{flood}");
+            shell.asks(&[&requests], &asked);
+            prompt.shows(&asked);
+            drop(behind);
+            slow.shows(&asked);
+        }
+        shell.types(&[&copies(&READ_COPY), "READ_AFTERWARDS"]);
+        slow.shows("READ_AFTERWARDS");
+        prompt.shows("READ_AFTERWARDS");
+
+        let notified = ["read", "first build", "second build"];
+        assert_eq!(slow.notified(), notified);
+        assert_eq!(prompt.notified(), notified);
+        assert_eq!(
+            slow.state.pending_clipboard_ops,
+            [&READ_COPY, &LAST_COPY, &REPLACED_COPY, &READ_COPY].map(|copy| copy.text)
+        );
+        assert_eq!(
+            prompt.state.pending_clipboard_ops,
+            [
+                &READ_COPY,
+                &REPLACED_COPY,
+                &LAST_COPY,
+                &REPLACED_COPY,
+                &READ_COPY
+            ]
+            .map(|copy| copy.text)
+        );
+        slow.state.ghostty_session().shutdown();
+        prompt.state.ghostty_session().shutdown();
+    }
+
+    #[test]
+    fn a_skipped_copy_needs_the_same_focus_and_policy_as_a_read_one() {
+        use paneflow_config::schema::Osc52ClipboardConfig;
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = a_shell_whose_panes_fall_behind_after_64_kib();
+        for (focused, policy, end) in [
+            (false, Osc52ClipboardConfig::Copy, "UNFOCUSED_FLOOD"),
+            (true, Osc52ClipboardConfig::Off, "FORBIDDEN_FLOOD"),
+        ] {
+            let mut pane = WatchedPane::of(&mut shell, focused);
+            pane.state.osc52_policy = policy;
+            pane.state.promote();
+            pane.falls_behind_while(&shell, &[&copies(&LAST_COPY), &notifies(end)], end);
+            pane.state.set_terminal_focused(true);
+            shell.types(&["AFTER_", end]);
+            pane.shows(&format!("AFTER_{end}"));
+            assert_eq!(pane.notified(), [end], "the pane did catch up");
+            assert!(pane.state.pending_clipboard_ops.is_empty(), "{end}");
+            pane.state.ghostty_session().shutdown();
+        }
+    }
+
+    #[test]
+    fn a_pane_behind_when_its_program_ends_still_notifies() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = a_shell_whose_panes_fall_behind_after_64_kib();
+        let mut pane = WatchedPane::of(&mut shell, true);
+        let held = pane.state.ghostty_session().hold_runtime_for_test();
+        let filler = filler(FLOOD_BYTES);
+        shell.writes(&[
+            &filler,
+            &notifies("build finished"),
+            &filler[..2 * 64 * 1024],
+        ]);
+        shell.runs(&format!("{PRINT_OUTPUT}&& exit"));
+        eventually("the program never ended", || {
+            shell
+                .host
+                .inspect(shell.session())
+                .is_ok_and(|summary| !summary.live)
+        });
+        assert!(held.still_held());
+        held.release();
+        eventually("the pane never learned that its program ended", || {
+            take_events(&mut pane.state, &mut pane.events);
+            matches!(pane.state.host_link, HostLinkState::Ended(_))
+        });
+        assert_eq!(pane.notified(), ["build finished"]);
+        pane.state.ghostty_session().shutdown();
     }
 }

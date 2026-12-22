@@ -394,6 +394,7 @@ mod tests {
                 },
                 appearance: None,
                 runtime_id: 7,
+                requests: paneflow_terminal_ghostty::RecentRequests::default(),
             },
             child_exited: serde_json::json!({"type": "child_exited"}),
             kept_until,

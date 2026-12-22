@@ -487,9 +487,17 @@ impl HostRoute {
         &self,
         session: &SessionId,
     ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
+        self.open_stream_behind(session, None)
+    }
+
+    pub(super) fn open_stream_behind(
+        &self,
+        session: &SessionId,
+        behind: Option<paneflow_host::data_stream::Token>,
+    ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
         match self {
-            Self::Local(path) => open_host_stream(path, session),
-            Self::Remote(link) => open_stream_on(link, session),
+            Self::Local(path) => open_host_stream(path, session, behind),
+            Self::Remote(link) => open_stream_on(link, session, behind),
         }
     }
 }
@@ -524,15 +532,17 @@ impl std::fmt::Debug for HostStream {
 pub(crate) fn open_host_stream(
     endpoint: &Path,
     session: &SessionId,
+    behind: Option<paneflow_host::data_stream::Token>,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
     let link = crate::control_link::link(endpoint)
         .map_err(|e| paneflow_host::data_stream::StreamOpenError::Io(e.to_string()))?;
-    open_stream_on(&link, session)
+    open_stream_on(&link, session, behind)
 }
 
 fn open_stream_on(
     link: &Link,
     session: &SessionId,
+    behind: Option<paneflow_host::data_stream::Token>,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
     use paneflow_host::data_stream::{
         DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, Ticket, read_snapshot,
@@ -565,10 +575,11 @@ fn open_stream_on(
         .as_str()
         .and_then(Ticket::decode)
         .ok_or_else(|| StreamOpenError::Io("data.connect returned no ticket".into()))?;
-    let mut stream = DataStream::hello(
+    let mut stream = DataStream::hello_behind(
         link.endpoint(),
         TERMINAL_SUBPROTOCOL,
         ticket,
+        behind,
         STREAM_OPEN_DEADLINE,
     )?;
     let (snapshot, pending) = read_snapshot(&mut stream, STREAM_OPEN_DEADLINE)?;

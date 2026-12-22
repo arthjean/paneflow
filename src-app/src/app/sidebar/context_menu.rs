@@ -672,7 +672,7 @@ impl PaneFlowApp {
         };
         match action {
             PaneMenuAction::Copy { value, toast } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                crate::user_clipboard::copy(cx, ClipboardItem::new_string(value.clone()));
                 self.show_toast(*toast, cx);
             }
             PaneMenuAction::Fork => self.fork_conversation_in(source, window, cx),

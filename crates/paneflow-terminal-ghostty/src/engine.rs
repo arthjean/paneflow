@@ -184,6 +184,18 @@ impl DisplayTerminal {
         self.callbacks.drain()
     }
 
+    pub fn keep_recent_requests(&mut self) {
+        self.callbacks.keep_recent_requests();
+    }
+
+    pub fn recent_requests(&self) -> crate::RecentRequests {
+        self.callbacks.recent_requests().clone()
+    }
+
+    pub fn requests_seen(&self) -> u64 {
+        self.callbacks.recent_requests().seen
+    }
+
     pub fn program_status(
         &self,
     ) -> std::cell::Ref<'_, crate::program_status::ProgramStatusRecords> {

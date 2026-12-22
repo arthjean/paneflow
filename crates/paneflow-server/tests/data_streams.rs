@@ -610,7 +610,11 @@ fn bad_tickets_and_handshakes_are_rejected() {
     let endpoint = harness.endpoint.clone();
 
     let used = harness.ticket(&session);
-    let mut extended = Handshake::Hello { ticket: used }.encode();
+    let mut extended = Handshake::Hello {
+        ticket: used,
+        behind: None,
+    }
+    .encode();
     extended.extend_from_slice(b"fields of a later version");
     let (welcome, _) = {
         let mut socket =

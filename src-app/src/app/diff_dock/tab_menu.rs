@@ -141,17 +141,19 @@ impl PaneFlowApp {
                 match (action, index) {
                     (TabMenuAction::CopyPath, _) => {
                         if let Some(path) = &path {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                path.to_string_lossy().into_owned(),
-                            ));
+                            crate::user_clipboard::copy(
+                                cx,
+                                ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                            );
                             this.show_toast("Copied path", cx);
                         }
                     }
                     (TabMenuAction::CopyRelativePath, _) => {
                         if let Some(path) = &path {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                workspace_relative_path(&root, path),
-                            ));
+                            crate::user_clipboard::copy(
+                                cx,
+                                ClipboardItem::new_string(workspace_relative_path(&root, path)),
+                            );
                             this.show_toast("Copied relative path", cx);
                         }
                     }

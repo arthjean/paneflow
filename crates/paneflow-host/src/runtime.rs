@@ -115,6 +115,7 @@ pub struct Checkpoint {
     pub cell: CellSize,
     pub appearance: Option<SessionAppearance>,
     pub runtime_id: u64,
+    pub requests: ghostty::RecentRequests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1228,6 +1229,7 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     terminal
         .set_continuation_max_bytes(CONTINUATION_MAX_BYTES)
         .map_err(|e| format!("continuation tracking could not be enabled: {e}"))?;
+    terminal.keep_recent_requests();
     if let Err(error) = terminal.set_terminfo_name(TERMINFO_NAME) {
         log::warn!("paneflow-host: terminfo name could not be configured: {error}");
     }
@@ -2564,6 +2566,7 @@ fn checkpoint(
         cell: DEFAULT_CELL,
         appearance: None,
         runtime_id: 0,
+        requests: terminal.recent_requests(),
     })
 }
 

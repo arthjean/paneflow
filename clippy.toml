@@ -1,2 +1,5 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "gpui::App::write_to_clipboard", reason = "call crate::user_clipboard::copy, so that a late program copy never replaces the user's" },
+]

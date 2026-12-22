@@ -1187,7 +1187,7 @@ impl TerminalView {
                         SelectionCopy::Text(text) => {
                             #[cfg(target_os = "linux")]
                             cx.write_to_primary(ClipboardItem::new_string(text.clone()));
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
                             view.start_copy_flash();
                             cx.emit(TerminalEvent::SelectionCopied);
                         }
@@ -1212,7 +1212,7 @@ impl TerminalView {
             return;
         }
         if let Some(text) = self.terminal.session_backend().selection_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
             self.start_copy_flash();
             cx.notify();
         }
@@ -1227,7 +1227,7 @@ impl TerminalView {
                     if let Some(text) = text.filter(|text| !text.is_empty()) {
                         #[cfg(target_os = "linux")]
                         cx.write_to_primary(ClipboardItem::new_string(text.clone()));
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
                         cx.emit(TerminalEvent::SelectionCopied);
                     }
                     view.terminal.dirty = true;

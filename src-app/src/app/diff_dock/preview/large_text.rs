@@ -774,9 +774,10 @@ impl LargeTextView {
         cx.spawn(async move |this, cx| {
             let bytes = read.await;
             let _ = this.update(cx, |_: &mut Self, cx| match bytes {
-                Ok(bytes) => cx.write_to_clipboard(ClipboardItem::new_string(
-                    String::from_utf8_lossy(&bytes).into_owned(),
-                )),
+                Ok(bytes) => crate::user_clipboard::copy(
+                    cx,
+                    ClipboardItem::new_string(String::from_utf8_lossy(&bytes).into_owned()),
+                ),
                 Err(err) => cx.emit(PreviewEvent::Toast(err.message().into())),
             });
         })

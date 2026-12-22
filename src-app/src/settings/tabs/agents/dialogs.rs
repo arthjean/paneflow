@@ -804,7 +804,10 @@ fn copy_row(
         Some(
             kit::icon_button(id, copy_label, COPY_ICON, ink)
                 .on_activate(cx.listener(move |_, _: &ClickEvent, _w, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                    crate::user_clipboard::copy(
+                        cx,
+                        gpui::ClipboardItem::new_string(copied.clone()),
+                    );
                 }))
                 .into_any_element(),
         ),

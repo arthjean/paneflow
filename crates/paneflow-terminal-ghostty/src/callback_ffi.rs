@@ -11,8 +11,8 @@ use crate::{
 };
 
 const MAX_CALLBACK_BYTES: usize = 64 * 1024;
-const MAX_METADATA_BYTES: usize = 4096;
-pub(crate) const MAX_CLIPBOARD_BYTES: usize = 100 * 1024;
+pub const MAX_METADATA_BYTES: usize = 4096;
+pub const MAX_CLIPBOARD_BYTES: usize = 100 * 1024;
 const EMPTY_RESPONSE: &[u8] = b"";
 
 pub(crate) unsafe extern "C" fn write_pty(

@@ -15,6 +15,7 @@ mod model;
 #[cfg(ghostty_native)]
 mod osc7;
 pub mod program_status;
+mod recent_requests;
 mod search;
 
 macro_rules! native_modules {
@@ -60,6 +61,8 @@ native_modules!(
 );
 
 #[cfg(ghostty_native)]
+pub use callback_ffi::{MAX_CLIPBOARD_BYTES, MAX_METADATA_BYTES};
+#[cfg(ghostty_native)]
 pub use color::{PALETTE_LEN, PaletteMask, default_palette, generate_palette};
 pub use error::{GhosttyError, Result};
 #[cfg(ghostty_native)]
@@ -81,6 +84,9 @@ pub use model::{
     Rgb, RowId, RowIdentity, Scroll, SearchMatch, SearchResult, SelectionRange, SemanticPromptKind,
     TerminalAppearance, TerminalMemoryUsage, UnderlineStyle, UnknownSequenceKind, WideCell,
     WindowSize,
+};
+pub use recent_requests::{
+    MAX_RECENT_NOTIFICATIONS, RecentCopy, RecentNotification, RecentRequests,
 };
 pub use search::{
     MAX_QUERY_LEN, MAX_SEARCH_CELLS, NativeSearchSnapshot, SEARCH_CHUNK_CELLS, SearchChunk,

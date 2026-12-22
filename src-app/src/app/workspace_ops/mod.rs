@@ -645,7 +645,7 @@ impl PaneFlowApp {
             return;
         };
 
-        cx.write_to_clipboard(ClipboardItem::new_string(ws.cwd.clone()));
+        crate::user_clipboard::copy(cx, ClipboardItem::new_string(ws.cwd.clone()));
         self.show_toast("Path copied", cx);
         self.workspace_menu_open = None;
         cx.notify();
