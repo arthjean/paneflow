@@ -39,6 +39,7 @@ pub enum PersistError {
 pub struct SessionPersistence {
     revision: AtomicU64,
     written: AtomicU64,
+    outcome: AtomicU64,
     removed: AtomicBool,
     reserved: AtomicBool,
     seed_skipped: AtomicBool,
@@ -69,6 +70,22 @@ impl SessionPersistence {
 
     pub fn next_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn expect_outcome(&self) {
+        self.outcome
+            .store(self.revision.load(Ordering::Acquire) + 1, Ordering::Release);
+    }
+
+    pub fn unsaved_reason(&self) -> Option<String> {
+        let error = self.error();
+        if self.written_revision() >= self.outcome.load(Ordering::Acquire) {
+            return error;
+        }
+        Some(match error {
+            Some(error) => format!("this outcome is not saved yet: {error}"),
+            None => "this outcome is not saved yet".to_string(),
+        })
     }
 
     pub fn written_revision(&self) -> u64 {

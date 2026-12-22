@@ -318,7 +318,7 @@ session_method!(
 session_method!(
     SessionStop,
     "session.stop",
-    "Stop a live session.",
+    "Stop a live session. A `durability_error` in the reply means that the stop is not saved to disk yet.",
     GenerationParams,
     Audience::Anyone,
     ScopeRule::Workspace,

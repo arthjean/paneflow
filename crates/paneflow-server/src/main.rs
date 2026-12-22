@@ -303,6 +303,7 @@ fn session(home: &Path, command: SessionCommand) -> i32 {
         }
     };
     let owner = client.identity().host_instance.clone();
+    let stopping = matches!(command, SessionCommand::Stop { .. });
     let outcome = match command {
         SessionCommand::List { workspace } => {
             let mut params = json!({});
@@ -368,7 +369,14 @@ fn session(home: &Path, command: SessionCommand) -> i32 {
     match outcome {
         Ok(mut value) => {
             escape_resume_records(&mut value);
-            print_json(&value)
+            let printed = print_json(&value);
+            match value["durability_error"].as_str().filter(|_| stopping) {
+                Some(unsaved) => {
+                    eprintln!("paneflow-server: the session stopped, but {unsaved}");
+                    EXIT_RUNTIME
+                }
+                None => printed,
+            }
         }
         Err(error) => {
             eprintln!("paneflow-server: {error}");

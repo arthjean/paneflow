@@ -53,6 +53,10 @@ impl HostTimings {
             .max(self.critical_write_deadline)
     }
 
+    pub(crate) fn stop_response_window(&self) -> Duration {
+        self.launch_response_budget.max(self.stop_action_budget)
+    }
+
     pub fn scan_period(&self) -> Duration {
         paced(self.viewport_scan_interval)
     }
@@ -161,6 +165,13 @@ mod tests {
         assert_eq!(zero.control_idle_period(), SHORTEST_PERIOD);
         assert_eq!(zero.keepalive_period(), SHORTEST_PERIOD);
         assert_eq!(zero.scan_period(), SHORTEST_PERIOD);
+    }
+
+    #[test]
+    fn a_launch_and_a_stop_answer_before_their_client_gives_up() {
+        let production = HostTimings::default();
+        assert!(production.launch_response_budget < crate::protocol::REQUEST_DEADLINE);
+        assert!(production.stop_response_window() < crate::protocol::REQUEST_DEADLINE);
     }
 
     #[test]

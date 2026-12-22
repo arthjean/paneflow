@@ -75,12 +75,17 @@ impl SessionHost {
             .unwrap_or_default();
         let now = now_ms();
         let mut changed = false;
+        #[cfg(test)]
+        self.barrier(super::Barrier::ProgramAdmitted);
         self.commit_with_resume_attempt(
             manifest,
             durability,
             Some(generation),
             WriteClass::Critical,
             |record, attempt| {
+                if !record.lifecycle.is_running() {
+                    return;
+                }
                 changed = record.program_resume.apply(
                     outcome,
                     |_| admission,
@@ -222,12 +227,17 @@ impl SessionHost {
             started_at: command.started_at,
         };
         let mut changed = false;
+        #[cfg(test)]
+        self.barrier(super::Barrier::ProgramAdmitted);
         self.commit(
             &target.manifest,
             durability,
             Some(target.generation),
             WriteClass::Critical,
             |record| {
+                if !record.lifecycle.is_running() {
+                    return;
+                }
                 let shimmed = admission
                     .ancestors
                     .first()
@@ -349,24 +359,6 @@ impl SessionHost {
                 .program_resume
                 .remove_exited(now, self.timings.resume_exit_grace);
         });
-    }
-
-    pub(super) fn discard_program_resume(
-        &self,
-        session: &SessionId,
-    ) -> Result<SessionSummary, HostError> {
-        let target = {
-            let sessions = self.lock_sessions();
-            sessions
-                .get(session)
-                .map(|record| (Arc::clone(&record.manifest), Arc::clone(&record.durability)))
-        };
-        if let Some((manifest, durability)) = target {
-            self.commit(&manifest, &durability, None, WriteClass::Final, |record| {
-                let _ = record.program_resume.discard_all();
-            });
-        }
-        self.inspect(session)
     }
 
     fn lock_resume_watches(
@@ -1006,7 +998,7 @@ impl SessionHost {
         {
             return Ok(held);
         }
-        self.record_attempt(session, attempt, outcome, None)
+        self.record_attempt(session, attempt, outcome, None, WriteClass::Critical)
     }
 
     pub fn resume_start_from_unplaced_caller(
@@ -1022,8 +1014,14 @@ impl SessionHost {
         if !self.runs_in_pane(session, caller) {
             return None;
         }
-        self.record_attempt(session, attempt, ReportedAttempt::Started { pid }, None)
-            .ok()
+        self.record_attempt(
+            session,
+            attempt,
+            ReportedAttempt::Started { pid },
+            None,
+            WriteClass::Critical,
+        )
+        .ok()
     }
 
     fn hold_early_start(
@@ -1063,6 +1061,7 @@ impl SessionHost {
                 &attempt,
                 ReportedAttempt::Started { pid: program.pid },
                 Some(program.started_at),
+                WriteClass::Final,
             )
         } else {
             Err(HostError::ResumeRefused(ResumeRefusal::NotInPane))
@@ -1087,6 +1086,7 @@ impl SessionHost {
         attempt: &AttemptId,
         outcome: ReportedAttempt,
         expected_start: Option<u64>,
+        class: WriteClass,
     ) -> Result<ResumeAttemptReport, HostError> {
         let (manifest, durability, runtime, pending) = {
             let sessions = self.lock_sessions();
@@ -1146,7 +1146,7 @@ impl SessionHost {
                     &manifest,
                     &durability,
                     Some(generation),
-                    WriteClass::Critical,
+                    class,
                     |current, report| {
                         let Some(report) = report.as_mut().filter(|report| {
                             report.attempt.as_ref() == Some(attempt)
@@ -1191,7 +1191,7 @@ impl SessionHost {
                     &manifest,
                     &durability,
                     None,
-                    WriteClass::Critical,
+                    class,
                     |current, report| {
                         let Some(report) = report.as_mut().filter(|report| {
                             report.attempt.as_ref() == Some(attempt) && report.outcome.is_open()
@@ -1284,7 +1284,7 @@ pub fn parse_attempt_failure(reason: &str) -> Option<AttemptFailure> {
     }
 }
 
-fn pane_origin(
+pub(super) fn pane_origin(
     runtime: &crate::runtime::SessionRuntime,
     spawn_cwd: String,
     helper_dir: Option<String>,

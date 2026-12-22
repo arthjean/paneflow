@@ -54,6 +54,22 @@ pub const FINAL_TEXT_SETTLE_DEADLINE: Duration = Duration::from_secs(2);
 pub type OperationId = u64;
 
 type Durability = Arc<SessionPersistence>;
+type EndedRecord = (Arc<Mutex<SessionManifest>>, Durability);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SavedPrograms {
+    Keep,
+    Discard,
+}
+
+impl SavedPrograms {
+    fn settle(self, manifest: &mut SessionManifest, durability: &SessionPersistence) {
+        if self == Self::Discard && manifest.program_resume.discard_all() {
+            manifest.updated_at_ms = now_ms();
+        }
+        durability.expect_outcome();
+    }
+}
 
 #[derive(Default)]
 struct SeedLedger {
@@ -253,6 +269,7 @@ pub(crate) enum Barrier {
     ChildStarting,
     CallerUndecided,
     LaunchCommit,
+    ProgramAdmitted,
     StopCommit,
     ShutdownSnapshot,
     ManifestPersist,
@@ -972,7 +989,7 @@ impl SessionHost {
             .clone();
         let live = record.is_live();
         let owned = manifest.host_instance == self.identity.host_instance;
-        let durability_error = record.durability.error();
+        let durability_error = record.durability.unsaved_reason();
         SessionSummary {
             manifest,
             live,
@@ -2344,7 +2361,7 @@ impl SessionHost {
             .min(STARTUP_DEADLINE);
         match handle.wait(startup_wait) {
             LaunchWait::Ready(runtime) | LaunchWait::Recovery(runtime) => {
-                self.commit_launch(&session, operation, runtime)
+                self.commit_launch(&session, operation, runtime, respond_by)
             }
             LaunchWait::Failed(reason) => {
                 Err(self.refuse_launch(&session, operation, reason, respond_by))
@@ -2391,7 +2408,7 @@ impl SessionHost {
                 requested: expected,
             });
         }
-        if let SessionLifecycle::Failed { reason } = summary.manifest.lifecycle {
+        if let Some(reason) = summary.launch_failure() {
             return Err(HostError::SpawnFailed {
                 session: session.clone(),
                 reason,
@@ -2500,7 +2517,8 @@ impl SessionHost {
     fn settle_late_launch(&self, session: &SessionId, operation: OperationId, outcome: LaunchWait) {
         match outcome {
             LaunchWait::Ready(runtime) | LaunchWait::Recovery(runtime) => {
-                if let Err(error) = self.commit_launch(session, operation, runtime) {
+                let settle_by = Instant::now() + self.timings.launch_write_window();
+                if let Err(error) = self.commit_launch(session, operation, runtime, settle_by) {
                     log::warn!(
                         "paneflow-host: late launch of session {session} settled with {error}"
                     );
@@ -2584,6 +2602,7 @@ impl SessionHost {
                     &mut guard.program_resume,
                     &mut record.resume_attempt,
                 );
+                record.durability.expect_outcome();
                 Some((
                     Arc::clone(&record.manifest),
                     Arc::clone(&record.durability),
@@ -2609,6 +2628,7 @@ impl SessionHost {
         session: &SessionId,
         operation: OperationId,
         runtime: SessionRuntime,
+        respond_by: Instant,
     ) -> Result<SessionSummary, HostError> {
         #[cfg(test)]
         self.barrier(Barrier::LaunchCommit);
@@ -2616,7 +2636,7 @@ impl SessionHost {
         self.barrier(());
         let process = runtime.process();
         let runtime = Arc::new(runtime);
-        let (cancelled, early_start) = {
+        let (cancelled, early_start, manifest, durability) = {
             let mut sessions = self.lock_sessions();
             let record = sessions
                 .get_mut(session)
@@ -2672,17 +2692,22 @@ impl SessionHost {
             }
             drop(queued);
             let early_start = record.launch.take().and_then(|launch| launch.early_start);
-            (cancelled, early_start)
+            (
+                cancelled,
+                early_start,
+                Arc::clone(&record.manifest),
+                Arc::clone(&record.durability),
+            )
         };
         self.release_retired_runtime(session, runtime.generation());
         self.launch_slots.notify_all();
         if cancelled {
-            return self.stop(session, Some(runtime.generation()));
+            return self.stop_before(session, Some(runtime.generation()), respond_by);
         }
         if let Some(early) = early_start {
             self.settle_early_start(session, early);
         }
-        if let Err(error) = self.persist_record(session, WriteClass::Critical) {
+        if let Err(error) = self.persist_critical_before(&manifest, &durability, respond_by) {
             log::warn!("paneflow-host: launch of {session} is not durable yet: {error}");
         }
         self.inspect(session)
@@ -2693,25 +2718,101 @@ impl SessionHost {
         session: &SessionId,
         generation: Option<SessionGeneration>,
     ) -> Result<SessionSummary, HostError> {
+        let respond_by = Instant::now() + self.timings.stop_response_window();
+        self.stop_before(session, generation, respond_by)
+    }
+
+    fn stop_before(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        respond_by: Instant,
+    ) -> Result<SessionSummary, HostError> {
+        let (manifest, durability) = self.end_for_good_before(session, generation, respond_by)?;
+        if let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by) {
+            log::warn!("paneflow-host: the stop of session {session} is not saved yet: {unsaved}");
+        }
+        self.inspect(session)
+    }
+
+    pub fn stop_and_remove_all(
+        &self,
+        sessions: &[(SessionId, Option<SessionGeneration>)],
+    ) -> Vec<Result<RemovedAfterStop, HostError>> {
+        std::thread::scope(|scope| {
+            let stops: Vec<_> = sessions
+                .iter()
+                .map(|(session, generation)| {
+                    std::thread::Builder::new()
+                        .name("paneflow-host-stop".into())
+                        .spawn_scoped(scope, || self.stop_and_remove(session, *generation))
+                        .map_err(|error| HostError::OwnershipUnresolved {
+                            session: session.clone(),
+                            reason: format!("cannot start stop operation: {error}"),
+                        })
+                })
+                .collect();
+            stops
+                .into_iter()
+                .zip(sessions)
+                .map(|(stop, (session, _))| {
+                    stop?.join().unwrap_or_else(|_| {
+                        Err(HostError::OwnershipUnresolved {
+                            session: session.clone(),
+                            reason: "the stop operation panicked".into(),
+                        })
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn stop_and_remove(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+    ) -> Result<RemovedAfterStop, HostError> {
+        let deadline = Instant::now() + self.timings.stop_action_budget;
+        let (manifest, durability) =
+            self.end_session(session, generation, deadline, SavedPrograms::Discard)?;
+        self.persist_final(&manifest, &durability);
+        Ok(match self.remove(session) {
+            Ok(_) => RemovedAfterStop::Removed,
+            Err(error) => RemovedAfterStop::RecordKept(error),
+        })
+    }
+
+    fn end_for_good_before(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        respond_by: Instant,
+    ) -> Result<EndedRecord, HostError> {
         let deadline = Instant::now() + self.timings.stop_action_budget;
         let operation = self.next_operation();
         let host = self.weak_self().upgrade().ok_or(HostError::ShuttingDown)?;
         let named = session.clone();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(0);
         std::thread::Builder::new()
             .name("paneflow-host-stop".into())
             .spawn(move || {
-                let stopped = host
-                    .stop_until(&named, generation, deadline)
-                    .and_then(|_| host.discard_program_resume(&named));
-                let _ = sender.send(stopped);
+                let ended = host.end_session(&named, generation, deadline, SavedPrograms::Discard);
+                if let Err(std::sync::mpsc::SendError(Ok((manifest, durability)))) =
+                    sender.send(ended)
+                {
+                    host.persist_final(&manifest, &durability);
+                }
             })
             .map_err(|error| HostError::OwnershipUnresolved {
                 session: session.clone(),
                 reason: format!("cannot start stop operation: {error}"),
             })?;
         receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .recv_timeout(
+                deadline
+                    .min(respond_by)
+                    .saturating_duration_since(Instant::now()),
+            )
             .unwrap_or_else(|_| {
                 Err(HostError::OwnershipUnresolved {
                     session: session.clone(),
@@ -2726,22 +2827,35 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         deadline: Instant,
     ) -> Result<SessionSummary, HostError> {
+        let (manifest, durability) =
+            self.end_session(session, generation, deadline, SavedPrograms::Keep)?;
+        self.persist_final(&manifest, &durability);
+        self.inspect(session)
+    }
+
+    fn end_session(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        deadline: Instant,
+        programs: SavedPrograms,
+    ) -> Result<EndedRecord, HostError> {
         let (manifest, runtime, durability) = {
             let mut sessions = self.lock_sessions();
             let record = sessions
                 .get_mut(session)
                 .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
             let manifest = Arc::clone(&record.manifest);
-            let current = manifest
+            let durability = Arc::clone(&record.durability);
+            let mut guard = manifest
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(requested) = generation
-                && requested != current.generation
+                && requested != guard.generation
             {
                 return Err(HostError::GenerationMismatch {
                     session: session.clone(),
-                    current: current.generation,
+                    current: guard.generation,
                     requested,
                 });
             }
@@ -2752,49 +2866,32 @@ impl SessionHost {
                 }
                 return Err(HostError::LaunchPending(session.clone()));
             }
-            let Some(runtime) = record.runtime.clone() else {
-                if matches!(current.lifecycle, SessionLifecycle::Unverified { .. })
-                    && current.host_instance == *self.instance()
-                    && current.process.as_ref().is_some_and(|process| {
-                        process.verify() == crate::process::ProcessVerdict::Gone
-                    })
-                {
-                    let (manifest, durability) =
-                        (Arc::clone(&record.manifest), Arc::clone(&record.durability));
-                    drop(sessions);
+            let owned = record
+                .runtime
+                .clone()
+                .filter(|runtime| runtime.owns_process() || runtime.unverified().is_some());
+            let Some(runtime) = owned else {
+                if record.runtime.is_none() {
+                    if matches!(guard.lifecycle, SessionLifecycle::Unverified { .. })
+                        && guard.host_instance == *self.instance()
+                        && guard.process.as_ref().is_some_and(|process| {
+                            process.verify() == crate::process::ProcessVerdict::Gone
+                        })
                     {
-                        let mut guard = manifest
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if guard.generation == current.generation
-                            && matches!(guard.lifecycle, SessionLifecycle::Unverified { .. })
-                        {
-                            guard.lifecycle = SessionLifecycle::Lost;
-                            guard.updated_at_ms = now_ms();
-                        }
+                        guard.lifecycle = SessionLifecycle::Lost;
+                        guard.updated_at_ms = now_ms();
+                    } else if guard.lifecycle.holds_ownership()
+                        || guard.lifecycle == SessionLifecycle::Lost
+                    {
+                        return Err(HostError::ProcessUnverified(session.clone()));
                     }
-                    self.persist_final(&manifest, &durability);
-                    return self.inspect(session);
                 }
-                if current.lifecycle.holds_ownership()
-                    || current.lifecycle == SessionLifecycle::Lost
-                {
-                    return Err(HostError::ProcessUnverified(session.clone()));
-                }
-                let (manifest, durability) =
-                    (Arc::clone(&record.manifest), Arc::clone(&record.durability));
-                drop(sessions);
-                self.persist_final(&manifest, &durability);
-                return self.inspect(session);
+                programs.settle(&mut guard, &durability);
+                drop(guard);
+                return Ok((manifest, durability));
             };
-            if !runtime.owns_process() && runtime.unverified().is_none() {
-                let (manifest, durability) =
-                    (Arc::clone(&record.manifest), Arc::clone(&record.durability));
-                drop(sessions);
-                self.persist_final(&manifest, &durability);
-                return self.inspect(session);
-            }
-            (manifest, runtime, Arc::clone(&record.durability))
+            drop(guard);
+            (manifest, runtime, durability)
         };
         let mut report = match runtime.stop_until(deadline) {
             Ok(report) => report,
@@ -2818,6 +2915,9 @@ impl SessionHost {
                 }
                 guard.lifecycle = lifecycle_after_stop(&report);
                 guard.updated_at_ms = now_ms();
+                if report.unverified.is_none() {
+                    programs.settle(&mut guard, &durability);
+                }
                 true
             } else {
                 log::debug!(
@@ -2828,16 +2928,16 @@ impl SessionHost {
                 false
             }
         };
-        if settled {
-            self.persist_final(&manifest, &durability);
-        }
         if let Some(reason) = report.unverified {
+            if settled {
+                self.persist_final(&manifest, &durability);
+            }
             return Err(HostError::OwnershipUnresolved {
                 session: session.clone(),
                 reason,
             });
         }
-        self.inspect(session)
+        Ok((manifest, durability))
     }
 
     pub fn remove(&self, session: &SessionId) -> Result<SessionManifest, HostError> {

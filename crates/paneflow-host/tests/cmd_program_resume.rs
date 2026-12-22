@@ -983,6 +983,15 @@ fn a_child_that_reports_before_the_start_notice_is_the_program_the_next_server_r
             .as_ref()
             .is_some_and(|attempt| attempt.outcome != AttemptOutcome::Prepared)
     });
+    wait_for("the start notice reaching the disk", || {
+        let saved = read_manifest(&manifest_path(&bench.home, &session)).ok()?;
+        saved
+            .program_resume
+            .records()
+            .iter()
+            .all(|record| record.settled())
+            .then_some(())
+    });
     bench.kill_host();
     wait_for("the child ending with its pane", || {
         (paneflow_peer::process_start_time(child.pid) != Some(child.started_at)).then_some(())

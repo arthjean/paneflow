@@ -314,7 +314,23 @@ pub enum SessionReconnection {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovedAfterStop {
+    Removed,
+    RecordKept(HostError),
+}
+
 impl SessionSummary {
+    pub(super) fn launch_failure(&self) -> Option<String> {
+        let SessionLifecycle::Failed { reason } = &self.manifest.lifecycle else {
+            return None;
+        };
+        Some(match &self.durability_error {
+            Some(unsaved) => format!("{reason}; {unsaved}"),
+            None => reason.clone(),
+        })
+    }
+
     pub fn reconnection(&self, current_owner: &HostInstanceToken) -> SessionReconnection {
         if self.owned
             && let SessionLifecycle::Unverified { reason } = &self.manifest.lifecycle
@@ -335,7 +351,7 @@ impl SessionSummary {
                 signal: signal.clone(),
             },
             SessionLifecycle::Failed { reason } => SessionReconnection::Failed {
-                reason: reason.clone(),
+                reason: self.launch_failure().unwrap_or_else(|| reason.clone()),
             },
             SessionLifecycle::Lost
             | SessionLifecycle::Starting

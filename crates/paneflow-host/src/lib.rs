@@ -62,8 +62,8 @@ pub use bootstrap::{
 };
 pub use client::{HostClient, HostClientError};
 pub use host::{
-    CellSize, CreateSession, HostError, SessionAppearance, SessionHost, SessionReconnection,
-    SessionRow, SessionSummary,
+    CellSize, CreateSession, HostError, RemovedAfterStop, SessionAppearance, SessionHost,
+    SessionReconnection, SessionRow, SessionSummary,
 };
 pub use manifest::{SessionLifecycle, SessionManifest};
 pub use process::{ProcessIdentity, ProcessVerdict};

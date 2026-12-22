@@ -69,41 +69,70 @@ pub(crate) fn surface_terminal(surface: &PaneSurface) -> Option<Entity<TerminalV
 }
 
 pub(crate) fn stop_and_forget(targets: Vec<StopTarget>) -> Vec<SessionId> {
-    let mut failures = Vec::new();
-    for (endpoint, session, generation) in targets {
-        match host_link::stop_session(&endpoint, &session, generation) {
-            Ok(summary) => {
-                log::info!(
-                    "paneflow: hosted session {session} stopped ({})",
-                    summary.manifest.lifecycle.label()
-                );
-                match host_link::remove_session(&endpoint, &session) {
-                    Ok(()) => log::info!("paneflow: hosted session {session} record removed"),
-                    Err(error) => log::warn!(
-                        "paneflow: hosted session {session} stopped but its record remains: {error}"
-                    ),
-                }
+    failed_together(&targets, stop_and_forget_one)
+}
+
+fn failed_together(
+    targets: &[StopTarget],
+    forget: impl Fn(&StopTarget) -> bool + Sync,
+) -> Vec<SessionId> {
+    let forget = &forget;
+    std::thread::scope(|scope| {
+        let stops: Vec<_> = targets
+            .iter()
+            .map(|target| {
+                std::thread::Builder::new()
+                    .name("paneflow-stop-session".into())
+                    .spawn_scoped(scope, move || forget(target))
+            })
+            .collect();
+        stops
+            .into_iter()
+            .zip(targets)
+            .filter_map(|(stop, (_, session, _))| {
+                let forgotten = stop.is_ok_and(|stop| stop.join().unwrap_or(false));
+                (!forgotten).then(|| session.clone())
+            })
+            .collect()
+    })
+}
+
+fn stop_and_forget_one((endpoint, session, generation): &StopTarget) -> bool {
+    match host_link::stop_session(endpoint, session, *generation) {
+        Ok(summary) => {
+            log::info!(
+                "paneflow: hosted session {session} stopped ({})",
+                summary.manifest.lifecycle.label()
+            );
+            match host_link::remove_session(endpoint, session) {
+                Ok(()) => log::info!("paneflow: hosted session {session} record removed"),
+                Err(error) => log::warn!(
+                    "paneflow: hosted session {session} stopped but its record remains: {error}"
+                ),
             }
-            Err(error) if error.code() == Some(ERR_PROCESS_UNVERIFIED) => {
-                match host_link::remove_session(&endpoint, &session) {
-                    Ok(()) => log::info!(
+            true
+        }
+        Err(error) if error.code() == Some(ERR_PROCESS_UNVERIFIED) => {
+            match host_link::remove_session(endpoint, session) {
+                Ok(()) => {
+                    log::info!(
                         "paneflow: hosted session {session} had no process to stop; record removed"
-                    ),
-                    Err(remove_error) => {
-                        log::warn!(
-                            "paneflow: hosted session {session} stop outcome unknown: {error}; removal refused: {remove_error}"
-                        );
-                        failures.push(session);
-                    }
+                    );
+                    true
                 }
-            }
-            Err(error) => {
-                log::warn!("paneflow: hosted session {session} stop outcome unknown: {error}");
-                failures.push(session);
+                Err(remove_error) => {
+                    log::warn!(
+                        "paneflow: hosted session {session} stop outcome unknown: {error}; removal refused: {remove_error}"
+                    );
+                    false
+                }
             }
         }
+        Err(error) => {
+            log::warn!("paneflow: hosted session {session} stop outcome unknown: {error}");
+            false
+        }
     }
-    failures
 }
 
 impl PaneFlowApp {
@@ -440,6 +469,32 @@ pub(crate) struct ResumeBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_many_sessions_stops_them_together_and_names_the_ones_that_failed() {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+        let targets: Vec<StopTarget> = (0..4)
+            .map(|_| {
+                (
+                    std::path::PathBuf::new(),
+                    SessionId::new(),
+                    SessionGeneration::FIRST,
+                )
+            })
+            .collect();
+        let entered = std::sync::Mutex::new(0);
+        let all_entered = std::sync::Condvar::new();
+        let failed = failed_together(&targets, |(_, session, _)| {
+            let mut count = entered.lock().unwrap();
+            *count += 1;
+            all_entered.notify_all();
+            let (_guard, waited) = all_entered
+                .wait_timeout_while(count, PATIENCE, |count| *count < targets.len())
+                .unwrap();
+            !waited.timed_out() && *session != targets[1].1
+        });
+        assert_eq!(failed, [targets[1].1.clone()]);
+    }
 
     #[test]
     fn a_stopped_session_leaves_no_record_behind() {

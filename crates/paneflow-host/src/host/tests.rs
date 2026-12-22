@@ -57,6 +57,47 @@ fn shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive(
     }
 }
 
+#[test]
+fn closing_many_sessions_on_a_stalled_disk_never_waits_for_one_before_the_next() {
+    const PATIENCE: Duration = Duration::from_secs(30);
+    let home = tempfile::tempdir().unwrap();
+    let timings = HostTimings {
+        critical_write_deadline: PATIENCE * 4,
+        ..HostTimings::DEFAULT
+    };
+    let host = SessionHost::open(home.path(), Path::new("close-many"), timings).unwrap();
+    let sessions: Vec<_> = (0..4)
+        .map(|_| {
+            (
+                host.create(shell_request(80, 24)).unwrap().manifest.session,
+                None,
+            )
+        })
+        .collect();
+    host.persistence.drain(PATIENCE).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    host.persistence.spawn_exclusive(move || {
+        let _ = held.recv();
+        Ok(())
+    });
+    let closing = {
+        let (host, sessions) = (Arc::clone(&host), sessions.clone());
+        std::thread::spawn(move || host.stop_and_remove_all(&sessions))
+    };
+    let all_left = wait_until(PATIENCE, || {
+        sessions
+            .iter()
+            .all(|(session, _)| host.inspect(session).is_err())
+    });
+    release.send(()).unwrap();
+    let closed = closing.join().unwrap();
+    assert!(all_left, "a session waited for the disk write of another");
+    assert_eq!(closed, vec![Ok(RemovedAfterStop::Removed); 4]);
+    for (session, _) in &sessions {
+        assert!(!crate::manifest::manifest_path(home.path(), session).exists());
+    }
+}
+
 fn short_scan() -> HostTimings {
     HostTimings {
         viewport_scan_interval: Duration::from_millis(50),

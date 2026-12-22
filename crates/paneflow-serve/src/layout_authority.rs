@@ -9,7 +9,8 @@ use paneflow_api::methods::layout::{
     HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
     NOT_ATTACHED, SweepParams, Swept, UNSAVED, UnsavedTab, View,
 };
-use paneflow_config::schema::{SessionId, SessionState};
+use paneflow_config::schema::{SessionGeneration, SessionId, SessionState};
+use paneflow_host::{HostError, RemovedAfterStop};
 use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
     SurfaceId, SurfaceKind,
@@ -1386,25 +1387,42 @@ impl LayoutAuthority {
                 sweep.stop.len()
             );
         }
-        for orphan in sweep.stop {
-            match client.stop(&orphan.session, Some(orphan.generation)) {
-                Ok(_) => {
-                    if let Err(error) = client.remove(&orphan.session) {
+        let orphans: Vec<_> = sweep
+            .stop
+            .into_iter()
+            .map(|orphan| (orphan.session, Some(orphan.generation)))
+            .collect();
+        swept.stopped = self.stop_and_remove_all(&orphans);
+        Ok(swept)
+    }
+
+    fn stop_and_remove_all(
+        &self,
+        sessions: &[(SessionId, Option<SessionGeneration>)],
+    ) -> Vec<String> {
+        let outcomes = self.host.host().stop_and_remove_all(sessions);
+        let mut stopped = Vec::new();
+        for ((session, _), outcome) in sessions.iter().zip(outcomes) {
+            match outcome {
+                Ok(removed) => {
+                    if let RemovedAfterStop::RecordKept(error) = removed {
                         log::debug!(
-                            "paneflow-serve: session {} stopped, its record stays: {error}",
-                            orphan.session
+                            "paneflow-serve: session {session} stopped, its record stays: {error}"
                         );
                     }
-                    swept.stopped.push(orphan.session.to_string());
+                    stopped.push(session.to_string());
                 }
-                Err(error) if error.is_session_gone() => {}
-                Err(error) => log::warn!(
-                    "paneflow-serve: cannot stop orphan session {}: {error}",
-                    orphan.session
-                ),
+                Err(
+                    HostError::SessionNotFound(_)
+                    | HostError::SessionNotLive(_)
+                    | HostError::GenerationMismatch { .. },
+                ) => {}
+                Err(error) => {
+                    log::warn!("paneflow-serve: cannot stop session {session}: {error}")
+                }
             }
         }
-        Ok(swept)
+        stopped
     }
 
     fn queue_effect(core: &mut Core, effect: &Effect) {
@@ -1827,43 +1845,23 @@ impl LayoutAuthority {
     }
 
     fn run_host_work(&self, work: Vec<HostWork>) {
-        if work.is_empty() {
-            return;
-        }
-        let hello = paneflow_host::protocol::ClientHello::control(HOST_CLIENT);
-        let mut client = match self.host.connect(&hello) {
-            Ok(client) => client,
-            Err(error) => {
-                log::warn!(
-                    "paneflow-serve: {} layout effects wait for the host: {error}",
-                    work.len()
-                );
-                return;
-            }
-        };
+        let mut stops = Vec::new();
+        let mut moves = Vec::new();
         for item in work {
             match item {
-                HostWork::Stop(session) => match client.stop(&session, None) {
-                    Ok(_) => {
-                        if let Err(error) = client.remove(&session) {
-                            log::debug!(
-                                "paneflow-serve: session {session} stopped, its record stays: {error}"
-                            );
-                        }
-                    }
-                    Err(error) if error.is_session_gone() => {}
-                    Err(error) => {
-                        log::warn!("paneflow-serve: cannot stop session {session}: {error}")
-                    }
-                },
-                HostWork::Rehome { session, workspace } => {
-                    if let Err(error) = client.set_workspace(&session, &workspace) {
-                        log::warn!(
-                            "paneflow-serve: cannot move session {session} to its new workspace: {error}"
-                        );
-                    }
-                }
+                HostWork::Stop(session) => stops.push((session, None)),
+                HostWork::Rehome { session, workspace } => moves.push((session, workspace)),
             }
+        }
+        for (session, workspace) in moves {
+            if let Err(error) = self.host.host().set_workspace(&session, workspace) {
+                log::warn!(
+                    "paneflow-serve: cannot move session {session} to its new workspace: {error}"
+                );
+            }
+        }
+        if !stops.is_empty() {
+            self.stop_and_remove_all(&stops);
         }
     }
 

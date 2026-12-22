@@ -934,6 +934,57 @@ fn kill_signal_delivered(pid: u32) -> bool {
 }
 
 #[test]
+fn a_script_learns_from_the_exit_code_whether_a_stop_is_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let hello = ClientHello::local("lifecycle-test");
+    allow_breakaway_like_the_desktop_does();
+    bootstrap::ensure_host_running_for(
+        home.path(),
+        &host_executable(),
+        &hello.client,
+        bootstrap::HostLifetime::EndsWithCaller,
+    )
+    .unwrap();
+    let mut client = HostClient::connect(&endpoint, &hello).unwrap();
+    let created: SessionSummary =
+        serde_json::from_value(client.call("session.create", shell_params()).unwrap()).unwrap();
+    let session = created.manifest.session;
+    let stop = || {
+        std::process::Command::new(host_executable())
+            .arg("--home")
+            .arg(home.path())
+            .args(["session", "stop", session.as_str()])
+            .output()
+            .unwrap()
+    };
+    let path = paneflow_host::manifest::manifest_path(home.path(), &session);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while std::fs::remove_file(&path)
+        .and_then(|()| std::fs::create_dir(&path))
+        .is_err()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the manifest was never replaced with a directory"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let unsaved = stop();
+    std::fs::remove_dir(&path).unwrap();
+    let saved = stop();
+    client
+        .call("host.shutdown", json!({"force": true}))
+        .unwrap();
+    drop(client);
+    assert!(wait_unreachable(home.path(), &endpoint, &hello));
+    let warning = String::from_utf8_lossy(&unsaved.stderr);
+    assert!(!unsaved.status.success(), "{warning}");
+    assert!(warning.contains("not saved yet"), "{warning}");
+    assert!(saved.status.success(), "{saved:?}");
+}
+
+#[test]
 fn an_acknowledged_durable_hook_survives_a_host_kill() {
     allow_breakaway_like_the_desktop_does();
     let home = tempfile::tempdir().unwrap();
