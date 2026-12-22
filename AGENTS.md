@@ -119,11 +119,20 @@ in the inventory after a restart. A server restart ends running processes.
 - Keep code and configuration free of comments (R6.1). Read a vendored
   crate's manifest header before editing or updating it.
 - Reuse the profiles in `Cargo.toml`. A profile per run duplicates the build
-  tree. Build the main checkout in the default target directory. A worktree
-  needs its own, because two checkouts sharing one reuse each other's crates:
-  set `CARGO_TARGET_DIR` to `$HOME/.cargo-worktrees/<worktree>` for every
-  command there, and delete it with the worktree. A new directory per command
-  recompiles every dependency.
+  tree. Build the main checkout in the default target directory.
+- On the Windows machine, take one of the permanent worktrees `C:\dev\pf-1`,
+  `pf-2`, or `pf-3` instead of creating one: they are already compiled, and
+  each has its own target directory configured. `git worktree list --porcelain`
+  shows which are locked, so in use.
+  - Claim: `git worktree lock --reason "<task>" C:/dev/pf-1`. If it is already
+    locked, take another. Then run `git switch -c <branch> origin/main` there.
+  - Release, once the work is committed: `git switch --detach origin/main`,
+    then `git worktree unlock C:/dev/pf-1`. Never remove these worktrees or
+    their target directories.
+- Any other worktree needs its own target directory, because two checkouts
+  sharing one reuse each other's crates: set `CARGO_TARGET_DIR` to
+  `$HOME/.cargo-worktrees/<worktree>` for every command there, and delete it
+  with the worktree. A new directory per command recompiles every dependency.
 - Git ignores `tasks/`. Keep briefs, plans, and evidence there. When using a
   worktree, update task status in the main checkout (`C:\dev\paneflow` on
   Windows or `~/dev/paneflow` on Linux) before reporting completion.
