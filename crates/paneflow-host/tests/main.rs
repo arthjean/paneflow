@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(windows)]
 #[path = "../../test_support/child.rs"]
 mod child;
 
