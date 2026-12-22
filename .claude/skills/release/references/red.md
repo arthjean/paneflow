@@ -21,7 +21,7 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 
 | Evidence | Move |
 |---|---|
-| `ci-verdict` names a required `run_tests` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches (R6.3). Fix the source and re-tag only before publication. |
+| `ci-verdict` names a required `run_tests` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches. Fix the source and re-tag only before publication. |
 | `ci-verdict` names a required job as `skipped` or `cancelled`, or times out | Run the command it prints, `gh workflow run run_tests.yml --ref <tag>`, wait for it to go green, then `gh run rerun <id> --failed` on the release run. |
 | `preflight` fails on the tag or `target_ref` | Its message names the rule: a tag that is not `v` plus the `Cargo.toml` version, an abbreviated `target_ref`, or an MSI version that does not upgrade the latest release. Fix the input; no build ran. |
 | Compile failure in a build leg | Reproduce locally with the exact `AGENTS.md` gate, fix the source, re-tag (before publication). |

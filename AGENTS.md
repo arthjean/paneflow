@@ -31,7 +31,7 @@ them.
 
 | When | Additional check |
 |---|---|
-| Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.3, R6.4) |
+| Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.4) |
 | Dependencies change | `cargo deny check advisories licenses sources` (R5.2) |
 | `vendor/` changes | `cargo fmt --all --check` |
 | CI scripts change | `bash scripts/test-ci-scripts.sh` |
@@ -48,8 +48,7 @@ use `--locked` or `--frozen` (R5.2).
 
 Use [the libghostty manifest](native/libghostty/manifest.toml) for shipping
 targets (R3.1, R3.2). Clippy sees only active target branches, even with
-`--all-targets`. Report what you ran on each platform and what remains
-unverified (R3.3). Check Wayland manually and Windows behavior on real hardware.
+`--all-targets`. Say in one line which platforms you ran (R3.3). Check Wayland manually and Windows behavior on real hardware.
 
 On the Windows machine, do not build or test in WSL to cover Linux: it is slow
 and wears the SSD. Validate on Windows, list the Linux checks that remain, and
@@ -58,9 +57,9 @@ WSL panes from the Windows app is the exception.
 
 - Keep self-contained tests beside the module and broader UI checks in
   `src-app/tests/`. Place every item before the inline test module, even
-  behind another target's `cfg` (R6.3).
+  behind another target's `cfg` (`scripts/check-source-hygiene.sh`).
 - For a fix, prove the regression before and after at the point where the
-  user sees the result (R7.1). Check UI changes manually as well.
+  user sees the result, with one run of each (R7.1). Check UI changes manually as well.
 - Test outcomes under generous deadlines, never a duration (R7.2). Treat flaky
   results as failures (R7.3).
 
@@ -121,7 +120,7 @@ in the inventory after a restart. A server restart ends running processes.
 - Git ignores `tasks/`. Keep briefs, plans, and evidence there. When using a
   worktree, update task status in the main checkout (`C:\dev\paneflow` on
   Windows or `~/dev/paneflow` on Linux) before reporting completion.
-  Record measurements and decisions in the commit message or PR (R2.2, R6.4).
+  Keep a commit message to about 15 lines (R6.4).
 - Use branches like `feat/description` and atomic commits like
   `feat(agents): US-004 - adapt the Codex hook` (R8.1, R8.2, R8.5).
   Include a screenshot or short recording for UI changes in a PR.

@@ -231,7 +231,7 @@ def items_after_test_modules(relative, code):
         if char == "{":
             is_test_module = declares_test_module(code[head_start:index] if head_start is not None else "")
             if depth in closed_test and not is_test_module:
-                report(relative, line_of(head_start), f"an item follows the test module that ends on line {closed_test[depth]} (RULES.md R6.3)")
+                report(relative, line_of(head_start), f"an item follows the test module that ends on line {closed_test[depth]}")
                 closed_test.pop(depth)
             open_items.append(is_test_module)
             depth += 1
@@ -252,7 +252,7 @@ def items_after_test_modules(relative, code):
             continue
         if char == ";":
             if depth in closed_test and head_start is not None and not declares_test_module(code[head_start:index]):
-                report(relative, line_of(head_start), f"an item follows the test module that ends on line {closed_test[depth]} (RULES.md R6.3)")
+                report(relative, line_of(head_start), f"an item follows the test module that ends on line {closed_test[depth]}")
                 closed_test.pop(depth)
             at_boundary = True
             head_start = None
