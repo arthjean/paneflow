@@ -88,7 +88,7 @@ impl PaneFlowApp {
         };
         root.for_each_leaf(&mut |pane| {
             if let Some(terminal) = pane.read(cx).active_terminal_opt() {
-                terminal.read(cx).touch_terminal();
+                terminal.read(cx).claim_terminal_on_window_resize();
             }
         });
     }

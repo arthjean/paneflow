@@ -253,6 +253,11 @@ impl TerminalState {
             .claim(super::ghostty_session::ClaimAct::Repeated);
     }
 
+    pub(crate) fn claim_terminal_on_window_resize(&self) {
+        self.ghostty
+            .claim(super::ghostty_session::ClaimAct::WindowResize);
+    }
+
     fn promoted_osc52_mode(&self) -> Osc52Mode {
         match self.osc52_policy {
             paneflow_config::schema::Osc52ClipboardConfig::Copy => Osc52Mode::CopyOnly,

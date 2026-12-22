@@ -712,8 +712,8 @@ impl TerminalView {
         self.terminal.claim_terminal();
     }
 
-    pub(crate) fn touch_terminal(&self) {
-        self.terminal.touch_terminal();
+    pub(crate) fn claim_terminal_on_window_resize(&self) {
+        self.terminal.claim_terminal_on_window_resize();
     }
 
     #[cfg(debug_assertions)]
@@ -2730,6 +2730,15 @@ mod tests {
                 .unwrap();
             let owner = self.owner_link.client_id();
             self.wait_owner(&owner, "the other client takes the terminal");
+        }
+
+        pub(crate) fn take_still_on_its_way_to_the_viewer(&mut self) {
+            self.take();
+            crate::terminal::ghostty_session::keep_owner_change_on_its_way(
+                &self.session,
+                &self.owner_link.client_id(),
+                Self::PATIENCE,
+            );
         }
 
         pub(crate) fn take_at(&mut self, cols: u16, rows: u16) {

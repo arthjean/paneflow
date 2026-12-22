@@ -478,6 +478,13 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
     rig.cx.simulate_resize(size(px(1100.0), px(760.0)));
     play(rig.cx);
     shared.viewer_owns("resizing the focused window takes the terminal");
+
+    shared.take_still_on_its_way_to_the_viewer();
+    rig.cx.simulate_resize(size(px(1000.0), px(700.0)));
+    play(rig.cx);
+    shared.viewer_owns(
+        "resizing the focused window takes the terminal while another client's take is on its way",
+    );
     finish(rig, shared, terminal);
     keymap.stop();
     std::fs::remove_file(paneflow_home::init_lua_path_in(&home)).expect("init.lua");

@@ -46,6 +46,8 @@ mod pty_runtime;
 mod publish;
 mod recompression;
 
+#[cfg(test)]
+pub(crate) use attached_runtime::keep_owner_change_on_its_way;
 pub(crate) use attached_runtime::note_ownership_scope_change;
 use attached_runtime::*;
 use commands::*;
@@ -153,6 +155,7 @@ impl GhosttyRuntimePending {
 pub(crate) enum ClaimAct {
     Discrete,
     Repeated,
+    WindowResize,
 }
 
 #[derive(Debug)]

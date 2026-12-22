@@ -64,7 +64,22 @@ enum ControlRequest {
     Reset,
     Claim(Instant),
     Touch(Instant),
+    WindowResize(Instant, QueuedWindowResize),
     Release,
+}
+
+struct QueuedWindowResize(Arc<AtomicBool>);
+
+impl QueuedWindowResize {
+    fn unless_one_waits(waiting: &Arc<AtomicBool>) -> Option<Self> {
+        (!waiting.swap(true, Ordering::AcqRel)).then(|| Self(Arc::clone(waiting)))
+    }
+}
+
+impl Drop for QueuedWindowResize {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +156,37 @@ type DeskKey = (usize, String, paneflow_config::schema::HostInstanceToken);
 static DESKS: std::sync::LazyLock<Mutex<std::collections::HashMap<DeskKey, Weak<Mutex<Desk>>>>> =
     std::sync::LazyLock::new(Mutex::default);
 static NEXT_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(test)]
+pub(crate) fn keep_owner_change_on_its_way(
+    session: &paneflow_config::schema::SessionId,
+    owner: &str,
+    patience: Duration,
+) {
+    let deadline = Instant::now() + patience;
+    loop {
+        let desks: Vec<_> = DESKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|((_, shown, _), _)| shown == session.as_str())
+            .filter_map(|(_, desk)| desk.upgrade())
+            .collect();
+        if desks.iter().any(|desk| {
+            lock_desk(desk)
+                .changes
+                .take()
+                .is_some_and(|change| change["owner"] == owner)
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no view of {session} heard that {owner} owns it"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 fn lock_desk(desk: &Mutex<Desk>) -> std::sync::MutexGuard<'_, Desk> {
     desk.lock()
@@ -272,6 +318,7 @@ const HOST_STATE_NOT_RESET: &str =
 
 struct ControlLink {
     tx: Arc<SyncSender<ControlRequest>>,
+    window_resize_waits: Arc<AtomicBool>,
 }
 
 impl ControlLink {
@@ -321,7 +368,10 @@ impl ControlLink {
                     }
                 }
             })?;
-        Ok(Self { tx })
+        Ok(Self {
+            tx,
+            window_resize_waits: Arc::default(),
+        })
     }
 
     fn send_input(&self, inner: &SessionInner, bytes: &[u8]) {
@@ -389,6 +439,13 @@ impl ControlLink {
         let _ = self.tx.try_send(match act {
             ClaimAct::Discrete => ControlRequest::Claim(Instant::now()),
             ClaimAct::Repeated => ControlRequest::Touch(Instant::now()),
+            ClaimAct::WindowResize => {
+                let Some(queued) = QueuedWindowResize::unless_one_waits(&self.window_resize_waits)
+                else {
+                    return;
+                };
+                ControlRequest::WindowResize(Instant::now(), queued)
+            }
         });
     }
 
@@ -871,6 +928,13 @@ impl HostControl {
         inner: &SessionInner,
         request: ControlRequest,
     ) -> bool {
+        let request = match request {
+            ControlRequest::WindowResize(at, queued) => {
+                drop(queued);
+                ControlRequest::Claim(at)
+            }
+            request => request,
+        };
         let reattached = link.resize_after_reconnect.swap(false, Ordering::AcqRel);
         if reattached && !matches!(request, ControlRequest::Resize(_)) {
             self.until = None;
@@ -920,7 +984,9 @@ impl HostControl {
             ControlRequest::Reset => {
                 self.apply_terminal_command(inner, link, HostClient::reset, HOST_STATE_NOT_RESET);
             }
-            ControlRequest::Claim(_) | ControlRequest::Touch(_) => {}
+            ControlRequest::Claim(_)
+            | ControlRequest::Touch(_)
+            | ControlRequest::WindowResize(..) => {}
             ControlRequest::Release => {
                 self.release();
                 return false;
@@ -2957,7 +3023,7 @@ paneflow.bind('y','broken')
     }
 
     #[test]
-    fn wheel_ticks_and_window_size_events_while_the_view_owns_send_no_take_and_no_resize() {
+    fn wheel_ticks_while_the_view_owns_send_no_take_and_no_resize() {
         let _accounting = checkpoint_accounting_lock();
         let tapped = TappedHost::open();
         let _stream = tapped
@@ -2990,7 +3056,7 @@ paneflow.bind('y','broken')
                 tapped.sent.resizes.load(Ordering::Relaxed)
             ),
             (0, 0),
-            "wheel ticks and window size events while the view owns the terminal send no take and no resize"
+            "wheel ticks while the view owns the terminal send no take and no resize"
         );
         assert!(control.serve(&link, &mirror.inner, ControlRequest::Claim(Instant::now())));
         assert_eq!(
@@ -3000,6 +3066,77 @@ paneflow.bind('y','broken')
             ),
             (1, 0),
             "a click while the view owns the terminal sends one take and no resize"
+        );
+    }
+
+    #[test]
+    fn window_size_events_behind_a_slow_server_wait_as_one_take() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mirror, _pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(90, 27, 8, 16));
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let control = ControlLink::spawn(
+            &tapped.attachment,
+            Arc::clone(&link),
+            Arc::clone(&mirror.inner),
+            &RuntimeTimings::default(),
+        )
+        .expect("the control thread");
+        let (view_link, heard) = owned_by_the_view(&tapped);
+        control
+            .resize(ResizeCause::Pane)
+            .expect("the first pane resize");
+        control.claim(ClaimAct::Discrete);
+        hears_the_view_take(&view_link, &heard, "the first click takes the terminal");
+
+        tapped.sent.hold_own.store(true, Ordering::Release);
+        control.claim(ClaimAct::WindowResize);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let held = loop {
+            if let Some(id) = tapped.sent.held.lock().unwrap().take() {
+                break id;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the first window size event never asked"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        tapped.sent.owns.store(0, Ordering::Release);
+        tapped.sent.resizes.store(0, Ordering::Release);
+        for _ in 0..CONTROL_REQUEST_SLOTS * 2 {
+            control.claim(ClaimAct::WindowResize);
+        }
+        assert!(
+            control.tx.try_send(ControlRequest::Release).is_ok(),
+            "window size events behind a slow server leave room for the next key"
+        );
+        tapped.sent.answer(&serde_json::json!({
+            "type": "response",
+            "id": held,
+            "payload": {"owner": view_link.client_id()},
+        }));
+        while Arc::strong_count(&link) > 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the control thread never reached its release"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            (
+                tapped.sent.owns.load(Ordering::Relaxed),
+                tapped.sent.resizes.load(Ordering::Relaxed)
+            ),
+            (1, 0),
+            "the window size events that came behind a slow server ask once, for the last one"
         );
     }
 
@@ -3256,6 +3393,45 @@ paneflow.bind('y','broken')
             owner("request"),
             json!(viewer),
             "a click while another client's take is still on its way takes the terminal: the last act wins"
+        );
+
+        assert_eq!(owner("take"), json!(other_id));
+        keep_owner_change_on_its_way(&session, &other_id, Duration::from_secs(30));
+        let queued = QueuedWindowResize::unless_one_waits(&Arc::default())
+            .expect("no window size event waits");
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::WindowResize(Instant::now(), queued)
+        ));
+        assert_eq!(
+            owner("request"),
+            json!(viewer),
+            "a window size event that keeps the grid takes the terminal while another client's take is still on its way: the last act wins"
+        );
+
+        assert_eq!(owner("take"), json!(other_id));
+        keep_owner_change_on_its_way(&session, &other_id, Duration::from_secs(30));
+        assert_eq!(
+            lock_desk(&desk).standing,
+            Standing::Held,
+            "the view still believes it owns the terminal"
+        );
+        mirror
+            .inner
+            .resize
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .requested = TerminalWindowSize::new(101, 31, 8, 16);
+        assert!(control.serve(
+            &link,
+            &mirror.inner,
+            ControlRequest::Resize(ResizeCause::Pane)
+        ));
+        assert_eq!(
+            owner("request"),
+            json!(other_id),
+            "a pane resize without a user act leaves the terminal to its owner, even while that owner's take is still on its way"
         );
 
         drop(control);
