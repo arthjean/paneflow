@@ -14,7 +14,10 @@ use crate::ui_primitives::{DISMISS_BUTTON_SIZE, ROW_RADIUS, dismiss_button};
 
 pub(crate) const SIDEBAR_FOOTER_HEIGHT: f32 = 36.;
 const SIDEBAR_FOOTER_PADDING_X: f32 = 9.;
-pub(crate) const SIDEBAR_FOOTER_BUTTON_WIDTH: f32 = 26.;
+const SIDEBAR_FOOTER_PADDING_BOTTOM: f32 =
+    crate::app::constants::PANEL_INSET + crate::app::constants::PANE_OUTER_GUTTER;
+pub(crate) const SIDEBAR_FOOTER_BUTTON_WIDTH: f32 = 36.;
+const SIDEBAR_SETTINGS_GLYPH_SIZE: f32 = 18.;
 
 impl PaneFlowApp {
     pub(crate) fn render_sidebar_update_banner(
@@ -138,6 +141,7 @@ impl PaneFlowApp {
             }),
         )
         .flex_1()
+        .debug_selector(|| "sidebar-filter".into())
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             this.sidebar_filter_hovered = *hovered;
             cx.notify();
@@ -169,6 +173,7 @@ impl PaneFlowApp {
             .opacity(ui.text_color.a);
         let settings_row = div()
             .id("sidebar-settings-trigger")
+            .debug_selector(|| "sidebar-settings-trigger".into())
             .group("sidebar-settings-trigger-group")
             .flex_none()
             .w(px(SIDEBAR_FOOTER_BUTTON_WIDTH))
@@ -183,7 +188,8 @@ impl PaneFlowApp {
             }))
             .child(
                 svg()
-                    .size(px(crate::app::sidebar::SIDEBAR_TAB_TEXT_SIZE))
+                    .debug_selector(|| "sidebar-settings-glyph".into())
+                    .size(px(SIDEBAR_SETTINGS_GLYPH_SIZE))
                     .flex_none()
                     .path("icons/settings.svg")
                     .text_color(if settings_open {
@@ -214,7 +220,8 @@ impl PaneFlowApp {
         } else {
             div()
                 .id("sidebar-footer-row")
-                .h(px(SIDEBAR_FOOTER_HEIGHT))
+                .h(px(SIDEBAR_FOOTER_HEIGHT + SIDEBAR_FOOTER_PADDING_BOTTOM))
+                .pb(px(SIDEBAR_FOOTER_PADDING_BOTTOM))
                 .px(px(SIDEBAR_FOOTER_PADDING_X))
                 .flex()
                 .flex_row()

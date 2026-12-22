@@ -400,7 +400,7 @@ activity registers use their own ramp, never the level colors: level 0 is
 | Usage bubble | 14 | circular, the surface contract of 4.9 | 1 px `text_color` at 0.12 and the surface shadow |
 | Primary sidebar tab and agent rows | 6 in Surface, 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
-| Primary sidebar Settings button | none | ghost | 26 by 36 px, glyph 13.33 px at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
+| Primary sidebar Settings button | none | ghost | 36 px square, glyph 18 px for optical balance with the 20 px filter glyph, at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
 | Session heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity: the new tab button on hover, the fold chevron on hover while open and always while folded |
 | Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
 | Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
@@ -456,7 +456,7 @@ call site never branches on the style to pick a radius.
 | Sidebar scrollbar | floating thumb 6 wide, radius 2, 4 px from the right edge and from both ends, at least 24 tall, `overlay_tint_color` at 0.25, shown only when the list overflows; the edge fades stay |
 | Sidebar tab icon stack | 16 px icons, cap 4, overlap 11, 24 by 24 icon card |
 | Sidebar action button | 22, gap 1; folder glyph 15 in a 20 px slot |
-| Sidebar footer | 36 tall with 9 px side padding; filter and usage capsule 36 tall, gap 6, Settings 26 wide; filter glyph 20, Settings glyph 13.33; filter text 15 with line height 20 and horizontal padding 10; banners margin 6 with 2 below, update banner 30 tall with padding 8 leading and 3 trailing |
+| Sidebar footer | controls 36 tall with 9 px side padding and 6 px below, the panel inset plus the outer gutter, so they end on the bottom edge of the panes; gap 6, Settings 36 wide; filter glyph 20, Settings glyph 18; filter text 15 with line height 20 and horizontal padding 10; banners margin 6 with 2 below, update banner 30 tall with padding 8 leading and 3 trailing |
 | Sessions row | minimum height 32, terminal glyph on the tab title column; 5 rows per agent group before Show all |
 | Settings row | padding 16 by 12, gap 16, a 32 px lead 12 before the text, control at most 240 wide (`kit::wide_row` uncaps it); section head 8 above its card, sections 32 apart, page text inset 17 |
 | Select trigger | padding 10 by 6, width 190 to 260 |

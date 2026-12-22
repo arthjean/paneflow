@@ -8,7 +8,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 9;
+pub(super) const PINS: usize = 10;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 const ROOMY_SIDEBAR_WIDTH: f32 = 360.;
@@ -512,6 +512,43 @@ fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_
             "{style:?}: the settings content stays below the title row"
         );
     }
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (_app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let window_bottom = cx.update(|window, _| window.viewport_size().height);
+    let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    };
+    let panes_bottom = window_bottom
+        - px(crate::app::constants::PANEL_INSET + crate::app::constants::PANE_OUTER_GUTTER);
+    let filter = bounds(cx, "sidebar-filter");
+    let settings = bounds(cx, "sidebar-settings-trigger");
+    assert_eq!(
+        (filter.bottom(), settings.bottom()),
+        (panes_bottom, panes_bottom),
+        "the footer controls stop where the panes stop"
+    );
+    assert_eq!(
+        settings.size,
+        gpui::size(px(36.), filter.size.height),
+        "the Settings button is as tall as the filter, and square"
+    );
+    assert_eq!(
+        bounds(cx, "sidebar-settings-glyph").size,
+        gpui::size(px(18.), px(18.)),
+        "the Settings glyph balances the 20 px filter glyph"
+    );
 }
 
 #[gpui::test]
