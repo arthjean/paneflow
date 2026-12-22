@@ -85,6 +85,13 @@ pub trait WorkerLane: Send + Sync {
         surface: u64,
     ) -> Option<paneflow_config::schema::SessionId>;
 
+    fn start_in_surface(
+        &self,
+        surface: u64,
+        session: &paneflow_config::schema::SessionId,
+        start: &mut dyn FnMut() -> Result<crate::SessionSummary, crate::HostError>,
+    ) -> Result<crate::SessionSummary, crate::HostError>;
+
     fn work_counters(&self) -> Option<Value>;
 
     fn server_build_id(&self) -> &str;

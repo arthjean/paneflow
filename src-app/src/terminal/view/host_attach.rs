@@ -82,6 +82,7 @@ enum AttachOutcome {
     Ended(HostLinkEnd, Option<FinalText>),
     Unavailable(String),
     MirrorFailed(GhosttyStartError),
+    ShowsAnother(paneflow_config::schema::SessionId),
 }
 
 impl TerminalView {
@@ -180,9 +181,11 @@ impl TerminalView {
                     AttachOutcome::Unavailable(message) => view
                         .terminal
                         .mark_host_link(HostLinkState::Unavailable(message)),
-                    AttachOutcome::MirrorFailed(_) => view.terminal.mark_host_link(
-                        HostLinkState::Unavailable("Could not restore the remote terminal.".into()),
-                    ),
+                    AttachOutcome::MirrorFailed(_) | AttachOutcome::ShowsAnother(_) => {
+                        view.terminal.mark_host_link(HostLinkState::Unavailable(
+                            "Could not restore the remote terminal.".into(),
+                        ));
+                    }
                 }
                 cx.notify();
             });
@@ -223,6 +226,7 @@ impl TerminalView {
                     height: size.cell_height,
                 }),
             resume,
+            surface: self.surface_to_start_in(intent),
         };
         let spawn_rule = crate::workspace::SpawnCwd {
             cwd: None,
@@ -326,6 +330,9 @@ impl TerminalView {
                                 let _ = ghostty.start_display(ghostty_pending, max_scrollback);
                                 AttachOutcome::Ended(host_link::HostLinkEnd::starting(), None)
                             }
+                            Ok(ResolveOutcome::ShowsAnother(shown)) => {
+                                AttachOutcome::ShowsAnother(shown)
+                            }
                             Err(error) => {
                                 let _ = ghostty.start_display(ghostty_pending, max_scrollback);
                                 log::log!(
@@ -345,7 +352,15 @@ impl TerminalView {
                     }
                     cx.emit(TerminalEvent::HostLinkResolved);
                     match outcome {
+                        AttachOutcome::ShowsAnother(shown) => {
+                            view.follow_session(shown, cx);
+                            return;
+                        }
                         AttachOutcome::Attached(hosted) => {
+                            view.replaces_its_session = false;
+                            if std::mem::take(&mut view.follows_the_layout) {
+                                view.launch.cwd = Some(hosted.cwd.clone().into());
+                            }
                             view.launch.keep_sandbox(hosted.sandbox.as_ref());
                             view.saved_scrollback = None;
                             view.needs_initial_clear
@@ -427,6 +442,15 @@ impl TerminalView {
         .detach();
     }
 
+    fn surface_to_start_in(&self, intent: SessionIntent) -> Option<u64> {
+        let named = match intent {
+            SessionIntent::Create => self.replaces_its_session,
+            SessionIntent::Restart { .. } => !self.outside_the_layout,
+            SessionIntent::Reattach => false,
+        };
+        named.then_some(self.launch.surface_id)
+    }
+
     pub(crate) fn recover_when_restored(&mut self) {
         self.recover_on_restore = true;
     }
@@ -488,6 +512,32 @@ impl TerminalView {
         self.relaunch_when_ended(cx);
     }
 
+    pub(crate) fn follow_session(
+        &mut self,
+        session: paneflow_config::schema::SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal.remote || self.terminal.session_id == session {
+            return;
+        }
+        #[cfg(test)]
+        if cx.has_global::<DisplayOnlyTerminals>() {
+            return;
+        }
+        self.terminal.session_id = session;
+        self.deferred_launch = None;
+        self.relaunch_pending = false;
+        self.pending_resume = None;
+        self.saved_scrollback = None;
+        self.replaces_its_session = false;
+        self.shows_an_earlier_session = true;
+        self.follows_the_layout = true;
+        self.launch.confine_to = None;
+        self.launch.fallback_to = None;
+        self.launch.forget_sandbox_folder();
+        self.start_hosted_session(SessionIntent::Reattach, false, cx);
+    }
+
     pub(super) fn relaunch_when_ended(&mut self, cx: &mut Context<Self>) {
         if self.relaunch_pending && matches!(self.terminal.host_link, HostLinkState::Ended(_)) {
             self.relaunch_pending = false;
@@ -508,6 +558,9 @@ impl TerminalView {
         }
         if intent == SessionIntent::Create && self.shows_an_earlier_session {
             self.launch.refuse_a_sandbox_without_a_known_folder();
+        }
+        if fresh_identity {
+            self.replaces_its_session = !self.outside_the_layout;
         }
         let surface_id = self.launch.surface_id;
         let (params, shell_notice) = self
@@ -1106,6 +1159,7 @@ mod tests {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
             view.update(cx, |view, cx| {
                 assert!(view.was_focused);
+                view.stay_outside_the_layout();
                 view.terminal.osc52_policy = policy;
                 view.terminal
                     .mark_host_link(HostLinkState::Ended(host_link::HostLinkEnd::missing()));

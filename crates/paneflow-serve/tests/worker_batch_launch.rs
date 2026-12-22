@@ -14,7 +14,10 @@ use paneflow_api::methods::events::PublishedEvent;
 use paneflow_api::methods::layout::HOST_UNREACHABLE;
 use paneflow_config::schema::SessionId;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
-use paneflow_host::{CreateSession, HostClient, HostTimings, ServerHandle, SessionHost};
+use paneflow_host::{
+    CreateSession, HostClient, HostError, HostTimings, ServerHandle, SessionHost, SessionSummary,
+};
+use paneflow_layout::SurfaceId;
 use paneflow_serve::launcher::{HostStarter, LaunchError, SessionLink, SessionStarter};
 use paneflow_serve::layout_authority::{ConnectionId, PLACEHOLDER_FLOOR};
 use paneflow_serve::server::Worker;
@@ -739,4 +742,313 @@ fn terminals_whose_tab_moves_while_they_start_belong_to_the_workspace_that_shows
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+const SURFACE: u64 = 13;
+
+fn shell_in(stage: &Stage, session: &SessionId) -> CreateSession {
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    CreateSession {
+        session: Some(session.clone()),
+        shell: Some(shell.to_string()),
+        cwd: Some(stage.home.path().display().to_string()),
+        ..CreateSession::default()
+    }
+}
+
+fn replace(
+    stage: &Stage,
+    session: &SessionId,
+    after: impl Fn(),
+) -> Result<SessionSummary, HostError> {
+    let worker = stage.worker();
+    worker.layout.start_in_surface(
+        SurfaceId(SURFACE),
+        session,
+        &mut || {
+            let started = worker.core.host().create(shell_in(stage, session));
+            after();
+            started
+        },
+        &|_| {},
+    )
+}
+
+fn sweep(stage: &Stage) -> Vec<String> {
+    let mut window = Client::window(&stage.endpoint(), "batch-launch-sweep").unwrap();
+    let swept = window
+        .request("layout.sweep", json!({"live": true}))
+        .unwrap();
+    serde_json::from_value(swept["stopped"].clone()).unwrap()
+}
+
+#[test]
+fn a_program_that_replaces_another_is_never_swept_while_it_starts() {
+    let stage = Stage::open();
+    let session = SessionId::new();
+    let started = replace(&stage, &session, || {
+        assert_eq!(sweep(&stage), Vec::<String>::new())
+    })
+    .expect("the program starts");
+    assert_eq!(started.manifest.session, session);
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), session.to_string());
+    assert_eq!(sweep(&stage), Vec::<String>::new());
+    assert!(stage.host().inspect(&session).unwrap().live);
+}
+
+#[test]
+fn a_program_whose_surface_closes_while_it_starts_does_not_keep_running() {
+    let stage = Stage::open();
+    let session = SessionId::new();
+    let endpoint = stage.endpoint();
+    let refused = replace(&stage, &session, || {
+        Client::connect(&endpoint, "batch-launch-other")
+            .unwrap()
+            .request(
+                "layout.apply",
+                json!({"ops": [{"op": "close_pane", "pane": PANE, "keep_undo": false}]}),
+            )
+            .unwrap();
+    });
+    assert!(
+        matches!(refused, Err(HostError::SurfaceGone(SURFACE))),
+        "{refused:?}"
+    );
+    stage.wait_until_only_these_sessions_exist(&BTreeSet::new());
+}
+
+#[test]
+fn a_program_whose_surface_took_another_while_it_starts_does_not_keep_running() {
+    let stage = Stage::open();
+    let winner = SessionId::new();
+    stage
+        .worker()
+        .core
+        .host()
+        .create(shell_in(&stage, &winner))
+        .unwrap();
+    let endpoint = stage.endpoint();
+    let refused = replace(&stage, &SessionId::new(), || {
+        let bind = json!({"op": "bind_session", "surface": SURFACE, "session": winner});
+        Client::connect(&endpoint, "batch-launch-other")
+            .unwrap()
+            .request("layout.apply", json!({"ops": [bind]}))
+            .unwrap();
+    });
+    assert!(
+        matches!(&refused, Err(HostError::SurfaceTaken { session, .. }) if *session == winner),
+        "{refused:?}"
+    );
+    stage.wait_until_only_these_sessions_exist(&BTreeSet::from([winner.to_string()]));
+}
+
+#[test]
+fn a_program_that_cannot_start_leaves_the_surface_as_it_was() {
+    let stage = Stage::open();
+    let failed = stage.worker().layout.start_in_surface(
+        SurfaceId(SURFACE),
+        &SessionId::new(),
+        &mut || Err(HostError::ShuttingDown),
+        &|_| {},
+    );
+    assert!(matches!(failed, Err(HostError::ShuttingDown)), "{failed:?}");
+    assert_eq!(layout(&mut stage.client()), [(SURFACE, None)]);
+    let session = SessionId::new();
+    replace(&stage, &session, || {}).expect("a later start is accepted");
+}
+
+#[test]
+fn a_program_that_failed_to_start_is_the_one_its_surface_restarts() {
+    let stage = Stage::open();
+    let shell = stage.home.path().join("shell.exe");
+    std::fs::write(&shell, "not a program").unwrap();
+    let session = SessionId::new();
+    let worker = stage.worker();
+    let failed = worker.layout.start_in_surface(
+        SurfaceId(SURFACE),
+        &session,
+        &mut || {
+            worker.core.host().create(CreateSession {
+                shell: Some(shell.display().to_string()),
+                ..shell_in(&stage, &session)
+            })
+        },
+        &|_| {},
+    );
+    assert!(
+        matches!(failed, Err(HostError::SpawnFailed { .. })),
+        "{failed:?}"
+    );
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), session.to_string());
+
+    let retried = SessionId::new();
+    replace(&stage, &retried, || {}).expect("another session may take a surface that runs nothing");
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), retried.to_string());
+}
+
+#[test]
+fn a_program_still_starting_when_the_host_answers_is_in_the_layout() {
+    let stage = Stage::open();
+    let session = SessionId::new();
+    let worker = stage.worker();
+    let pending = worker.layout.start_in_surface(
+        SurfaceId(SURFACE),
+        &session,
+        &mut || {
+            worker.core.host().create(shell_in(&stage, &session))?;
+            Err(HostError::LaunchPending(session.clone()))
+        },
+        &|_| {},
+    );
+    assert!(
+        matches!(&pending, Err(HostError::LaunchPending(starting)) if *starting == session),
+        "{pending:?}"
+    );
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), session.to_string());
+    assert_eq!(sweep(&stage), Vec::<String>::new());
+    assert!(stage.host().inspect(&session).unwrap().live);
+}
+
+fn ended_program_of_the_surface(stage: &Stage) -> SessionId {
+    let session = SessionId::new();
+    replace(stage, &session, || {}).unwrap();
+    stage.host().stop(&session, None).unwrap();
+    session
+}
+
+#[test]
+fn a_restart_during_a_replacement_waits_for_it_then_shows_its_program() {
+    let stage = Stage::open();
+    let old = ended_program_of_the_surface(&stage);
+    let new = SessionId::new();
+    let restart = || {
+        Client::window(&stage.endpoint(), "batch-launch-restart")
+            .unwrap()
+            .request(
+                "session.restart",
+                json!({"session": old, "surface_id": SURFACE}),
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    replace(&stage, &new, || {
+        let refused = restart();
+        assert!(
+            refused.contains(new.as_str()) && refused.contains("still starting"),
+            "{refused}"
+        );
+    })
+    .expect("the replacement starts");
+    let refused = restart();
+    assert!(refused.contains(new.as_str()), "{refused}");
+    let mut host = stage.host();
+    assert!(host.inspect(&new).unwrap().live);
+    assert!(host.inspect(&old).is_ok_and(|known| !known.live));
+}
+
+#[test]
+fn a_replacement_after_a_restart_leaves_the_restarted_program_running() {
+    let stage = Stage::open();
+    let old = ended_program_of_the_surface(&stage);
+    stage.host().restart(&old, None).unwrap();
+    let refused = replace(&stage, &SessionId::new(), || {});
+    assert!(
+        matches!(&refused, Err(HostError::SurfaceTaken { session, .. }) if *session == old),
+        "{refused:?}"
+    );
+    assert!(stage.host().inspect(&old).unwrap().live);
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), old.to_string());
+}
+
+#[test]
+fn a_session_another_surface_shows_is_not_given_to_a_second_one() {
+    let stage = Stage::open();
+    let applied = stage
+        .client()
+        .request(
+            "layout.apply",
+            json!({"ops": [split(PANE, placeholder(0), "beside")]}),
+        )
+        .unwrap();
+    let beside = session_of(&layout(&mut stage.client()), assigned(&applied["ids"], 1));
+    let refused = replace(&stage, &beside.parse().unwrap(), || {});
+    assert!(
+        matches!(refused, Err(HostError::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    assert!(stage.host().inspect(&beside.parse().unwrap()).unwrap().live);
+}
+
+#[test]
+fn a_refused_restart_leaves_the_layout_as_it_was() {
+    let stage = Stage::open();
+    let earlier = SessionId::new();
+    let mut host = stage.host();
+    let first = host.create(&shell_in(&stage, &earlier)).unwrap();
+    host.stop(&earlier, None).unwrap();
+    let newer = ended_program_of_the_surface(&stage);
+    let restart = |generation| {
+        Client::window(&stage.endpoint(), "batch-launch-restart")
+            .unwrap()
+            .request(
+                "session.restart",
+                json!({"session": earlier, "surface_id": SURFACE, "generation": generation}),
+            )
+            .map_err(|error| error.to_string())
+    };
+    let known = first.manifest.generation;
+    let refused = restart(known.next()).unwrap_err();
+    assert!(refused.contains("generation"), "{refused}");
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), newer.to_string());
+    restart(known).unwrap();
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), earlier.to_string());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_surface_keeps_a_session_whose_processes_may_still_run() {
+    let stage = Stage::open();
+    let session = SessionId::new();
+    let worker = stage.worker();
+    worker
+        .layout
+        .start_in_surface(
+            SurfaceId(SURFACE),
+            &session,
+            &mut || {
+                worker.core.host().create(CreateSession {
+                    args: ["/D", "/C", "start /b ping -n 300 127.0.0.1 >nul"]
+                        .map(str::to_string)
+                        .to_vec(),
+                    ..shell_in(&stage, &session)
+                })
+            },
+            &|_| {},
+        )
+        .unwrap();
+    let mut host = stage.host();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let known = host.inspect(&session).unwrap();
+        if !known.live && known.descendants_unresolved > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the shell left no process");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let refused = replace(&stage, &SessionId::new(), || {});
+    assert!(
+        matches!(&refused, Err(HostError::SurfaceTaken { session: shown, .. }) if *shown == session),
+        "{refused:?}"
+    );
+    let shown = layout(&mut stage.client());
+    assert_eq!(session_of(&shown, SURFACE), session.to_string());
+    assert!(host.inspect(&session).unwrap().descendants_unresolved > 0);
 }

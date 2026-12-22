@@ -26,8 +26,9 @@ use crate::protocol::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND,
     ERR_NO_CONTROLLER, ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED,
     ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN,
-    ERR_SPAWN_FAILED, HOST_PROTOCOL_VERSION, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW,
-    METHOD_AGENT_SNAPSHOT, error_envelope, result_envelope,
+    ERR_SPAWN_FAILED, ERR_SURFACE_GONE, ERR_SURFACE_TAKEN, HOST_PROTOCOL_VERSION,
+    METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, error_envelope,
+    result_envelope,
 };
 use crate::runtime::RuntimeError;
 use paneflow_api::methods::host::PeerClassifyParams;
@@ -645,20 +646,27 @@ fn answer_request(
 
 const METHOD_RESUME_ATTEMPT: &str = "session.resume_attempt";
 
-fn refuse_resume_from_outside(
+fn refuse_window_params_from_outside(
     id: &Value,
     method: &str,
     principal: &Principal,
     params: &Value,
 ) -> Option<Value> {
-    let carries_resume = matches!(method, "session.create" | "session.restart")
-        && params.get("resume").is_some_and(|resume| !resume.is_null());
-    (carries_resume && !matches!(principal, Principal::Window | Principal::Worker)).then(|| {
+    let reserved: &[&str] = match method {
+        "session.create" => &["resume", "surface_id"],
+        "session.restart" => &["resume", "surface_id"],
+        _ => &[],
+    };
+    let carried = reserved
+        .iter()
+        .find(|key| params.get(**key).is_some_and(|value| !value.is_null()))
+        .filter(|_| !matches!(principal, Principal::Window | Principal::Worker));
+    carried.map(|key| {
         error_envelope(
             id,
             paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
             format!(
-                "{method} with resume belongs to the Paneflow window; this caller is identified as {}",
+                "{method} with {key} belongs to the Paneflow window; this caller is identified as {}",
                 principal.kind()
             ),
             Some(json!({"reason": "principal_refused", "principal": principal.kind()})),
@@ -1138,6 +1146,15 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                         Some(json!({"reason": refusal.reason()})),
                     );
                 }
+                HostError::SurfaceTaken { session, .. } => {
+                    return error_envelope(
+                        id,
+                        ERR_SURFACE_TAKEN,
+                        error.to_string(),
+                        Some(json!({"reason": "surface_taken", "session": session})),
+                    );
+                }
+                HostError::SurfaceGone(_) => ERR_SURFACE_GONE,
             };
             error_envelope(id, code, error.to_string(), None)
         }
@@ -1250,9 +1267,17 @@ fn dispatch(
             }))
         }
         "session.create" => {
-            let request: CreateSession = serde_json::from_value(params.clone())
+            let mut request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| DispatchError::Params(format!("invalid create request: {e}")))?;
-            Ok(to_value(&host.create_for(caller, request)?))
+            let placed = param_u64(params, "surface_id")?.zip(host.worker_lane());
+            let Some((surface, lane)) = placed else {
+                return Ok(to_value(&host.create_for(caller, request)?));
+            };
+            let session = request.session.get_or_insert_default().clone();
+            let started = lane.start_in_surface(surface, &session, &mut || {
+                host.create_for(caller, request.clone())
+            })?;
+            Ok(to_value(&started))
         }
         "session.inspect" => {
             let session = param_session(params)?;
@@ -1276,12 +1301,17 @@ fn dispatch(
             let session = param_session(params)?;
             let generation = param_generation(params)?;
             let resume = param_resume(params, Some("resume"))?;
-            Ok(to_value(&host.restart_for(
-                caller,
-                &session,
-                generation,
-                resume.as_ref(),
-            )?))
+            let mut restart = || host.restart_for(caller, &session, generation, resume.as_ref());
+            let asked = param_u64(params, "surface_id")?;
+            let placed = host.worker_lane().and_then(|lane| {
+                let shown = || Some(lane.terminal_address(session.as_str())?.1);
+                asked.or_else(shown).map(|surface| (surface, lane))
+            });
+            let restarted = match placed {
+                Some((surface, lane)) => lane.start_in_surface(surface, &session, &mut restart)?,
+                None => restart()?,
+            };
+            Ok(to_value(&restarted))
         }
         "session.prepare_resume" => {
             let session = param_session(params)?;

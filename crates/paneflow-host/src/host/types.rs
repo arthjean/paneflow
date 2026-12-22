@@ -464,6 +464,10 @@ pub enum HostError {
     Durability(#[from] PersistError),
     #[error("resume refused: {0}")]
     ResumeRefused(ResumeRefusal),
+    #[error("surface {surface} shows session {session}")]
+    SurfaceTaken { surface: u64, session: SessionId },
+    #[error("surface {0} is no longer a terminal of the layout")]
+    SurfaceGone(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

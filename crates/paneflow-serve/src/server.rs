@@ -474,6 +474,21 @@ impl Worker {
         outcome
     }
 
+    pub(crate) fn start_in_surface(
+        &self,
+        surface: paneflow_layout::SurfaceId,
+        session: &paneflow_config::schema::SessionId,
+        start: &mut dyn FnMut() -> Result<paneflow_host::SessionSummary, paneflow_host::HostError>,
+    ) -> Result<paneflow_host::SessionSummary, paneflow_host::HostError> {
+        let started = self
+            .layout
+            .start_in_surface(surface, session, start, &|events| {
+                self.log_layout_events(events);
+            });
+        self.report(Vec::new());
+        started
+    }
+
     fn apply_layout_batch(
         &self,
         connection: ConnectionId,

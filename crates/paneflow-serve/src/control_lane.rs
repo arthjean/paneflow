@@ -284,6 +284,18 @@ impl WorkerLane for ControlLane {
             .surface_session(workspace, paneflow_layout::SurfaceId(surface))
     }
 
+    fn start_in_surface(
+        &self,
+        surface: u64,
+        session: &paneflow_config::schema::SessionId,
+        start: &mut dyn FnMut() -> Result<paneflow_host::SessionSummary, paneflow_host::HostError>,
+    ) -> Result<paneflow_host::SessionSummary, paneflow_host::HostError> {
+        self.worker
+            .upgrade()
+            .ok_or(paneflow_host::HostError::ShuttingDown)?
+            .start_in_surface(paneflow_layout::SurfaceId(surface), session, start)
+    }
+
     fn work_counters(&self) -> Option<Value> {
         self.worker.upgrade().map(|worker| worker.work_counters())
     }

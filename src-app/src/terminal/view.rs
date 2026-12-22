@@ -406,6 +406,9 @@ pub struct TerminalView {
     exit_runtime: Option<std::time::Duration>,
     relaunch_pending: bool,
     shows_an_earlier_session: bool,
+    outside_the_layout: bool,
+    replaces_its_session: bool,
+    follows_the_layout: bool,
     recover_on_restore: bool,
     deferred_launch: Option<DeferredLaunch>,
     conversation: conversation::Conversation,
@@ -1049,12 +1052,19 @@ impl TerminalView {
             exit_runtime: None,
             relaunch_pending: false,
             shows_an_earlier_session: false,
+            outside_the_layout: false,
+            replaces_its_session: false,
+            follows_the_layout: false,
             recover_on_restore: false,
             deferred_launch: None,
             conversation: conversation::Conversation::default(),
             program_resume: crate::terminal::program_resume::ResumeState::None,
             pending_resume: None,
         }
+    }
+
+    pub(crate) fn stay_outside_the_layout(&mut self) {
+        self.outside_the_layout = true;
     }
 
     pub(crate) fn launch_workspace_id(&self) -> u64 {

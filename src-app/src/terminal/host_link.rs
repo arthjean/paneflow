@@ -675,12 +675,14 @@ pub(super) struct AttachRequest {
     pub(super) appearance: SessionAppearance,
     pub(super) cell: Option<CellSize>,
     pub(super) resume: Option<paneflow_host::host::ResumeRequest>,
+    pub(super) surface: Option<u64>,
 }
 
 pub(crate) enum ResolveOutcome {
     Attached(Box<HostedAttachment>, HostStream),
     Ended(HostLinkEnd, Option<FinalText>),
     Starting,
+    ShowsAnother(SessionId),
 }
 
 fn final_text_of(client: &mut HostClient, session: &SessionId) -> Option<FinalText> {
@@ -714,6 +716,24 @@ pub(in crate::terminal) fn create_request(request: &AttachRequest) -> CreateSess
             Some(request.appearance.clone()),
             request.cell,
         )
+    }
+}
+
+fn refused_start(error: HostClientError) -> Result<ResolveOutcome, HostLinkError> {
+    match error.session_in_the_surface() {
+        Some(shown) => Ok(ResolveOutcome::ShowsAnother(shown)),
+        None => Err(error.into()),
+    }
+}
+
+fn create_for(
+    client: &mut HostClient,
+    request: &AttachRequest,
+) -> Result<SessionSummary, HostClientError> {
+    let create = create_request(request);
+    match request.surface {
+        Some(surface) => client.create_in_surface(&create, surface),
+        None => client.create(&create),
     }
 }
 
@@ -761,12 +781,12 @@ fn resolve_at(
         (_, Some(summary)) if summary.owned && summary.pending_launch => {
             return Ok(ResolveOutcome::Starting);
         }
-        (SessionIntent::Create, None) => match client.create(&create_request(&request)) {
+        (SessionIntent::Create, None) => match create_for(&mut client, &request) {
             Ok(created) => created,
             Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
                 return Ok(ResolveOutcome::Starting);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return refused_start(error),
         },
         (SessionIntent::Create, Some(summary)) => {
             let end = end_of(&client, &summary);
@@ -787,10 +807,12 @@ fn resolve_at(
             if !end.restartable() || expected.is_none() {
                 return Ok(ended_with_final_text(&mut client, &request.session, end));
             }
-            let restarted = match &request.resume {
-                Some(resume) => client.restart_resuming(&request.session, expected, resume),
-                None => client.restart(&request.session, expected),
-            };
+            let restarted = client.restart_in_surface(
+                &request.session,
+                expected,
+                request.resume.as_ref(),
+                request.surface,
+            );
             match restarted {
                 Ok(restarted) => restarted,
                 Err(error) if error.code() == Some(ERR_GENERATION_MISMATCH) => {
@@ -809,7 +831,7 @@ fn resolve_at(
                 Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => {
                     return Ok(ResolveOutcome::Starting);
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return refused_start(error),
             }
         }
     };
@@ -1716,6 +1738,7 @@ mod tests {
                 height: 19,
             }),
             resume: None,
+            surface: None,
         };
         let created = create_request(&request);
         assert_eq!(created.session, Some(session));
@@ -1794,6 +1817,7 @@ mod tests {
                     appearance: crate::terminal::ghostty_session::current_host_appearance(),
                     cell: None,
                     resume: None,
+                    surface: None,
                 },
                 target.clone(),
             )
@@ -1879,6 +1903,7 @@ mod tests {
                         appearance: crate::terminal::ghostty_session::current_host_appearance(),
                         cell: None,
                         resume: None,
+                        surface: None,
                     },
                     HostEndpoint {
                         home: home.path().into(),
@@ -2099,6 +2124,7 @@ mod tests {
             appearance: crate::terminal::ghostty_session::current_host_appearance(),
             cell: None,
             resume: None,
+            surface: None,
         }
     }
 
@@ -2575,6 +2601,7 @@ mod tests {
                     let seen = match &settled {
                         Some(Ok(ResolveOutcome::Ended(end, _))) => format!("ended {:?}", end.kind),
                         Some(Ok(ResolveOutcome::Starting)) => "starting".to_string(),
+                        Some(Ok(ResolveOutcome::ShowsAnother(shown))) => format!("shows {shown}"),
                         Some(Err(error)) => format!("error {error}"),
                         Some(Ok(ResolveOutcome::Attached(..))) | None => "canceled".to_string(),
                     };

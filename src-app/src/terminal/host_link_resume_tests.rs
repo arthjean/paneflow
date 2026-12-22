@@ -235,6 +235,7 @@ impl Bench {
             appearance: crate::terminal::ghostty_session::current_host_appearance(),
             cell: None,
             resume: None,
+            surface: None,
         }
     }
 

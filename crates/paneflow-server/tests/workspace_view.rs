@@ -2,6 +2,8 @@
 
 #[path = "workspace_view/launch_input.rs"]
 mod launch_input;
+#[path = "workspace_view/replaced_session.rs"]
+mod replaced_session;
 #[path = "workspace_view/round_trip.rs"]
 mod round_trip;
 
@@ -87,10 +89,19 @@ fn start_server(home: &Path) -> Server {
 }
 
 fn start_server_with(home: &Path, inherited: &[(&str, &str)]) -> Server {
+    serve(home, inherited, &[])
+}
+
+fn restart_server(home: &Path) -> Server {
+    serve(home, &[], &["--restore"])
+}
+
+fn serve(home: &Path, inherited: &[(&str, &str)], options: &[&str]) -> Server {
     let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server")))
         .arg("--home")
         .arg(home)
         .arg("serve")
+        .args(options)
         .envs(inherited.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -133,6 +133,10 @@ pub struct CreateParams {
         description = "Start the shell with a resume handoff for this argv and cwd; only the Paneflow window or worker may send it"
     )]
     pub resume: Option<ResumeParams>,
+    #[schemars(
+        description = "The terminal surface this session replaces: the layout names the session before the call answers, and the call is refused while the surface shows a running session; only the Paneflow window or worker may send it"
+    )]
+    pub surface_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -155,6 +159,10 @@ pub struct RestartParams {
         description = "Start the shell with a resume handoff; only the Paneflow window or worker may send it"
     )]
     pub resume: Option<ResumeParams>,
+    #[schemars(
+        description = "The terminal surface that will show the session, as in session.create; without it, the surface the layout already gives the session; only the Paneflow window or worker may send it"
+    )]
+    pub surface_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

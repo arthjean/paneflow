@@ -57,6 +57,10 @@ impl TestServer {
         }
     }
 
+    pub(crate) fn host(&self) -> &SessionHost {
+        &self.host
+    }
+
     pub(crate) fn stop(mut self) {
         self.shut();
     }

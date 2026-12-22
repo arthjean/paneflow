@@ -47,6 +47,8 @@ pub const ERR_LAUNCH_PENDING: i64 = -32032;
 pub const ERR_OWNERSHIP_UNRESOLVED: i64 = -32033;
 pub const ERR_SHUTTING_DOWN: i64 = -32034;
 pub const ERR_DURABILITY: i64 = -32035;
+pub const ERR_SURFACE_TAKEN: i64 = -32036;
+pub const ERR_SURFACE_GONE: i64 = -32037;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineIdentity {

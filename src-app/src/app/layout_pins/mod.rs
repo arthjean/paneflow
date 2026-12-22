@@ -10,6 +10,7 @@ mod parity;
 mod prompts;
 mod read_scope;
 mod rearrange;
+mod relaunches;
 #[cfg(windows)]
 mod sandboxes;
 mod server_restart;

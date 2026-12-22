@@ -2,11 +2,12 @@ mod detached;
 mod remote;
 pub(crate) use remote::{RemoteHost, RemoteHosts};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use gpui::Context;
 use paneflow_api::methods::workspace::{WorkspaceRow, WorkspaceView};
+use paneflow_config::schema::SessionId;
 use paneflow_layout::{Op, Snapshot, State, SurfaceId};
 use serde_json::Value;
 
@@ -856,6 +857,21 @@ impl PaneFlowApp {
         }
     }
 
+    fn follow_replaced_sessions(
+        &mut self,
+        shown_before: &HashMap<SurfaceId, SessionId>,
+        cx: &mut Context<Self>,
+    ) {
+        for (surface, session) in shown_sessions(self.layout.model.state()) {
+            if shown_before.get(&surface) == Some(&session) {
+                continue;
+            }
+            if let Some(crate::pane::PaneSurface::Terminal(view)) = self.layout.surface(surface) {
+                view.update(cx, |view, cx| view.follow_session(session, cx));
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn reconcile_layout(&mut self, view: Snapshot, cx: &mut Context<Self>) {
         self.reconcile_layout_with(view, UnstartedTerminals::LeaveToTheServer, cx);
@@ -868,7 +884,9 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let focused_before = model_focus(self.layout.model.state());
+        let shown_before = shown_sessions(self.layout.model.state());
         self.layout.model.restore(view);
+        self.follow_replaced_sessions(&shown_before, cx);
         crate::terminal::note_ownership_scope_change();
         let linked = self.layout.sync.is_live();
         let missing: Vec<(SurfaceId, Option<paneflow_config::schema::SessionId>, bool)> = self
@@ -913,6 +931,16 @@ impl PaneFlowApp {
         }
         cx.notify();
     }
+}
+
+fn shown_sessions(state: &paneflow_layout::State) -> HashMap<SurfaceId, SessionId> {
+    state
+        .workspaces
+        .iter()
+        .flat_map(paneflow_layout::Workspace::panes)
+        .flat_map(|pane| &pane.surfaces)
+        .filter_map(|surface| Some((surface.id, surface.session()?.clone())))
+        .collect()
 }
 
 fn model_focus(

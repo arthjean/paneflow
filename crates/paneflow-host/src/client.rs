@@ -59,6 +59,17 @@ impl HostClientError {
         }
     }
 
+    pub fn session_in_the_surface(&self) -> Option<SessionId> {
+        match self {
+            Self::Rpc {
+                code: protocol::ERR_SURFACE_TAKEN,
+                data: Some(data),
+                ..
+            } => SessionId::parse(data["session"].as_str()?).ok(),
+            _ => None,
+        }
+    }
+
     pub fn is_session_gone(&self) -> bool {
         matches!(
             self.code(),
@@ -453,6 +464,16 @@ impl HostClient {
         self.call_summary("session.create", to_value(request)?)
     }
 
+    pub fn create_in_surface(
+        &mut self,
+        request: &CreateSession,
+        surface: u64,
+    ) -> Result<SessionSummary, HostClientError> {
+        let mut params = to_value(request)?;
+        params["surface_id"] = surface.into();
+        self.call_summary("session.create", params)
+    }
+
     pub fn stop(
         &mut self,
         session: &SessionId,
@@ -481,9 +502,24 @@ impl HostClient {
         generation: Option<SessionGeneration>,
         resume: &crate::host::ResumeRequest,
     ) -> Result<SessionSummary, HostClientError> {
+        self.restart_in_surface(session, generation, Some(resume), None)
+    }
+
+    pub fn restart_in_surface(
+        &mut self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        resume: Option<&crate::host::ResumeRequest>,
+        surface: Option<u64>,
+    ) -> Result<SessionSummary, HostClientError> {
         self.call_summary(
             "session.restart",
-            json!({"session": session, "generation": generation, "resume": resume}),
+            json!({
+                "session": session,
+                "generation": generation,
+                "resume": resume,
+                "surface_id": surface,
+            }),
         )
     }
 
@@ -732,6 +768,8 @@ fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
         Some("ownership_unresolved") => Some(protocol::ERR_OWNERSHIP_UNRESOLVED),
         Some("shutting_down") => Some(protocol::ERR_SHUTTING_DOWN),
         Some("output_evicted") => Some(protocol::ERR_OUTPUT_EVICTED),
+        Some("surface_taken") => Some(protocol::ERR_SURFACE_TAKEN),
+        Some("surface_gone") => Some(protocol::ERR_SURFACE_GONE),
         _ => None,
     };
     by_reason.unwrap_or(match error.code.as_str() {

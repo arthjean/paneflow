@@ -13,7 +13,7 @@ use paneflow_config::schema::{
     SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SessionState,
     SurfaceDefinition,
 };
-use paneflow_host::{HostError, RemovedAfterStop};
+use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
     Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
     SurfaceId, SurfaceKind,
@@ -77,6 +77,7 @@ struct Core {
     host_work: VecDeque<HostWork>,
     launching: HashMap<SessionId, Instant>,
     unplaced: HashSet<SessionId>,
+    replacing: HashMap<SurfaceId, SessionId>,
     writes: u64,
     closed: bool,
     views: crate::workspace_views::ViewBook,
@@ -205,6 +206,28 @@ fn workspace_of(
     surface: SurfaceId,
 ) -> Option<paneflow_layout::WorkspaceId> {
     Some(state.find_surface(surface)?.workspace)
+}
+
+fn session_in(
+    state: &paneflow_layout::State,
+    surface: SurfaceId,
+) -> Result<Option<SessionId>, HostError> {
+    state
+        .surface(surface)
+        .filter(|known| known.kind() == SurfaceKind::Terminal)
+        .map(|known| known.session().cloned())
+        .ok_or(HostError::SurfaceGone(surface.get()))
+}
+
+struct Replacing<'a> {
+    authority: &'a LayoutAuthority,
+    surface: SurfaceId,
+}
+
+impl Drop for Replacing<'_> {
+    fn drop(&mut self) {
+        self.authority.lock().replacing.remove(&self.surface);
+    }
 }
 
 struct AheadSession {
@@ -742,6 +765,7 @@ impl LayoutAuthority {
                 host_work: VecDeque::new(),
                 launching: HashMap::new(),
                 unplaced: HashSet::new(),
+                replacing: HashMap::new(),
                 writes: 0,
                 closed: false,
                 views,
@@ -1242,6 +1266,142 @@ impl LayoutAuthority {
                 core.host_work.push_back(HostWork::Stop(unused.session));
             }
         }
+    }
+
+    fn replace_in(
+        &self,
+        surface: SurfaceId,
+        session: &SessionId,
+    ) -> Result<Replacing<'_>, HostError> {
+        let mut core = self.lock();
+        if let Some(starting) = core.replacing.get(&surface) {
+            return Err(HostError::LaunchPending(starting.clone()));
+        }
+        core.replacing.insert(surface, session.clone());
+        Ok(Replacing {
+            authority: self,
+            surface,
+        })
+    }
+
+    pub fn start_in_surface(
+        &self,
+        surface: SurfaceId,
+        session: &SessionId,
+        start: &mut dyn FnMut() -> Result<SessionSummary, HostError>,
+        log_events: LogEvents<'_>,
+    ) -> Result<SessionSummary, HostError> {
+        let _replacing = self.replace_in(surface, session)?;
+        let (replaced, workspace) = {
+            let mut core = self.lock();
+            self.reload_if_rewritten_unattached(&mut core);
+            let state = core.model.state();
+            let shown = session_in(state, surface)?;
+            if shown.as_ref() != Some(session) && layout_sessions(state).contains(session) {
+                return Err(HostError::InvalidRequest(format!(
+                    "session {session} is shown by another surface than {}",
+                    surface.get()
+                )));
+            }
+            (
+                shown.filter(|bound| bound != session),
+                workspace_of(state, surface),
+            )
+        };
+        if let Some(bound) = &replaced
+            && self
+                .host
+                .host()
+                .inspect(bound)
+                .is_ok_and(|known| known.owned && known.owns_process())
+        {
+            return Err(HostError::SurfaceTaken {
+                surface: surface.get(),
+                session: bound.clone(),
+            });
+        }
+        let launch_of = || {
+            let known = self.host.host().inspect(session).ok()?;
+            Some(known.manifest.generation)
+        };
+        let before = launch_of();
+        self.lock().unplaced.insert(session.clone());
+        let started = start();
+        let attempted = started.is_ok() || launch_of().is_some_and(|now| Some(now) != before);
+        let placed = if attempted {
+            self.show_started((surface, workspace), session, replaced, log_events)
+        } else {
+            self.lock().settle_launch(session);
+            Ok(())
+        };
+        self.record_sandboxes();
+        self.wake.notify_all();
+        placed.and(started)
+    }
+
+    fn show_started(
+        &self,
+        (surface, workspace): (SurfaceId, Option<paneflow_layout::WorkspaceId>),
+        session: &SessionId,
+        replaced: Option<SessionId>,
+        log_events: LogEvents<'_>,
+    ) -> Result<(), HostError> {
+        let mut core = self.lock();
+        self.reload_if_rewritten_unattached(&mut core);
+        core.settle_launch(session);
+        let shown = match session_in(core.model.state(), surface) {
+            Ok(Some(bound)) if bound == *session => return Ok(()),
+            Ok(Some(bound)) if replaced.as_ref() != Some(&bound) => Err(HostError::SurfaceTaken {
+                surface: surface.get(),
+                session: bound,
+            }),
+            Ok(_) => Ok(()),
+            Err(gone) => Err(gone),
+        };
+        if let Err(refused) = shown {
+            if !core.sessions_to_keep().contains(session) {
+                core.host_work.push_back(HostWork::Stop(session.clone()));
+            }
+            return Err(refused);
+        }
+        let mut trial = core.model.clone();
+        let mut events = Vec::new();
+        for op in [
+            Op::UnbindSession { surface },
+            Op::BindSession {
+                surface,
+                session: session.clone(),
+            },
+        ] {
+            match trial.apply(op, crate::state::now_ms()) {
+                Ok(applied) => events.extend(published_events(
+                    &applied.events,
+                    &applied.scopes,
+                    applied.revision,
+                )),
+                Err(error) => {
+                    log::warn!(
+                        "paneflow-serve: surface {} cannot show session {session}: {error}",
+                        surface.get()
+                    );
+                    core.host_work.push_back(HostWork::Stop(session.clone()));
+                    return Err(HostError::SurfaceGone(surface.get()));
+                }
+            }
+        }
+        core.model = trial;
+        let now_in = workspace_of(core.model.state(), surface);
+        if let Some(workspace) = now_in.filter(|_| now_in != workspace) {
+            let moved = Effect::Rehome {
+                session: session.clone(),
+                workspace,
+            };
+            Self::queue_effect(&mut core, &moved);
+        }
+        Self::mark_dirty(&mut core);
+        events.extend(Self::settle_views(&mut core));
+        log_events(&events);
+        Ok(())
     }
 
     fn create_session(

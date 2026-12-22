@@ -32,12 +32,13 @@ use super::{
     ERR_ENGINE_REQUIRED, ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INVALID_PARAMS,
     ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER,
     ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
-    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, METHOD_AGENT_EVENT,
-    METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY,
-    METHOD_RESUME_ATTEMPT, METHOD_WHOAMI, SessionHost, agent_event_envelope, answer_request,
-    authorize_request, classify_for, classify_read, closed_gate_refusal, decide_approval,
-    error_envelope, error_to_envelope, handshake, refuse_resume_from_outside, result_envelope,
-    resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
+    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE,
+    ERR_SURFACE_TAKEN, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE,
+    METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_WHOAMI,
+    SessionHost, agent_event_envelope, answer_request, authorize_request, classify_for,
+    classify_read, closed_gate_refusal, decide_approval, error_envelope, error_to_envelope,
+    handshake, refuse_window_params_from_outside, result_envelope, resume_attempt,
+    resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
@@ -786,6 +787,8 @@ fn api_error(envelope: &Value) -> ApiError {
         ERR_OWNERSHIP_UNRESOLVED => Some("ownership_unresolved"),
         ERR_SHUTTING_DOWN => Some("shutting_down"),
         ERR_OUTPUT_EVICTED => Some("output_evicted"),
+        ERR_SURFACE_TAKEN => Some("surface_taken"),
+        ERR_SURFACE_GONE => Some("surface_gone"),
         paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => {
             Some(paneflow_api::methods::layout::UNSAVED)
         }
@@ -806,10 +809,11 @@ fn api_error(envelope: &Value) -> ApiError {
         | ERR_SHUTTING_DOWN
         | ERR_BUSY
         | ERR_OUTPUT_EVICTED
+        | ERR_SURFACE_TAKEN
         | paneflow_api::methods::layout::ERR_UNSAVED_CHANGES => ErrorCode::Conflict,
         ERR_NO_CONTROLLER => ErrorCode::ClientUnavailable,
         crate::worker_lane::ERR_STREAM_ON_CONTROL => ErrorCode::NotSupported,
-        crate::worker_lane::ERR_NOT_FOUND => ErrorCode::NotFound,
+        crate::worker_lane::ERR_NOT_FOUND | ERR_SURFACE_GONE => ErrorCode::NotFound,
         paneflow_api::methods::layout::ERR_LAYOUT_REFUSED
             if error["data"]["reason"].as_str() == Some("not_found") =>
         {
@@ -1928,7 +1932,7 @@ impl Service for HostApi {
                 .map(|(identity, _)| identity)
                 .map_err(|message| ApiError::new(ErrorCode::BadRequest, message));
         }
-        if let Some(envelope) = refuse_resume_from_outside(&id, method, principal, &params) {
+        if let Some(envelope) = refuse_window_params_from_outside(&id, method, principal, &params) {
             return Err(api_error(&envelope));
         }
         let envelope = match method {

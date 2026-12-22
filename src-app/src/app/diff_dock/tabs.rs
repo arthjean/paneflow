@@ -119,13 +119,15 @@ impl PaneFlowApp {
 
         let terminal = crate::layout_ids::launching_now(|| {
             cx.new(|cx| {
-                TerminalView::spawned(
+                let mut view = TerminalView::spawned(
                     ws_id,
                     cwd,
                     None,
                     paneflow_config::schema::TerminalSurfaceProfile::Normal,
                     cx,
-                )
+                );
+                view.stay_outside_the_layout();
+                view
             })
         });
         cx.subscribe(
