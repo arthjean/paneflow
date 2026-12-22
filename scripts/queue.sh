@@ -14,7 +14,7 @@ if [ -r "/proc/$$/winpid" ]; then
 else
   windows=0
   self=$$
-  default_lock="/tmp/paneflow-heavy-$(id -u).lock"
+  default_lock="$HOME/.cache/paneflow/heavy.lock"
 fi
 lock=${PANEFLOW_QUEUE_LOCK:-$default_lock}
 tickets="$lock.queue"
@@ -44,7 +44,7 @@ release() {
 
 is_first() {
   local other
-  for other in "$tickets"/*; do
+  for other in "$tickets"/[0-9]*-[0-9]*; do
     [ "$other" != "$ticket" ] || return 0
     alive "${other##*-}" && return 1
     rm -f "$other"
