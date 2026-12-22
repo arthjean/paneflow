@@ -1023,6 +1023,63 @@ mod tests {
         assert_eq!(session.inner.state.read().content.generation, after);
     }
 
+    fn process_output(session: &GhosttySession, visible: bool, output: Vec<u8>) {
+        let mut terminal = held_terminal(80, 24);
+        let mut gate = PublishGate::new();
+        gate.hidden = !visible;
+        gate.last_publish = Instant::now() - HIDDEN_PUBLISH_INTERVAL;
+        process_output_batch(
+            &session.inner,
+            &session.inner.mailbox,
+            &mut terminal,
+            &mut None,
+            &mut Osc133Scanner::default(),
+            &mut ServiceOutputTail::default(),
+            &mut Some(Instant::now() - RECENT_OUTPUT_REFRESH_INTERVAL),
+            &mut false,
+            &mut gate,
+            output,
+        )
+        .expect("the output is processed");
+    }
+
+    #[test]
+    fn a_hidden_pane_reports_a_dev_server_url_to_the_service_scan() {
+        let (session, _pending, mut events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        process_output(
+            &session,
+            false,
+            b"  Local:   http://localhost:5173/\r\n".to_vec(),
+        );
+        assert!(
+            session
+                .recent_output_lines()
+                .iter()
+                .any(|line| line.contains("http://localhost:5173/"))
+        );
+        assert!(
+            std::iter::from_fn(|| events_rx.try_recv().ok())
+                .any(|event| matches!(event, GhosttyUiEvent::ServiceOutputReady(_)))
+        );
+    }
+
+    #[test]
+    fn a_bell_flood_and_a_huge_grapheme_are_drawn_without_failing_the_pane() {
+        let (session, _pending, mut events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let mut output = b"\x07flood-txt".repeat(10_000);
+        output.extend_from_slice(b"\r\ne");
+        output.extend("\u{0301}".repeat(1_999).as_bytes());
+        let before = session.inner.state.read().content.generation;
+        process_output(&session, true, output);
+        assert!(session.inner.state.read().content.generation > before);
+        assert!(
+            !std::iter::from_fn(|| events_rx.try_recv().ok())
+                .any(|event| matches!(event, GhosttyUiEvent::RuntimeFailed(_)))
+        );
+    }
+
     #[test]
     fn service_tail_refresh_requests_a_trailing_scan() {
         let (session, _pending, _events_rx) =
