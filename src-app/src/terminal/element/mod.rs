@@ -7,10 +7,13 @@ use gpui::{
     MouseButton, MouseMoveEvent, Pixels, Point, SharedString, Style, Window, px, relative,
 };
 
+use paneflow_terminal_ghostty::ViewportRows;
+
 use crate::terminal::TerminalSessionBackend;
 use crate::terminal::types::{
     Cell, CellFlags, Color, Content, CursorShape, NamedColor, OverscanRow, Point as GridPoint,
-    RenderableCursor, SearchHighlight, SelectionRange, TerminalWindowSize, terminal_metric_to_u16,
+    RenderableCursor, SearchHighlight, SelectionGeometry, SelectionRange, TerminalWindowSize,
+    terminal_metric_to_u16,
 };
 
 pub(super) mod color;
@@ -471,6 +474,7 @@ pub struct LayoutState {
     exit_signal: Option<String>,
     display_offset: usize,
     history_size: usize,
+    viewport: ViewportRows,
     desired_cols: usize,
     desired_rows: usize,
     link_text_color: Hsla,
@@ -640,6 +644,7 @@ pub struct TerminalElement {
     scroll_target: Option<ScrollTarget>,
     copy_flash: Option<f32>,
     pointer_hitbox: PointerHitbox,
+    painted_rows: Arc<Mutex<ViewportRows>>,
 }
 
 impl TerminalElement {
@@ -700,6 +705,7 @@ impl TerminalElement {
             scroll_target,
             copy_flash: None,
             pointer_hitbox: PointerHitbox::default(),
+            painted_rows: Arc::default(),
             #[cfg(debug_assertions)]
             last_keystroke_at,
         }
@@ -712,6 +718,11 @@ impl TerminalElement {
 
     pub fn with_pointer_hitbox(mut self, pointer_hitbox: PointerHitbox) -> Self {
         self.pointer_hitbox = pointer_hitbox;
+        self
+    }
+
+    pub fn with_painted_rows(mut self, painted_rows: Arc<Mutex<ViewportRows>>) -> Self {
+        self.painted_rows = painted_rows;
         self
     }
 
@@ -891,6 +902,7 @@ impl TerminalElement {
             );
             layout.overscan_above = overscan_above;
             layout.overscan_below = overscan_below;
+            layout.viewport = content.viewport;
             layout
         })
     }
@@ -1494,6 +1506,7 @@ pub(crate) fn layout_from_snapshot_cached(
         exit_signal,
         display_offset,
         history_size,
+        viewport: ViewportRows::default(),
         desired_cols,
         desired_rows,
         link_text_color: theme.link_color,
@@ -1714,6 +1727,7 @@ impl TerminalElement {
         &self,
         hitbox: &Hitbox,
         origin: Point<Pixels>,
+        rows: ViewportRows,
         cell_width: Pixels,
         line_height: Pixels,
         window: &mut Window,
@@ -1729,16 +1743,18 @@ impl TerminalElement {
             {
                 return;
             }
-            let geometry = backend.selection_geometry(cell_width.into(), line_height.into());
+            let geometry = SelectionGeometry::of(&rows, cell_width.into(), line_height.into());
             let position = (
                 f32::from(event.position.x - origin.x),
                 f32::from(event.position.y - origin.y),
             );
+            let cell = geometry.cell_at(position);
             backend.drag_selection(
-                geometry.cell_at(position),
+                cell,
                 position,
                 geometry,
                 event.modifiers.alt,
+                rows.cell_at(cell.line.0, cell.column.0),
             );
         });
     }
@@ -1827,6 +1843,7 @@ impl Element for TerminalElement {
             .element_origin
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = origin;
+        *self.painted_rows.lock().unwrap_or_else(|p| p.into_inner()) = layout.viewport.clone();
         let font_size = self.frame_metrics.font_size;
 
         let geom = CellGeometry::new(origin, self.frame_metrics.metrics);
@@ -1836,7 +1853,14 @@ impl Element for TerminalElement {
         #[cfg(debug_assertions)]
         probe_scroll_frame(self, &layout, shift, line_height, scale_factor, cx);
 
-        self.track_drag_beyond_the_pane(&hitbox, origin, cell_width, line_height, window);
+        self.track_drag_beyond_the_pane(
+            &hitbox,
+            origin,
+            layout.viewport.clone(),
+            cell_width,
+            line_height,
+            window,
+        );
 
         let kitty_placements = self.backend.kitty_placements();
 

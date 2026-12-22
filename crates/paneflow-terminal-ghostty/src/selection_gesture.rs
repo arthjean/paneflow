@@ -528,7 +528,7 @@ unsafe fn get_multi_gesture<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TerminalAppearance, WindowSize};
+    use crate::{Aim, TerminalAppearance, ViewportRows, WindowSize};
 
     const SECOND: u64 = 1_000_000_000;
 
@@ -716,6 +716,316 @@ mod tests {
             .expect("selection text")
             .expect("a selection exists");
         assert_eq!(text.trim(), "beta");
+    }
+
+    fn row_text(terminal: &DisplayTerminal, line: i32) -> String {
+        terminal.line_texts(&[line]).expect("a row")[0].1.clone()
+    }
+
+    fn print_rows(terminal: &mut DisplayTerminal, rows: std::ops::Range<usize>) {
+        for row in rows {
+            terminal
+                .feed(format!("row {row}\r\n").as_bytes())
+                .expect("output must parse");
+        }
+    }
+
+    fn rows_of(terminal: &mut DisplayTerminal) -> ViewportRows {
+        terminal.snapshot_live().expect("snapshot");
+        terminal.viewport_rows()
+    }
+
+    fn deep_terminal() -> DisplayTerminal {
+        let size = WindowSize::new(200, 10, 8, 16).expect("valid terminal size");
+        DisplayTerminal::new(size, 1_000, TerminalAppearance::default())
+            .expect("terminal must initialize")
+    }
+
+    fn double_click(
+        terminal: &mut DisplayTerminal,
+        painted: &ViewportRows,
+        at: Point,
+    ) -> Option<String> {
+        let line =
+            rows_of(terminal).line_showing(&painted.cell_at(at.line, at.column)?, Aim::Word)?;
+        let options = PressOptions {
+            behaviors: Some(GestureBehaviors {
+                single_click: GestureBehavior::Word,
+                ..GestureBehaviors::default()
+            }),
+            ..PressOptions::default()
+        };
+        terminal
+            .gesture_press(Point::new(line, at.column), &options)
+            .expect("press");
+        terminal.selection_text().expect("selection text")
+    }
+
+    #[test]
+    fn a_row_seen_in_the_history_is_found_again_or_not_at_all() {
+        for rows_per_frame in [1, 7, 90] {
+            let mut terminal = deep_terminal();
+            print_rows(&mut terminal, 0..60);
+            let (mut printed, mut found) = (60, 0);
+            while printed < 6_000 {
+                terminal.scroll(crate::Scroll::Bottom).expect("bottom");
+                terminal.scroll(crate::Scroll::Delta(5)).expect("scroll");
+                let painted = rows_of(&mut terminal);
+                let text = row_text(&terminal, -3);
+                terminal.scroll(crate::Scroll::Delta(1)).expect("scroll");
+                print_rows(&mut terminal, printed..printed + rows_per_frame);
+                printed += rows_per_frame;
+                let seen = painted.cell_at(-3, 0).expect("a painted row");
+                let now = rows_of(&mut terminal);
+                assert_eq!(
+                    now.line_of(&seen, Aim::Line),
+                    now.line_showing(&seen, Aim::Line)
+                );
+                if let Some(line) = now.line_of(&seen, Aim::Line) {
+                    assert_eq!(row_text(&terminal, line), text, "after row {printed}");
+                    found += rows_per_frame;
+                }
+            }
+            assert!(found > 5_000, "{found} of {printed} rows were found again");
+        }
+    }
+
+    #[test]
+    fn a_row_that_moves_up_on_the_screen_is_followed() {
+        let mut terminal = terminal(20, 10);
+        print_rows(&mut terminal, 0..60);
+        let painted = rows_of(&mut terminal);
+        print_rows(&mut terminal, 60..63);
+        assert_eq!(
+            double_click(&mut terminal, &painted, Point::new(6, 5)).as_deref(),
+            Some("57")
+        );
+        assert_eq!(
+            double_click(&mut terminal, &painted, Point::new(1, 5)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_footer_below_a_scroll_region_stays_under_the_pointer() {
+        let mut terminal = terminal(20, 10);
+        print_rows(&mut terminal, 0..30);
+        terminal
+            .feed(b"\x1b[1;7r\x1b[9;1Hfooter word\x1b[7;1H")
+            .expect("output must parse");
+        let painted = rows_of(&mut terminal);
+        assert_eq!(row_text(&terminal, 8).trim(), "footer word");
+        terminal
+            .feed(b"\r\nnew a\r\nnew b")
+            .expect("output must parse");
+        assert_eq!(row_text(&terminal, 8).trim(), "footer word");
+        let seen = painted.cell_at(8, 0).expect("the footer");
+        assert_eq!(
+            rows_of(&mut terminal).line_showing(&seen, Aim::Line),
+            Some(8)
+        );
+        assert_eq!(
+            double_click(&mut terminal, &painted, Point::new(8, 8)).as_deref(),
+            Some("word")
+        );
+    }
+
+    #[test]
+    fn a_row_dropped_from_the_history_is_never_replaced_by_another() {
+        let mut terminal = deep_terminal();
+        print_rows(&mut terminal, 0..3_000);
+        terminal.scroll_to_viewport_row(0).expect("top");
+        let painted = rows_of(&mut terminal);
+        let line = 2 - i32::try_from(painted.display_offset()).expect("a line");
+        print_rows(&mut terminal, 3_000..3_900);
+        assert_eq!(
+            double_click(&mut terminal, &painted, Point::new(line, 5)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_burst_longer_than_the_history_never_selects_another_row() {
+        for extra in (1_500..4_000).step_by(100) {
+            let mut terminal = deep_terminal();
+            print_rows(&mut terminal, 0..3_000);
+            let painted = rows_of(&mut terminal);
+            print_rows(&mut terminal, 3_000..3_000 + extra);
+            assert_eq!(
+                double_click(&mut terminal, &painted, Point::new(2, 5)),
+                None,
+                "after {extra} rows"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restored_terminal_shares_no_row_with_the_one_it_replaces() {
+        let mut terminal = deep_terminal();
+        print_rows(&mut terminal, 0..1_050);
+        let painted = rows_of(&mut terminal);
+        print_rows(&mut terminal, 1_050..1_600);
+        let bytes = terminal.encode_snapshot().expect("encode");
+        let mut decoder = crate::SnapshotDecoder::from_bytes(&bytes).expect("decoder");
+        decoder
+            .decode(crate::SnapshotRestore {
+                cell_width: 8,
+                cell_height: 16,
+                max_scrollback: 1_000,
+                appearance: TerminalAppearance::default(),
+            })
+            .expect("decode");
+        let mut restored = decoder.into_terminal().expect("terminal");
+        let now = rows_of(&mut restored);
+        for line in 0..9 {
+            let seen = painted.cell_at(line, 0).expect("a painted row");
+            assert_eq!(now.line_showing(&seen, Aim::Line), None, "row {line}");
+        }
+
+        let shown = rows_of(&mut terminal);
+        let seen = shown.cell_at(2, 0).expect("a painted row");
+        assert_eq!(now.line_of(&seen, Aim::Line), None);
+        assert_eq!(now.line_showing(&seen, Aim::Line), Some(2));
+    }
+
+    #[test]
+    fn a_program_that_takes_the_screen_hides_the_rows_seen_before_it() {
+        let mut terminal = terminal(20, 10);
+        print_rows(&mut terminal, 0..60);
+        let painted = rows_of(&mut terminal);
+        let seen = painted.cell_at(2, 0).expect("a painted row");
+        terminal
+            .feed(b"\x1b[?1049h\x1b[3;1Hrow of the program")
+            .expect("output must parse");
+        assert_eq!(rows_of(&mut terminal).line_showing(&seen, Aim::Line), None);
+        terminal.feed(b"\x1b[?1049l").expect("output must parse");
+        assert_eq!(rows_of(&mut terminal).line_of(&seen, Aim::Line), Some(2));
+    }
+
+    #[test]
+    fn a_row_rewritten_in_place_is_not_the_row_that_was_seen() {
+        let mut terminal = terminal(20, 10);
+        terminal.feed(b"working 1s").expect("output must parse");
+        let painted = rows_of(&mut terminal);
+        let seen = painted.cell_at(0, 0).expect("a painted row");
+        terminal
+            .feed(b"\r\x1b[31mworking 1s\x1b[m")
+            .expect("output must parse");
+        assert_eq!(rows_of(&mut terminal).line_of(&seen, Aim::Line), Some(0));
+        terminal.feed(b"\rworking 2s").expect("output must parse");
+        assert_eq!(rows_of(&mut terminal).line_showing(&seen, Aim::Line), None);
+    }
+
+    #[test]
+    fn a_row_seen_in_a_held_frame_is_found_in_the_live_screen() {
+        let mut terminal = terminal(20, 10);
+        terminal.enable_render_hold().expect("render hold installs");
+        print_rows(&mut terminal, 0..60);
+        terminal.feed(b"\x1b[?2026h").expect("output must parse");
+        print_rows(&mut terminal, 60..64);
+        terminal.snapshot().expect("snapshot");
+        let held = terminal.viewport_rows();
+        assert!(terminal.render_hold().is_some());
+        let seen = held.cell_at(6, 0).expect("a painted row");
+        assert_eq!(rows_of(&mut terminal).line_of(&seen, Aim::Line), Some(2));
+        assert_eq!(row_text(&terminal, 2).trim(), "row 57");
+    }
+
+    fn painted_side_by_side() -> (DisplayTerminal, ViewportRows) {
+        let mut terminal = terminal(40, 6);
+        terminal
+            .feed("\x1b[2;1Hpicked: one, two\x1b[2;20H│ busy 1s".as_bytes())
+            .expect("output must parse");
+        let painted = rows_of(&mut terminal);
+        (terminal, painted)
+    }
+
+    #[track_caller]
+    fn assert_shown_after(output: &str, column: usize, aim: Aim, line: Option<i32>) {
+        let (mut terminal, painted) = painted_side_by_side();
+        terminal.feed(output.as_bytes()).expect("output must parse");
+        let seen = painted.cell_at(1, column).expect("a painted cell");
+        assert_eq!(rows_of(&mut terminal).line_showing(&seen, aim), line);
+    }
+
+    #[test]
+    fn only_a_change_to_the_text_aimed_at_refuses_the_row() {
+        let other_pane = "\x1b[2;27H2";
+        assert_shown_after(other_pane, 2, Aim::Cell, Some(1));
+        assert_shown_after(other_pane, 2, Aim::Word, Some(1));
+        assert_shown_after(other_pane, 17, Aim::Cell, Some(1));
+        assert_shown_after(other_pane, 26, Aim::Word, None);
+        assert_shown_after(other_pane, 2, Aim::Line, None);
+        let longer_word = "\x1b[2;7Hs";
+        assert_shown_after(longer_word, 2, Aim::Word, None);
+        assert_shown_after(longer_word, 9, Aim::Word, Some(1));
+    }
+
+    #[test]
+    fn a_row_with_a_new_identity_is_known_by_the_block_under_the_pointer() {
+        let renewed = |rest: &str| format!("\x1b[1;1H\x1b[M\x1b[1;1H\x1b[L\x1b[2;1H{rest}");
+        let same_block = renewed("picked: one, two\x1b[2;20H│ busy 2s");
+        assert_shown_after(&same_block, 2, Aim::Cell, Some(1));
+        assert_shown_after(&same_block, 17, Aim::Cell, Some(1));
+        let same_word_only = renewed("picked: six, two\x1b[2;20H│ busy 1s");
+        assert_shown_after(&same_word_only, 2, Aim::Cell, None);
+        assert_shown_after(&same_word_only, 2, Aim::Word, Some(1));
+    }
+
+    #[test]
+    fn a_blank_row_or_a_rule_at_the_same_place_is_not_taken_for_the_one_seen() {
+        for text in ["", "────────", "|"] {
+            let mut terminal = terminal(20, 5);
+            let output = format!("{text}\r\n").repeat(30);
+            terminal.feed(output.as_bytes()).expect("output must parse");
+            let painted = rows_of(&mut terminal);
+            terminal.feed(output.as_bytes()).expect("output must parse");
+            let seen = painted.cell_at(1, 0).expect("a painted cell");
+            let now = rows_of(&mut terminal);
+            for aim in [Aim::Cell, Aim::Word, Aim::Line] {
+                assert_eq!(now.line_showing(&seen, aim), None, "{text:?} {aim:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_to_a_row_that_left_reaches_the_nearest_visible_row() {
+        let mut terminal = terminal(20, 10);
+        print_rows(&mut terminal, 0..60);
+        let painted = rows_of(&mut terminal);
+        print_rows(&mut terminal, 60..63);
+        let now = rows_of(&mut terminal);
+        let nearest = |line| now.line_nearest(&painted.cell_at(line, 5).expect("a painted cell"));
+        assert_eq!(
+            [nearest(1), nearest(3), nearest(6)],
+            [Some(0), Some(0), Some(3)]
+        );
+        print_rows(&mut terminal, 63..99);
+        let gone = painted.cell_at(6, 5).expect("a painted cell");
+        assert_eq!(rows_of(&mut terminal).line_nearest(&gone), None);
+    }
+
+    #[test]
+    fn a_wide_character_belongs_to_its_word_and_a_wrapped_line_is_one_line() {
+        let mut terminal = terminal(10, 6);
+        terminal
+            .feed("a 日本 b\r\n0123456789wrapped".as_bytes())
+            .expect("output must parse");
+        let painted = rows_of(&mut terminal);
+        terminal.feed(b"!").expect("output must parse");
+        let now = rows_of(&mut terminal);
+        let found = |line, column, aim| {
+            let seen = painted.cell_at(line, column).expect("a painted cell");
+            now.line_showing(&seen, aim)
+        };
+        assert_eq!(found(0, 3, Aim::Word), Some(0));
+        assert_eq!(found(1, 3, Aim::Line), None);
+        assert_eq!(found(1, 3, Aim::Word), None);
+        terminal
+            .feed("\x1b[1;5H語".as_bytes())
+            .expect("output must parse");
+        let seen = painted.cell_at(0, 2).expect("a painted cell");
+        assert_eq!(rows_of(&mut terminal).line_showing(&seen, Aim::Word), None);
     }
 
     #[test]

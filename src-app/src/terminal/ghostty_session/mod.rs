@@ -200,12 +200,19 @@ struct ResizeCommand {
     clear_initial: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct DragTarget {
     point: ghostty::Point,
     position: (f64, f64),
     geometry: ghostty::GestureGeometry,
     rectangle: bool,
+    seen: Option<ghostty::SeenCell>,
+}
+
+#[derive(Clone)]
+pub(super) struct TypedKey {
+    pub(super) params: ClientKeyParams,
+    selection_generation: u64,
 }
 
 #[derive(Default)]
@@ -216,6 +223,30 @@ struct GestureUpdateState {
     in_flight: Option<(u64, DragTarget)>,
     applied: Option<DragTarget>,
     queued_generation: Option<u64>,
+}
+
+impl GestureUpdateState {
+    fn restart(&mut self, kind: Option<SelectionKind>) {
+        *self = Self {
+            kind,
+            generation: self.generation.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
+fn drop_selection(inner: &SessionInner, gesture: &mut GestureUpdateState) {
+    gesture.restart(None);
+    let _ = inner
+        .mailbox
+        .try_send_control(RuntimeMessage::ClearSelection);
+}
+
+fn drop_selection_typed_over(inner: &SessionInner, selection_generation: u64) {
+    let mut gesture = lock_gesture(inner);
+    if gesture.generation == selection_generation {
+        drop_selection(inner, &mut gesture);
+    }
 }
 
 pub(super) fn surface_input_bytes(params: &EventParams) -> usize {
@@ -458,8 +489,15 @@ impl GhosttySession {
         })
     }
 
-    pub(super) fn write_key(&self, input: ClientKeyParams) -> GhosttyInputSendResult {
-        self.enqueue_input(RuntimeMessage::KeyInput(Box::new(input)))
+    pub(super) fn type_key(&self, params: ClientKeyParams) -> TypedKey {
+        TypedKey {
+            params,
+            selection_generation: self.lock_gesture().generation,
+        }
+    }
+
+    pub(super) fn write_key(&self, key: TypedKey) -> GhosttyInputSendResult {
+        self.enqueue_input(RuntimeMessage::KeyInput(Box::new(key)))
     }
 
     pub(super) fn write_surface_event(&self, params: EventParams) -> GhosttyInputSendResult {
@@ -630,14 +668,6 @@ impl GhosttySession {
         }
     }
 
-    fn invalidate_gesture(&self, gesture: &mut GestureUpdateState) {
-        gesture.generation = gesture.generation.wrapping_add(1);
-        gesture.requested = None;
-        gesture.in_flight = None;
-        gesture.applied = None;
-        gesture.queued_generation = None;
-    }
-
     pub(super) fn render_content(
         &self,
         window_size: TerminalWindowSize,
@@ -721,17 +751,27 @@ impl GhosttySession {
         }
     }
 
-    pub(super) fn press_selection(&self, kind: SelectionKind, point: Point, position: (f32, f32)) {
+    pub(super) fn published_rows(&self) -> ghostty::ViewportRows {
+        self.inner.state.read().content.viewport.clone()
+    }
+
+    pub(super) fn press_selection(
+        &self,
+        kind: SelectionKind,
+        point: Point,
+        position: (f32, f32),
+        seen: Option<ghostty::SeenCell>,
+    ) {
         {
             let mut gesture = self.lock_gesture();
-            self.invalidate_gesture(&mut gesture);
-            gesture.kind = Some(kind);
+            gesture.restart(Some(kind));
         }
         let _ = self
             .inner
             .mailbox
             .try_send_control(RuntimeMessage::PressSelection {
                 point: ghostty_point(point),
+                seen,
                 behavior: gesture_behavior(kind),
                 position: pixel_position(position),
             });
@@ -743,6 +783,7 @@ impl GhosttySession {
         position: (f32, f32),
         geometry: SelectionGeometry,
         rectangle: bool,
+        seen: Option<ghostty::SeenCell>,
     ) {
         let Some(geometry) = gesture_geometry(geometry) else {
             return;
@@ -752,19 +793,23 @@ impl GhosttySession {
             position: pixel_position(position),
             geometry,
             rectangle,
+            seen,
         };
         let mut gesture = self.lock_gesture();
         if gesture.kind.is_none() {
             return;
         }
-        if gesture.requested == Some(target)
+        if gesture.requested.as_ref() == Some(&target)
             || (gesture.requested.is_none()
-                && gesture.in_flight.is_some_and(|(generation, pending)| {
-                    generation == gesture.generation && pending == target
-                }))
+                && gesture
+                    .in_flight
+                    .as_ref()
+                    .is_some_and(|(generation, pending)| {
+                        *generation == gesture.generation && *pending == target
+                    }))
             || (gesture.requested.is_none()
                 && gesture.in_flight.is_none()
-                && gesture.applied == Some(target))
+                && gesture.applied.as_ref() == Some(&target))
         {
             return;
         }
@@ -772,7 +817,7 @@ impl GhosttySession {
         self.submit_requested_drag(&mut gesture);
     }
 
-    pub(super) fn release_selection(&self, point: Option<Point>) {
+    pub(super) fn release_selection(&self, point: Option<Point>, seen: Option<ghostty::SeenCell>) {
         if self.lock_gesture().kind.is_none() {
             return;
         }
@@ -781,16 +826,8 @@ impl GhosttySession {
             .mailbox
             .try_send_control(RuntimeMessage::ReleaseSelection {
                 point: point.map(ghostty_point),
+                seen,
             });
-    }
-
-    pub(super) fn selection_text(&self) -> Option<String> {
-        let text = self
-            .request(RuntimeMessage::SelectionText)
-            .and_then(Result::ok)
-            .flatten();
-        let kind = self.lock_gesture().kind;
-        filter_copyable_selection_text(kind, self.selection_range(), text)
     }
 
     pub(super) fn selection_for_copy(&self) -> SelectionCopy {
@@ -811,8 +848,7 @@ impl GhosttySession {
     pub(super) fn select_all_text(&self) -> Option<String> {
         {
             let mut gesture = self.lock_gesture();
-            self.invalidate_gesture(&mut gesture);
-            gesture.kind = None;
+            gesture.restart(None);
         }
         self.request_within(WHOLE_BUFFER_TIMEOUT, RuntimeMessage::SelectAll)
             .and_then(Result::ok)
@@ -848,15 +884,7 @@ impl GhosttySession {
     }
 
     pub(super) fn clear_selection(&self) {
-        {
-            let mut gesture = self.lock_gesture();
-            self.invalidate_gesture(&mut gesture);
-            gesture.kind = None;
-        }
-        let _ = self
-            .inner
-            .mailbox
-            .try_send_control(RuntimeMessage::ClearSelection);
+        drop_selection(&self.inner, &mut self.lock_gesture());
     }
 
     pub(super) fn selection_range(&self) -> Option<SelectionRange> {
@@ -927,11 +955,26 @@ impl GhosttySession {
             .is_ok()
     }
 
-    pub(super) fn request_hyperlink_at(&self, point: Point) -> bool {
+    pub(super) fn request_hyperlink_at(&self, point: Point, seen: ghostty::SeenCell) -> bool {
         self.inner
             .mailbox
-            .try_send_control(RuntimeMessage::HyperlinkHover(ghostty_point(point)))
+            .try_send_control(RuntimeMessage::HyperlinkHover { point, seen })
             .is_ok()
+    }
+
+    pub(super) fn line_text_seen(
+        &self,
+        point: Point,
+        seen: &ghostty::SeenCell,
+    ) -> Option<GridLineText> {
+        let line = self
+            .published_rows()
+            .line_showing(seen, ghostty::Aim::Line)?;
+        let shown = self.line_text_at(Point::new(line, point.column.0))?;
+        Some(GridLineText {
+            line: point.line,
+            ..shown
+        })
     }
 
     pub(super) fn line_text_at(&self, point: Point) -> Option<GridLineText> {
@@ -1111,6 +1154,17 @@ impl GhosttySession {
             .inner
             .mailbox
             .try_send_control(RuntimeMessage::StallForTest(duration));
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_output_for_test(&self, bytes: &[u8]) {
+        self.inner
+            .mailbox
+            .try_send_control(RuntimeMessage::WriteOutput {
+                bytes: bytes.to_vec(),
+                reply: sync_channel(1).0,
+            })
+            .unwrap_or_else(|_| panic!("the control queue refused the output"));
     }
 
     #[cfg(test)]
@@ -1461,8 +1515,39 @@ mod tests {
         state.process_backend_wakeup();
         assert!(matches!(
             runtime_pending.mailbox.try_recv(),
-            Ok(RuntimeMessage::KeyInput(retried)) if retried.workspace_id == 21 && retried.surface_id == 22 && retried.option_as_meta && paneflow_host::client_key::from_wire(retried.key.clone()).unwrap() == key
+            Ok(RuntimeMessage::KeyInput(retried)) if retried.params.workspace_id == 21 && retried.params.surface_id == 22 && retried.params.option_as_meta && paneflow_host::client_key::from_wire(retried.params.key.clone()).unwrap() == key
         ));
+    }
+
+    #[test]
+    fn a_key_held_back_by_a_full_queue_leaves_a_selection_made_after_it() {
+        let (mut state, pending) = TerminalState::new_pending(80, 24);
+        let mailbox = pending.ghostty.mailbox;
+        let session = state.ghostty_session();
+        state.promote();
+        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
+        while session.write(vec![b'x']).is_sent() {}
+        assert_eq!(
+            state.write_ghostty_key(1, 1, None, option_a_key(), false),
+            BackendInputResult::Accepted
+        );
+        mailbox.drain();
+        session.press_selection(SelectionKind::Simple, Point::new(5, 3), (24.0, 80.0), None);
+        mailbox.drain();
+        let selection = SelectionRange {
+            start: Point::new(5, 3),
+            end: Point::new(5, 9),
+            is_block: false,
+        };
+        update_shared_selection(&session.inner, Some(selection));
+
+        state.process_backend_wakeup();
+        let sent = mailbox.drain();
+        let Some(RuntimeMessage::KeyInput(key)) = sent.first() else {
+            panic!("the held key is sent");
+        };
+        drop_selection_typed_over(&session.inner, key.selection_generation);
+        assert!(mailbox.drain().is_empty());
     }
 
     fn option_a_key() -> ghostty::KeyInput {

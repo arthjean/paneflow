@@ -160,23 +160,28 @@ impl TerminalSessionBackend {
         self.ghostty.scroll_to_viewport_row(row)
     }
 
+    #[cfg(test)]
     pub(crate) fn selection_geometry(
         &self,
         cell_width: f32,
         line_height: f32,
     ) -> SelectionGeometry {
-        let metrics = self.ghostty.grid_metrics();
-        SelectionGeometry {
-            columns: metrics.columns,
-            screen_lines: metrics.screen_lines,
-            display_offset: metrics.display_offset,
-            cell_width,
-            line_height,
-        }
+        SelectionGeometry::of(&self.published_rows(), cell_width, line_height)
     }
 
-    pub(crate) fn press_selection(&self, kind: SelectionKind, point: Point, position: (f32, f32)) {
-        self.ghostty.press_selection(kind, point, position);
+    #[cfg(test)]
+    pub(crate) fn published_rows(&self) -> paneflow_terminal_ghostty::ViewportRows {
+        self.ghostty.published_rows()
+    }
+
+    pub(crate) fn press_selection(
+        &self,
+        kind: SelectionKind,
+        point: Point,
+        position: (f32, f32),
+        seen: Option<SeenCell>,
+    ) {
+        self.ghostty.press_selection(kind, point, position, seen);
     }
 
     pub(crate) fn drag_selection(
@@ -185,17 +190,14 @@ impl TerminalSessionBackend {
         position: (f32, f32),
         geometry: SelectionGeometry,
         rectangle: bool,
+        seen: Option<SeenCell>,
     ) {
         self.ghostty
-            .drag_selection(point, position, geometry, rectangle);
+            .drag_selection(point, position, geometry, rectangle, seen);
     }
 
-    pub(crate) fn release_selection(&self, point: Option<Point>) {
-        self.ghostty.release_selection(point);
-    }
-
-    pub(crate) fn selection_text(&self) -> Option<String> {
-        self.ghostty.selection_text()
+    pub(crate) fn release_selection(&self, point: Option<Point>, seen: Option<SeenCell>) {
+        self.ghostty.release_selection(point, seen);
     }
 
     pub(crate) fn select_all_text(&self) -> Option<String> {
@@ -214,8 +216,12 @@ impl TerminalSessionBackend {
         self.ghostty.selection_range().is_some()
     }
 
-    pub(crate) fn request_osc8_hyperlink_at(&self, point: Point) -> bool {
-        self.ghostty.request_hyperlink_at(point)
+    pub(crate) fn request_osc8_hyperlink_at(&self, point: Point, seen: SeenCell) -> bool {
+        self.ghostty.request_hyperlink_at(point, seen)
+    }
+
+    pub(crate) fn line_text_seen(&self, point: Point, seen: &SeenCell) -> Option<GridLineText> {
+        self.ghostty.line_text_seen(point, seen)
     }
 
     pub(crate) fn line_text_at(&self, point: Point) -> Option<GridLineText> {
@@ -269,6 +275,11 @@ impl TerminalSessionBackend {
     #[cfg(test)]
     pub(crate) fn stall_runtime_for_test(&self, duration: std::time::Duration) {
         self.ghostty.stall_runtime_for_test(duration);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_output_for_test(&self, bytes: &[u8]) {
+        self.ghostty.queue_output_for_test(bytes);
     }
 
     #[cfg(test)]

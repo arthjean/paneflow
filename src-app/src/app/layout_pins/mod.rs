@@ -2,6 +2,7 @@ mod accounts;
 mod activity;
 mod create_close;
 mod ids;
+mod keyboard_copy;
 mod lua;
 mod ownership;
 mod pane_status;

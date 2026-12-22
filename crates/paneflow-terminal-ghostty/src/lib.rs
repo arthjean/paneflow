@@ -18,6 +18,7 @@ mod program_facts;
 pub mod program_status;
 mod recent_requests;
 mod search;
+mod viewport;
 
 macro_rules! native_modules {
     ($($module:ident),+ $(,)?) => {
@@ -107,6 +108,7 @@ pub use sys::{DecodedImage, PngDecoder, set_png_decoder};
 pub use terminal_ops::{ClipboardLocation, CompressionProgress, PasteRepresentation};
 #[cfg(ghostty_native)]
 pub use text_query::{RowMatches, RowSearch, RowWindow};
+pub use viewport::{Aim, SeenCell, ViewportRows};
 
 #[cfg(ghostty_native)]
 pub const GHOSTTY_APP_VERSION: &str = paneflow_libghostty_sys::GHOSTTY_APP_VERSION;

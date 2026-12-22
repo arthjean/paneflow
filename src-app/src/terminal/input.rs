@@ -287,6 +287,24 @@ pub(super) fn ghostty_release_id(keystroke: &gpui::Keystroke) -> String {
     }
 }
 
+pub(super) fn link_is_unchanged(
+    link: &HyperlinkZone,
+    found_on: &ghostty::SeenCell,
+    now: &ghostty::SeenCell,
+) -> bool {
+    match link.source {
+        HyperlinkSource::Osc8 => now.is_the_link_of(found_on),
+        _ => now.has_the_columns_of(found_on, link.start.column.0..=link.end.column.0),
+    }
+}
+
+struct PointedCell {
+    cell: Point,
+    position: (f32, f32),
+    geometry: SelectionGeometry,
+    seen: Option<ghostty::SeenCell>,
+}
+
 struct ReportedMouseInput {
     position: gpui::Point<gpui::Pixels>,
     action: ReportedMouseAction,
@@ -411,10 +429,6 @@ impl TerminalView {
 
         let keystroke = &event.keystroke;
 
-        if !keystroke.is_modifier_key() {
-            self.dismiss_selection_for_typing();
-        }
-
         if keystroke.key == "end"
             && !keystroke.modifiers.shift
             && !keystroke.modifiers.control
@@ -515,8 +529,39 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn pixel_to_grid(&self, pos: gpui::Point<gpui::Pixels>) -> Point {
-        self.selection_geometry().cell_at(self.pane_relative(pos))
+    fn pointed_at(&self, position: gpui::Point<gpui::Pixels>) -> PointedCell {
+        let painted = self
+            .painted_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let geometry = SelectionGeometry::of(
+            &painted,
+            f32::from(self.cell_width),
+            f32::from(self.line_height),
+        );
+        let position = self.pane_relative(position);
+        let cell = geometry.cell_at(position);
+        PointedCell {
+            cell,
+            position,
+            geometry,
+            seen: painted.cell_at(cell.line.0, cell.column.0),
+        }
+    }
+
+    fn press_selection_on(&self, kind: SelectionKind, pointed: &PointedCell) {
+        self.terminal.session_backend().press_selection(
+            kind,
+            pointed.cell,
+            pointed.position,
+            pointed.seen.clone(),
+        );
+    }
+
+    fn hovered_link_under(&self, pointed: &PointedCell) -> Option<HyperlinkZone> {
+        let link = self.ctrl_hovered_link.clone()?;
+        link_is_unchanged(&link, self.hovered_row.as_ref()?, pointed.seen.as_ref()?).then_some(link)
     }
 
     fn pane_relative(&self, pos: gpui::Point<gpui::Pixels>) -> (f32, f32) {
@@ -527,20 +572,20 @@ impl TerminalView {
         (f32::from(pos.x - origin.x), f32::from(pos.y - origin.y))
     }
 
-    fn grid_cell_at(&self, pos: gpui::Point<gpui::Pixels>) -> Option<Point> {
-        let geometry = self.selection_geometry();
-        let position = self.pane_relative(pos);
+    fn release_selection_at(&self, position: gpui::Point<gpui::Pixels>) {
+        let PointedCell {
+            cell,
+            position,
+            geometry,
+            seen,
+        } = self.pointed_at(position);
         let inside = position.0 >= 0.0
             && position.1 >= 0.0
             && position.0 < geometry.cell_width * geometry.columns as f32
             && position.1 < geometry.height();
-        inside.then(|| geometry.cell_at(position))
-    }
-
-    fn selection_geometry(&self) -> SelectionGeometry {
         self.terminal
             .session_backend()
-            .selection_geometry(f32::from(self.cell_width), f32::from(self.line_height))
+            .release_selection(inside.then_some(cell), seen);
     }
 
     pub(super) fn write_surface_event(&self, event: SurfaceEvent) {
@@ -836,16 +881,15 @@ impl TerminalView {
             && event.click_count == 1
             && self.ctrl_hovered_link.is_some()
         {
-            self.mouse_down_link = self.ctrl_hovered_link.clone();
-            let cell = self.pixel_to_grid(event.position);
-            self.mouse_down_cell = Some(cell);
-            self.terminal.session_backend().press_selection(
-                SelectionKind::Simple,
-                cell,
-                self.pane_relative(event.position),
-            );
-            self.start_selecting(window, cx);
-            return;
+            let pointed = self.pointed_at(event.position);
+            self.ctrl_hovered_link = self.hovered_link_under(&pointed);
+            if let Some(link) = self.ctrl_hovered_link.clone() {
+                self.mouse_down_link = Some(link);
+                self.mouse_down_cell = Some(pointed.cell);
+                self.press_selection_on(SelectionKind::Simple, &pointed);
+                self.start_selecting(window, cx);
+                return;
+            }
         }
 
         let mode = self.terminal.session_backend().modes();
@@ -873,11 +917,7 @@ impl TerminalView {
             _ => return,
         };
 
-        self.terminal.session_backend().press_selection(
-            selection_type,
-            self.pixel_to_grid(event.position),
-            self.pane_relative(event.position),
-        );
+        self.press_selection_on(selection_type, &self.pointed_at(event.position));
 
         self.start_selecting(window, cx);
     }
@@ -968,18 +1008,16 @@ impl TerminalView {
             return;
         }
 
-        let hover_point = self.pixel_to_grid(event.position);
-        let prev_hovered_cell = self.hovered_cell;
-        self.hovered_cell = Some(hover_point);
+        let pointed = self.pointed_at(event.position);
+        let hovered_changed = self.hover(event.position, &pointed);
 
         self.link_modifier_held = open_link_modifier_held(&event.modifiers);
         if self.link_modifier_held {
-            let hovered_cell_changed = prev_hovered_cell != Some(hover_point);
-            if !hovered_cell_changed {
+            if !hovered_changed {
                 return;
             }
 
-            self.refresh_hovered_link(hover_point, cx);
+            self.refresh_hovered_link(pointed.cell, cx);
         } else if self.ctrl_hovered_link.is_some() {
             self.ctrl_hovered_link = None;
             cx.notify();
@@ -989,12 +1027,15 @@ impl TerminalView {
             return;
         }
 
-        let geometry = self.selection_geometry();
-        let position = self.pane_relative(event.position);
+        let PointedCell {
+            cell,
+            position,
+            geometry,
+            seen,
+        } = pointed;
         if (position.1 < 0.0 || position.1 > geometry.height()) && self.stop_scroll_motion() {
             self.terminal.dirty = true;
         }
-        let cell = geometry.cell_at(position);
         if self.mouse_down_cell.is_some_and(|down| down != cell) {
             self.mouse_down_link = None;
         }
@@ -1003,15 +1044,41 @@ impl TerminalView {
             position,
             geometry,
             event.modifiers.alt,
+            seen,
         );
 
         cx.notify();
     }
 
+    fn hover(&mut self, position: gpui::Point<gpui::Pixels>, pointed: &PointedCell) -> bool {
+        let same_cell = self.hovered_cell == Some(pointed.cell);
+        let same_row = match (&self.hovered_row, &pointed.seen) {
+            (Some(hovered), Some(seen)) => seen.is_on_the_row_of(hovered),
+            (hovered, seen) => hovered.is_none() && seen.is_none(),
+        };
+        let keeps_its_link = same_cell && self.hovered_link_under(pointed).is_some();
+        self.hover_position = position;
+        self.hovered_cell = Some(pointed.cell);
+        self.hovered_row = pointed.seen.clone();
+        !(same_cell && same_row) && !keeps_its_link
+    }
+
+    pub(super) fn follow_hovered_link(&mut self, cx: &mut Context<Self>) {
+        if !self.link_modifier_held || self.hovered_cell.is_none() {
+            return;
+        }
+        let pointed = self.pointed_at(self.hover_position);
+        if self.hover(self.hover_position, &pointed) {
+            self.refresh_hovered_link(pointed.cell, cx);
+        }
+    }
+
     fn refresh_hovered_link(&mut self, hover_point: Point, cx: &mut Context<Self>) {
-        self.terminal
-            .session_backend()
-            .request_osc8_hyperlink_at(hover_point);
+        if let Some(seen) = self.hovered_row.clone() {
+            self.terminal
+                .session_backend()
+                .request_osc8_hyperlink_at(hover_point, seen);
+        }
         self.resolve_links_at_hover(hover_point, cx);
         cx.notify();
     }
@@ -1019,13 +1086,20 @@ impl TerminalView {
     pub(super) fn apply_resolved_hover_link(
         &mut self,
         point: Point,
+        seen: ghostty::SeenCell,
         link: Option<HyperlinkZone>,
         cx: &mut Context<Self>,
     ) {
         let Some(link) = link else {
             return;
         };
-        if !self.link_modifier_held || self.hovered_cell != Some(point) {
+        if !self.link_modifier_held
+            || self.hovered_cell != Some(point)
+            || !self
+                .hovered_row
+                .as_ref()
+                .is_some_and(|hovered| link_is_unchanged(&link, &seen, hovered))
+        {
             return;
         }
         self.ctrl_hovered_link = Some(link);
@@ -1040,8 +1114,10 @@ impl TerminalView {
     ) {
         self.link_modifier_held = open_link_modifier_held(&event.modifiers);
         if self.link_modifier_held {
-            if let Some(point) = self.hovered_cell {
-                self.refresh_hovered_link(point, cx);
+            if self.hovered_cell.is_some() {
+                let pointed = self.pointed_at(self.hover_position);
+                self.hover(self.hover_position, &pointed);
+                self.refresh_hovered_link(pointed.cell, cx);
             }
         } else if self.ctrl_hovered_link.is_some() {
             self.ctrl_hovered_link = None;
@@ -1163,7 +1239,7 @@ impl TerminalView {
         let down_link = self.mouse_down_link.take();
         self.mouse_down_cell = None;
         let backend = self.terminal.session_backend();
-        backend.release_selection(self.grid_cell_at(event.position));
+        self.release_selection_at(event.position);
 
         if let Some(link) = down_link
             && link.is_openable
@@ -1211,10 +1287,16 @@ impl TerminalView {
             }
             return;
         }
-        if let Some(text) = self.terminal.session_backend().selection_text() {
-            crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
-            self.start_copy_flash();
-            cx.notify();
+        match self.terminal.session_backend().selection_for_copy() {
+            SelectionCopy::Empty => {}
+            SelectionCopy::Text(text) => {
+                crate::user_clipboard::copy(cx, ClipboardItem::new_string(text));
+                self.start_copy_flash();
+                cx.notify();
+            }
+            SelectionCopy::TooLarge { limit } => {
+                cx.emit(TerminalEvent::Notice(selection_too_large_notice(limit)));
+            }
         }
     }
 
@@ -1342,12 +1424,18 @@ impl TerminalView {
         confirmed: bool,
         location: ghostty::ClipboardLocation,
     ) -> BackendInputResult {
-        self.terminal.write_ghostty_paste(
+        let clears_the_selection =
+            !text.is_empty() && matches!(location, ghostty::ClipboardLocation::Standard);
+        let result = self.terminal.write_ghostty_paste(
             (self.launch_workspace_id(), self.surface_id()),
             text,
             confirmed,
             location,
-        )
+        );
+        if clears_the_selection && result == BackendInputResult::Accepted {
+            self.terminal.session_backend().clear_selection();
+        }
+        result
     }
 
     pub(super) fn write_paste_text(&self, text: &str) {
@@ -1358,7 +1446,7 @@ impl TerminalView {
         self.write_surface_paste(normalize_paste_text(text), false, location);
     }
 
-    fn paste_with_confirmation(
+    pub(super) fn paste_with_confirmation(
         &mut self,
         text: &str,
         location: ghostty::ClipboardLocation,
@@ -1679,7 +1767,7 @@ impl TerminalView {
         moving
     }
 
-    fn claim_for_a_page_key(&mut self) {
+    fn claim_for_a_page_key(&self) {
         if !crate::keybindings::a_user_acts() {
             return;
         }
@@ -1690,15 +1778,20 @@ impl TerminalView {
         }
     }
 
+    fn page_a_full_screen_program(&self, sequence: &'static [u8]) -> bool {
+        let backend = self.terminal.session_backend();
+        if !backend.modes().contains(Modes::ALT_SCREEN) {
+            return false;
+        }
+        self.claim_for_a_page_key();
+        if self.terminal.write_to_pty(sequence) == BackendInputResult::Accepted {
+            backend.clear_selection();
+        }
+        true
+    }
+
     pub(super) fn handle_scroll_page_up(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let alt_screen = self
-            .terminal
-            .session_backend()
-            .modes()
-            .contains(Modes::ALT_SCREEN);
-        if alt_screen {
-            self.claim_for_a_page_key();
-            self.terminal.write_to_pty(b"\x1b[5~".as_slice());
+        if self.page_a_full_screen_program(b"\x1b[5~") {
             return;
         }
         self.stop_scroll_motion();
@@ -1710,14 +1803,7 @@ impl TerminalView {
     }
 
     pub(super) fn handle_scroll_page_down(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let alt_screen = self
-            .terminal
-            .session_backend()
-            .modes()
-            .contains(Modes::ALT_SCREEN);
-        if alt_screen {
-            self.claim_for_a_page_key();
-            self.terminal.write_to_pty(b"\x1b[6~".as_slice());
+        if self.page_a_full_screen_program(b"\x1b[6~") {
             return;
         }
         self.stop_scroll_motion();

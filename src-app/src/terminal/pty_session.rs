@@ -25,7 +25,9 @@ use crate::limits::MAX_OSC52_BYTES;
 use paneflow_config::schema::TerminalConfig;
 use paneflow_config::schema::{SessionGeneration, SessionId, TerminalSurfaceProfile};
 use paneflow_host::InputOrigin;
-use paneflow_terminal_ghostty::Scroll as GhosttyScroll;
+use paneflow_terminal_ghostty::{Scroll as GhosttyScroll, SeenCell};
+
+type ResolvedHoverLink = (Point, SeenCell, Option<HyperlinkZone>);
 
 mod diagnostics;
 mod session_backend;
@@ -55,7 +57,7 @@ fn resolved_scrollback_lines(profile: TerminalSurfaceProfile) -> usize {
 #[derive(Clone)]
 enum PendingTerminalInput {
     Raw(Cow<'static, [u8]>, InputOrigin),
-    Key(paneflow_api::methods::host::ClientKeyParams),
+    Key(super::ghostty_session::TypedKey),
     Surface(EventParams),
     Paste {
         target: Option<(u64, u64)>,
@@ -70,7 +72,7 @@ impl PendingTerminalInput {
     fn queued_bytes(&self) -> usize {
         match self {
             Self::Raw(bytes, _) => bytes.len(),
-            Self::Key(input) => super::ghostty_session::key_input_bytes(input),
+            Self::Key(key) => super::ghostty_session::key_input_bytes(&key.params),
             Self::Surface(params) => super::ghostty_session::surface_input_bytes(params),
             Self::Paste { text, .. } => text.len(),
         }
@@ -81,9 +83,9 @@ impl PendingTerminalInput {
             Self::Raw(..) | Self::Paste { .. } => {
                 MAX_PENDING_INPUT_BYTES - INPUT_CONTROL_RESERVE_BYTES
             }
-            Self::Key(input)
+            Self::Key(key)
                 if matches!(
-                    input.key.action,
+                    key.params.key.action,
                     paneflow_api::client_key::KeyAction::Release
                 ) =>
             {
@@ -127,7 +129,7 @@ impl PendingTerminalInput {
     fn try_send(&self, ghostty: &GhosttySession) -> GhosttyInputSendResult {
         match self {
             Self::Raw(bytes, origin) => ghostty.write_from(bytes.clone().into_owned(), *origin),
-            Self::Key(input) => ghostty.write_key(input.clone()),
+            Self::Key(key) => ghostty.write_key(key.clone()),
             Self::Surface(params) => ghostty.write_surface_event(params.clone()),
             Self::Paste {
                 target: Some(target),
@@ -165,7 +167,7 @@ pub struct TerminalState {
     pub(crate) marks: SharedMarkRing,
     last_prompt_seq: u64,
     pub exited: Option<i32>,
-    resolved_hover_link: Option<(Point, Option<HyperlinkZone>)>,
+    resolved_hover_link: Option<ResolvedHoverLink>,
     keyboard_input_sent: std::sync::atomic::AtomicBool,
     pub exit_signal: Option<String>,
     pub child_pid: u32,
@@ -594,7 +596,7 @@ impl TerminalState {
         true
     }
 
-    pub(crate) fn take_resolved_hover_link(&mut self) -> Option<(Point, Option<HyperlinkZone>)> {
+    pub(crate) fn take_resolved_hover_link(&mut self) -> Option<ResolvedHoverLink> {
         self.resolved_hover_link.take()
     }
 
@@ -673,8 +675,8 @@ impl TerminalState {
                 self.cached_foreground_command = None;
                 self.reported_ports.clear();
             }
-            GhosttyUiEvent::HyperlinkResolved { point, link } => {
-                self.resolved_hover_link = Some((point, link));
+            GhosttyUiEvent::HyperlinkResolved { point, seen, link } => {
+                self.resolved_hover_link = Some((point, seen, link));
             }
             GhosttyUiEvent::InputRejected(error) => {
                 log::warn!(target: "paneflow::terminal::ghostty", "{error}");
@@ -859,9 +861,9 @@ impl TerminalState {
                 queued
                     .iter()
                     .filter_map(|input| match input {
-                        PendingTerminalInput::Key(key) => {
-                            Some(paneflow_host::client_key::from_wire(key.key.clone()).unwrap())
-                        }
+                        PendingTerminalInput::Key(key) => Some(
+                            paneflow_host::client_key::from_wire(key.params.key.clone()).unwrap(),
+                        ),
                         _ => None,
                     })
                     .collect()
@@ -984,14 +986,16 @@ impl TerminalState {
             return BackendInputResult::Rejected;
         };
         self.dispatch_ghostty_input(
-            PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
-                workspace_id,
-                surface_id,
-                window_id,
-                attachment: None,
-                key,
-                option_as_meta,
-            }),
+            PendingTerminalInput::Key(self.ghostty.type_key(
+                paneflow_api::methods::host::ClientKeyParams {
+                    workspace_id,
+                    surface_id,
+                    window_id,
+                    attachment: None,
+                    key,
+                    option_as_meta,
+                },
+            )),
             true,
         )
     }
@@ -1003,9 +1007,9 @@ impl TerminalState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for input in pending {
             match input {
-                PendingTerminalInput::Key(params) => {
-                    params.workspace_id = workspace_id;
-                    params.surface_id = surface_id;
+                PendingTerminalInput::Key(key) => {
+                    key.params.workspace_id = workspace_id;
+                    key.params.surface_id = surface_id;
                 }
                 PendingTerminalInput::Surface(params) => {
                     params.workspace_id = workspace_id;
@@ -1282,15 +1286,18 @@ mod tests {
     #[test]
     fn control_releases_fit_after_general_input_saturates() {
         let general_limit = MAX_PENDING_INPUT_BYTES - INPUT_CONTROL_RESERVE_BYTES;
+        let (typed_in, _pending) = TerminalState::new_pending(80, 24);
         let key = |action| {
-            PendingTerminalInput::Key(paneflow_api::methods::host::ClientKeyParams {
-                workspace_id: 1,
-                surface_id: 2,
-                window_id: None,
-                attachment: None,
-                key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
-                option_as_meta: false,
-            })
+            PendingTerminalInput::Key(typed_in.ghostty.type_key(
+                paneflow_api::methods::host::ClientKeyParams {
+                    workspace_id: 1,
+                    surface_id: 2,
+                    window_id: None,
+                    attachment: None,
+                    key: paneflow_host::client_key::to_wire(&test_key_input(action)).unwrap(),
+                    option_as_meta: false,
+                },
+            ))
         };
         let press = key(paneflow_terminal_ghostty::KeyAction::Press);
         let key_release = key(paneflow_terminal_ghostty::KeyAction::Release);
@@ -1346,7 +1353,7 @@ mod tests {
         let queued = state.pending_input.lock().expect("pending_input lock");
         assert_eq!(queued.len(), 4);
         assert!(
-            matches!(&queued[0], PendingTerminalInput::Key(params) if params.workspace_id==11 && params.surface_id==12)
+            matches!(&queued[0], PendingTerminalInput::Key(key) if key.params.workspace_id==11 && key.params.surface_id==12)
         );
         assert!(matches!(
             queued[1],

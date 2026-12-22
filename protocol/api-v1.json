@@ -4800,7 +4800,8 @@
           },
           "result": {
             "handled": true,
-            "owner": "client:9f1c"
+            "owner": "client:9f1c",
+            "written": true
           }
         }
       ],
@@ -4937,6 +4938,10 @@
               "string",
               "null"
             ]
+          },
+          "written": {
+            "description": "True when the key wrote bytes to the program; absent when a shortcut took the key or the terminal's modes encode nothing for it",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4948,7 +4953,7 @@
       "scope": "workspace",
       "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
       "stream": false,
-      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received."
+      "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. An encoded key also returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received."
     },
     {
       "audience": "anyone",

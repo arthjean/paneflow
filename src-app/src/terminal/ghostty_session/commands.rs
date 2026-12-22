@@ -90,9 +90,11 @@ pub(super) fn handle_terminal_command(
         }
         RuntimeMessage::PressSelection {
             point,
+            seen,
             behavior,
             position,
         } => {
+            gate.catch_up(inner, terminal);
             let options = ghostty::PressOptions {
                 position: Some(position),
                 behaviors: Some(ghostty::GestureBehaviors {
@@ -101,11 +103,20 @@ pub(super) fn handle_terminal_command(
                 }),
                 ..ghostty::PressOptions::default()
             };
-            match terminal.gesture_press(point, &options) {
-                Ok(range) => {
-                    publish_gesture_selection(inner, range);
-                    show_live_content_under_selection(inner, terminal, gate);
-                }
+            let aim = match behavior {
+                ghostty::GestureBehavior::Word => ghostty::Aim::Word,
+                ghostty::GestureBehavior::Line => ghostty::Aim::Line,
+                _ => ghostty::Aim::Cell,
+            };
+            let pressed = match shown_now(inner, point, seen.as_ref(), aim) {
+                Some(point) => terminal.gesture_press(point, &options),
+                None => terminal
+                    .gesture_reset()
+                    .and_then(|()| terminal.clear_selection())
+                    .map(|()| None),
+            };
+            match pressed {
+                Ok(range) => publish_gesture_selection(inner, range),
                 Err(error) => log::warn!(
                     target: "paneflow::terminal::ghostty",
                     "Ghostty selection press failed: {error}"
@@ -122,7 +133,7 @@ pub(super) fn handle_terminal_command(
                     None
                 } else {
                     let target = gesture.requested.take();
-                    gesture.in_flight = target.map(|target| (generation, target));
+                    gesture.in_flight = target.clone().map(|target| (generation, target));
                     target
                 }
             };
@@ -132,24 +143,27 @@ pub(super) fn handle_terminal_command(
                     rectangle: target.rectangle,
                     word_boundaries: Vec::new(),
                 };
-                let result = terminal.gesture_drag(target.point, target.geometry, &options);
+                gate.catch_up(inner, terminal);
+                let result = dragged_to(inner, &target)
+                    .map(|point| terminal.gesture_drag(point, target.geometry, &options))
+                    .transpose();
                 let mut gesture = lock_gesture(inner);
                 if gesture
                     .in_flight
-                    .is_some_and(|(pending, applied)| pending == generation && applied == target)
+                    .as_ref()
+                    .is_some_and(|(pending, applied)| *pending == generation && *applied == target)
                 {
                     gesture.in_flight = None;
                 }
                 let publish = gesture.generation == generation;
-                if publish && result.is_ok() {
+                if publish && matches!(result, Ok(Some(_))) {
                     gesture.applied = Some(target);
                 }
                 drop(gesture);
                 match result {
                     Ok(range) => {
-                        if publish {
+                        if let Some(range) = range.filter(|_| publish) {
                             publish_gesture_selection(inner, range);
-                            show_live_content_under_selection(inner, terminal, gate);
                         }
                     }
                     Err(error) => log::warn!(
@@ -159,7 +173,10 @@ pub(super) fn handle_terminal_command(
                 }
             }
         }
-        RuntimeMessage::ReleaseSelection { point } => {
+        RuntimeMessage::ReleaseSelection { point, seen } => {
+            gate.catch_up(inner, terminal);
+            let point =
+                point.and_then(|point| shown_now(inner, point, seen.as_ref(), ghostty::Aim::Cell));
             if let Err(error) = terminal.gesture_release(point) {
                 log::warn!(
                     target: "paneflow::terminal::ghostty",
@@ -293,8 +310,8 @@ pub(super) fn handle_terminal_command(
         RuntimeMessage::SelectAll(reply) => {
             let _ = reply.send(select_all_text(inner, terminal));
         }
-        RuntimeMessage::HyperlinkHover(point) => {
-            let link = match terminal.hyperlink_at(point) {
+        RuntimeMessage::HyperlinkHover { point, seen } => {
+            let link = match hyperlink_seen_at(inner, terminal, gate, point, &seen) {
                 Ok(link) => link,
                 Err(error) => {
                     log::warn!(
@@ -304,11 +321,11 @@ pub(super) fn handle_terminal_command(
                     None
                 }
             };
-            let point = point_from_ghostty(point);
             let _ = inner
                 .events_tx
                 .unbounded_send(GhosttyUiEvent::HyperlinkResolved {
                     point,
+                    seen,
                     link: link.map(|link| HyperlinkZone {
                         uri: link.uri.clone(),
                         start: point,
@@ -398,7 +415,7 @@ pub(super) fn advance_selection_autoscroll(
     gate: &mut PublishGate,
     last_tick: &mut Instant,
 ) {
-    let Some(target) = lock_gesture(inner).applied else {
+    let Some(target) = lock_gesture(inner).applied.clone() else {
         return;
     };
     if last_tick.elapsed() < SELECTION_AUTOSCROLL_INTERVAL {
@@ -461,19 +478,46 @@ fn publish_gesture_selection(inner: &SessionInner, range: Option<ghostty::Select
     update_shared_selection(inner, range.map(selection_range_from_ghostty));
 }
 
-fn show_live_content_under_selection(
+fn shown_now(
+    inner: &SessionInner,
+    point: ghostty::Point,
+    seen: Option<&ghostty::SeenCell>,
+    aim: ghostty::Aim,
+) -> Option<ghostty::Point> {
+    let shown = inner.state.read().content.viewport.clone();
+    let line = shown.line_showing(seen?, aim)?;
+    Some(ghostty::Point::new(line, point.column))
+}
+
+fn dragged_to(inner: &SessionInner, target: &DragTarget) -> Option<ghostty::Point> {
+    let shown = inner.state.read().content.viewport.clone();
+    let line = if target.position.1 < 0.0 {
+        shown.first_line()
+    } else if target.position.1 > f64::from(target.geometry.screen_height) {
+        shown.last_line()
+    } else {
+        shown.line_nearest(target.seen.as_ref()?)
+    };
+    Some(ghostty::Point::new(line?, target.point.column))
+}
+
+fn hyperlink_seen_at(
     inner: &SessionInner,
     terminal: &mut ghostty::DisplayTerminal,
     gate: &mut PublishGate,
-) {
-    if terminal.render_hold().is_none() {
-        return;
-    }
-    if let Err(error) = gate.publish_now(inner, terminal) {
-        log::warn!(
-            target: "paneflow::terminal::ghostty",
-            "Ghostty live refresh under a selection failed: {error}"
-        );
+    point: Point,
+    seen: &ghostty::SeenCell,
+) -> ghostty::Result<Option<ghostty::Hyperlink>> {
+    let rows = if terminal.render_hold().is_some() {
+        terminal.snapshot_live()?;
+        terminal.viewport_rows()
+    } else {
+        gate.catch_up(inner, terminal);
+        inner.state.read().content.viewport.clone()
+    };
+    match rows.line_of(seen, ghostty::Aim::Link) {
+        Some(line) => terminal.hyperlink_at(ghostty::Point::new(line, point.column.0)),
+        None => Ok(None),
     }
 }
 
@@ -829,13 +873,14 @@ mod tests {
             cell_width: 8.0,
             line_height: 16.0,
         };
-        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0));
+        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
         for column in 4..80 {
             session.drag_selection(
                 Point::new(2, column),
                 (column as f32 * 8.0, 32.0),
                 geometry,
                 false,
+                None,
             );
         }
 
@@ -846,18 +891,65 @@ mod tests {
         let gesture = session.lock_gesture();
         assert_eq!(gesture.queued_generation, Some(gesture.generation));
         assert_eq!(gesture.kind, Some(SelectionKind::Simple));
-        let requested = gesture.requested.expect("the last drag is pending");
+        let requested = gesture.requested.clone().expect("the last drag is pending");
         assert_eq!(requested.point, ghostty::Point::new(2, 79));
         assert_eq!(requested.position, (79.0 * 8.0, 32.0));
         assert!(!requested.rectangle);
         drop(gesture);
 
         session.clear_selection();
-        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0));
+        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
         let queued = pending.mailbox.drain();
         assert_eq!(queued.len(), 2);
         assert!(matches!(queued[0], RuntimeMessage::ClearSelection));
         assert!(matches!(queued[1], RuntimeMessage::PressSelection { .. }));
+    }
+
+    #[test]
+    fn a_key_answered_late_leaves_a_selection_made_after_it() {
+        let (session, pending, _events_rx) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        let select = |line| {
+            session.press_selection(
+                SelectionKind::Simple,
+                Point::new(line, 3),
+                (24.0, 32.0),
+                None,
+            );
+            let selection = SelectionRange {
+                start: Point::new(line, 3),
+                end: Point::new(line, 9),
+                is_block: false,
+            };
+            update_shared_selection(&session.inner, Some(selection));
+            pending.mailbox.drain();
+        };
+        let typed = || {
+            let key = serde_json::from_value(serde_json::json!({
+                "workspace_id": 1, "surface_id": 1,
+                "key": {"key": "key_x", "mods": "", "consumed_mods": "", "text": "x",
+                        "unshifted_codepoint": 120, "composing": false, "action": "press"}
+            }))
+            .expect("a key");
+            assert!(session.write_key(session.type_key(key)).is_sent());
+            let queued = pending.mailbox.drain();
+            let [RuntimeMessage::KeyInput(key)] = queued.as_slice() else {
+                panic!("one key is queued");
+            };
+            key.selection_generation
+        };
+
+        select(2);
+        let before_the_new_selection = typed();
+        select(5);
+        drop_selection_typed_over(&session.inner, before_the_new_selection);
+        assert!(pending.mailbox.drain().is_empty());
+
+        drop_selection_typed_over(&session.inner, typed());
+        assert!(matches!(
+            pending.mailbox.drain().as_slice(),
+            [RuntimeMessage::ClearSelection]
+        ));
     }
 
     #[test]
@@ -875,8 +967,9 @@ mod tests {
                 line_height: 16.0,
             },
             false,
+            None,
         );
-        session.release_selection(Some(Point::new(2, 4)));
+        session.release_selection(Some(Point::new(2, 4)), None);
         assert!(pending.mailbox.drain().is_empty());
     }
 

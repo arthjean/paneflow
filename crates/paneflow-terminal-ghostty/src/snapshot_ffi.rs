@@ -110,6 +110,7 @@ render_fields! {
 
 pub(crate) struct RenderRowData {
     pub(crate) dirty: bool,
+    pub(crate) wraps: bool,
     pub(crate) identity: RowIdentity,
     pub(crate) cells: sys::GhosttyRenderStateRowCells,
     pub(crate) selection: Option<sys::GhosttyRenderStateRowSelection>,
@@ -304,6 +305,8 @@ pub(crate) fn render_row_data(
     cells: sys::GhosttyRenderStateRowCells,
 ) -> Result<RenderRowData> {
     let mut dirty = false;
+    let mut wraps = false;
+    let mut raw: sys::GhosttyRow = 0;
     let mut cells = cells;
     let mut viewport_y = 0i32;
     let mut id = sys::GhosttyRenderStateRowId { bits: [0; 2] };
@@ -318,6 +321,10 @@ pub(crate) fn render_row_data(
                     &mut dirty,
                 ),
                 Slot::new(
+                    sys::GhosttyRenderStateRowData_GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
+                    &mut raw,
+                ),
+                Slot::new(
                     sys::GhosttyRenderStateRowData_GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
                     &mut cells,
                 ),
@@ -330,6 +337,14 @@ pub(crate) fn render_row_data(
                     &mut id,
                 ),
             ],
+        )?;
+        check(
+            "row_get_wrap",
+            sys::ghostty_row_get(
+                raw,
+                sys::GhosttyRowData_GHOSTTY_ROW_DATA_WRAP,
+                (&mut wraps as *mut bool).cast(),
+            ),
         )?;
     }
 
@@ -350,6 +365,7 @@ pub(crate) fn render_row_data(
     };
     Ok(RenderRowData {
         dirty,
+        wraps,
         identity: RowIdentity {
             viewport_y,
             id: RowId::from_bits(id.bits),

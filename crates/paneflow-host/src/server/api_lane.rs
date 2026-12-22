@@ -1161,7 +1161,8 @@ impl HostApi {
                 let bytes = host
                     .encode_client_key(&session, Some(generation), input, params.option_as_meta)
                     .map_err(failed)?;
-                if !bytes.is_empty() {
+                let written = !bytes.is_empty();
+                if written {
                     let origin = crate::protocol::InputOrigin::of_principal(principal);
                     host.input_from(&session, Some(generation), bytes, origin)
                         .map_err(failed)?;
@@ -1169,6 +1170,7 @@ impl HostApi {
 
                 let result = paneflow_api::methods::host::KeyResult {
                     handled: true,
+                    written,
                     owner: self.owner_of(&session),
                 };
                 return serde_json::to_value(result)

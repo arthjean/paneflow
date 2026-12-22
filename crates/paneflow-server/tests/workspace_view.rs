@@ -1564,6 +1564,7 @@ paneflow.bind('g','finalize')"#;
         })
     };
     let handled = json!({"handled":true});
+    let written = json!({"handled":true,"written":true});
     for (letter, message, line) in [
         ("y", "count is 2", 9),
         ("z", "5 s", 10),
@@ -1583,8 +1584,8 @@ paneflow.bind('g','finalize')"#;
         assert_eq!(data["line"], line);
         assert_eq!(data["message"], error.message);
     }
-    assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
-    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    assert_eq!(call(&link, "client.key", key("key_q", "q")), written);
+    assert_eq!(call(&link, "client.key", key("enter", "")), written);
     assert_only_q_echoed(&link, &session);
     link.close();
 }
@@ -1623,9 +1624,13 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
         })
     };
     let handled = json!({"handled":true});
+    let written = json!({"handled":true,"written":true});
+    let mut without_effect = key("key_x", "");
+    without_effect["key"]["mods"] = json!("super");
     assert_eq!(call(&link, "client.key", key("key_x", "x")), handled);
-    assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
-    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    assert_eq!(call(&link, "client.key", without_effect), handled);
+    assert_eq!(call(&link, "client.key", key("key_q", "q")), written);
+    assert_eq!(call(&link, "client.key", key("enter", "")), written);
     let session = surface_session(&link, workspace, surface);
     let wait_for = |marker: &str| {
         let deadline = Instant::now() + PATIENCE;
@@ -1649,9 +1654,9 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     assert!(!start_fixture.contains(fixture_started));
     assert_eq!(
         call(&link, "client.key", key("key_v", &start_fixture)),
-        handled
+        written
     );
-    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    assert_eq!(call(&link, "client.key", key("enter", "")), written);
     wait_for(fixture_started);
     let generation = session_row(&link, &session).unwrap()["generation"]
         .as_u64()
@@ -1674,9 +1679,9 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
             "client.key",
             attached("key_v", "vvv", &session, generation)
         ),
-        handled
+        written
     );
-    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    assert_eq!(call(&link, "client.key", key("enter", "")), written);
     assert!(!wait_for("q").contains("xq"));
     let output = echoed_with("vvv");
     assert!(!output.contains('z'), "{output}");

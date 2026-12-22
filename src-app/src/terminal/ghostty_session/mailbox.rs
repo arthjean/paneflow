@@ -5,7 +5,7 @@ pub(super) enum RuntimeMessage {
     Eof,
     Input(Vec<u8>),
     ProgramInput(Vec<u8>),
-    KeyInput(Box<ClientKeyParams>),
+    KeyInput(Box<TypedKey>),
     Surface(EventParams),
     PasteInput {
         text: String,
@@ -22,12 +22,14 @@ pub(super) enum RuntimeMessage {
     ScrollToViewportRow(usize),
     PressSelection {
         point: ghostty::Point,
+        seen: Option<ghostty::SeenCell>,
         behavior: ghostty::GestureBehavior,
         position: (f64, f64),
     },
     DragSelection(u64),
     ReleaseSelection {
         point: Option<ghostty::Point>,
+        seen: Option<ghostty::SeenCell>,
     },
     ClearSelection,
     ClearScrollback,
@@ -59,7 +61,10 @@ pub(super) enum RuntimeMessage {
     },
     SelectionText(SyncSender<Result<Option<String>, ghostty::GhosttyError>>),
     SelectAll(SyncSender<Result<Option<String>, String>>),
-    HyperlinkHover(ghostty::Point),
+    HyperlinkHover {
+        point: Point,
+        seen: ghostty::SeenCell,
+    },
     #[cfg(test)]
     ExtractScrollback(SyncSender<Result<Option<String>, String>>),
     #[cfg(test)]
@@ -95,7 +100,7 @@ impl RuntimeMessage {
     pub(super) fn queued_input_bytes(&self) -> Option<usize> {
         match self {
             Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
-            Self::KeyInput(input) => Some(key_input_bytes(input)),
+            Self::KeyInput(input) => Some(key_input_bytes(&input.params)),
             Self::Surface(params) => Some(surface_input_bytes(params)),
             Self::PasteInput { text, .. } => Some(text.len()),
             _ => None,

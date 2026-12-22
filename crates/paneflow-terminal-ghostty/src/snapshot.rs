@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use paneflow_libghostty_sys as sys;
 
@@ -12,10 +13,13 @@ use crate::snapshot_ffi::{
     render_row_identity, render_row_iterator, render_row_raw_cells, select_row_cell, terminal_get,
     terminal_scrollbar,
 };
+use crate::viewport::{CellText, RowText, ScreenIdentity};
 use crate::{
     Cell, Content, GhosttyError, Overscan, OverscanRow, Point, Result, RowIdentity, Scroll,
-    SelectionRange,
+    SelectionRange, ViewportRows,
 };
+
+static TERMINALS_CREATED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 pub(crate) struct SnapshotCache {
@@ -26,6 +30,10 @@ pub(crate) struct SnapshotCache {
     selection: Option<SelectionRange>,
     row_identities: Arc<[RowIdentity]>,
     row_identity_scratch: Vec<RowIdentity>,
+    row_wraps: Vec<bool>,
+    row_texts: Arc<[RowText]>,
+    viewport: ViewportRows,
+    terminal: u64,
     overscan: Overscan,
     overscan_rows: Arc<[OverscanRow]>,
     cols: usize,
@@ -40,12 +48,42 @@ impl SnapshotCache {
     pub(crate) fn new() -> Self {
         Self {
             raw_layout: crate::abi::raw_cell_layout(),
+            terminal: TERMINALS_CREATED.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         }
     }
 
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
+    }
+
+    fn refresh_row_texts(&mut self) {
+        let unchanged = self.row_texts.len() == self.rows;
+        let same_wraps = self
+            .row_texts
+            .iter()
+            .map(|text| text.wraps)
+            .eq(self.row_wraps.iter().copied());
+        if unchanged && same_wraps && self.row_shift == 0 && !self.dirty_rows.contains(&true) {
+            return;
+        }
+        self.row_texts = (0..self.rows)
+            .map(|row| {
+                let cells = row
+                    .checked_add_signed(self.row_shift)
+                    .filter(|_| unchanged && self.dirty_rows.get(row) == Some(&false))
+                    .and_then(|source| self.row_texts.get(source))
+                    .map(|text| text.cells.clone())
+                    .unwrap_or_else(|| {
+                        let cells = self.cells.iter().skip(row * self.cols);
+                        cells.take(self.cols).map(CellText::of).collect()
+                    });
+                RowText {
+                    cells,
+                    wraps: self.row_wraps.get(row).copied().unwrap_or(false),
+                }
+            })
+            .collect();
     }
 
     fn matches(&self, source: RenderSlot, cols: usize, rows: usize, cell_count: usize) -> bool {
@@ -68,6 +106,10 @@ impl DisplayTerminal {
         } else {
             self.snapshot_frame(RenderSlot::Main, true)
         }
+    }
+
+    pub fn viewport_rows(&self) -> ViewportRows {
+        self.snapshot_cache.viewport.clone()
     }
 
     pub fn set_overscan(&mut self, above: u16, below: u16) -> Result<()> {
@@ -153,6 +195,17 @@ impl DisplayTerminal {
         } else {
             self.clear_render_dirty(render_state)?;
         }
+        self.snapshot_cache.refresh_row_texts();
+        self.snapshot_cache.viewport = ViewportRows {
+            screen: ScreenIdentity {
+                terminal: self.snapshot_cache.terminal,
+                alternate: self.modes()?.alternate_screen,
+            },
+            identities: self.snapshot_cache.row_identities.clone(),
+            rows: self.snapshot_cache.row_texts.clone(),
+            columns: cols,
+            display_offset,
+        };
         self.snapshot_cache.revision = self.snapshot_cache.revision.wrapping_add(1);
 
         let cells = self.snapshot_cache.cells.clone();
@@ -252,6 +305,7 @@ impl DisplayTerminal {
         }
         self.snapshot_cache.dirty_rows.clear();
         self.snapshot_cache.dirty_rows.resize(rows, false);
+        self.snapshot_cache.row_wraps.clear();
         let overscan = render_overscan(
             render_state,
             sys::GhosttyRenderStateData_GHOSTTY_RENDER_STATE_DATA_OVERSCAN,
@@ -298,6 +352,7 @@ impl DisplayTerminal {
                     )));
                 }
                 row_identities.push(row.identity);
+                self.snapshot_cache.row_wraps.push(row.wraps);
                 if let Some((start, end)) = row_selection {
                     selection_start.get_or_insert(Point::new(viewport_y, start));
                     selection_end = Some(Point::new(viewport_y, end));

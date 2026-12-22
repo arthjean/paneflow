@@ -15,6 +15,7 @@ pub(crate) enum GhosttyUiEvent {
     },
     HyperlinkResolved {
         point: Point,
+        seen: ghostty::SeenCell,
         link: Option<HyperlinkZone>,
     },
     InputRejected(String),

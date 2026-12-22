@@ -137,6 +137,22 @@ impl PublishGate {
         self.commit(inner, terminal, true)
     }
 
+    pub(super) fn catch_up(
+        &mut self,
+        inner: &SessionInner,
+        terminal: &mut ghostty::DisplayTerminal,
+    ) {
+        if !self.pending && terminal.render_hold().is_none() {
+            return;
+        }
+        if let Err(error) = self.publish_now(inner, terminal) {
+            log::warn!(
+                target: "paneflow::terminal::ghostty",
+                "Ghostty live refresh under the pointer failed: {error}"
+            );
+        }
+    }
+
     pub(super) fn request(
         &mut self,
         inner: &SessionInner,
@@ -375,7 +391,8 @@ fn update_shared_state(
     .map_err(|error| error.to_string())?;
     let modes = terminal.modes().map_err(|error| error.to_string())?;
     let metrics = grid_metrics_from_ghostty(&snapshot);
-    let content = mirror.publish(snapshot);
+    let mut content = mirror.publish(snapshot);
+    content.viewport = terminal.viewport_rows();
     let modes = modes_from_ghostty(modes);
     let kitty: Arc<[_]> = inner
         .kitty_images
@@ -855,11 +872,13 @@ mod tests {
         );
         assert_eq!(published_row(&session, 0), "finished");
 
+        let seen = session.published_rows().cell_at(0, 0);
         let outcome = handle_terminal_command(
             &session.inner,
             &mut terminal,
             &mut gate,
             RuntimeMessage::PressSelection {
+                seen,
                 point: ghostty::Point::new(0, 0),
                 behavior: gesture_behavior(SelectionKind::Simple),
                 position: (1.0, 1.0),

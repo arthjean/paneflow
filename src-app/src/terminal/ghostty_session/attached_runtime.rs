@@ -107,7 +107,7 @@ impl ReconnectBackoff {
 }
 
 enum ControlRequest {
-    Key(ClientKeyParams, Instant),
+    Key(Box<TypedKey>, Instant),
     Surface(EventParams, Instant),
     Input(Vec<u8>, InputOrigin, Instant),
     BindRuntime(Option<&'static str>),
@@ -155,7 +155,7 @@ fn pasted(params: &EventParams) -> bool {
 impl ControlRequest {
     fn acts_on_the_pane(&self) -> bool {
         match self {
-            Self::Key(params, _) => pressed(params),
+            Self::Key(key, _) => pressed(&key.params),
             Self::Claim(_) | Self::Touch(_) => true,
             _ => false,
         }
@@ -163,7 +163,7 @@ impl ControlRequest {
 
     fn typed_by_the_user(&self) -> bool {
         match self {
-            Self::Key(params, _) => pressed(params),
+            Self::Key(key, _) => pressed(&key.params),
             Self::Surface(params, _) => pasted(params),
             Self::Input(_, origin, _) => *origin == InputOrigin::Typed,
             _ => false,
@@ -861,12 +861,11 @@ impl HostControl {
         }
     }
 
-    fn send_key(
-        &mut self,
-        inner: &SessionInner,
-        link: &HostLinkShared,
-        mut params: ClientKeyParams,
-    ) {
+    fn send_key(&mut self, inner: &SessionInner, link: &HostLinkShared, key: TypedKey) {
+        let TypedKey {
+            mut params,
+            selection_generation,
+        } = key;
         params.attachment = Some(self.surface_attachment());
         let pressed = pressed(&params);
         let Some(client) = self.lane(inner, link) else {
@@ -876,6 +875,9 @@ impl HostControl {
         match client.call("client.key", serde_json::json!(params)) {
             Ok(reply) => {
                 input_delivered(inner);
+                if pressed && reply["written"] == true {
+                    drop_selection_typed_over(inner, selection_generation);
+                }
                 if let Some(owner) = reply["owner"].as_str().filter(|_| pressed) {
                     self.owned_elsewhere(link, inner, owner);
                 }
@@ -1071,8 +1073,8 @@ impl HostControl {
             ControlRequest::Input(bytes, origin, _) => {
                 self.send_input(inner, link, &bytes, origin);
             }
-            ControlRequest::Key(params, _) => {
-                self.send_key(inner, link, params);
+            ControlRequest::Key(key, _) => {
+                self.send_key(inner, link, *key);
             }
             ControlRequest::Surface(params, _) => {
                 self.send_surface_event(inner, link, params);
@@ -1589,9 +1591,9 @@ pub(super) fn run_attached_runtime(
                 control.send_input_from(&inner, &bytes, InputOrigin::Program);
                 notify_command_capacity(&inner);
             }
-            Ok(Some(RuntimeMessage::KeyInput(params))) => {
-                release_queued_input_bytes(&inner, key_input_bytes(&params));
-                control.enqueue_input(&inner, ControlRequest::Key(*params, Instant::now()));
+            Ok(Some(RuntimeMessage::KeyInput(key))) => {
+                release_queued_input_bytes(&inner, key_input_bytes(&key.params));
+                control.enqueue_input(&inner, ControlRequest::Key(key, Instant::now()));
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::Surface(params))) => {
@@ -2551,6 +2553,15 @@ mod tests {
         })
     }
 
+    fn clears_the_selection(session: &GhosttySession) -> bool {
+        session
+            .inner
+            .mailbox
+            .drain()
+            .iter()
+            .any(|message| matches!(message, RuntimeMessage::ClearSelection))
+    }
+
     struct KeyedPane {
         _stream: HostStream,
         client: HostClient,
@@ -2671,8 +2682,13 @@ paneflow.bind('z','spin')
                 ("z", "", true),
                 (typed, "", false),
             ] {
-                let request = ControlRequest::Key(keyed.key(letter, mods), queued);
-                assert!(control.serve(&link, &pane.inner, request));
+                let key = Box::new(pane.type_key(keyed.key(letter, mods)));
+                assert!(control.serve(&link, &pane.inner, ControlRequest::Key(key, queued)));
+                assert_eq!(
+                    clears_the_selection(&pane),
+                    !refused,
+                    "only a key the program received clears the selection: {mods} {letter}"
+                );
                 let answered: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
                 assert!(
                     answered
@@ -2727,7 +2743,10 @@ paneflow.bind('y','broken')
             assert!(control.serve(
                 &link,
                 &mirror.inner,
-                ControlRequest::Key(keyed.key(letter, ""), Instant::now())
+                ControlRequest::Key(
+                    Box::new(mirror.type_key(keyed.key(letter, ""))),
+                    Instant::now()
+                )
             ));
         }
         let event = events.try_recv().unwrap();
@@ -2741,7 +2760,8 @@ paneflow.bind('y','broken')
         assert_eq!(wire.client_id(), id);
         assert!(control.last_failure.is_none());
         wire.close();
-        control.send_key(&mirror.inner, &link, keyed.key("q", ""));
+        let lost = mirror.type_key(keyed.key("q", ""));
+        control.send_key(&mirror.inner, &link, lost);
         let event = events.try_recv().unwrap();
         assert!(
             matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("input not resent")),
@@ -3335,9 +3355,13 @@ paneflow.bind('y','broken')
                     "unshifted_codepoint":0,"composing":false,"action":"press"}
         }))
         .unwrap();
-        control.send_key(&pane.inner, &link, key);
+        control.send_key(&pane.inner, &link, pane.type_key(key));
         take_events(&mut state, &mut events);
         assert_eq!(state.pending_host_notices, [INPUT_NOT_SENT]);
+        assert!(
+            !clears_the_selection(&pane),
+            "a key that did not arrive leaves the selection"
+        );
     }
 
     #[test]
@@ -4175,7 +4199,7 @@ paneflow.bind('y','broken')
             (86, 25),
             "a view whose user acts takes the terminal with its size",
         );
-        assert!(second.write_key(key.clone()).is_sent());
+        assert!(second.write_key(second.type_key(key.clone())).is_sent());
         wait_for(
             &[&first, &second],
             (95, 29),
@@ -4195,7 +4219,7 @@ paneflow.bind('y','broken')
             },
             ..key.clone()
         };
-        assert!(second.write_key(release).is_sent());
+        assert!(second.write_key(second.type_key(release)).is_sent());
         assert!(second.write(b"echo PF_RELEASED\r".to_vec()).is_sent());
         let deadline = Instant::now() + Duration::from_secs(30);
         while !second
@@ -4214,7 +4238,7 @@ paneflow.bind('y','broken')
             (90, 27),
             "a key release does not take the terminal"
         );
-        assert!(second.write_key(key).is_sent());
+        assert!(second.write_key(second.type_key(key)).is_sent());
         wait_for(
             &[&first, &second],
             (95, 29),
@@ -5374,7 +5398,11 @@ paneflow.bind('y','broken')
         assert!(bold, "the bold cell survives the reattach");
         let (link_char, link_point) = link.expect("the OSC 8 cell survives the reattach");
         assert_eq!(link_char, 'l');
-        assert!(second.request_hyperlink_at(link_point));
+        let seen = second
+            .published_rows()
+            .cell_at(link_point.line.0, link_point.column.0)
+            .expect("the row of the link");
+        assert!(second.request_hyperlink_at(link_point, seen));
         let mut uri = None;
         wait_until("the hyperlink lookup", &mut || {
             while let Ok(event) = second_events.try_recv() {

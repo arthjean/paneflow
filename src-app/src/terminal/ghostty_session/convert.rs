@@ -113,6 +113,7 @@ pub(in crate::terminal) fn content_from_ghostty(content: ghostty::Content) -> Co
     Content {
         generation: next_content_generation(),
         row_versions: Arc::default(),
+        viewport: ghostty::ViewportRows::default(),
         cols: content.cols,
         rows: content.rows,
         cells,
@@ -278,6 +279,7 @@ impl CellMirror {
         Content {
             generation,
             row_versions: self.row_versions.as_slice().into(),
+            viewport: ghostty::ViewportRows::default(),
             cols,
             rows,
             cells,
@@ -445,6 +447,7 @@ pub(in crate::terminal) fn blank_content(cols: usize, rows: usize) -> Content {
     Content {
         generation: next_content_generation(),
         row_versions: Arc::default(),
+        viewport: ghostty::ViewportRows::default(),
         cols,
         rows,
         cells,

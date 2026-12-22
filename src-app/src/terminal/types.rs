@@ -289,6 +289,20 @@ pub struct SelectionGeometry {
 }
 
 impl SelectionGeometry {
+    pub fn of(
+        rows: &paneflow_terminal_ghostty::ViewportRows,
+        cell_width: f32,
+        line_height: f32,
+    ) -> Self {
+        Self {
+            columns: rows.columns(),
+            screen_lines: rows.len(),
+            display_offset: rows.display_offset(),
+            cell_width,
+            line_height,
+        }
+    }
+
     pub fn height(&self) -> f32 {
         self.line_height * self.screen_lines as f32
     }
@@ -363,6 +377,7 @@ pub struct RenderableCursor {
 pub struct Content {
     pub generation: u64,
     pub row_versions: Arc<[u64]>,
+    pub viewport: paneflow_terminal_ghostty::ViewportRows,
     pub cols: usize,
     pub rows: usize,
     pub cells: Arc<[Cell]>,
