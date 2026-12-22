@@ -17,8 +17,8 @@ Every change to Paneflow keeps these rules. They win over `AGENTS.md`. Cite the 
 ## 2. Responsiveness
 
 - **R2.1** After the first window opens, the GPUI main thread does no synchronous file I/O, git subprocess, or recursive directory walk: that work goes through `smol::unblock`, `background_spawn`, or a dedicated thread. Only the launch closure and `PaneFlowApp::new` read the config and the session synchronously, before the first frame.
-- **R2.2** A performance claim rests on a measurement: a heaptrack diff for memory, a profile for CPU, or a `benchmarks/*.sh` run compared with its platform's baseline, which exists only for `linux-x86_64` today. Do not ship a number you did not measure.
-- **R2.3** A new latency budget lives in the perf gates, never in a unit test. The budgets grandfathered in `scripts/wallclock-allowlist.txt` are only removed, never added or raised. (`scripts/check-test-wallclock.sh`, which compares the allowlist with `origin/main`)
+- **R2.2** A performance claim rests on a measurement: a heaptrack diff for memory, or a profile for CPU. Do not ship a number you did not measure.
+- **R2.3** Until @arthjean asks for them again, the repository holds no benchmark suite, no performance budget, and no performance workflow: no change waits on a speed, allocation, or memory threshold. The former suites are kept at the tag `archive/perf-suite`.
 
 ## 3. Platforms
 
@@ -36,7 +36,7 @@ Every change to Paneflow keeps these rules. They win over `AGENTS.md`. Cite the 
 
 ## 5. Size and dependencies
 
-- **R5.1** `paneflow-shim` stays at or under 524,288 bytes and `paneflow-ai-hook` at or under 384,000 bytes on Linux x86_64, and both together at or under 908,288 bytes on every target. No heavy dependency in either helper. (`scripts/check-helper-sizes.sh`, `src-app/build.rs`)
+- **R5.1** `paneflow-shim` and `paneflow-ai-hook` together stay at or under 2 MiB on every target, and `paneflow-resume` at or under 2 MiB. These wide ceilings only catch a heavy dependency added by accident: no work goes into saving bytes below them. (`src-app/build.rs`)
 - **R5.2** Every dependency of the workspace passes `cargo deny` for advisories, licenses, and sources. Every cargo call in CI that resolves its lockfile, the nested helper build of `src-app/build.rs` included, passes `--locked` or `--frozen`, and a change that needs a lockfile update commits it. (`Security Audit (cargo-deny)`)
 
 ## 6. Code
@@ -49,7 +49,7 @@ Every change to Paneflow keeps these rules. They win over `AGENTS.md`. Cite the 
 ## 7. Tests
 
 - **R7.1** A bug fix lands with a test that fails before the fix and reads the value where the user sees it. A feature lands with its tests.
-- **R7.2** A unit test asserts an outcome under a generous deadline. A new test never asserts a duration. (See R2.3.)
+- **R7.2** A unit test asserts an outcome under a generous deadline. A new test never asserts a duration.
 - **R7.3** Never skip, delete, or loosen a test to pass. A flaky test is a bug: CI reruns it once to tell a flake from a regression, and the job still fails. At most four tests sit in quarantine, each with its issue. A test whose prerequisite is missing is marked ignored with the reason, or prints why it skips; it never passes silently. (nextest `ci` profile, `.config/nextest.toml`)
 
 ## 8. Delivery
