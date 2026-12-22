@@ -118,6 +118,12 @@ cosmic-text = { path = "vendor/cosmic-text" }
 gpui_wgpu = { path = "vendor/gpui_wgpu" }
 gpui_linux = { path = "vendor/gpui_linux" }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.package.sha2]
 opt-level = 3
 
