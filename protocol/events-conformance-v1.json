@@ -11,7 +11,7 @@
     },
     {
       "id": "since_replays_exactly_the_missed_events",
-      "summary": "A follower that reconnects with since and the same epoch receives the events after since first, with no gap and no duplicate, then the live ones.",
+      "summary": "A follower that reconnects with since and the same epoch receives the events after since first, with no gap and no duplicate, then the live ones: the same events as a follower with the same filters that never left, whichever session reports them. A session's report carries the workspace_id and surface_id that show the session when the event is logged, and neither when no surface shows it then; a surface in a detached pane still shows its session.",
       "method": "events.follow"
     },
     {

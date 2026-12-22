@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::support::Client as HostControl;
+use paneflow_config::schema::SessionId;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
 use paneflow_serve::protocol::{ERR_EVICTED, METHOD_EVENTS_FOLLOW, WORKER_PROTOCOL_VERSION};
@@ -265,7 +266,7 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     ));
     let log = std::sync::Arc::clone(worker.worker());
     ran.push(case_since_replays_exactly_the_missed_events(
-        &log, &endpoint, &epoch, &first,
+        &mut owner, &log, &endpoint, &epoch, &mut first,
     ));
     ran.push(case_filters_keep_the_log_seq(&log, &endpoint));
     ran.push(case_keepalive_when_quiet(&worker));
@@ -478,29 +479,71 @@ fn case_header_then_consecutive_seq_to_two_followers(
     "header_then_consecutive_seq_to_two_followers".to_string()
 }
 
-const SHELL_SELF_REPORTS: [&str; 4] = [
-    "agent.projection",
-    "terminal.title_changed",
-    "terminal.foreground_changed",
-    "terminal.cwd_changed",
-];
+struct ShownSession {
+    session: String,
+    workspace: u64,
+    surface: u64,
+}
 
-fn reported_by_the_shell_bound_to(log: &Log, surface: u64, event: &Value) -> bool {
-    let bound = log
-        .layout
-        .session_bindings()
-        .into_iter()
-        .find_map(|(session, (_, bound_surface))| (bound_surface == surface).then_some(session));
-    SHELL_SELF_REPORTS.contains(&event["type"].as_str().unwrap_or_default())
-        && event["surface_id"].as_u64() == Some(surface)
-        && bound.is_some_and(|session| event["session"] == session.as_str())
+fn the_only_session_a_workspace_shows(endpoint: &Path, workspace: u64) -> ShownSession {
+    let view = HostControl::connect(endpoint, "events-conformance")
+        .expect("connects")
+        .request("workspace.view", json!({"workspace_id": workspace}))
+        .expect("the server returns the workspace");
+    let surfaces: Vec<&Value> = view["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|tab| tab["panes"].as_array().unwrap())
+        .flat_map(|pane| pane["surfaces"].as_array().unwrap())
+        .collect();
+    let [surface] = surfaces[..] else {
+        panic!("the workspace shows one surface: {view}");
+    };
+    ShownSession {
+        session: surface["session"]
+            .as_str()
+            .expect("a session runs in the surface")
+            .to_owned(),
+        workspace,
+        surface: surface["surface_id"].as_u64().unwrap(),
+    }
+}
+
+fn report_a_prompt_and_wait_for_a_projection(
+    owner: &mut HostClient,
+    first: &mut Follower,
+    session: &str,
+) {
+    let id = SessionId::parse(session).expect("a session id");
+    let generation = owner
+        .inspect(&id)
+        .expect("the session still runs")
+        .manifest
+        .generation;
+    let answer = owner
+        .call(
+            METHOD_AGENT_EVENT,
+            json!({
+                "session": session,
+                "kind": "ai.prompt_submit",
+                "tool": "claude",
+                "emitted_at_ms": 2_000,
+                "runtime_generation": generation,
+                "hook_payload": {"hook_event_name": "UserPromptSubmit"},
+            }),
+        )
+        .expect("the core answers the hook");
+    assert_eq!(answer["accepted"], true, "{answer}");
+    first.until(|event| event["type"] == "agent.projection" && event["session"] == session);
 }
 
 fn case_since_replays_exactly_the_missed_events(
+    owner: &mut HostClient,
     log: &Log,
     endpoint: &Path,
     epoch: &str,
-    first: &Follower,
+    first: &mut Follower,
 ) -> String {
     let seen = first.seqs();
     let since = seen[seen.len() / 2];
@@ -509,25 +552,63 @@ fn case_since_replays_exactly_the_missed_events(
     resumed.until_seq(last);
     let missed: Vec<u64> = seen.iter().copied().filter(|seq| *seq > since).collect();
     assert_eq!(resumed.seqs(), missed, "no gap and no duplicate");
-    let surface = 4;
-    let live = publish(
+    let workspace = first
+        .seen
+        .iter()
+        .find(|event| event["type"] == "workspace.created")
+        .and_then(|event| event["workspace_id"].as_u64())
+        .expect("the layout case created a workspace");
+    let shown = the_only_session_a_workspace_shows(endpoint, workspace);
+    let hidden = first
+        .seen
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "agent.state_changed")
+        .and_then(|event| event["session"].as_str())
+        .expect("the agent case reported a session")
+        .to_owned();
+    assert_ne!(hidden, shown.session);
+    for session in [&shown.session, &hidden] {
+        report_a_prompt_and_wait_for_a_projection(owner, first, session);
+    }
+    let renamed = publish(
         log,
-        json!([{"type": "surface.renamed", "surface_id": surface}]),
+        json!([{"type": "surface.renamed", "surface_id": shown.surface}]),
     )
-    .unwrap();
-    let renamed = loop {
-        let event = resumed.next_event();
-        if event["type"] == "surface.renamed" {
-            break event;
-        }
-        assert!(
-            event["type"] == "workspace_view_changed"
-                || event["type"] == "usage.changed"
-                || reported_by_the_shell_bound_to(log, surface, &event),
-            "only a view change of a session bound meanwhile, a usage import, or a report of the shell bound to surface {surface} may come first: {event}"
+    .unwrap()[0];
+    first.until_seq(renamed);
+    resumed.until_seq(renamed);
+    let never_left: Vec<&Value> = first
+        .seen
+        .iter()
+        .filter(|event| event["seq"].as_u64() > Some(since))
+        .collect();
+    assert_eq!(
+        resumed.seen.iter().collect::<Vec<_>>(),
+        never_left,
+        "after the replay a resumed follower receives every live event, whichever session reports it, as a follower that never left does"
+    );
+    assert_eq!(
+        resumed.seqs(),
+        (since + 1..=renamed).collect::<Vec<u64>>(),
+        "no gap and no duplicate from the replay to the live events"
+    );
+    let last_event = resumed.seen.last().unwrap();
+    assert_eq!(last_event["type"], "surface.renamed");
+    assert_eq!(last_event["surface_id"].as_u64(), Some(shown.surface));
+    for event in resumed
+        .seen
+        .iter()
+        .filter(|event| event["seq"].as_u64() > Some(last) && event["session"].is_string())
+    {
+        let place = (event["session"] == shown.session.as_str())
+            .then_some((shown.workspace, shown.surface));
+        assert_eq!(
+            (event["workspace_id"].as_u64(), event["surface_id"].as_u64()),
+            place.unzip(),
+            "a report names the workspace and surface that show its session, and neither when none does: {event}"
         );
-    };
-    assert_eq!(renamed["seq"].as_u64(), Some(live[0]));
+    }
     "since_replays_exactly_the_missed_events".to_string()
 }
 
