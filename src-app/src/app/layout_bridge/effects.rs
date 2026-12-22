@@ -143,6 +143,32 @@ impl PaneFlowApp {
         }
     }
 
+    pub(super) fn offer_layout_surface(&mut self, surface: SurfaceId, cx: &mut Context<Self>) {
+        let Some((id, app_ws)) = self.surface_workspace(surface) else {
+            return;
+        };
+        let state = self.layout.model.state();
+        let (Some(workspace), Some(known)) = (state.workspace(id), state.surface(surface)) else {
+            return;
+        };
+        let definition = known.definition.clone();
+        let workspace_cwd = PathBuf::from(&workspace.cwd);
+        let app_ws = crate::workspace::restored_workspace_id_in(app_ws, workspace.space.as_ref());
+        let built = crate::layout_ids::awaiting_server_layout(|| {
+            crate::layout_ids::assigning_surface(surface.0, || {
+                Self::build_restored_surface(app_ws, &definition, &workspace_cwd, cx)
+            })
+        });
+        let Some(PaneSurface::Terminal(view)) = built else {
+            return;
+        };
+        let session = view.read(cx).terminal.session_id.clone();
+        self.layout
+            .register_surface(surface, PaneSurface::Terminal(view));
+        self.layout
+            .submit(&paneflow_layout::Op::BindSession { surface, session });
+    }
+
     fn default_layout_surface(
         &mut self,
         surface: SurfaceId,

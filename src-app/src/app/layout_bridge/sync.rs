@@ -26,6 +26,12 @@ pub(crate) enum Phase {
     Away,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnstartedTerminals {
+    Offer,
+    LeaveToTheServer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pending {
     kind: &'static str,
@@ -76,6 +82,13 @@ pub(crate) struct LayoutSync {
     detached: detached::Watch,
 }
 
+fn ids_the_server_settles(op: &Op) -> Vec<u64> {
+    match op {
+        Op::BindSession { surface, .. } => vec![surface.0],
+        _ => op.new_ids(),
+    }
+}
+
 impl Default for LayoutSync {
     fn default() -> Self {
         Self {
@@ -102,9 +115,22 @@ impl Default for LayoutSync {
     }
 }
 
+impl Pending {
+    fn offered_surfaces(&self) -> impl Iterator<Item = u64> + '_ {
+        self.placeholders
+            .iter()
+            .copied()
+            .filter(|id| *id < PLACEHOLDER_FLOOR)
+    }
+}
+
 impl LayoutSync {
     pub(crate) fn is_live(&self) -> bool {
         self.link.is_some()
+    }
+
+    pub(crate) fn has_the_server_layout(&self) -> bool {
+        self.phase == Phase::Live
     }
 
     pub(crate) fn is_drained(&self) -> bool {
@@ -176,7 +202,7 @@ impl LayoutSync {
             token,
             Pending {
                 kind: op.label(),
-                placeholders: op.new_ids(),
+                placeholders: ids_the_server_settles(op),
                 workspace,
                 closing_tab,
                 divider: false,
@@ -643,7 +669,8 @@ impl PaneFlowApp {
                 let Some(pending) = self.layout.sync.settle(token) else {
                     return;
                 };
-                let surfaces = self.layout.rekey_placeholders(&pending.placeholders, &ids);
+                let mut surfaces = self.layout.rekey_placeholders(&pending.placeholders, &ids);
+                surfaces.extend(pending.offered_surfaces().map(|id| (id, id)));
                 self.launch_surfaces_named(&surfaces, cx);
                 self.layout.sync.refresh_after_detached(&pending);
                 if let Some(workspace) = pending.workspace {
@@ -752,24 +779,30 @@ impl PaneFlowApp {
             .map(|view| (view.workspace_id, view))
             .collect();
         sync.rows = connected.rows;
-        self.render_layout_views(cx);
+        self.draw_layout_views(UnstartedTerminals::Offer, cx);
         self.reread_surface_states(cx);
         self.refresh_owned_sessions(cx);
     }
 
     pub(crate) fn render_layout_views(&mut self, cx: &mut Context<Self>) {
+        self.draw_layout_views(UnstartedTerminals::LeaveToTheServer, cx);
+    }
+
+    fn draw_layout_views(&mut self, unstarted: UnstartedTerminals, cx: &mut Context<Self>) {
         let state = self.layout.sync.view_state();
         let revision = self.layout.sync.view_revision();
-        if state == *self.layout.model.state() {
+        if unstarted == UnstartedTerminals::LeaveToTheServer && state == *self.layout.model.state()
+        {
             self.layout.model.set_revision(revision);
             return;
         }
-        self.reconcile_layout(
+        self.reconcile_layout_with(
             Snapshot {
                 revision,
                 state,
                 undo: paneflow_layout::UndoHistory::default(),
             },
+            unstarted,
             cx,
         );
         self.tear_down_closed_worktrees(cx);
@@ -814,7 +847,17 @@ impl PaneFlowApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reconcile_layout(&mut self, view: Snapshot, cx: &mut Context<Self>) {
+        self.reconcile_layout_with(view, UnstartedTerminals::LeaveToTheServer, cx);
+    }
+
+    fn reconcile_layout_with(
+        &mut self,
+        view: Snapshot,
+        unstarted: UnstartedTerminals,
+        cx: &mut Context<Self>,
+    ) {
         let focused_before = model_focus(self.layout.model.state());
         self.layout.model.restore(view);
         crate::terminal::note_ownership_scope_change();
@@ -844,7 +887,11 @@ impl PaneFlowApp {
                     self.layout.staged_surfaces.remove(&surface);
                     self.reattach_layout_surface(surface, session, cx);
                 }
-                None if linked && terminal => {}
+                None if linked && terminal => {
+                    if unstarted == UnstartedTerminals::Offer {
+                        self.offer_layout_surface(surface, cx);
+                    }
+                }
                 None => self.spawn_layout_surface(surface, cx),
             }
         }

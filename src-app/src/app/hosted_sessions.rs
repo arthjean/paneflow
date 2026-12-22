@@ -369,6 +369,9 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn launch_unclaimed_restores(&mut self, cx: &mut Context<Self>) {
+        if self.layout.sync.has_the_server_layout() {
+            return;
+        }
         for terminal in self.attached_terminals(cx) {
             terminal.update(cx, |view, cx| view.launch_unclaimed_restore(cx));
         }

@@ -12,7 +12,7 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 24;
+pub(super) const PINS: usize = 27;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -25,16 +25,19 @@ fn mount(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>) {
 type Created = Arc<std::sync::Mutex<Vec<paneflow_host::CreateSession>>>;
 
 #[derive(Clone, Default)]
-struct RecordingStarter(Created);
+struct RecordingStarter {
+    created: Created,
+    refuses: Arc<std::sync::atomic::AtomicBool>,
+}
 
-struct RecordingLink(Created);
+struct RecordingLink(RecordingStarter);
 
 impl paneflow_serve::launcher::SessionStarter for RecordingStarter {
     fn connect(
         &self,
     ) -> Result<Box<dyn paneflow_serve::launcher::SessionLink>, paneflow_serve::launcher::LaunchError>
     {
-        Ok(Box::new(RecordingLink(self.0.clone())))
+        Ok(Box::new(RecordingLink(self.clone())))
     }
 }
 
@@ -45,6 +48,7 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
     ) -> Result<bool, paneflow_serve::launcher::LaunchError> {
         Ok(self
             .0
+            .created
             .lock()
             .expect("the record")
             .iter()
@@ -55,7 +59,16 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
         &mut self,
         request: &paneflow_host::CreateSession,
     ) -> Result<(), paneflow_serve::launcher::LaunchError> {
-        self.0.lock().expect("the record").push(request.clone());
+        if self.0.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(paneflow_serve::launcher::LaunchError::Refused(
+                "the shell does not start".to_string(),
+            ));
+        }
+        self.0
+            .created
+            .lock()
+            .expect("the record")
+            .push(request.clone());
         Ok(())
     }
 }
@@ -65,7 +78,7 @@ struct Running {
     worker: Option<paneflow_serve::worker::RunningWorker>,
     host: Option<Arc<paneflow_host::SessionHost>>,
     endpoint: PathBuf,
-    created: Created,
+    starter: RecordingStarter,
 }
 
 impl Running {
@@ -82,12 +95,11 @@ impl Running {
         )
         .expect("a host");
         let starter = RecordingStarter::default();
-        let created = starter.0.clone();
         let worker = paneflow_serve::open_with(
             &host,
             paneflow_serve::Launching {
                 support: paneflow_serve::launcher::LaunchSupport::default(),
-                starter: Some(Arc::new(starter)),
+                starter: Some(Arc::new(starter.clone())),
                 ..Default::default()
             },
         )
@@ -101,12 +113,18 @@ impl Running {
             worker: Some(worker),
             host: Some(host),
             endpoint,
-            created,
+            starter,
         }
     }
 
     fn created(&self) -> Vec<paneflow_host::CreateSession> {
-        self.created.lock().expect("the record").clone()
+        self.starter.created.lock().expect("the record").clone()
+    }
+
+    fn refuse_launches(&self) {
+        self.starter
+            .refuses
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn stop(mut self) {
@@ -472,6 +490,196 @@ fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toa
         ["1 of 1 panes could not be resumed"],
         "the resume toast counts the refused pane the window shows"
     );
+    finish(&mut rig, server);
+}
+
+fn sessions_of(snapshot: &Snapshot) -> Vec<Option<paneflow_config::schema::SessionId>> {
+    snapshot
+        .state
+        .workspaces
+        .iter()
+        .flat_map(|ws| ws.tabs.iter())
+        .filter_map(|tab| tab.root.as_ref())
+        .flat_map(Node::panes)
+        .flat_map(|pane| pane.surfaces.iter())
+        .map(|surface| surface.definition.session.clone())
+        .collect()
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_layout_saved_by_a_stopping_quit_opens_with_one_new_terminal_per_pane(
+    cx: &mut TestAppContext,
+) {
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let folder = tempfile::tempdir().expect("a pane folder");
+    let stopped = |name: &str| {
+        json!({
+            "type": "pane",
+            "surfaces": [{
+                "surface_type": "terminal",
+                "cwd": folder.path(),
+                "custom_name": name,
+                "env": {"PINNED": name},
+            }],
+        })
+    };
+    let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
+        "version": 3,
+        "active_workspace": 0,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": home.display().to_string(),
+            "tabs": [
+                {
+                    "title": "shown",
+                    "layout": {
+                        "type": "split",
+                        "direction": "vertical",
+                        "ratios": [0.5, 0.5],
+                        "children": [stopped("left"), stopped("right")],
+                    },
+                },
+                {"title": "behind", "layout": stopped("behind")},
+            ],
+            "active_tab": 0,
+        }],
+    }))
+    .expect("a layout a stopping quit saved");
+    let (mut rig, server) = Rig::mount_restored_beside(
+        cx,
+        &state,
+        Vec::new(),
+        crate::app::fake_host::FakeHost::default(),
+        || Running::open(&home),
+    );
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        rig.requests(),
+        ["create a", "create b", "create c"],
+        "each saved pane starts one new terminal"
+    );
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
+    assert_eq!(rig.shape(0, 1), "c");
+    let expected: Vec<_> = ["a", "b", "c"]
+        .map(|name| Some(rig.session_of(name)))
+        .into();
+    assert_eq!(
+        sessions_of(&server_view(&home)),
+        expected,
+        "the server holds the sessions the window shows"
+    );
+    for (terminal, name) in [("a", "left"), ("b", "right"), ("c", "behind")] {
+        let view = rig.terminal(terminal);
+        rig.cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.terminal.custom_name.as_deref(), Some(name));
+            assert_eq!(
+                view.launch_env()
+                    .and_then(|env| env.get("PINNED").cloned())
+                    .as_deref(),
+                Some(name)
+            );
+            assert!(
+                view.launched_under(folder.path()),
+                "the new terminal opens in the saved folder"
+            );
+        });
+    }
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offered(
+    cx: &mut TestAppContext,
+) {
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.requests(), ["reattach a"]);
+    let started = rig.session_of("a");
+    let rows: paneflow_api::methods::workspace::WorkspaceList =
+        serde_json::from_value(call(&home, "workspace.list", json!({}))).expect("the list");
+    let mut before_the_start = call(
+        &home,
+        "workspace.view",
+        json!({"workspace_id": rows.workspaces[0].workspace_id}),
+    );
+    fn forget_sessions(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.remove("session");
+                object.values_mut().for_each(forget_sessions);
+            }
+            Value::Array(items) => items.iter_mut().for_each(forget_sessions),
+            _ => {}
+        }
+    }
+    forget_sessions(&mut before_the_start);
+    let surface = rig.surface_id("a");
+    let pane = model_pane(&mut rig, "a");
+    rig.act(|app, _, cx| {
+        app.layout.drop_placeholders(&[surface, pane]);
+        app.handle_layout_incoming(
+            crate::app::layout_bridge::client::Incoming::Connected(Box::new(
+                crate::app::layout_bridge::client::Connected {
+                    rows: rows.workspaces,
+                    views: vec![
+                        serde_json::from_value(before_the_start).expect("a view without sessions"),
+                    ],
+                },
+            )),
+            cx,
+        );
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        rig.requests(),
+        ["reattach a"],
+        "the window attaches the session the server holds and starts none"
+    );
+    assert_eq!(sessions_of(&server_view(&home)), [Some(started)]);
+    assert_eq!(rig.shape(0, 0), "a");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_terminal_the_server_cannot_start_leaves_the_other_panes_shown(cx: &mut TestAppContext) {
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    assert_converged(&mut rig, &home);
+    server.refuse_launches();
+    let target = model_pane(&mut rig, "a");
+    let split = json!({
+        "op": "split",
+        "target": target,
+        "direction": "vertical",
+        "edge": "after",
+        "pane": {
+            "id": PLACEHOLDER_FLOOR,
+            "surfaces": [{"id": PLACEHOLDER_FLOOR + 1, "definition": {"surface_type": "terminal"}}],
+            "active": 0,
+        },
+        "focus": false,
+    });
+    let refused = call_as_script(&home, "layout.apply", json!({"ops": [split]}));
+    assert!(refused.is_err(), "the terminal did not start: {refused:?}");
+    assert_eq!(sessions_of(&server_view(&home)).len(), 2);
+    pump(&mut rig, "the window reading the split", |app| {
+        shown_surfaces(app) == 2
+    });
+    assert_converged(&mut rig, &home);
+    let app = rig.app.clone();
+    assert_eq!(
+        rig.cx.update(|_, cx| shown_panes(app.read(cx))),
+        1,
+        "the pane that runs stays shown"
+    );
+    assert_eq!(rig.shape(0, 0), "a");
     finish(&mut rig, server);
 }
 

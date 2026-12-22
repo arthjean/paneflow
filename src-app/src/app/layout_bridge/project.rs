@@ -141,7 +141,9 @@ impl PaneFlowApp {
         let Some(root) = &tab.root else {
             return (None, None);
         };
-        let full = self.project_node(root, app_ws, cx);
+        let Some(full) = self.project_node(root, app_ws, cx) else {
+            return (None, None);
+        };
         let zoomed = tab.zoomed.and_then(|pane| self.layout.pane(pane));
         for pane in full.collect_leaves() {
             let wanted = zoomed.as_ref() == Some(&pane);
@@ -155,7 +157,12 @@ impl PaneFlowApp {
         }
     }
 
-    fn project_node(&mut self, node: &Node, app_ws: u64, cx: &mut Context<Self>) -> LayoutTree {
+    fn project_node(
+        &mut self,
+        node: &Node,
+        app_ws: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<LayoutTree> {
         match node {
             Node::Pane(model_pane) => {
                 let surfaces: Vec<PaneSurface> = model_pane
@@ -163,7 +170,12 @@ impl PaneFlowApp {
                     .iter()
                     .filter_map(|surface| self.layout.surface(surface.id))
                     .collect();
-                LayoutTree::Leaf(self.project_pane(model_pane, surfaces, app_ws, cx))
+                if surfaces.is_empty() {
+                    return None;
+                }
+                Some(LayoutTree::Leaf(
+                    self.project_pane(model_pane, surfaces, app_ws, cx),
+                ))
             }
             Node::Split(split) => {
                 let cells = match self.layout.splits.get(&split.id) {
@@ -175,19 +187,24 @@ impl PaneFlowApp {
                         cells
                     }
                 };
-                let children = split
+                let mut children: Vec<LayoutChild> = split
                     .children
                     .iter()
-                    .map(|child| LayoutChild {
-                        node: self.project_node(&child.node, app_ws, cx),
-                        ratio: Rc::new(Cell::new(child.ratio)),
+                    .filter_map(|child| {
+                        Some(LayoutChild {
+                            node: self.project_node(&child.node, app_ws, cx)?,
+                            ratio: Rc::new(Cell::new(child.ratio)),
+                        })
                     })
                     .collect();
+                if children.len() < 2 {
+                    return children.pop().map(|child| child.node);
+                }
                 let direction = match split.direction {
                     Direction::Vertical => SplitDirection::Vertical,
                     Direction::Horizontal => SplitDirection::Horizontal,
                 };
-                LayoutTree::projected_split(direction, children, &cells)
+                Some(LayoutTree::projected_split(direction, children, &cells))
             }
         }
     }

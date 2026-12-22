@@ -318,7 +318,9 @@ impl<'a> Rig<'a> {
             .expect("the session file is written");
         let started = server();
         let mut rig = Self::mount_with(cx, host, Startup::ConformanceWithServer);
-        rig.names = names;
+        if !names.is_empty() {
+            rig.names = names;
+        }
         rig.sync();
         (rig, started)
     }
