@@ -2766,19 +2766,20 @@ mod tests {
 
     fn read_until_marker(output: &mut TerminalOutput, marker: &str, budget: Duration) -> String {
         let mut collected = Vec::new();
+        let mut last_line = 0;
+        let mut found = false;
         let deadline = Instant::now() + budget;
-        while Instant::now() < deadline {
+        while !found && Instant::now() < deadline {
             let Some(bytes) = output.read(Duration::from_millis(100)).unwrap() else {
                 break;
             };
             collected.extend_from_slice(&bytes);
-            if visible_text(&String::from_utf8_lossy(&collected)).contains(marker) {
-                break;
-            }
+            let unread = &collected[last_line..];
+            found = visible_text(&String::from_utf8_lossy(unread)).contains(marker);
+            last_line += unread.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
         }
-        let text = String::from_utf8_lossy(&collected).into_owned();
-        assert!(visible_text(&text).contains(marker), "missing {marker}");
-        text
+        assert!(found, "missing {marker}");
+        String::from_utf8_lossy(&collected).into_owned()
     }
 
     fn wait_ended(host: &SessionHost, session: &SessionId, budget: Duration) -> SessionSummary {
@@ -2796,18 +2797,11 @@ mod tests {
         host.inspect(session).unwrap()
     }
 
-    fn spawn_follower(
-        output: TerminalOutput,
-        pause_first_frame: Option<Duration>,
-    ) -> JoinHandle<Result<String, StreamOpenError>> {
+    fn spawn_follower(output: TerminalOutput) -> JoinHandle<Result<String, StreamOpenError>> {
         std::thread::spawn(move || {
             let mut streamed = Vec::new();
-            let mut paused = pause_first_frame;
             output.follow(
                 |bytes| {
-                    if let Some(pause) = paused.take() {
-                        std::thread::sleep(pause);
-                    }
                     streamed.extend_from_slice(bytes);
                     true
                 },
@@ -2817,85 +2811,153 @@ mod tests {
         })
     }
 
-    #[test]
-    fn an_output_flood_reaches_every_follower_and_a_paused_follower_never_stalls_control() {
-        let (_home, _host, server) = start();
-        let hello = ClientHello::local("paneflow-host-test");
-        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
-        let (session, generation) = create_shell(&mut control);
-        let mut output = control
-            .terminal(server.endpoint(), &session)
-            .unwrap()
-            .into_output();
-        control
-            .input(
-                &session,
-                generation,
-                &shell_line("echo READY-MARK", "echo READY-MARK"),
-            )
-            .unwrap();
-        read_until_marker(&mut output, "READY-MARK", Duration::from_secs(15));
-        let followers: Vec<_> = [None, None, Some(Duration::from_millis(1500))]
-            .into_iter()
-            .map(|pause| {
-                spawn_follower(
-                    control
-                        .terminal(server.endpoint(), &session)
-                        .unwrap()
-                        .into_output(),
-                    pause,
-                )
-            })
-            .collect();
-        std::thread::sleep(Duration::from_millis(200));
+    const FLOOD_PROGRAM_ENV: &str = "PANEFLOW_TEST_FLOOD_PROGRAM";
+    const FLOOD_LINES: usize = 16_000;
+    const FLOOD_LINE_BYTES: usize = 64;
+    const _: () = assert!(
+        FLOOD_LINES * FLOOD_LINE_BYTES * 2 <= crate::protocol::MAX_OUTPUT_TAIL_BYTES,
+        "the server keeps the whole flood, so it never has a reason to close a slow follower"
+    );
 
-        control
-            .input(
-                &session,
-                generation,
-                &shell_line(
-                    "for /L %i in (1,1,2000) do @echo FLOOD-LINE-%i",
-                    "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo FLOOD-LINE-$i; done",
-                ),
-            )
-            .unwrap();
-        let mut slowest = Duration::ZERO;
-        for _ in 0..3 {
-            let started = Instant::now();
-            control.inspect(&session).unwrap();
-            slowest = slowest.max(started.elapsed());
-            std::thread::sleep(Duration::from_millis(100));
+    fn flood_line(number: usize) -> String {
+        format!("FLOOD-LINE-{number:05} {}", "x".repeat(46))
+    }
+
+    fn assert_whole_flood(reader: &str, text: &str) {
+        let visible = visible_text(text);
+        let mut received = visible
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| line.starts_with("FLOOD-LINE-"));
+        for number in 1..=FLOOD_LINES {
+            assert_eq!(
+                received.next(),
+                Some(flood_line(number).as_str()),
+                "{reader} received every line of the flood in order"
+            );
         }
-        assert!(
-            slowest < Duration::from_secs(2),
-            "US-006: a paused follower must not hold the control path, slowest inspect {slowest:?}"
-        );
-        control
-            .input(
-                &session,
-                generation,
-                &shell_line("echo FLOOD-END", "echo FLOOD-END"),
-            )
-            .expect("the control path accepts input after the flood");
-        read_until_marker(&mut output, "FLOOD-END", Duration::from_secs(30));
-        let stopped = control.stop(&session, Some(generation)).unwrap();
-        assert!(!stopped.live);
+        assert_eq!(received.next(), None, "{reader} received the flood once");
+        assert!(visible.contains("FLOOD-END"), "{reader} received the end");
+    }
 
-        for (index, follower) in followers.into_iter().enumerate() {
-            match follower.join().unwrap() {
-                Ok(text) => {
-                    let visible = visible_text(&text);
-                    assert!(
-                        visible.contains("FLOOD-LINE-2000") && visible.contains("FLOOD-END"),
-                        "follower {index} received the whole flood"
-                    );
+    #[test]
+    #[ignore = "helper subprocess for the output flood test"]
+    fn flood_program() {
+        use std::io::Write as _;
+
+        if std::env::var_os(FLOOD_PROGRAM_ENV).is_none() {
+            return;
+        }
+        println!("\nFLOOD-READY");
+        for command in std::io::stdin().lines() {
+            match command.unwrap().trim() {
+                "flood" => {
+                    let flood: String = (1..=FLOOD_LINES)
+                        .map(|number| flood_line(number) + "\n")
+                        .collect();
+                    std::io::stdout().write_all(flood.as_bytes()).unwrap();
                 }
-                Err(error) => assert!(
-                    error.reconnect_required(),
-                    "follower {index} is told explicitly when the tail was evicted: {error}"
-                ),
+                "end" => println!("FLOOD-END"),
+                _ => {}
             }
         }
+    }
+
+    #[test]
+    fn an_output_flood_reaches_every_follower_and_a_paused_follower_never_stalls_control() {
+        const PATIENCE: Duration = Duration::from_secs(45);
+        let (_home, _host, server) = start_with(crate::HostTimings {
+            launch_admission_deadline: PATIENCE,
+            launch_response_budget: PATIENCE,
+            stop_action_budget: PATIENCE,
+            ..crate::HostTimings::DEFAULT
+        });
+        let hello = ClientHello::local("paneflow-host-test");
+        let mut control = HostClient::connect(server.endpoint(), &hello).unwrap();
+        let created = control
+            .call_within(
+                "session.create",
+                json!({
+                    "shell": std::env::current_exe().unwrap().display().to_string(),
+                    "args": ["server::tests::flood_program", "--exact", "--ignored", "--nocapture"],
+                    "env": {FLOOD_PROGRAM_ENV: "1"},
+                    "cwd": std::env::temp_dir().display().to_string(),
+                    "cols": 80,
+                    "rows": 24,
+                }),
+                PATIENCE,
+            )
+            .unwrap();
+        let session = SessionId::parse(created["session"].as_str().unwrap()).unwrap();
+        let generation = SessionGeneration::FIRST;
+        let open = |control: &mut HostClient| {
+            control
+                .terminal(server.endpoint(), &session)
+                .unwrap()
+                .into_output()
+        };
+        let mut output = open(&mut control);
+        assert!(
+            wait_until(PATIENCE, || control
+                .text(&session)
+                .unwrap()
+                .text
+                .contains("FLOOD-READY")),
+            "the flood program waits for its commands"
+        );
+        let followers = [(); 2].map(|()| {
+            let mut follower = open(&mut control);
+            std::thread::spawn(move || read_until_marker(&mut follower, "FLOOD-END", PATIENCE))
+        });
+        let mut slow = open(&mut control);
+        let (pause, paused) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel::<()>();
+        let slow = std::thread::spawn(move || {
+            let mut text = read_until_marker(&mut slow, "FLOOD-LINE-", PATIENCE);
+            pause.send(()).unwrap();
+            let _ = resumed.recv();
+            text.push_str(&read_until_marker(&mut slow, "FLOOD-END", PATIENCE));
+            text
+        });
+
+        control.input(&session, generation, b"flood\r").unwrap();
+        paused
+            .recv_timeout(PATIENCE)
+            .expect("the slow follower stops reading inside the flood");
+        assert!(
+            control.inspect(&session).unwrap().live,
+            "US-006: the control path answers while a follower is paused"
+        );
+        let mut text = read_until_marker(&mut output, &flood_line(FLOOD_LINES), PATIENCE);
+        control
+            .input(&session, generation, b"end\r")
+            .expect("the control path accepts input while a follower is paused");
+        text.push_str(&read_until_marker(&mut output, "FLOOD-END", PATIENCE));
+        assert_whole_flood("the first follower", &text);
+        for follower in followers {
+            assert_whole_flood(
+                "a follower that keeps reading",
+                &follower.join().expect("the follower stays connected"),
+            );
+        }
+        assert!(
+            control.inspect(&session).unwrap().live,
+            "US-006: the control path still answers before the paused follower resumes"
+        );
+
+        drop(resume);
+        assert_whole_flood(
+            "the follower that paused",
+            &slow.join().expect("the paused follower stays connected"),
+        );
+        let stopped = control
+            .call_within(
+                "session.stop",
+                json!({"session": session, "generation": generation}),
+                PATIENCE,
+            )
+            .unwrap();
+        assert_eq!(stopped["live"], false);
         server.stop().unwrap();
     }
 
@@ -2943,7 +3005,6 @@ mod tests {
                 .terminal(server.endpoint(), &session)
                 .unwrap()
                 .into_output(),
-            None,
         );
         #[cfg(unix)]
         assert!(
@@ -3118,10 +3179,13 @@ mod tests {
         server.stop().unwrap();
     }
 
-    #[test]
-    fn a_held_open_descendant_bounds_the_final_drain_and_marks_the_output_incomplete() {
-        let (_home, host, server) = start_with(crate::HostTimings {
-            final_drain_budget: Duration::from_millis(200),
+    fn output_is_complete_after_an_exit_with_a_descendant_on_the_terminal(
+        final_drain_budget: Duration,
+        descendant_outlives_the_record: bool,
+    ) -> bool {
+        const PATIENCE: Duration = Duration::from_secs(30);
+        let (home, host, server) = start_with(crate::HostTimings {
+            final_drain_budget,
             ..crate::HostTimings::DEFAULT
         });
         let hello = ClientHello::local("paneflow-host-test");
@@ -3138,49 +3202,67 @@ mod tests {
                 &shell_line("echo HOLD-READY", "echo HOLD-READY"),
             )
             .unwrap();
-        read_until_marker(&mut output, "HOLD-READY", Duration::from_secs(15));
+        read_until_marker(&mut output, "HOLD-READY", PATIENCE);
+        let release = home.path().join("release");
+        let released = home.path().join("released");
         control
             .input(
                 &session,
                 generation,
-                &shell_line("start /b ping -n 3 127.0.0.1 >nul", "sleep 2 &"),
+                &shell_line(
+                    "start /b ping -n 120 127.0.0.1 >nul",
+                    &format!(
+                        "(trap '' HUP; n=0; while [ -d '{home}' ] && [ ! -e '{release}' ] && [ $n -lt 1200 ]; do n=$((n+1)); sleep 0.1; done; [ -e '{release}' ] && : > '{released}') &",
+                        home = home.path().display(),
+                        release = release.display(),
+                        released = released.display()
+                    ),
+                ),
             )
             .unwrap();
-        let exit_sent_at = Instant::now();
         control
             .input(&session, generation, &shell_line("exit", "exit"))
             .unwrap();
-        assert!(
-            wait_until(Duration::from_secs(10), || host
-                .inspect(&session)
+        let recorded = || {
+            host.inspect(&session)
                 .unwrap()
                 .manifest
                 .final_output
-                .is_some()),
-            "US-007: the final drain is bounded even while a descendant holds the PTY"
-        );
-        let drained_after = exit_sent_at.elapsed();
-        assert!(
-            drained_after < Duration::from_millis(1500),
-            "the drain budget, not the descendant, decides when the record completes: {drained_after:?}"
-        );
+                .is_some()
+        };
+        if descendant_outlives_the_record {
+            assert!(
+                wait_until(PATIENCE, recorded),
+                "US-007: the final drain is bounded even while a descendant holds the PTY"
+            );
+        } else {
+            assert!(
+                wait_until(PATIENCE, || !host.inspect(&session).unwrap().live),
+                "the shell exits"
+            );
+            let past_the_default_budget =
+                crate::HostTimings::DEFAULT.final_drain_budget + Duration::from_secs(1);
+            wait_until(past_the_default_budget, recorded);
+        }
+        std::fs::write(&release, b"").unwrap();
+        if cfg!(unix) {
+            assert!(
+                wait_until(PATIENCE, || released.exists()),
+                "the descendant held the PTY until the test released it"
+            );
+        }
+        assert!(wait_until(PATIENCE, recorded), "the record completes");
         let final_text = control
             .call("session.text", json!({"session": session}))
             .unwrap();
         assert_eq!(final_text["live"], false);
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                final_text["complete"], false,
-                "output cut by the drain budget is reported incomplete"
-            );
-        }
         let summary = host.inspect(&session).unwrap();
         assert!(
             !summary.live,
             "the session is no longer live once the shell exited"
         );
         assert!(
-            wait_until(Duration::from_secs(20), || matches!(
+            wait_until(PATIENCE, || matches!(
                 host.inspect(&session).unwrap().manifest.lifecycle,
                 SessionLifecycle::Exited { .. }
             )),
@@ -3194,6 +3276,32 @@ mod tests {
             "NFR-04: the runtime is released within 5 s of the confirmed exit"
         );
         server.stop().unwrap();
+        final_text["complete"].as_bool().unwrap()
+    }
+
+    #[test]
+    fn a_held_open_descendant_bounds_the_final_drain_and_marks_the_output_incomplete() {
+        let complete = output_is_complete_after_an_exit_with_a_descendant_on_the_terminal(
+            Duration::ZERO,
+            true,
+        );
+        if cfg!(not(target_os = "macos")) {
+            assert!(
+                !complete,
+                "output cut by the drain budget is reported incomplete"
+            );
+        }
+    }
+
+    #[test]
+    fn a_descendant_that_lets_go_within_the_drain_budget_leaves_the_output_complete() {
+        assert!(
+            output_is_complete_after_an_exit_with_a_descendant_on_the_terminal(
+                Duration::from_secs(3600),
+                false
+            ),
+            "the drain waits for the descendant while its budget lasts"
+        );
     }
 
     #[test]
@@ -3336,7 +3444,6 @@ mod tests {
                 .terminal(server.endpoint(), &session)
                 .unwrap()
                 .into_output(),
-            None,
         );
         std::thread::sleep(idle);
         control

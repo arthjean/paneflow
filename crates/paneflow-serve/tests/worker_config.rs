@@ -465,34 +465,109 @@ fn a_reload_cancels_the_previous_timers_and_handlers() {
     worker.stop();
 }
 
+type ActionOutcome = std::io::Result<Result<Value, Value>>;
+
+fn write_spinning_init(home: &Path, start: &str) {
+    write_init(
+        home,
+        &format!(
+            "local function touch(name) io.open([[{}]] .. '/' .. name, 'w'):close() end\n\
+             local at_end = {{ __close = function() touch('lua-ended') end }}\n\
+             local function spin()\n\
+               local running <close> = setmetatable({{}}, at_end)\n\
+               touch('lua-spinning')\n\
+               while true do end\n\
+             end\n\
+             {start}",
+            home.display()
+        ),
+    );
+}
+
+fn wait_for_lua(home: &Path, mark: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    while !home.join(mark).exists() {
+        assert!(Instant::now() < deadline, "init.lua never left {mark}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_lua_ended(home: &Path) {
+    wait_for_lua(home, "lua-ended", Duration::from_secs(10));
+}
+
+fn server_with_a_spinning_action(
+    home: &Path,
+) -> (support::Server, std::thread::JoinHandle<ActionOutcome>) {
+    write_spinning_init(
+        home,
+        "paneflow.action{ name = 'spin', title = 'Spin', run = spin }",
+    );
+    let server = support::open(home).unwrap();
+    loaded(home);
+    let mut client = control(home);
+    let caller = std::thread::spawn(move || {
+        client.call_unless_closed(
+            "action.invoke",
+            json!({"name": "spin"}),
+            Duration::from_secs(60),
+        )
+    });
+    wait_for_lua(home, "lua-spinning", PATIENCE);
+    (server, caller)
+}
+
+fn assert_answered_with_an_interruption(outcome: ActionOutcome) {
+    let error = outcome
+        .expect("the connection is still open")
+        .expect_err("an endless action never returns");
+    assert_eq!(error["data"]["reason"], "failed", "{error}");
+}
+
+fn assert_closed_by_the_stop(outcome: ActionOutcome) {
+    let error = outcome.expect_err("the connection closed before the answer");
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    assert!(error.to_string().contains("server stopped"), "{error}");
+}
+
 #[test]
 fn the_worker_stops_while_init_lua_runs_forever_at_load_or_in_an_action() {
     let home = tempfile::tempdir().unwrap();
-    write_init(
-        home.path(),
-        "paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }",
-    );
-    let worker = support::open(home.path()).unwrap();
-    loaded(home.path());
-    let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let caller = std::thread::spawn(move || {
-        HostControl::connect(&endpoint, "spin")
-            .unwrap()
-            .request_with_deadline(
-                "action.invoke",
-                json!({"name": "spin"}),
-                Duration::from_secs(60),
-            )
-    });
-    std::thread::sleep(Duration::from_millis(100));
-    worker.stop();
-    assert!(caller.join().unwrap().is_err());
+    let (server, caller) = server_with_a_spinning_action(home.path());
+    server.stop();
+    assert_lua_ended(home.path());
+    match caller.join().unwrap() {
+        answered @ Ok(_) => assert_answered_with_an_interruption(answered),
+        closed @ Err(_) => assert_closed_by_the_stop(closed),
+    }
 
     let home = tempfile::tempdir().unwrap();
-    write_init(home.path(), "while true do end");
-    let worker = support::open(home.path()).unwrap();
+    write_spinning_init(home.path(), "spin()");
+    let server = support::open(home.path()).unwrap();
     assert!(call(home.path(), "worker.status", json!({})).is_ok());
-    worker.stop();
+    wait_for_lua(home.path(), "lua-spinning", PATIENCE);
+    server.stop();
+    assert_lua_ended(home.path());
+}
+
+#[test]
+fn a_caller_still_connected_when_the_worker_stops_is_told_its_action_was_interrupted() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut server, caller) = server_with_a_spinning_action(home.path());
+    server.stop_worker();
+    assert_lua_ended(home.path());
+    assert_answered_with_an_interruption(caller.join().unwrap());
+    server.stop();
+}
+
+#[test]
+fn a_caller_disconnected_by_the_stop_does_not_keep_its_endless_action_running() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut server, caller) = server_with_a_spinning_action(home.path());
+    server.close_connections();
+    assert_closed_by_the_stop(caller.join().unwrap());
+    server.stop_worker();
+    assert_lua_ended(home.path());
 }
 
 #[test]

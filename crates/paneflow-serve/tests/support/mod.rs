@@ -35,13 +35,21 @@ impl Server {
         self.shutdown();
     }
 
-    fn shutdown(&mut self) {
+    pub fn stop_worker(&mut self) {
         if let Some(worker) = self.running.take() {
             worker.stop();
         }
+    }
+
+    pub fn close_connections(&mut self) {
         if let Some(listener) = self.listener.take() {
             listener.stop().unwrap();
         }
+    }
+
+    fn shutdown(&mut self) {
+        self.stop_worker();
+        self.close_connections();
     }
 }
 
@@ -106,20 +114,28 @@ impl Client {
         }
     }
     pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, Value> {
+        self.call_unless_closed(method, params, timeout)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    pub fn call_unless_closed(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> std::io::Result<Result<Value, Value>> {
         self.0.set_timeout(timeout);
-        let mut response =
-            if matches!(method, "prompt.follow" | "agent.follow" | "events.follow") {
-                self.0
-                    .call("client.follow", json!({"method":method,"params":params}))
-            } else {
-                self.0.call(method, params)
-            }
-            .unwrap_or_else(|error| panic!("{method}: {error}"));
+        let mut response = if matches!(method, "prompt.follow" | "agent.follow" | "events.follow") {
+            self.0
+                .call("client.follow", json!({"method":method,"params":params}))
+        } else {
+            self.0.call(method, params)
+        }?;
         if response["error"].is_object() {
-            Err(response["error"].take())
+            Ok(Err(response["error"].take()))
         } else {
             assert!(response.get("payload").is_some(), "{response}");
-            Ok(response["payload"].take())
+            Ok(Ok(response["payload"].take()))
         }
     }
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
