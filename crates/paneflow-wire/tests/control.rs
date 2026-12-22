@@ -1273,7 +1273,7 @@ fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
     )
     .unwrap();
     let refused = link
-        .call("echo", json!({}), Duration::from_millis(300))
+        .call("echo", json!({}), Duration::from_secs(2))
         .unwrap_err();
     assert_eq!(refused.code, "refused", "{refused}");
     assert_eq!(refused.reason(), Some("busy"), "{refused}");
@@ -1284,5 +1284,37 @@ fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
     );
     server.probe.open("total");
     assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    link.close();
+}
+
+#[test]
+fn a_link_reports_a_timeout_when_the_call_sent_again_is_admitted_but_stays_unanswered() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let server = default_server();
+    let link = Link::open(
+        server.path(),
+        LinkHello::new("app", "unanswered", "1"),
+        |_, _| {},
+    )
+    .unwrap();
+    let unanswered = link
+        .call(
+            "refuse.once",
+            json!({"gate": "silent"}),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+    assert_eq!(link.requests_sent(), 2);
+    assert_eq!(
+        server.probe.running(),
+        1,
+        "the server still runs the call the link sent again"
+    );
+    assert_eq!(unanswered.code, "timeout", "{unanswered}");
+    assert!(
+        !unanswered.is_capacity_refusal(),
+        "a caller could repeat a call that is still running: {unanswered}"
+    );
+    server.probe.open("silent");
     link.close();
 }

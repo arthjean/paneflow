@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, ToFsName};
 use paneflow_api::history::History;
+use paneflow_wire::control::REASON_BUSY;
 use paneflow_wire::{
     Api, ApiError, Call, ClientInfo, ControlLimits, ErrorCode, FrontDoor, FrontDoorLimits, Hub,
     Peer, Service,
@@ -88,6 +89,7 @@ pub struct Probe {
     pub ordered_most_running: AtomicUsize,
     pub ordered_started: AtomicUsize,
     pub big_answered: AtomicUsize,
+    pub refused_once: AtomicBool,
     pub log: Mutex<Vec<String>>,
     pub seen_payloads: Mutex<Vec<Value>>,
     pub ended: Mutex<Vec<String>>,
@@ -197,7 +199,11 @@ impl Service for TestService {
                 self.probe.big_answered.fetch_add(1, Ordering::SeqCst);
                 Ok(fill)
             }
-            "block" => {
+            "refuse.once" if !self.probe.refused_once.swap(true, Ordering::SeqCst) => {
+                Err(ApiError::new(ErrorCode::Refused, "no room yet")
+                    .with_data(Some(json!({"reason": REASON_BUSY}))))
+            }
+            "block" | "refuse.once" => {
                 enter(&self.probe.running, &self.probe.most_running);
                 self.probe.pass(&text("gate"));
                 self.probe.running.fetch_sub(1, Ordering::SeqCst);

@@ -27,6 +27,7 @@ const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 const OPEN_DEADLINE: Duration = Duration::from_secs(10);
 const REFUSED_FIRST_PAUSE: Duration = Duration::from_millis(10);
 const REFUSED_PAUSE_CEILING: Duration = Duration::from_millis(320);
+const RESEND_ANSWER_MARGIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct LinkHello {
@@ -133,6 +134,10 @@ impl LinkError {
         self.transport
     }
 
+    fn is_timeout(&self) -> bool {
+        self.transport && self.code == TIMED_OUT
+    }
+
     pub fn reason(&self) -> Option<&str> {
         self.data
             .as_ref()
@@ -156,6 +161,11 @@ impl std::fmt::Display for LinkError {
 impl std::error::Error for LinkError {}
 
 type Reply = Result<Value, LinkError>;
+
+enum Attempt {
+    Sent(Reply),
+    NeverSent(LinkError),
+}
 
 struct Connection {
     revision: u32,
@@ -710,26 +720,23 @@ impl Link {
     ) -> Reply {
         let deadline = Instant::now() + timeout;
         let send_by = send_by.map_or(deadline, |send_by| send_by.min(deadline));
-        let mut pause = REFUSED_FIRST_PAUSE;
-        loop {
-            match self.send_once(
-                method,
-                payload.clone(),
-                timeout,
-                send_by,
-                deadline,
-                required,
-            ) {
-                Err(refused) if refused.is_capacity_refusal() => {
-                    if send_by.saturating_duration_since(Instant::now()) <= pause {
-                        return Err(refused);
-                    }
-                    std::thread::sleep(pause);
-                    pause = (pause * 2).min(REFUSED_PAUSE_CEILING);
-                }
-                reply => return reply,
-            }
-        }
+        let resend_by = send_by.min(deadline - RESEND_ANSWER_MARGIN.min(timeout / 2));
+        resend_while_refused(
+            send_by,
+            resend_by,
+            Instant::now,
+            std::thread::sleep,
+            |send_by| {
+                self.send_once(
+                    method,
+                    payload.clone(),
+                    timeout,
+                    send_by,
+                    deadline,
+                    required,
+                )
+            },
+        )
     }
 
     fn send_once(
@@ -740,36 +747,38 @@ impl Link {
         send_by: Instant,
         deadline: Instant,
         required: u32,
-    ) -> Reply {
+    ) -> Attempt {
         let Admitted {
             writer,
             id,
             answered,
-        } = self.admit(method, required, send_by)?;
+        } = match self.admit(method, required, send_by) {
+            Ok(admitted) => admitted,
+            Err(error) => return Attempt::NeverSent(error),
+        };
         let request = json!({"type": "request", "id": id, "method": method, "payload": payload});
         let sent = lock(&writer).text(&request.to_string(), WRITE_DEADLINE);
         if let Err(error) = sent {
             lock(&self.inner.state).pending.remove(&id);
             self.inner.changed.notify_all();
-            return Err(LinkError::transport(
+            return Attempt::Sent(Err(LinkError::transport(
                 DISCONNECTED,
                 format!("{method} could not be sent: {error}"),
-            ));
+            )));
         }
         let waited = answered.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         if let Some(waiter) = lock(&self.inner.state).pending.get_mut(&id) {
             *waiter = None;
         }
-        match waited {
-            Ok(reply) => reply,
-            Err(_) => Err(LinkError::transport(
+        Attempt::Sent(waited.unwrap_or_else(|_| {
+            Err(LinkError::transport(
                 TIMED_OUT,
                 format!(
                     "the Paneflow server did not answer {method} within {} ms",
                     timeout.as_millis()
                 ),
-            )),
-        }
+            ))
+        }))
     }
 
     fn follow_once(&self, method: &str, params: Value) -> Result<Value, LinkError> {
@@ -824,6 +833,36 @@ impl Link {
         if let Some(connection) = lock(&self.inner.state).connection.as_ref() {
             connection.peer.break_off();
         }
+    }
+}
+
+fn resend_while_refused(
+    send_by: Instant,
+    resend_by: Instant,
+    now: impl Fn() -> Instant,
+    sleep: impl Fn(Duration),
+    mut attempt: impl FnMut(Instant) -> Attempt,
+) -> Reply {
+    let mut pause = REFUSED_FIRST_PAUSE;
+    let mut outcome = attempt(send_by);
+    loop {
+        let refused = match outcome {
+            Attempt::Sent(Err(refused)) if refused.is_capacity_refusal() => refused,
+            Attempt::Sent(reply) => return reply,
+            Attempt::NeverSent(error) => return Err(error),
+        };
+        if resend_by.saturating_duration_since(now()) <= pause {
+            return Err(refused);
+        }
+        sleep(pause);
+        if now() >= resend_by {
+            return Err(refused);
+        }
+        pause = (pause * 2).min(REFUSED_PAUSE_CEILING);
+        outcome = match attempt(resend_by) {
+            Attempt::NeverSent(error) if error.is_timeout() => return Err(refused),
+            outcome => outcome,
+        };
     }
 }
 
@@ -947,6 +986,72 @@ mod tests {
         drop(mine);
         assert!(lock(&link.inner.watchers).is_empty());
         link.close();
+    }
+
+    fn refused_for_capacity() -> LinkError {
+        LinkError::of_response(&json!({
+            "code": "refused",
+            "message": "too many pending requests",
+            "data": {"reason": REASON_BUSY},
+        }))
+    }
+
+    fn resend_on_a_scripted_clock(
+        overrun: Duration,
+        outcomes: impl IntoIterator<Item = Attempt>,
+    ) -> (Reply, usize) {
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        let mut outcomes = outcomes.into_iter();
+        let mut attempts = 0;
+        let reply = resend_while_refused(
+            start + Duration::from_secs(2),
+            start + Duration::from_secs(1),
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause + overrun),
+            |_| {
+                attempts += 1;
+                outcomes.next().expect("one attempt too many")
+            },
+        );
+        (reply, attempts)
+    }
+
+    #[test]
+    fn a_pause_that_overruns_the_resend_window_returns_the_refusal_without_sending_again() {
+        let (reply, attempts) = resend_on_a_scripted_clock(
+            Duration::from_secs(1),
+            [Attempt::Sent(Err(refused_for_capacity()))],
+        );
+        assert_eq!(reply, Err(refused_for_capacity()));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn a_refused_call_that_never_finds_room_to_go_again_returns_the_refusal() {
+        let (reply, attempts) = resend_on_a_scripted_clock(
+            Duration::ZERO,
+            [
+                Attempt::Sent(Err(refused_for_capacity())),
+                Attempt::NeverSent(LinkError::transport(TIMED_OUT, "no room")),
+            ],
+        );
+        assert_eq!(reply, Err(refused_for_capacity()));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn a_call_sent_again_without_an_answer_returns_the_timeout() {
+        let unanswered = LinkError::transport(TIMED_OUT, "no answer");
+        let (reply, attempts) = resend_on_a_scripted_clock(
+            Duration::ZERO,
+            [
+                Attempt::Sent(Err(refused_for_capacity())),
+                Attempt::Sent(Err(unanswered.clone())),
+            ],
+        );
+        assert_eq!(reply, Err(unanswered));
+        assert_eq!(attempts, 2);
     }
 
     #[test]
