@@ -187,6 +187,7 @@ fn a_conpty_pane_job_holds_the_shell_and_its_child_but_not_the_console_host() {
         })
         .unwrap();
     let session = summary.manifest.session.to_string();
+    let generation = summary.manifest.generation.get();
     let shell = summary.manifest.process.unwrap().pid;
     let deadline = Instant::now() + OUTCOME_DEADLINE;
     let (child, console_hosts) = loop {
@@ -213,7 +214,7 @@ fn a_conpty_pane_job_holds_the_shell_and_its_child_but_not_the_console_host() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    let name = wide(&paneflow_peer::pane_job_name(&session));
+    let name = wide(&paneflow_peer::pane_job_name(&session, generation));
     let job = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY, 0, name.as_ptr()) };
     assert!(!job.is_null(), "{}", std::io::Error::last_os_error());
     let job = unsafe { OwnedHandle::from_raw_handle(job) };

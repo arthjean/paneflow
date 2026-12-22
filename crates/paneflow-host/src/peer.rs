@@ -37,20 +37,25 @@ static JOB_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl PaneContainment {
-    pub(crate) fn of(pid: u32, session: Option<&paneflow_config::schema::SessionId>) -> Self {
+    pub(crate) fn of(
+        pid: u32,
+        session: Option<&paneflow_config::schema::SessionId>,
+        generation: paneflow_config::schema::SessionGeneration,
+    ) -> Self {
         if pid == 0 {
             return Self::default();
         }
         #[cfg(unix)]
         {
-            let _ = session;
+            let _ = (session, generation);
             Self {
                 process_session: paneflow_peer::process_session(pid),
             }
         }
         #[cfg(windows)]
         {
-            let name = session.map(|session| paneflow_peer::pane_job_name(session.as_str()));
+            let name = session
+                .map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
             let job = match paneflow_peer::PaneJob::contain(pid, name.as_deref()) {
                 Ok(job) => Some(std::sync::Arc::new(job)),
                 Err(error) => {
@@ -69,7 +74,7 @@ impl PaneContainment {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = session;
+            let _ = (session, generation);
             Self::default()
         }
     }
@@ -203,7 +208,8 @@ pub fn leaders_from_named_jobs(home: &Path) -> Result<Vec<PaneLeader>, String> {
                 path.display()
             )
         })?;
-        let name = paneflow_peer::pane_job_name(manifest.session.as_str());
+        let name =
+            paneflow_peer::pane_job_name(manifest.session.as_str(), manifest.generation.get());
         let job = paneflow_peer::PaneJob::open(&name).map_err(|error| {
             format!(
                 "the pane job of session {} cannot be opened: {error}",
@@ -583,7 +589,8 @@ mod tests {
         let pane = sleeper();
         let pid = pane.0.id();
         let started = crate::process::process_start_time(pid).unwrap();
-        let name = paneflow_peer::pane_job_name(manifest.session.as_str());
+        let name =
+            paneflow_peer::pane_job_name(manifest.session.as_str(), manifest.generation.get());
         let _job = paneflow_peer::PaneJob::contain(pid, Some(&name)).unwrap();
         let classifier = unreachable_classifier(home.path());
         assert_eq!(
@@ -729,9 +736,25 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_failed_job_assignment_leaves_the_pane_uncontained_and_is_logged_once() {
-        assert!(PaneContainment::of(u32::MAX - 3, None).job.is_none());
+        assert!(
+            PaneContainment::of(
+                u32::MAX - 3,
+                None,
+                paneflow_config::schema::SessionGeneration::FIRST
+            )
+            .job
+            .is_none()
+        );
         assert!(JOB_FAILURE_LOGGED.load(std::sync::atomic::Ordering::Acquire));
-        assert!(PaneContainment::of(u32::MAX - 3, None).job.is_none());
+        assert!(
+            PaneContainment::of(
+                u32::MAX - 3,
+                None,
+                paneflow_config::schema::SessionGeneration::FIRST
+            )
+            .job
+            .is_none()
+        );
     }
 
     #[test]

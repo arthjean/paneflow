@@ -18,6 +18,8 @@ use crate::runtime_observer::{
 const VIEWPORT_SCAN_BUDGET: Duration = Duration::from_millis(250);
 const OBSERVATION_SETTLE: Duration = Duration::from_millis(1_500);
 pub const FACTS_READS_AFTER_ACTIVITY: u8 = 5;
+const FACTS_READS_AFTER_A_PROGRAM_SIGNAL: u8 = 2;
+const LATE_FACTS_READS: u32 = 11;
 
 #[derive(Debug, Default)]
 pub struct ViewportTracker {
@@ -33,6 +35,8 @@ pub struct ViewportTracker {
     observation_settles_at: Option<Instant>,
     facts_read_at: Option<Instant>,
     facts_reads_owed: u8,
+    late_facts_reads: u32,
+    program_signal: Option<u64>,
     detected_commands: DetectedCommands,
 }
 
@@ -91,8 +95,21 @@ impl ViewportTracker {
         self.terminal_signals = Some(signals);
         if changed {
             self.facts_reads_owed = FACTS_READS_AFTER_ACTIVITY;
+            self.late_facts_reads = 0;
         }
         changed
+    }
+
+    pub fn note_program_signal(&mut self, signal: Option<u64>) {
+        if self.program_signal.is_some() && self.program_signal != signal {
+            self.facts_reads_owed = self
+                .facts_reads_owed
+                .max(FACTS_READS_AFTER_A_PROGRAM_SIGNAL);
+            if signal.is_none() {
+                self.late_facts_reads = 0;
+            }
+        }
+        self.program_signal = signal;
     }
 
     pub fn scan_due(&self, output_end: u64) -> bool {
@@ -127,13 +144,26 @@ impl ViewportTracker {
 
     pub fn facts_refresh_due(&self, now: Instant, refresh: Duration) -> bool {
         self.facts_read_at.is_none_or(|read_at| {
-            self.facts_reads_owed > 0 && now.saturating_duration_since(read_at) >= refresh
+            self.wait_before_the_next_facts_read(refresh)
+                .is_some_and(|wait| now.saturating_duration_since(read_at) >= wait)
         })
     }
 
+    fn wait_before_the_next_facts_read(&self, refresh: Duration) -> Option<Duration> {
+        if self.facts_reads_owed > 0 {
+            return Some(refresh);
+        }
+        (self.late_facts_reads < LATE_FACTS_READS)
+            .then(|| refresh.saturating_mul(2 << self.late_facts_reads))
+    }
+
     pub fn record_facts_read(&mut self, now: Instant) {
+        if self.facts_reads_owed > 0 {
+            self.facts_reads_owed -= 1;
+        } else if self.facts_read_at.is_some() {
+            self.late_facts_reads = self.late_facts_reads.saturating_add(1);
+        }
         self.facts_read_at = Some(now);
-        self.facts_reads_owed = self.facts_reads_owed.saturating_sub(1);
     }
 
     pub fn schedule_observation_settle(&mut self, output_moved: bool, now: Instant) {
@@ -283,10 +313,9 @@ fn scan_once(host: &Arc<SessionHost>, trackers: &mut BTreeMap<TrackerKey, Viewpo
             target.runtime.bell_at_ms(),
             target.runtime.input_at_ms(),
         ];
-        let signals_changed = trackers
-            .entry(key.clone())
-            .or_default()
-            .terminal_signals_changed(signals);
+        let tracker = trackers.entry(key.clone()).or_default();
+        let signals_changed = tracker.terminal_signals_changed(signals);
+        tracker.note_program_signal(target.runtime.program_signal());
         let announced = scan_target(host, trackers, &target, key);
         if signals_changed && !announced {
             host.announce_session_change(&target.session);
@@ -610,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_pane_is_read_once_and_activity_brings_a_read_each_second_for_a_while() {
+    fn a_quiet_pane_is_read_each_second_then_ever_later_and_then_left_alone_for_good() {
         let mut tracker = ViewportTracker::default();
         let signals = [Some(1), None, None];
         assert!(!tracker.terminal_signals_changed(signals));
@@ -620,11 +649,7 @@ mod tests {
             "a new pane is read at once"
         );
         tracker.record_facts_read(now);
-        now += FACTS_REFRESH * 10;
-        assert!(
-            !tracker.facts_refresh_due(now, FACTS_REFRESH),
-            "a pane without output or input is not read again"
-        );
+        now += FACTS_REFRESH;
 
         assert!(tracker.terminal_signals_changed([Some(1), None, Some(2)]));
         for read in 0..FACTS_READS_AFTER_ACTIVITY {
@@ -639,10 +664,77 @@ mod tests {
             );
             now += FACTS_REFRESH;
         }
+        now -= FACTS_REFRESH;
+        let went_quiet = now;
+        let late_waits: Vec<Duration> = std::iter::from_fn(|| {
+            let wait = tracker.wait_before_the_next_facts_read(FACTS_REFRESH)?;
+            now += wait;
+            assert!(tracker.facts_refresh_due(now, FACTS_REFRESH));
+            tracker.record_facts_read(now);
+            Some(wait)
+        })
+        .take(100)
+        .collect();
+        assert_eq!(late_waits.len(), LATE_FACTS_READS as usize);
+        assert_eq!(late_waits[0], FACTS_REFRESH * 2);
+        assert!(late_waits.windows(2).all(|pair| pair[1] == pair[0] * 2));
+        assert!(now - went_quiet > Duration::from_secs(60 * 60));
         assert!(
-            !tracker.facts_refresh_due(now + FACTS_REFRESH * 10, FACTS_REFRESH),
-            "reads stop once the pane is idle again"
+            !tracker.facts_refresh_due(now + Duration::from_secs(24 * 60 * 60), FACTS_REFRESH),
+            "a pane that stays idle is never read again"
         );
+
+        assert!(tracker.terminal_signals_changed([Some(1), None, Some(3)]));
+        assert!(
+            tracker.facts_refresh_due(now + FACTS_REFRESH, FACTS_REFRESH),
+            "a key brings the reads back"
+        );
+    }
+
+    fn spend_every_read(tracker: &mut ViewportTracker, now: Instant) {
+        while tracker.facts_refresh_due(now, Duration::ZERO) {
+            tracker.record_facts_read(now);
+        }
+    }
+
+    #[test]
+    fn a_program_signal_that_moves_brings_two_reads_to_a_pane_left_alone_and_a_still_one_none() {
+        let mut tracker = ViewportTracker::default();
+        let now = Instant::now();
+        tracker.note_program_signal(None);
+        tracker.note_program_signal(Some(1));
+        spend_every_read(&mut tracker, now);
+
+        tracker.note_program_signal(Some(1));
+        assert!(!tracker.facts_refresh_due(now, Duration::ZERO));
+
+        tracker.note_program_signal(Some(2));
+        for _ in 0..FACTS_READS_AFTER_A_PROGRAM_SIGNAL {
+            assert!(tracker.facts_refresh_due(now + FACTS_REFRESH, FACTS_REFRESH));
+            tracker.record_facts_read(now);
+        }
+        assert!(!tracker.facts_refresh_due(now, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_program_signal_that_is_lost_gives_a_pane_left_alone_its_late_reads_back() {
+        let mut tracker = ViewportTracker::default();
+        let now = Instant::now();
+        tracker.note_program_signal(Some(1));
+        spend_every_read(&mut tracker, now);
+
+        tracker.note_program_signal(None);
+        for _ in 0..FACTS_READS_AFTER_A_PROGRAM_SIGNAL {
+            tracker.record_facts_read(now);
+        }
+        assert_eq!(
+            tracker.wait_before_the_next_facts_read(FACTS_REFRESH),
+            Some(FACTS_REFRESH * 2)
+        );
+        spend_every_read(&mut tracker, now);
+
+        tracker.note_program_signal(None);
+        assert!(!tracker.facts_refresh_due(now, Duration::ZERO));
     }
 
     #[test]
@@ -652,7 +744,7 @@ mod tests {
         let now = Instant::now();
         tracker.record_facts_read(now);
         assert!(tracker.terminal_signals_changed([Some(2), None, None]));
-        for read in 0..FACTS_READS_AFTER_ACTIVITY {
+        for read in 0..u32::from(FACTS_READS_AFTER_ACTIVITY) + LATE_FACTS_READS {
             assert!(
                 tracker.facts_refresh_due(now, Duration::ZERO),
                 "read {read} is due at once"
@@ -1028,6 +1120,119 @@ mod tests {
                 .then(Instant::now)
         });
         released_at.saturating_duration_since(exited_at)
+    }
+
+    #[cfg(windows)]
+    fn write_the_silent_launch(folder: &std::path::Path) {
+        fake_agent_command(folder);
+        std::fs::write(
+            folder.join("silent.cmd"),
+            "@echo off\r\ntitle silent-launch-%1\r\n:wait\r\nif not exist go goto wait\r\n\"%~dp0claude.exe\" /C q /N >NUL\r\n",
+        )
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    fn silent_launch_command(generation: SessionGeneration) -> Vec<u8> {
+        format!("cmd /D /C .\\silent.cmd {generation}\r\n").into_bytes()
+    }
+
+    #[cfg(unix)]
+    fn write_the_silent_launch(folder: &std::path::Path) {
+        std::fs::write(
+            folder.join("gate"),
+            "printf '\\033]0;silent-launch-%s\\007' \"$1\"\nuntil [ -e go ]; do sleep 0.05; done\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("agent"), "while :; do sleep 1; done\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    fn silent_launch_command(generation: SessionGeneration) -> Vec<u8> {
+        format!("bash gate {generation} && bash -c 'exec -a claude bash agent'\r").into_bytes()
+    }
+
+    fn a_silent_program_is_seen_without_a_timed_read(
+        host: &Arc<SessionHost>,
+        session: &SessionId,
+        generation: SessionGeneration,
+        gate: &std::path::Path,
+    ) {
+        let mut trackers = BTreeMap::new();
+        let key = (session.clone(), generation);
+        host.input(session, Some(generation), silent_launch_command(generation))
+            .unwrap();
+        wait_for("the script running", || {
+            scan_once(host, &mut trackers);
+            let title = host.inspect(session).unwrap().manifest.title?;
+            title
+                .contains(&format!("silent-launch-{generation}"))
+                .then_some(())
+        });
+        let mut scans_left_alone = 0;
+        let signals = wait_for("a pane left alone", || {
+            scan_once(host, &mut trackers);
+            let tracker = trackers.get_mut(&key)?;
+            tracker.late_facts_reads = LATE_FACTS_READS;
+            let next_read = tracker.wait_before_the_next_facts_read(FACTS_REFRESH);
+            scans_left_alone = next_read.map_or(scans_left_alone + 1, |_| 0);
+            (scans_left_alone > 500).then_some(tracker.terminal_signals)
+        });
+        assert_eq!(current_observation(host, session), None);
+
+        std::fs::write(gate, b"").unwrap();
+        let observed = wait_for("the silent program", || {
+            scan_once(host, &mut trackers);
+            current_observation(host, session)
+        });
+
+        assert_eq!(observed.id, "com.anthropic.claude-code");
+        let tracker = &trackers[&key];
+        assert_eq!(
+            (tracker.late_facts_reads, tracker.terminal_signals),
+            (LATE_FACTS_READS, signals),
+            "neither a late read nor terminal activity found the program"
+        );
+    }
+
+    #[test]
+    fn a_silent_program_is_seen_once_every_timed_read_is_spent_in_a_new_pane_and_in_a_restarted_one()
+     {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let gate = folder.path().join("go");
+        write_the_silent_launch(folder.path());
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("silent-program"),
+            crate::HostTimings {
+                viewport_scan_interval: Duration::from_secs(3600),
+                tail_release_grace: Duration::from_secs(3600),
+                ..crate::HostTimings::default()
+            },
+        )
+        .unwrap();
+        let session = host
+            .create(crate::host::CreateSession {
+                cwd: Some(folder.path().display().to_string()),
+                ..prompt_marking_shell()
+            })
+            .unwrap()
+            .manifest
+            .session;
+        a_silent_program_is_seen_without_a_timed_read(
+            &host,
+            &session,
+            SessionGeneration::FIRST,
+            &gate,
+        );
+
+        host.stop(&session, None).unwrap();
+        std::fs::remove_file(&gate).unwrap();
+        let generation = host.restart(&session, None).unwrap().manifest.generation;
+        assert_ne!(generation, SessionGeneration::FIRST);
+        a_silent_program_is_seen_without_a_timed_read(&host, &session, generation, &gate);
+        host.stop(&session, None).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
 };
 
+use crate::job_changes::JobChanges;
 use crate::{Membership, PaneLeader, PeerIdentity, PeerRead, PeerSource};
 
 const MAX_ANCESTORS: usize = 1024;
@@ -214,8 +215,8 @@ fn identify(pipe: HANDLE, pid: u32) -> PeerRead {
     })
 }
 
-pub fn pane_job_name(session: &str) -> String {
-    format!("Local\\paneflow-pane-{session}")
+pub fn pane_job_name(session: &str, generation: u64) -> String {
+    format!("Local\\paneflow-pane-{session}-{generation}")
 }
 
 fn wide_nul(text: &str) -> Vec<u16> {
@@ -223,7 +224,10 @@ fn wide_nul(text: &str) -> Vec<u16> {
 }
 
 #[derive(Debug)]
-pub struct PaneJob(OwnedHandle);
+pub struct PaneJob {
+    job: OwnedHandle,
+    changes: Result<JobChanges, String>,
+}
 
 impl PaneJob {
     pub fn contain(pid: u32, name: Option<&str>) -> io::Result<Self> {
@@ -246,11 +250,12 @@ impl PaneJob {
         if limited == 0 {
             return Err(io::Error::last_os_error());
         }
+        let changes = JobChanges::of_empty_job(job.as_handle()).map_err(|error| error.to_string());
         let process = open_process(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(job))
+        Ok(Self { job, changes })
     }
 
     pub fn open(name: &str) -> io::Result<Option<Self>> {
@@ -263,14 +268,21 @@ impl PaneJob {
             }
             return Err(error);
         }
-        Ok(Some(Self(unsafe { OwnedHandle::from_raw_handle(job) })))
+        Ok(Some(Self {
+            job: unsafe { OwnedHandle::from_raw_handle(job) },
+            changes: Err("only the handle that created the job counts its changes".into()),
+        }))
+    }
+
+    pub fn process_changes(&self) -> Result<u64, &str> {
+        self.changes.as_ref().map_err(String::as_str)?.count()
     }
 
     pub fn process_counts(&self) -> io::Result<(u32, u32)> {
         let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
         let queried = unsafe {
             QueryInformationJobObject(
-                self.0.as_raw_handle(),
+                self.job.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut accounting).cast(),
                 std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -285,7 +297,7 @@ impl PaneJob {
 
     fn holds(&self, process: HANDLE) -> io::Result<bool> {
         let mut member = 0;
-        if unsafe { IsProcessInJob(process, self.0.as_raw_handle(), &mut member) } == 0 {
+        if unsafe { IsProcessInJob(process, self.job.as_raw_handle(), &mut member) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(member != 0)
@@ -478,7 +490,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsHandle;
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -725,7 +736,7 @@ mod tests {
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         let queried = unsafe {
             QueryInformationJobObject(
-                job.0.as_raw_handle(),
+                job.job.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw mut limits).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -770,6 +781,43 @@ mod tests {
     }
 
     #[test]
+    fn a_program_started_in_a_job_nested_in_the_pane_job_is_counted_as_a_change() {
+        let mut shell = Sleeper(
+            Command::new("cmd.exe")
+                .args(["/D", "/C", "set /p go= & ping.exe -n 2 127.0.0.1 >NUL"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pane = PaneJob::contain(shell.0.id(), None).unwrap();
+        let nested = PaneJob::contain(shell.0.id(), None).unwrap();
+        let changed_from = |before: u64| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let now = pane.process_changes().expect("the pane job is watched");
+                if now != before {
+                    return now;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the pane job never reported a change after {before}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let contained = changed_from(0);
+        assert_eq!(pane.process_counts().unwrap(), (1, 1));
+
+        shell.0.stdin.take().unwrap().write_all(b"\r\n").unwrap();
+        changed_from(contained);
+
+        assert_eq!(nested.process_counts().unwrap().0, 2);
+        shell.0.wait().unwrap();
+    }
+
+    #[test]
     fn a_process_that_cannot_be_opened_is_not_contained() {
         assert!(PaneJob::contain(u32::MAX - 3, None).is_err());
     }
@@ -779,7 +827,7 @@ mod tests {
         let child = sleeper();
         let pid = child.0.id();
         let started = crate::process_start_time(pid).unwrap();
-        let name = pane_job_name(&format!("peer-test-{}-{pid}", std::process::id()));
+        let name = pane_job_name(&format!("peer-test-{}-{pid}", std::process::id()), 1);
         assert!(
             PaneJob::open(&name).unwrap().is_none(),
             "no job before the pane"
@@ -803,7 +851,7 @@ mod tests {
     fn a_pane_job_created_again_under_its_name_holds_the_new_leader_too() {
         let first = sleeper();
         let second = sleeper();
-        let name = pane_job_name(&format!("peer-test-again-{}", std::process::id()));
+        let name = pane_job_name(&format!("peer-test-again-{}", std::process::id()), 1);
         let _held = PaneJob::contain(first.0.id(), Some(&name)).unwrap();
         let again = PaneJob::contain(second.0.id(), Some(&name)).unwrap();
         let started = crate::process_start_time(second.0.id()).unwrap();
@@ -885,7 +933,10 @@ mod tests {
         let assigned =
             unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.0.as_raw_handle()) };
         assert_ne!(assigned, 0, "{}", io::Error::last_os_error());
-        PaneJob(job)
+        PaneJob {
+            job,
+            changes: Err("no port".into()),
+        }
     }
 
     fn broken_away_child_of(parent: &Terminated) -> (u32, Terminated) {

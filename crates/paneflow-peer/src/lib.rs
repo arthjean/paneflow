@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+mod job_changes;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launched_link;
 mod lineage;

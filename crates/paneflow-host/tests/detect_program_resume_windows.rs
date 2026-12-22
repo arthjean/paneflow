@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use paneflow_host::host::{AttemptOutcome, ResumeRequest};
 use paneflow_host::manifest::{manifest_path, read_manifest};
+use paneflow_host::protocol::METHOD_AGENT_SNAPSHOT;
+use paneflow_host::viewport_scan::FACTS_READS_AFTER_ACTIVITY;
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
 use paneflow_program_resume::rules::{Fact, ParentKind};
 use paneflow_program_resume::{Record, RecordId, RecordSource};
@@ -18,6 +20,10 @@ const GROK_RUNTIME: &str = "ai.x.grok-cli";
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
 const EXIT_GRACE_ENV: &str = "PANEFLOW_TEST_RESUME_EXIT_GRACE_MS";
 const SHORT_EXIT_GRACE: Duration = Duration::from_millis(200);
+const SCAN_INTERVAL_ENV: &str = "PANEFLOW_TEST_VIEWPORT_SCAN_INTERVAL_MS";
+const FACTS_REFRESH_ENV: &str = "PANEFLOW_TEST_FACTS_REFRESH_MS";
+const SHORT_READ_PERIOD: Duration = Duration::from_millis(50);
+const QUIET_SCANS: u64 = 8 * FACTS_READS_AFTER_ACTIVITY as u64;
 
 fn built(stem: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
@@ -54,20 +60,27 @@ struct Bench {
     home: PathBuf,
     tools: PathBuf,
     work: PathBuf,
-    exit_grace: Option<Duration>,
+    timings: Vec<(&'static str, Duration)>,
     host: Option<std::process::Child>,
 }
 
 impl Bench {
     fn new() -> Self {
-        Self::started(None)
+        Self::started(Vec::new())
     }
 
     fn with_exit_grace(grace: Duration) -> Self {
-        Self::started(Some(grace))
+        Self::started(vec![(EXIT_GRACE_ENV, grace)])
     }
 
-    fn started(exit_grace: Option<Duration>) -> Self {
+    fn reading_panes_often() -> Self {
+        Self::started(vec![
+            (SCAN_INTERVAL_ENV, SHORT_READ_PERIOD),
+            (FACTS_REFRESH_ENV, SHORT_READ_PERIOD),
+        ])
+    }
+
+    fn started(timings: Vec<(&'static str, Duration)>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let helpers = home
@@ -95,7 +108,7 @@ impl Bench {
             home,
             tools,
             work,
-            exit_grace,
+            timings,
             host: None,
         };
         bench.start_host();
@@ -116,8 +129,8 @@ impl Bench {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(log);
-        if let Some(grace) = self.exit_grace {
-            command.env(EXIT_GRACE_ENV, grace.as_millis().to_string());
+        for (name, period) in &self.timings {
+            command.env(name, period.as_millis().to_string());
         }
         self.host = Some(command.spawn().unwrap());
     }
@@ -215,6 +228,49 @@ impl Bench {
         for name in ["argv.dump", "argv.pid"] {
             let _ = std::fs::remove_file(folder.join(name));
         }
+    }
+
+    fn scans(&self) -> u64 {
+        self.client()
+            .call("host.status", serde_json::json!({}))
+            .unwrap()["counters"]["viewport_scans"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn activity(&self, session: &SessionId) -> [serde_json::Value; 2] {
+        let snapshot = self
+            .client()
+            .call(METHOD_AGENT_SNAPSHOT, serde_json::json!({}))
+            .unwrap();
+        let entry = snapshot["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["session"] == session.as_str())
+            .unwrap();
+        ["output_changed_at_ms", "input_at_ms"].map(|signal| entry[signal].clone())
+    }
+
+    fn wait_for_a_quiet_pane_running(&self, session: &SessionId, program: &str) {
+        self.summary_until(session, "the pane running the gate", |summary| {
+            summary
+                .manifest
+                .facts
+                .foreground
+                .as_ref()
+                .is_some_and(|process| process.name.eq_ignore_ascii_case(program))
+        });
+        let mut activity = self.activity(session);
+        let mut quiet_since = self.scans();
+        wait_for("the reads after the last output being spent", || {
+            let now = self.activity(session);
+            if now != activity {
+                activity = now;
+                quiet_since = self.scans();
+            }
+            (self.scans() >= quiet_since + QUIET_SCANS).then_some(())
+        });
     }
 
     fn observed_until(&self, session: &SessionId, pid: u32) -> SessionSummary {
@@ -339,11 +395,16 @@ fn a_grok_with_listed_flags_is_recorded_as_detected_and_removed_once_it_exits() 
 
 #[test]
 fn a_wrapped_grok_or_one_with_an_unlisted_argument_is_observed_and_never_recorded() {
-    let bench = Bench::new();
+    let bench = Bench::reading_panes_often();
     for (name, line) in [("npx", "npx grok"), ("unlisted", "grok --frobnicate")] {
         let folder = bench.folder(name);
         let session = bench.create_cmd(&folder);
-        bench.type_line(&session, line);
+        bench.type_line(
+            &session,
+            &format!("{FIXTURE_NAME} await-file --announce go && {line}"),
+        );
+        bench.wait_for_a_quiet_pane_running(&session, &format!("{FIXTURE_NAME}.exe"));
+        std::fs::write(folder.join("go"), b"").unwrap();
         let (_, pid) = bench.started_grok(&folder);
         let summary = bench.observed_until(&session, pid);
         assert!(

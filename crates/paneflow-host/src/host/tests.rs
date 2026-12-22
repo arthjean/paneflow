@@ -720,7 +720,7 @@ fn a_running_windows_session_keeps_a_pane_job_named_after_it_until_it_stops() {
     .unwrap();
     let created = host.create(shell_request(80, 24)).unwrap();
     let session = created.manifest.session.clone();
-    let name = paneflow_peer::pane_job_name(session.as_str());
+    let name = paneflow_peer::pane_job_name(session.as_str(), created.manifest.generation.get());
     let leader = created.manifest.process.expect("a pane leader");
     let job = paneflow_peer::PaneJob::open(&name)
         .unwrap()
@@ -922,6 +922,7 @@ fn the_host_assigns_durable_ids_persists_manifests_and_stops_owned_processes() {
         updated_at_ms: 0,
         facts: crate::pane_facts::PaneFacts {
             title_owner: None,
+            foreground: None,
             ..manifest.facts
         },
         ..manifest

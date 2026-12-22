@@ -6,9 +6,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::pane_facts::{PaneFacts, ProcessRef, ProgramRecord};
+use paneflow_host::viewport_scan::FACTS_READS_AFTER_ACTIVITY;
 use paneflow_host::{CreateSession, SessionGeneration, SessionHost, SessionId, SessionManifest};
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
+const QUIET_SCANS: u64 = 8 * FACTS_READS_AFTER_ACTIVITY as u64;
 
 struct Bench {
     home: tempfile::TempDir,
@@ -189,6 +191,36 @@ impl Bench {
         })
     }
 
+    fn scans(&self) -> u64 {
+        self.host.work_counters()["viewport_scans"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn wait_for_the_reads_after_activity_to_be_spent(&self, session: &SessionId) {
+        let activity = || {
+            let entry = self
+                .host
+                .agent_snapshot()
+                .into_iter()
+                .find(|entry| &entry.session == session)
+                .unwrap();
+            (entry.output_changed_at_ms, entry.input_at_ms)
+        };
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        let mut last = activity();
+        let mut quiet_since = self.scans();
+        while self.scans() < quiet_since + QUIET_SCANS {
+            assert!(Instant::now() < deadline, "the pane never went quiet");
+            std::thread::sleep(Duration::from_millis(10));
+            let now = activity();
+            if now != last {
+                last = now;
+                quiet_since = self.scans();
+            }
+        }
+    }
+
     fn stop(&self, session: &SessionId) {
         let _ = self.host.stop(session, None);
     }
@@ -338,6 +370,44 @@ fn the_foreground_process_follows_a_new_program_and_its_working_directory() {
     });
     assert_eq!(moved.pid, node.pid);
     bench.type_line(&session, "exit");
+    bench.stop(&session);
+}
+
+#[test]
+fn a_program_that_starts_silently_in_a_quiet_pane_becomes_its_foreground() {
+    let bench = Bench::start();
+    let session = bench.shell();
+    let gates = tempfile::tempdir().unwrap();
+    let awaiting = |stem: &str, options: &str, gate: &str| {
+        format!(
+            "{} await-file {options} {}",
+            quote(&bench.tool(stem).display().to_string()),
+            quote(&gates.path().join(gate).display().to_string())
+        )
+    };
+    let in_the_foreground = |name: &str| {
+        bench.wait_facts(&session, name, |facts| {
+            facts
+                .foreground
+                .clone()
+                .filter(|process| stem(&process.name) == name)
+        })
+    };
+    bench.type_line(
+        &session,
+        &format!(
+            "{} && {}",
+            awaiting("build", "--announce", "built"),
+            awaiting("node", "", "stopped")
+        ),
+    );
+    in_the_foreground("build");
+    bench.wait_for_the_reads_after_activity_to_be_spent(&session);
+
+    std::fs::write(gates.path().join("built"), b"").unwrap();
+
+    in_the_foreground("node");
+    std::fs::write(gates.path().join("stopped"), b"").unwrap();
     bench.stop(&session);
 }
 

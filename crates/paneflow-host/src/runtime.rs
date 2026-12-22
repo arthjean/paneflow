@@ -368,6 +368,8 @@ struct Shared {
     runtime_id: u64,
     inbox: PtyInbox,
     containment: Mutex<Option<crate::peer::PaneContainment>>,
+    #[cfg(unix)]
+    foreground_terminal: Mutex<Option<std::os::fd::OwnedFd>>,
     #[cfg(test)]
     tracked_descendants: AtomicUsize,
 }
@@ -390,13 +392,20 @@ impl Shared {
             runtime_id: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
             containment: Mutex::new(None),
+            #[cfg(unix)]
+            foreground_terminal: Mutex::new(None),
             #[cfg(test)]
             tracked_descendants: AtomicUsize::new(0),
         })
     }
 
-    fn contain(&self, pid: u32, session: Option<&paneflow_config::schema::SessionId>) {
-        let containment = crate::peer::PaneContainment::of(pid, session);
+    fn contain(
+        &self,
+        pid: u32,
+        session: Option<&paneflow_config::schema::SessionId>,
+        generation: SessionGeneration,
+    ) {
+        let containment = crate::peer::PaneContainment::of(pid, session, generation);
         *self
             .containment
             .lock()
@@ -408,6 +417,34 @@ impl Shared {
             .containment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    #[cfg(unix)]
+    fn foreground_terminal(&self) -> std::sync::MutexGuard<'_, Option<std::os::fd::OwnedFd>> {
+        self.foreground_terminal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(unix)]
+    fn watch_foreground_of(&self, master: &(dyn portable_pty::MasterPty + Send)) {
+        let duplicate = master.as_raw_fd().map(|master| {
+            unsafe { std::os::fd::BorrowedFd::borrow_raw(master) }.try_clone_to_owned()
+        });
+        match duplicate {
+            Some(Ok(terminal)) => *self.foreground_terminal() = Some(terminal),
+            Some(Err(error)) => {
+                log::warn!("paneflow-host: a pane's foreground group cannot be watched: {error}");
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(unix)]
+    fn foreground_process_group(&self) -> Option<u64> {
+        use std::os::fd::AsRawFd as _;
+        let group = unsafe { libc::tcgetpgrp(self.foreground_terminal().as_ref()?.as_raw_fd()) };
+        u64::try_from(group).ok().filter(|group| *group > 0)
     }
 
     fn process_session(&self) -> Option<u32> {
@@ -597,6 +634,31 @@ impl SessionRuntime {
     #[cfg(windows)]
     pub fn pane_job(&self) -> Option<Arc<paneflow_peer::PaneJob>> {
         self.shared.pane_job()
+    }
+
+    #[cfg(windows)]
+    pub fn program_signal(&self) -> Option<u64> {
+        static FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
+        let job = self.shared.pane_job()?;
+        job.process_changes()
+            .inspect_err(|reason| {
+                if !FAILURE_LOGGED.swap(true, Ordering::AcqRel) {
+                    log::warn!(
+                        "paneflow-host: a pane's Job Object reports no process changes ({reason}); a program that starts silently is found by a later read"
+                    );
+                }
+            })
+            .ok()
+    }
+
+    #[cfg(unix)]
+    pub fn program_signal(&self) -> Option<u64> {
+        self.shared.foreground_process_group()
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn program_signal(&self) -> Option<u64> {
+        None
     }
 
     pub fn exit(&self) -> Option<ExitOutcome> {
@@ -1258,7 +1320,9 @@ fn start(
         .spawn_command(command)
         .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
     let child_pid = child.process_id().unwrap_or(0);
-    shared.contain(child_pid, spec.session.as_ref());
+    shared.contain(child_pid, spec.session.as_ref(), generation);
+    #[cfg(unix)]
+    shared.watch_foreground_of(pair.master.as_ref());
     drop(pair.slave);
     let resume_origin = resume_origin(&spec, child_pid, shared);
     let resume_unavailable = (spec.program_resume.is_some() && resume_origin.is_none())
@@ -2204,6 +2268,8 @@ impl Session {
     }
 
     fn release_master(&mut self) {
+        #[cfg(unix)]
+        self.shared.foreground_terminal().take();
         if let Some(master) = self.master.take() {
             let _ = std::thread::Builder::new()
                 .name("paneflow-host-pty-closer".into())
