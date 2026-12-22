@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -44,6 +44,10 @@ fn main() -> ExitCode {
             arg_u64(&args, 1).unwrap_or(1 << 20),
             args.iter().skip(2).any(|arg| arg == "--wait"),
             args.iter().skip(2).any(|arg| arg == "--batched"),
+            args.iter()
+                .skip(2)
+                .find_map(|arg| arg.strip_prefix("--bursts=")?.parse().ok())
+                .unwrap_or(1),
         ),
         "stream" => stream(
             arg_u64(&args, 1).unwrap_or(1 << 20),
@@ -413,15 +417,17 @@ fn query() -> Result<(), u8> {
     }
 }
 
-fn flood(bytes: u64, wait: bool, batched: bool) -> Result<(), u8> {
+fn await_go() -> Result<(), u8> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
+    if line.trim() == "go" { Ok(()) } else { Err(3) }
+}
+
+fn flood(bytes: u64, wait: bool, batched: bool, bursts: u64) -> Result<(), u8> {
     if wait {
         silence_terminal_echo();
         announce("fixture flood ready")?;
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).map_err(|_| 3)?;
-        if line.trim() != "go" {
-            return Err(3);
-        }
+        await_go()?;
     }
     let batch;
     let chunk = if batched {
@@ -431,13 +437,19 @@ fn flood(bytes: u64, wait: bool, batched: bool) -> Result<(), u8> {
         FLOOD_CHUNK
     };
     let mut stdout = std::io::stdout().lock();
+    let burst_bytes = bytes.div_ceil(bursts.max(1)).max(1);
     let mut written = 0u64;
     while written < bytes {
-        let take = usize::try_from(bytes - written)
+        let left_in_burst = burst_bytes - written % burst_bytes;
+        let take = usize::try_from(left_in_burst.min(bytes - written))
             .unwrap_or(chunk.len())
             .min(chunk.len());
         stdout.write_all(&chunk[..take]).map_err(|_| 3)?;
         written += take as u64;
+        if written.is_multiple_of(burst_bytes) && written < bytes {
+            announce(&format!("fixture flood paused {}", written / burst_bytes))?;
+            await_go()?;
+        }
     }
     stdout.flush().map_err(|_| 3)?;
     announce("fixture flood done")

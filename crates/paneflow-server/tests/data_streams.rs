@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use paneflow_host::data_stream::{Replica, StreamMessage, restore_snapshot, split_snapshot};
 use paneflow_host::host::{CellSize, CreateSession, SessionAppearance};
-use paneflow_host::protocol::ClientHello;
+use paneflow_host::protocol::{ClientHello, MAX_OUTPUT_TAIL_BYTES};
 use paneflow_host::{HostClient, SessionGeneration, SessionId};
 use paneflow_terminal_ghostty as ghostty;
 use paneflow_wire::client::{Control, Opened};
@@ -877,6 +877,13 @@ fn a_resume_past_the_held_output_is_rejected_with_1013() {
     }
 }
 
+const FLOOD_BYTES: u64 = 32 * 1024 * 1024;
+const FLOOD_BURSTS: u64 = 8;
+const _: () = assert!(
+    FLOOD_BYTES / FLOOD_BURSTS <= MAX_OUTPUT_TAIL_BYTES as u64 / 2,
+    "a reader that catches up between bursts never holds more unread output than the server keeps"
+);
+
 #[test]
 fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
     let mut harness = harness();
@@ -909,29 +916,37 @@ fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
         "the server answered the query once: {text}"
     );
 
-    let (flood, flood_generation) = harness.create(&["flood", "33554432", "--wait", "--batched"]);
+    let (flood, flood_generation) = harness.create(&[
+        "flood",
+        &FLOOD_BYTES.to_string(),
+        "--wait",
+        "--batched",
+        &format!("--bursts={FLOOD_BURSTS}"),
+    ]);
     harness.wait_text(&flood, "fixture flood ready");
     let mut stalled_flood = harness.open(&flood);
     stalled_flood.attach_replica();
     let mut reader = harness.open(&flood);
     reader.attach_replica();
-    harness
-        .client
-        .input(&flood, flood_generation, b"go\r")
-        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
-    while reader.program_bytes < 32 * 1024 * 1024 {
-        assert!(Instant::now() < deadline, "the flood never finished");
-        assert!(reader.closed.is_none(), "closed early: {:?}", reader.closed);
-        if !reader.pump(Duration::from_millis(20))
-            && reader.replica_text().contains("fixture flood done")
+    for burst in 1..=FLOOD_BURSTS {
+        harness
+            .client
+            .input(&flood, flood_generation, b"go\r")
+            .unwrap();
+        let burst_end = if burst == FLOOD_BURSTS {
+            "fixture flood done".to_string()
+        } else {
+            format!("fixture flood paused {burst}")
+        };
+        while reader.pump(Duration::from_millis(20)) || !reader.replica_text().contains(&burst_end)
         {
-            break;
+            assert!(Instant::now() < deadline, "the flood never finished");
+            assert!(reader.closed.is_none(), "closed early: {:?}", reader.closed);
         }
     }
-    reader.pump_until_text("fixture flood done");
     assert!(
-        reader.program_bytes >= 32 * 1024 * 1024,
+        reader.program_bytes >= FLOOD_BYTES,
         "the reading client received all 32 MiB: {}",
         reader.program_bytes
     );
