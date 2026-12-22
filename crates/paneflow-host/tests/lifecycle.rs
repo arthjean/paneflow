@@ -574,8 +574,13 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     let controller = host_executable();
     allow_breakaway_like_the_desktop_does();
 
-    bootstrap::ensure_host_running(home.path(), &controller, "agent-test")
-        .expect("a host starts from the sibling executable");
+    bootstrap::ensure_host_running_for(
+        home.path(),
+        &controller,
+        "agent-test",
+        bootstrap::HostLifetime::EndsWithCaller,
+    )
+    .expect("a host starts from the sibling executable");
 
     let mut owner = HostClient::connect(&endpoint, &hello).unwrap();
     let summary: SessionSummary =
@@ -653,9 +658,9 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         "the core answers with the raw record, never with a reduced state"
     );
 
-    let frame = next_agent_event(&mut stream);
-    assert_eq!(frame["session"], session.as_str());
+    let frame = next_hook_event(&mut stream, &session);
     assert_eq!(frame["kind"], "ai.prompt_submit");
+    assert_eq!(frame["emitted_at_ms"], 1_000);
     assert!(frame.get("source").is_none());
 
     let waiting = hook
@@ -678,7 +683,7 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         waiting["accepted"], true,
         "a retired source key or result alias is ignored, never a reason to refuse"
     );
-    let frame = next_agent_event(&mut stream);
+    let frame = next_hook_event(&mut stream, &session);
     assert_eq!(frame["kind"], "ai.notification");
     assert_eq!(frame["hook_payload"]["message"], "Needs your approval");
     assert!(frame.get("source").is_none());
@@ -749,7 +754,8 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         )
         .unwrap();
     assert_eq!(interrupted["accepted"], true);
-    let frame = next_agent_event(&mut stream);
+    let frame = next_hook_event(&mut stream, &session);
+    assert_eq!(frame["kind"], "ai.stop");
     assert_eq!(frame["event_source"], "interrupt");
 
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -806,6 +812,26 @@ fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
         "the session is in the snapshot: {snapshot}"
     );
 
+    let closing = hook
+        .call(
+            METHOD_AGENT_EVENT,
+            json!({
+                "session": session,
+                "kind": "ai.session_end",
+                "runtime_generation": generation,
+                "tool": "claude",
+                "event_source": "hook",
+                "emitted_at_ms": 4_000,
+            }),
+        )
+        .unwrap();
+    assert_eq!(closing["accepted"], true);
+    let frame = next_hook_event(&mut stream, &session);
+    assert_eq!(
+        frame["kind"], "ai.session_end",
+        "each accepted hook event comes once, and a refused one never: {frame}"
+    );
+
     let _ = owner.call(
         "session.stop",
         json!({"session": session, "generation": summary.manifest.generation.get()}),
@@ -827,17 +853,17 @@ fn agent_follower(endpoint: &Path) -> Control {
 }
 
 #[cfg(windows)]
-fn next_agent_event(follower: &mut Control) -> serde_json::Value {
+fn next_hook_event(follower: &mut Control, session: &str) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     follower.set_timeout(Duration::from_secs(5));
     while Instant::now() < deadline {
         let mut event = follower.event().expect("the follow stream stays open");
         let frame = event["payload"]["payload"].take();
-        if frame["type"] == "event" {
+        if frame["type"] == "event" && frame["session"] == session && !frame["kind"].is_null() {
             return frame;
         }
     }
-    panic!("no agent event arrived on the follow stream");
+    panic!("no hook event arrived on the follow stream");
 }
 
 #[cfg(windows)]
