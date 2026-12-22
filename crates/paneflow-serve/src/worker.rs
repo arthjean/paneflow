@@ -605,19 +605,19 @@ mod tests {
         let home = tempfile::tempdir().expect("a temporary home");
         let running = open_with_config(home.path(), "{}");
         let worker = running.worker();
-        let names = paneflow_host::work_counters::WORKER_COUNTERS;
-        let before = paneflow_host::work_counters::sample("worker", &worker.status_frame(), names);
-        sweep(worker);
-        let after = paneflow_host::work_counters::sample("worker", &worker.status_frame(), names);
-        let paneflow_host::work_counters::Window::Deltas(deltas) =
-            paneflow_host::work_counters::window(&before, &after)
-        else {
-            panic!("the worker did not restart");
+        let count = |name: &str| {
+            worker.status_frame()["counters"][name]
+                .as_u64()
+                .expect("a counter")
         };
-        let measured = paneflow_host::work_counters::Reading::Measured;
-        assert_eq!(deltas["sweeps"], measured(1));
-        assert_eq!(deltas["snapshot_broadcasts"], measured(1));
-        assert_eq!(deltas["projection_broadcasts"], measured(0));
+        let names = ["sweeps", "snapshot_broadcasts", "projection_broadcasts"];
+        let before = names.map(count);
+        sweep(worker);
+        let after = names.map(count);
+        assert_eq!(
+            [0, 1, 2].map(|index| after[index] - before[index]),
+            [1, 1, 0]
+        );
         running.stop();
     }
 

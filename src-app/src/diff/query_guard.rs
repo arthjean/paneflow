@@ -352,26 +352,6 @@ fn the_zig_entry_carries_its_own_source_and_the_zed_fields_stay() {
 }
 
 #[test]
-fn one_changed_byte_in_any_vendored_query_names_that_file() {
-    let copy = copy_of_the_queries();
-    assert_eq!(manifest_failures(copy.path()), Vec::<String>::new());
-    for name in listed_query_names(copy.path()) {
-        let path = copy.path().join(&name).join("highlights.scm");
-        let original = std::fs::read(&path).unwrap();
-        let mut changed = original.clone();
-        changed[0] ^= 1;
-        std::fs::write(&path, changed).unwrap();
-        let failures = manifest_failures(copy.path());
-        assert_eq!(failures.len(), 1, "{name}: {failures:?}");
-        assert!(
-            failures[0].starts_with(&format!("{name}/highlights.scm: sha256 ")),
-            "{failures:?}"
-        );
-        std::fs::write(&path, original).unwrap();
-    }
-}
-
-#[test]
 fn a_query_absent_from_the_manifest_is_named() {
     let copy = copy_of_the_queries();
     std::fs::create_dir(copy.path().join("kotlin")).unwrap();

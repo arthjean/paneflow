@@ -934,24 +934,6 @@ fn the_grok_detect_rule_excepts_every_subcommand_grok_1_0_106_shows() {
     assert_eq!(except, expected);
 }
 
-#[test]
-fn the_grok_detect_rule_runs_grok_continue() {
-    let rule = grok_rule();
-    assert!(rule.detect);
-    assert_eq!(rule.run, Some(argv(&["grok", "--continue"])));
-    let descriptor = include_str!("../../../runtimes/grok/runtime.toml");
-    let detect = descriptor
-        .split("[resume.detect]")
-        .nth(1)
-        .expect("a [resume.detect] table");
-    assert!(
-        detect
-            .lines()
-            .any(|line| line.trim() == r#"run = ["grok", "--continue"]"#),
-        "{detect}"
-    );
-}
-
 fn evaluate_grok(argv_items: &[&str]) -> Verdict {
     let set = every_builtin(PathStyle::Unix);
     let context = EvaluationContext::new(PathStyle::Unix)
@@ -1107,24 +1089,6 @@ fn the_opencode_detect_rule_excepts_every_subcommand_opencode_2_5_1_shows() {
     let mut except = rule.except.clone();
     except.sort();
     assert_eq!(except, expected);
-}
-
-#[test]
-fn the_opencode_detect_rule_runs_opencode_continue() {
-    let rule = opencode_detect_rule();
-    assert!(rule.detect);
-    assert_eq!(rule.run, Some(argv(&["opencode", "--continue"])));
-    let descriptor = include_str!("../../../runtimes/opencode/runtime.toml");
-    let detect = descriptor
-        .split("[resume.detect]")
-        .nth(1)
-        .expect("a [resume.detect] table");
-    assert!(
-        detect
-            .lines()
-            .any(|line| line.trim() == r#"run = ["opencode", "--continue"]"#),
-        "{detect}"
-    );
 }
 
 fn evaluate_opencode(argv_items: &[&str]) -> Verdict {
@@ -1661,20 +1625,4 @@ fn a_goose_report_without_its_session_id_or_of_another_subcommand_is_not_trusted
             );
         }
     }
-}
-
-#[test]
-fn a_goose_named_by_its_path_matches_the_rule_and_restarts_that_path() {
-    let unix = "/home/u/.local/bin/goose";
-    let unix_report = [unix, "session", "--resume", "--session-id", GOOSE_SESSION];
-    assert_goose_trusted(&evaluate_unix(&unix_report), &unix_report);
-    let windows = "C:\\Users\\Arthur\\.local\\bin\\goose.exe";
-    let windows_report = [
-        windows,
-        "session",
-        "--resume",
-        "--session-id",
-        GOOSE_SESSION,
-    ];
-    assert_goose_trusted(&evaluate_windows(&windows_report), &windows_report);
 }

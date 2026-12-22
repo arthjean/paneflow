@@ -657,18 +657,6 @@ mod tests {
         assert_eq!((opacity, lift), (1.0, 0.0));
     }
 
-    #[test]
-    fn agent_exit_body_carries_workspace_and_code() {
-        assert_eq!(
-            crate::agents::notifications::agent_exit_notification_body("api", 1, None),
-            "api: exited with code 1"
-        );
-        assert_eq!(
-            crate::agents::notifications::agent_exit_notification_body("ws", -1073741510, None),
-            "ws: exited with code -1073741510"
-        );
-    }
-
     struct ToastMessageHarness;
 
     impl gpui::Render for ToastMessageHarness {

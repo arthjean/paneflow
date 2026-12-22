@@ -12,8 +12,6 @@ pub(crate) mod language_server;
 #[cfg(test)]
 pub(crate) mod language_server_fake;
 #[cfg(test)]
-mod lexer_compare;
-#[cfg(test)]
 mod lexer_parity;
 pub(crate) mod lexical;
 pub(crate) mod load;

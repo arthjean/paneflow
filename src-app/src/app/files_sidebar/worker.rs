@@ -13,7 +13,7 @@ use crate::app::files_tree::{FileNode, FilesTreeState, read_dir_listing};
 const DEBOUNCE: Duration = Duration::from_millis(40);
 const MAX_LATENCY: Duration = Duration::from_millis(160);
 const FALLBACK_INTERVAL: Duration = Duration::from_secs(2);
-pub(super) const EXPAND_ALL_LIMIT: usize = 2_000;
+pub(super) const EXPAND_ALL_LIMIT: usize = if cfg!(test) { 40 } else { 2_000 };
 const WATCH_ROOT_RECURSIVELY: bool = cfg!(target_os = "macos");
 
 pub(super) struct TreeUpdate {

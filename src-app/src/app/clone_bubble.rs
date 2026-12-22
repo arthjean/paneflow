@@ -1311,19 +1311,6 @@ mod tests {
         assert!(partial[1].0 < CHECK_POINTS[1].0);
     }
 
-    #[test]
-    fn the_check_is_one_stroke_with_round_caps_and_round_joins() {
-        let options = check_stroke_options();
-        assert_eq!(options.line_cap, gpui::LineCap::Round);
-        assert_eq!(options.line_join, gpui::LineJoin::Round);
-        assert_eq!(options.line_width, CHECK_STROKE);
-        let origin = point(px(0.), px(0.));
-        for draw in [0., 0.2, 0.5, 1.] {
-            assert!(check_path(origin, &check_stroke_points(draw)).is_some());
-        }
-        assert!(check_path(origin, &[]).is_none());
-    }
-
     struct CheckHarness {
         draw: f32,
     }

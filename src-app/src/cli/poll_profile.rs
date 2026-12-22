@@ -110,34 +110,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_profile_keeps_every_cli_wait_constant() {
-        assert_eq!(
-            PollProfile::default(),
-            PollProfile {
-                flow_tick: Duration::from_millis(500),
-                flow_settle_floor: Duration::from_millis(1800),
-                flow_settle_max: Duration::from_millis(8000),
-                flow_timeout_unit: Duration::from_secs(1),
-                wait_poll: Duration::from_millis(500),
-                wait_timeout: Duration::from_secs(300),
-                idle_for: Duration::from_millis(1000),
-                idle_slice: Duration::from_millis(100),
-                turn_poll: Duration::from_millis(250),
-                draw_poll: Duration::from_millis(100),
-                transient_backoff_first: Duration::from_millis(250),
-                transient_backoff_cap: Duration::from_secs(2),
-                submit_start_timeout: Duration::from_secs(5),
-                submit_start_poll: Duration::from_millis(60),
-                ask_wait: Duration::from_secs(20),
-            }
-        );
-        assert_eq!(
-            PollProfile::default().flow_timeout(30),
-            Duration::from_secs(30)
-        );
-    }
-
-    #[test]
     fn transient_backoff_spans_250_ms_to_2_s() {
         let profile = PollProfile::default();
         let delays: Vec<Duration> = (0..super::super::surface_read::TRANSIENT_RETRIES)

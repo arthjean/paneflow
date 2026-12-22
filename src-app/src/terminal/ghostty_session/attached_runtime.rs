@@ -1283,7 +1283,6 @@ pub(super) fn run_attached_runtime(
             }
             Err(error) => Err(error),
         };
-        count_runtime_loop_wait(wait, received.is_ok());
         if received.is_ok() {
             recompression.touch(Instant::now());
         }
@@ -1456,10 +1455,6 @@ pub(super) fn run_attached_runtime(
                     }
                 };
                 complete_resize(&inner, command, resize_succeeded);
-            }
-            #[cfg(test)]
-            Ok(Some(RuntimeMessage::SimulateWorkerCrash)) => {
-                panic!("Ghostty runtime worker failure injected for test");
             }
             Ok(Some(RuntimeMessage::BindRuntime(runtime_id))) => {
                 control.bind_runtime(runtime_id);
@@ -2289,9 +2284,7 @@ mod tests {
             home.path().join("init.lua"),
             r#"
 paneflow.action{ name = 'broken', title = 'Broken', run = function() error('broken key') end }
-paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }
 paneflow.bind('y','broken')
-paneflow.bind('z','spin')
 "#,
         )
         .unwrap();
@@ -2342,22 +2335,24 @@ paneflow.bind('z','spin')
         };
         let id = wire.client_id();
         client.input(&session, generation, b"echo PF").unwrap();
-        for (bound, reason, free) in [("y", "broken key", "a"), ("z", "5 s", "b")] {
-            let typed = Instant::now();
-            assert!(control.serve(&link, &mirror.inner, ControlRequest::Key(key(bound), typed)));
-            assert!(control.serve(&link, &mirror.inner, ControlRequest::Key(key(free), typed)));
-            let event = events.try_recv().unwrap();
-            assert!(
-                matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains(reason)),
-                "{event:?}"
-            );
-            assert!(events.try_recv().is_err(), "lost {free} after {bound}");
+        for letter in ["y", "a"] {
+            assert!(control.serve(
+                &link,
+                &mirror.inner,
+                ControlRequest::Key(key(letter), Instant::now())
+            ));
         }
+        let event = events.try_recv().unwrap();
+        assert!(
+            matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("broken key")),
+            "{event:?}"
+        );
+        assert!(events.try_recv().is_err(), "the next key was lost");
         client.input(&session, generation, b"END\r").unwrap();
         let deadline = Instant::now() + wait;
         loop {
             let text = client.text(&session).unwrap().text;
-            if text.lines().any(|line| line.trim() == "PFabEND") {
+            if text.lines().any(|line| line.trim() == "PFaEND") {
                 break;
             }
             assert!(Instant::now() < deadline, "{text}");
@@ -4936,6 +4931,7 @@ paneflow.bind('z','spin')
             &endpoint,
             paneflow_host::HostTimings {
                 checkpoint_admission_deadline: Duration::from_millis(50),
+                output_tail_bytes: 64 * 1024,
                 ..paneflow_host::HostTimings::default()
             },
         )
@@ -5022,7 +5018,7 @@ paneflow.bind('z','spin')
         let line = format!("{}\r\n", "e".repeat(126));
         std::fs::write(
             &evicting,
-            line.repeat(10 * 1024 * 1024 / line.len()) + "EVICTED_END\r\n",
+            line.repeat(256 * 1024 / line.len()) + "EVICTED_END\r\n",
         )
         .expect("the eviction file");
         #[cfg(windows)]

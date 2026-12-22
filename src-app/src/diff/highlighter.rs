@@ -494,14 +494,4 @@ pub(crate) mod tests {
             let _ = highlight_lines("\n\n\n", ext, &syn);
         }
     }
-
-    #[test]
-    fn malformed_query_compiles_to_none_not_panic() {
-        let language: Language = tree_sitter_rust::LANGUAGE.into();
-        let bad = Query::new(&language, "(this is not a valid query");
-        assert!(
-            bad.is_err(),
-            "a malformed query must Err so `.ok()?` degrades to monochrome"
-        );
-    }
 }

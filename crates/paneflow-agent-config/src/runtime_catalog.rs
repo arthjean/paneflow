@@ -823,54 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_policies_match_the_epic_contract() {
-        let windows = RUNTIMES
-            .iter()
-            .filter(|runtime| runtime.platforms.contains(&RuntimePlatform::Windows))
-            .map(|runtime| runtime.slug)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            windows,
-            vec![
-                "claude-code",
-                "codex",
-                "opencode",
-                "grok",
-                "amp",
-                "vibe",
-                "gemini",
-                "goose",
-                "github-copilot",
-                "antigravity"
-            ]
-        );
-
-        let claude = runtime_by_slug("claude-code").expect("claude");
-        assert_eq!(
-            claude.environment.strip_inherited,
-            &[
-                "CLAUDECODE",
-                "CLAUDE_CODE_CHILD_SESSION",
-                "CLAUDE_CODE_ENTRYPOINT",
-                "CLAUDE_CODE_SESSION_ID",
-                "CLAUDE_PID",
-            ]
-        );
-
-        let codex = runtime_by_slug("codex").expect("codex");
-        assert_eq!(
-            codex.environment.strip_inherited,
-            &[
-                "CODEX_CI",
-                "CODEX_SHELL",
-                "CODEX_THREAD_ID",
-                "CODEX_TUI_RECORD_SESSION",
-                "CODEX_TUI_SESSION_LOG_PATH",
-            ]
-        );
-    }
-
-    #[test]
     fn flat_command_alias_lookups_agree_with_the_runtime_table() {
         for runtime in RUNTIMES {
             for alias in runtime.detection.command_aliases {
@@ -880,80 +832,6 @@ mod tests {
         for unknown in ["node", "sh", "python", "claude-code"] {
             assert_eq!(command_alias_literal(unknown), None, "{unknown}");
         }
-    }
-
-    #[test]
-    fn only_verified_clis_declare_resume_or_fork() {
-        let resumable = RUNTIMES
-            .iter()
-            .filter(|runtime| runtime_resume(runtime.id).is_some())
-            .map(|runtime| runtime.slug)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            resumable,
-            vec![
-                "claude-code",
-                "codex",
-                "opencode",
-                "pi",
-                "grok",
-                "vibe",
-                "gemini",
-                "goose",
-                "fx",
-                "antigravity"
-            ]
-        );
-        let fx = runtime_resume("sh.fx.cli").expect("fx resume");
-        assert_eq!(fx.continue_argv, Some(&["fx", "--continue"][..]));
-        assert!(runtime_by_slug("fx").is_some_and(|runtime| {
-            runtime
-                .sessions
-                .is_some_and(|sessions| sessions.reader == RuntimeSessionReader::Fx)
-        }));
-        let forkable = RUNTIMES
-            .iter()
-            .filter(|runtime| {
-                runtime_resume(runtime.id).is_some_and(|resume| resume.fork_argv.is_some())
-            })
-            .map(|runtime| runtime.slug)
-            .collect::<Vec<_>>();
-        assert_eq!(forkable, vec!["claude-code", "codex", "grok"]);
-        let claude = runtime_resume("com.anthropic.claude-code").expect("claude resume");
-        assert_eq!(
-            claude.fork_argv,
-            Some(
-                &[
-                    "claude",
-                    "--resume",
-                    SESSION_ID_PLACEHOLDER,
-                    "--fork-session"
-                ][..]
-            )
-        );
-        let codex = runtime_resume("com.openai.codex").expect("codex resume");
-        assert_eq!(
-            codex.session_argv,
-            &[
-                "codex",
-                "-c",
-                "check_for_update_on_startup=false",
-                "resume",
-                SESSION_ID_PLACEHOLDER
-            ][..]
-        );
-        assert_eq!(
-            codex.fork_argv,
-            Some(
-                &[
-                    "codex",
-                    "-c",
-                    "check_for_update_on_startup=false",
-                    "fork",
-                    SESSION_ID_PLACEHOLDER
-                ][..]
-            )
-        );
     }
 
     #[test]

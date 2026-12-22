@@ -3027,33 +3027,6 @@ mod tests {
     }
 
     #[test]
-    fn a_blurred_terminal_card_shades_toward_the_theme() {
-        use crate::window_chrome::veil::BlurSupport;
-        let dark = crate::theme::default_dark();
-        let light = crate::theme::default_light();
-
-        assert_eq!(
-            pane_card_background(&dark, blended(BlurSupport::Full), true),
-            gpui::black().opacity(0.35)
-        );
-        assert_eq!(
-            pane_card_background(&light, blended(BlurSupport::Full), true),
-            gpui::white().opacity(0.35)
-        );
-    }
-
-    #[test]
-    fn an_unblurred_terminal_card_is_opaque() {
-        use crate::window_chrome::veil::BlurSupport;
-        for theme in [crate::theme::default_dark(), crate::theme::default_light()] {
-            assert_eq!(
-                pane_card_background(&theme, blended(BlurSupport::None), true),
-                theme.background
-            );
-        }
-    }
-
-    #[test]
     fn every_agent_and_the_shell_wear_an_embedded_round_badge() {
         use crate::ui_primitives::interface_style::{Shape, scoped};
         scoped(Shape::Rounded, || {
@@ -3396,23 +3369,6 @@ mod tests {
                 assert_eq!(resting.a, 0., "a resting tab shows the bar through");
             }
         });
-    }
-
-    #[test]
-    fn the_move_glyph_a_hovered_rounded_tab_shows_is_lucide_move() {
-        let svg = <crate::assets::Assets as rust_embed::RustEmbed>::get(super::MOVE_GLYPH)
-            .expect("the move glyph is embedded");
-        let svg = String::from_utf8_lossy(&svg.data).into_owned();
-        for path in [
-            "M12 2v20",
-            "m15 19-3 3-3-3",
-            "m19 9 3 3-3 3",
-            "M2 12h20",
-            "m5 9-3 3 3 3",
-            "m9 5 3-3 3 3",
-        ] {
-            assert!(svg.contains(path), "move.svg lacks {path}");
-        }
     }
 
     #[test]

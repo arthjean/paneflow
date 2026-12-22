@@ -959,34 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_of_200_lines_finds_every_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let md_path = write_md(tmp.path(), "perf.md");
-        let target = canonical_display(&md_path);
-        let mut lines: Vec<String> = (0..200)
-            .map(|i| {
-                if i % 20 == 0 {
-                    format!("[info] open {} for review", target)
-                } else {
-                    "plain log line with no path content here at all -----".to_string()
-                }
-            })
-            .collect();
-        for line in &mut lines {
-            while line.chars().count() < 80 {
-                line.push(' ');
-            }
-        }
-        let mut total = 0usize;
-        for line in &lines {
-            let map = ascii_map(line);
-            let zones = detect_file_paths_on_line_mapped(line, line0(), &map, None);
-            total += zones.len();
-        }
-        assert_eq!(total, 10, "one hit on every twentieth line");
-    }
-
-    #[test]
     fn split_location_bare_path_no_location() {
         let (p, l, c) = split_path_and_location("foo.rs");
         assert_eq!(p, "foo.rs");

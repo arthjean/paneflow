@@ -49,14 +49,6 @@ const RECORDED_WASMTIME_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     ),
 ];
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Difference {
-    pub(crate) line: usize,
-    pub(crate) column: usize,
-    pub(crate) native: u8,
-    pub(crate) other: u8,
-}
-
 pub(crate) fn corpus_text(fixture: &str) -> String {
     if fixture == "zig" {
         return crate::diff::parity_tests::CORPUS
@@ -86,46 +78,6 @@ pub(crate) fn native_lines(text: &str, language: Language) -> Vec<LineTokens> {
         .collect()
 }
 
-fn id_at(tokens: &LineTokens, byte: usize) -> u8 {
-    tokens
-        .iter()
-        .find(|(range, _)| range.contains(&byte))
-        .map_or(0, |(_, id)| *id)
-}
-
-pub(crate) fn first_difference(native: &[LineTokens], other: &[LineTokens]) -> Option<Difference> {
-    let lines = native.len().max(other.len());
-    let empty = LineTokens::new();
-    (0..lines).find_map(|line| {
-        let ours = native.get(line).unwrap_or(&empty);
-        let theirs = other.get(line).unwrap_or(&empty);
-        if ours == theirs {
-            return None;
-        }
-        let end = ours
-            .iter()
-            .chain(theirs)
-            .map(|(range, _)| range.end)
-            .max()
-            .unwrap_or(0);
-        let column = (0..end)
-            .find(|byte| id_at(ours, *byte) != id_at(theirs, *byte))
-            .or_else(|| {
-                ours.iter()
-                    .zip(theirs)
-                    .find(|(a, b)| a != b)
-                    .map(|(a, b)| a.0.start.min(b.0.start))
-            })
-            .unwrap_or_else(|| ours.len().min(theirs.len()));
-        Some(Difference {
-            line,
-            column,
-            native: id_at(ours, column),
-            other: id_at(theirs, column),
-        })
-    })
-}
-
 pub(crate) fn fingerprint(lines: &[LineTokens]) -> (usize, usize, u64) {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |value: u64| {
@@ -145,34 +97,6 @@ pub(crate) fn fingerprint(lines: &[LineTokens]) -> (usize, usize, u64) {
         }
     }
     (lines.len(), tokens, hash)
-}
-
-#[test]
-fn a_difference_names_the_first_differing_line_byte_column_and_both_token_ids() {
-    let native = vec![vec![(0..3, 17), (3..8, 58)], vec![(0..2, 24), (2..6, 44)]];
-    let mut other = native.clone();
-    assert_eq!(first_difference(&native, &other), None);
-    other[1][1] = (2..6, 4);
-    assert_eq!(
-        first_difference(&native, &other),
-        Some(Difference {
-            line: 1,
-            column: 2,
-            native: 44,
-            other: 4,
-        })
-    );
-    let mut split = native.clone();
-    split[0] = vec![(0..1, 17), (1..3, 17), (3..8, 58)];
-    assert_eq!(
-        first_difference(&native, &split),
-        Some(Difference {
-            line: 0,
-            column: 0,
-            native: 17,
-            other: 17,
-        })
-    );
 }
 
 #[test]

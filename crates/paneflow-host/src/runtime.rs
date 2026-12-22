@@ -373,7 +373,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new() -> Arc<Self> {
+    fn new(output_tail_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             exit: Mutex::new(None),
             unverified: Mutex::new(None),
@@ -386,7 +386,7 @@ impl Shared {
             input_at_ms: AtomicU64::new(0),
             resets: AtomicU64::new(0),
             title_sequence: AtomicU64::new(0),
-            stream: OutputStream::new(MAX_OUTPUT_TAIL_BYTES),
+            stream: OutputStream::new(output_tail_bytes),
             runtime_id: paneflow_wire::data::random_nonce(),
             inbox: PtyInbox::default(),
             containment: Mutex::new(None),
@@ -524,7 +524,7 @@ impl SessionRuntime {
     ) -> Result<LaunchHandle, SpawnError> {
         let (tx, rx) = sync_channel::<Message>(CONTROL_QUEUE_SLOTS);
         let (startup_tx, startup_rx) = sync_channel::<Result<ProcessIdentity, String>>(1);
-        let shared = Shared::new();
+        let shared = Shared::new(spec.timings.output_tail_bytes);
         let thread_shared = Arc::clone(&shared);
         let thread_tx = tx.clone();
         let tx = Arc::new(tx);
@@ -3015,6 +3015,96 @@ mod tests {
         assert!(report.unverified.is_none(), "{report:?}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_kills_a_shell_that_ignores_the_polite_signals() {
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec![
+            "-c".into(),
+            "trap '' HUP TERM; echo STUBBORN; while :; do sleep 0.05; done".into(),
+        ];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("shell spawns");
+        wait_for_output(&runtime, "STUBBORN", 0);
+        let root = runtime.process();
+        let report = runtime.stop().expect("stop answers");
+        assert_eq!(report.descendants_unresolved, 0, "{report:?}");
+        assert!(!root.is_provably_live());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_shell_reports_a_named_signal() {
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec!["-c".into(), "kill -KILL $$; sleep 30".into()];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("shell spawns");
+        assert!(wait_until(Duration::from_secs(10), || runtime
+            .exit()
+            .is_some()));
+        let signal = runtime.exit().and_then(|exit| exit.signal);
+        assert!(
+            signal
+                .as_deref()
+                .is_some_and(|name| !name.is_empty() && !name.starts_with("Signal ")),
+            "{signal:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shells_keep_a_non_ascii_environment_and_folder() {
+        let folder = tempfile::Builder::new()
+            .prefix("paneflow shell \u{e9} ")
+            .tempdir()
+            .expect("a non-ASCII folder");
+        let power_shell = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); Write-Output (Get-Location).Path; Write-Output \"[$env:PANEFLOW_MATRIX]\"; Write-Output SHELL_DONE",
+        ];
+        let command = [
+            "/D",
+            "/Q",
+            "/C",
+            "chcp 65001>nul & echo %CD% & echo [%PANEFLOW_MATRIX%] & echo SHELL_DONE",
+        ];
+        let bash = [
+            "--noprofile",
+            "--norc",
+            "-lc",
+            "printf '%s\\n[%s]\\nSHELL_DONE\\n' \"$PWD\" \"$PANEFLOW_MATRIX\"",
+        ];
+        for (shell, args) in [
+            ("cmd.exe", &command[..]),
+            ("powershell.exe", &power_shell),
+            ("pwsh.exe", &power_shell),
+            (r"C:\Program Files\Git\bin\bash.exe", &bash),
+        ] {
+            let mut spec = echo_shell_spec(200, 24);
+            spec.shell = shell.to_string();
+            spec.args = args.iter().map(|arg| arg.to_string()).collect();
+            spec.cwd = folder.path().to_path_buf();
+            spec.env
+                .insert("PANEFLOW_MATRIX".into(), "matrix-\u{e9}\u{4e2d}".into());
+            let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+                .unwrap_or_else(|error| panic!("{shell} spawns: {error}"));
+            let (_, output) = wait_for_output(&runtime, "SHELL_DONE", 0);
+            let output = String::from_utf8_lossy(&output);
+            assert!(
+                output.contains("[matrix-\u{e9}\u{4e2d}]"),
+                "{shell}: {output:?}"
+            );
+            assert!(
+                output.contains("paneflow shell \u{e9} "),
+                "{shell}: {output:?}"
+            );
+            runtime.stop().expect("stop answers");
+        }
+    }
+
     #[test]
     fn startup_wiring_failures_and_panics_retain_a_stoppable_owner() {
         for fault in ["PANEFLOW_TEST_WIRING_FAILURE", "PANEFLOW_TEST_WIRING_PANIC"] {
@@ -3097,7 +3187,7 @@ mod tests {
             spec.args.extend(["/C".into(), "exit 0".into()]);
         }
         let (tx, messages) = sync_channel(64);
-        let shared = Shared::new();
+        let shared = Shared::new(MAX_OUTPUT_TAIL_BYTES);
         let mut session = start(
             spec,
             SessionGeneration::FIRST,

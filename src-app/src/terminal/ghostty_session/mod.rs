@@ -1,7 +1,5 @@
 use std::collections::VecDeque;
 use std::io::Write;
-#[cfg(test)]
-use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -22,8 +20,6 @@ pub(super) fn key_input_bytes(params: &ClientKeyParams) -> usize {
 
 use crate::terminal::palette::ghostty_rgb;
 use parking_lot::RwLock;
-#[cfg(test)]
-use portable_pty::{CommandBuilder, PtySize};
 
 use paneflow_host::{HostClient, HostClientError, InputOrigin};
 
@@ -31,8 +27,6 @@ use super::clipboard_gate::ClipboardGate;
 use super::host_link::{CheckpointPayload, HostAttachment, HostLinkEnd, HostLinkState};
 use super::marks::{CommandMark, Osc133Scanner, RawMark, SharedMarkRing};
 use super::pty_session::SelectionCopy;
-#[cfg(test)]
-use super::pty_session::SpawnParams;
 use super::scroll_motion::ScrollRefusal;
 use super::service_detector::ServiceOutputTail;
 use super::types::{
@@ -64,7 +58,7 @@ use publish::*;
 
 use super::element;
 #[cfg(test)]
-use super::{marks, pty_session, types};
+use super::marks;
 pub(super) use convert::{CellMirror, blank_content};
 pub(super) use events::{GhosttyUiEvent, ProgramNotification};
 #[cfg(test)]
@@ -118,43 +112,9 @@ impl Default for RuntimeTimings {
 const DISPLAY_RUNTIME_TICK: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
-pub(super) static RUNTIME_LOOP_ITERATIONS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
-pub(super) static RUNTIME_LOOP_QUIET_WAITS: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-pub(super) static RUNTIME_LOOP_MESSAGES: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-pub(super) static RUNTIME_LOOP_ATTENTIVE_REASONS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
 fn count_runtime_loop_iteration(inner: &SessionInner) {
-    RUNTIME_LOOP_ITERATIONS.fetch_add(1, Ordering::Relaxed);
     inner.runtime_iterations.fetch_add(1, Ordering::Relaxed);
 }
-
-#[cfg(test)]
-pub(super) static RUNTIME_LOOP_IDLE_WAITS: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-pub(super) static RUNTIME_LOOP_GATE_WAITS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
-fn count_runtime_loop_wait(wait: Option<Duration>, received_message: bool) {
-    if wait.is_none() {
-        RUNTIME_LOOP_QUIET_WAITS.fetch_add(1, Ordering::Relaxed);
-    } else if wait == Some(RUNTIME_IDLE_TICK) {
-        RUNTIME_LOOP_IDLE_WAITS.fetch_add(1, Ordering::Relaxed);
-    } else {
-        RUNTIME_LOOP_GATE_WAITS.fetch_add(1, Ordering::Relaxed);
-    }
-    if received_message {
-        RUNTIME_LOOP_MESSAGES.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-#[cfg(not(test))]
-#[inline(always)]
-fn count_runtime_loop_wait(_wait: Option<Duration>, _received_message: bool) {}
 
 #[cfg(not(test))]
 #[inline(always)]
@@ -168,12 +128,6 @@ fn next_content_generation() -> u64 {
         .wrapping_add(1)
 }
 const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(30);
-#[cfg(test)]
-const FINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(all(test, unix))]
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
-#[cfg(all(test, target_os = "windows"))]
-const WINDOWS_CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_CLIPBOARD_EVENTS: usize = 8;
 const MAX_NOTIFICATION_EVENTS: usize = 8;
 const NOTIFICATION_WINDOW: Duration = Duration::from_secs(60);
@@ -193,12 +147,6 @@ impl GhosttyRuntimePending {
     pub(super) fn with_timings(self, timings: RuntimeTimings) -> Self {
         Self { timings, ..self }
     }
-}
-
-#[cfg(test)]
-pub(super) struct SpawnedGhostty {
-    pub(super) child_pid: u32,
-    pub(super) cwd: std::path::PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,8 +257,6 @@ struct SessionInner {
     published_frames: AtomicUsize,
     #[cfg(test)]
     runtime_iterations: AtomicUsize,
-    #[cfg(test)]
-    worker_crash_injected: AtomicBool,
     resize: Mutex<ResizeState>,
     gesture: Mutex<GestureUpdateState>,
     marks: SharedMarkRing,
@@ -389,8 +335,6 @@ impl GhosttySession {
                 published_frames: AtomicUsize::new(0),
                 #[cfg(test)]
                 runtime_iterations: AtomicUsize::new(0),
-                #[cfg(test)]
-                worker_crash_injected: AtomicBool::new(false),
                 resize: Mutex::new(ResizeState {
                     requested: size,
                     submitted: None,
@@ -409,62 +353,6 @@ impl GhosttySession {
             },
             events_rx,
         )
-    }
-
-    #[cfg(test)]
-    pub(super) fn start(
-        &self,
-        pending: GhosttyRuntimePending,
-        params: SpawnParams,
-        max_scrollback: usize,
-    ) -> Result<SpawnedGhostty, GhosttyStartError> {
-        let (startup_tx, startup_rx) = sync_channel(1);
-        let startup_state = Arc::new(StartupState::default());
-        let inner = self.inner.clone();
-        let runtime_mailbox = pending.mailbox.clone();
-        let timings = pending.timings;
-        let runtime_startup_state = startup_state.clone();
-        if let Err(error) = std::thread::Builder::new()
-            .name("paneflow-ghostty-runtime".into())
-            .spawn(move || {
-                let boundary_inner = inner.clone();
-                let boundary_startup_state = runtime_startup_state.clone();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_runtime(
-                        inner,
-                        runtime_mailbox,
-                        params,
-                        max_scrollback,
-                        timings,
-                        startup_tx,
-                        runtime_startup_state,
-                    );
-                }));
-                if result.is_err() && boundary_startup_state.runtime_started() {
-                    boundary_inner.shutdown_sent.store(true, Ordering::Release);
-                    stop_session_input(&boundary_inner);
-                    let _ = boundary_inner
-                        .events_tx
-                        .unbounded_send(GhosttyUiEvent::RuntimeFailed(
-                            "Ghostty runtime worker terminated unexpectedly".to_owned(),
-                        ));
-                    publish_child_exit_once(&boundary_inner, -1, None);
-                }
-            })
-        {
-            pending.mailbox.close();
-            return Err(GhosttyStartError::Initialization(
-                anyhow::Error::new(error).context("could not start Ghostty runtime thread"),
-            ));
-        }
-
-        match startup_rx.recv() {
-            Ok(StartupReport::Started(spawned)) => Ok(spawned),
-            Ok(StartupReport::Failed(error)) => Err(GhosttyStartError::Initialization(error)),
-            Err(error) => Err(GhosttyStartError::Initialization(anyhow::anyhow!(
-                "Ghostty runtime exited before startup completed: {error}"
-            ))),
-        }
     }
 
     pub(super) fn start_display(
@@ -1266,32 +1154,6 @@ impl GhosttySession {
         HeldRuntime { release, timed_out }
     }
 
-    #[cfg(test)]
-    pub(super) fn simulate_worker_crash_for_test(&self) -> bool {
-        if self.inner.shutdown_sent.load(Ordering::Acquire)
-            || self
-                .inner
-                .worker_crash_injected
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
-            return false;
-        }
-        if self
-            .inner
-            .mailbox
-            .try_send_control(RuntimeMessage::SimulateWorkerCrash)
-            .is_ok()
-        {
-            true
-        } else {
-            self.inner
-                .worker_crash_injected
-                .store(false, Ordering::Release);
-            false
-        }
-    }
-
     pub(super) fn shutdown(&self) {
         if !self.inner.shutdown_sent.swap(true, Ordering::AcqRel) {
             stop_session_input(&self.inner);
@@ -1503,10 +1365,7 @@ mod tests {
     fn reset_and_clear_reach_the_emulator_and_never_the_program() {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
 
         state.session_backend().reset_terminal();
         state.session_backend().clear_history();
@@ -1533,10 +1392,7 @@ mod tests {
 
         state.write_to_pty(b"typed".to_vec());
         state.write_program_input(b"sent".to_vec());
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
 
         let typed = runtime_pending
             .mailbox
@@ -1563,10 +1419,7 @@ mod tests {
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
 
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
         let first = runtime_pending
             .mailbox
             .recv_timeout(Duration::from_millis(50))
@@ -1601,10 +1454,7 @@ mod tests {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;
         let session = state.ghostty_session();
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
         for _ in 0..CONTROL_CAPACITY {
             assert!(session.write(vec![b'x']).is_sent());
         }

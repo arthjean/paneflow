@@ -1679,7 +1679,7 @@ fn a_create_whose_persist_times_out_leaves_no_manifest_behind() {
         home.path(),
         Path::new("persist-timeout"),
         HostTimings {
-            critical_write_deadline: Duration::from_secs(2),
+            critical_write_deadline: Duration::from_millis(500),
             ..HostTimings::DEFAULT
         },
     )
@@ -1717,7 +1717,7 @@ fn a_restart_whose_persist_times_out_keeps_the_prior_record_on_disk() {
         home.path(),
         Path::new("restart-timeout"),
         HostTimings {
-            critical_write_deadline: Duration::from_secs(2),
+            critical_write_deadline: Duration::from_millis(500),
             ..HostTimings::DEFAULT
         },
     )
@@ -2172,9 +2172,9 @@ fn a_queued_create_whose_id_appears_meanwhile_returns_session_exists_without_lau
 #[test]
 fn a_create_admitted_after_waiting_still_answers_within_the_response_budget() {
     let home = tempfile::tempdir().unwrap();
-    const ADMITTED_AFTER: Duration = Duration::from_millis(1_000);
-    const RESPONSE_BUDGET: Duration = Duration::from_millis(1_500);
-    const SPAWN_DELAY: Duration = Duration::from_millis(3_000);
+    const ADMITTED_AFTER: Duration = Duration::from_millis(300);
+    const RESPONSE_BUDGET: Duration = Duration::from_millis(600);
+    const SPAWN_DELAY: Duration = Duration::from_millis(1_500);
     let timings = HostTimings {
         launch_response_budget: RESPONSE_BUDGET,
         ..HostTimings::DEFAULT

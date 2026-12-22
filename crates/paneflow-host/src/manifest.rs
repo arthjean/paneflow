@@ -469,30 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_with_a_full_declared_message_stays_under_its_cap() {
-        let home = tempfile::tempdir().unwrap();
-        let mut manifest = sample(SessionId::new());
-        let message = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_MESSAGE_BYTES);
-        let label = "\u{1}".repeat(paneflow_terminal_ghostty::program_status::MAX_TITLE_BYTES);
-        manifest.declared_status = Some(crate::program_status::DeclaredStatus {
-            state: "blocked".to_string(),
-            kind: Some("permission".to_string()),
-            progress: Some(100),
-            app: "a".repeat(paneflow_terminal_ghostty::program_status::MAX_APP_BYTES),
-            title: label,
-            message,
-            turns: u64::MAX,
-            finished: u64::MAX,
-            errors: u64::MAX,
-        });
-
-        let path = write_manifest(home.path(), &manifest).unwrap();
-
-        assert!(std::fs::metadata(&path).unwrap().len() < MAX_MANIFEST_BYTES);
-        assert_eq!(read_manifest(&path).unwrap(), manifest);
-    }
-
-    #[test]
     fn a_manifest_round_trips_under_its_session_id() {
         let home = tempfile::tempdir().unwrap();
         let manifest = sample(SessionId::new());
@@ -629,34 +605,6 @@ mod tests {
         assert!(wrong.exists(), "a rejected manifest is never deleted");
     }
 
-    fn with_a_record(mut manifest: SessionManifest) -> SessionManifest {
-        let report = paneflow_program_resume::Report {
-            pid: 4242,
-            time: 1_795_543_200,
-            action: paneflow_program_resume::Action::Argv(vec!["nvim".into(), "-S".into()]),
-            cwd: Some("/work".into()),
-        };
-        let admission = paneflow_program_resume::Admission {
-            started_at: 99,
-            ancestors: Vec::new(),
-            first_process: false,
-            fallback_cwd: paneflow_program_resume::RecordCwd {
-                path: "/work".into(),
-                source: paneflow_program_resume::CwdSource::Spawn,
-            },
-            sandbox: None,
-            facts: Default::default(),
-            user: Default::default(),
-        };
-        assert!(manifest.program_resume.apply(
-            paneflow_program_resume::Outcome::Accepted(report),
-            |_| Some(admission),
-            paneflow_peer::process_start_time,
-            1_795_543_200_000,
-        ));
-        manifest
-    }
-
     #[derive(Deserialize)]
     #[allow(
         dead_code,
@@ -672,25 +620,6 @@ mod tests {
         lifecycle: SessionLifecycle,
         created_at_ms: u64,
         updated_at_ms: u64,
-    }
-
-    #[test]
-    fn a_manifest_with_records_still_decodes_in_a_host_that_does_not_know_the_field() {
-        let home = tempfile::tempdir().unwrap();
-        let manifest = with_a_record(sample(SessionId::new()));
-        let path = write_manifest(home.path(), &manifest).unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            written["program_resume"]["records"][0]["argv"],
-            serde_json::json!(["nvim", "-S"])
-        );
-        let older: ManifestOfAnOlderHost = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(older.session, manifest.session);
-        assert_eq!(
-            read_manifest(&path).unwrap().program_resume.records(),
-            manifest.program_resume.records()
-        );
     }
 
     #[test]

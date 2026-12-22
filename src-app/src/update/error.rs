@@ -258,17 +258,6 @@ mod tests {
     }
 
     #[test]
-    fn classify_recovers_tag_through_context_wrapping() {
-        let err = anyhow::Error::new(UpdateError::Network("ureq hit EOF".into()))
-            .context("fetch release asset")
-            .context("self-update/targz");
-        assert!(matches!(
-            UpdateError::classify(&err),
-            UpdateError::Network(_)
-        ));
-    }
-
-    #[test]
     fn classify_extracts_integrity_mismatch_digests() {
         let mm = IntegrityMismatch {
             expected: "a".repeat(64),

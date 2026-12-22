@@ -48,45 +48,6 @@ pub(super) fn reject_input(
         )));
 }
 
-#[cfg(test)]
-pub(super) fn write_input_bytes<W: Write>(
-    inner: &SessionInner,
-    writer: &mut Option<W>,
-    bytes: &[u8],
-    runtime_failed: &mut bool,
-) {
-    if bytes.is_empty() {
-        return;
-    }
-    let Some(active_writer) = writer.as_mut() else {
-        return;
-    };
-    if let Err(error) = active_writer
-        .write_all(bytes)
-        .and_then(|()| active_writer.flush())
-    {
-        let expected_close = matches!(
-            error.kind(),
-            ErrorKind::BrokenPipe | ErrorKind::NotConnected
-        );
-        if !expected_close {
-            let _ = inner
-                .events_tx
-                .unbounded_send(GhosttyUiEvent::RuntimeFailed(format!(
-                    "Ghostty PTY write failed: {error}"
-                )));
-        }
-        #[cfg(unix)]
-        {
-            *runtime_failed = !expected_close;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            *runtime_failed = true;
-        }
-    }
-}
-
 pub(super) enum CommandOutcome {
     Handled,
     Unhandled(RuntimeMessage),

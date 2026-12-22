@@ -17,22 +17,6 @@ pub(super) fn search_result_from_ghostty(
     }
 }
 
-#[cfg(test)]
-pub(super) fn pty_size(size: TerminalWindowSize) -> PtySize {
-    PtySize {
-        rows: size.rows.clamp(1, u16::MAX as usize) as u16,
-        cols: size.cols.clamp(1, u16::MAX as usize) as u16,
-        pixel_width: size
-            .cols
-            .saturating_mul(usize::from(size.cell_width))
-            .min(u16::MAX as usize) as u16,
-        pixel_height: size
-            .rows
-            .saturating_mul(usize::from(size.cell_height))
-            .min(u16::MAX as usize) as u16,
-    }
-}
-
 pub(super) fn normalized_window_size(size: TerminalWindowSize) -> TerminalWindowSize {
     TerminalWindowSize::new(
         size.cols.clamp(1, u16::MAX as usize),
@@ -508,19 +492,6 @@ pub(super) fn grid_metrics_from_ghostty(content: &ghostty::Content) -> GridMetri
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pty_size_reports_cells_and_total_pixels() {
-        assert_eq!(
-            pty_size(TerminalWindowSize::new(80, 24, 8, 16)),
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 640,
-                pixel_height: 384,
-            }
-        );
-    }
 
     #[test]
     fn content_conversion_preserves_snapshot_grid_dimensions() {

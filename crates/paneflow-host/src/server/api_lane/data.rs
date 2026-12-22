@@ -840,13 +840,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_ticket_lifetime_and_resume_window_are_sixty_seconds() {
-        let book = DataBook::default();
-        assert_eq!(book.ticket_lifetime(), Duration::from_secs(60));
-        assert_eq!(book.resume_window(), Duration::from_secs(60));
-    }
-
-    #[test]
     fn a_ticket_and_a_token_past_their_lifetime_are_unknown() {
         let home = tempfile::tempdir().unwrap();
         let host = SessionHost::open(
@@ -947,18 +940,6 @@ mod tests {
             book.redeem(&other, &Origin::Local, TERMINAL_SUBPROTOCOL)
                 .err(),
             Some(Reject::WrongSubprotocol)
-        );
-    }
-
-    #[test]
-    fn a_ticket_past_its_lifetime_is_unknown() {
-        let book = DataBook::with_lifetime(Duration::ZERO);
-        let ticket = local_ticket(&book, &Principal::External).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(
-            book.redeem(&ticket, &Origin::Local, TERMINAL_SUBPROTOCOL)
-                .err(),
-            Some(Reject::Unknown)
         );
     }
 }

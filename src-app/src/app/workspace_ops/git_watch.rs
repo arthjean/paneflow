@@ -510,18 +510,6 @@ mod tests {
     };
 
     #[test]
-    fn the_shipped_git_event_debounce_keeps_its_timings() {
-        assert_eq!(
-            GitEventDebounce::default(),
-            GitEventDebounce {
-                quiet: Duration::from_millis(300),
-                cap: Duration::from_secs(2),
-                tick: Duration::from_millis(200),
-            }
-        );
-    }
-
-    #[test]
     fn a_quiet_repository_refreshes_after_the_debounce() {
         let debounce = GitEventDebounce::default();
         let start = Instant::now();

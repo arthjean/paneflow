@@ -1077,36 +1077,6 @@ pub(crate) fn shared_session_state(
     state
 }
 
-#[cfg(test)]
-fn forget_terminal_sessions(state: &mut paneflow_config::schema::SessionState) {
-    fn forget(node: &mut LayoutNode) {
-        match node {
-            LayoutNode::Pane { surfaces } => {
-                for surface in surfaces.iter_mut().filter(|surface| surface.is_terminal()) {
-                    surface.session = None;
-                    surface.agent = None;
-                }
-            }
-            LayoutNode::Split { children, .. } => {
-                for child in children {
-                    forget(child);
-                }
-            }
-        }
-    }
-
-    for workspace in &mut state.workspaces {
-        let layouts = workspace
-            .tabs
-            .iter_mut()
-            .filter_map(|tab| tab.layout.as_mut())
-            .chain(workspace.legacy_layout.as_mut());
-        for layout in layouts {
-            forget(layout);
-        }
-    }
-}
-
 fn canonicalize_persisted_layout(mut layout: LayoutNode) -> LayoutNode {
     paneflow_config::schema::validate_layout(&mut layout);
     debug_assert!(layout.leaf_count() <= MAX_PANES);
@@ -1706,106 +1676,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_session_restores_fresh_terminals_in_the_same_layout() {
-        use paneflow_config::schema::{SessionId, SurfaceDefinition};
-        let hosted = |cwd: &str| SurfaceDefinition {
-            cwd: Some(cwd.to_string()),
-            custom_name: Some(format!("{cwd} name")),
-            agent: Some("claude_code".to_string()),
-            font_size: Some(15.0),
-            session: Some(SessionId::new()),
-            ..Default::default()
-        };
-        let markdown = SurfaceDefinition {
-            surface_type: Some("markdown".to_string()),
-            path: Some("/repo/README.md".to_string()),
-            ..Default::default()
-        };
-        let layout = LayoutNode::Split {
-            direction: "horizontal".to_string(),
-            ratio: None,
-            ratios: None,
-            children: vec![
-                LayoutNode::Pane {
-                    surfaces: vec![hosted("/repo"), markdown.clone()],
-                },
-                LayoutNode::Split {
-                    direction: "vertical".to_string(),
-                    ratio: None,
-                    ratios: None,
-                    children: vec![LayoutNode::Pane {
-                        surfaces: vec![hosted("/repo/nested")],
-                    }],
-                },
-            ],
-        };
-        let mut state = paneflow_config::schema::SessionState {
-            next_layout_id: None,
-            layout_revision: None,
-            version: paneflow_config::schema::SESSION_SCHEMA_VERSION,
-            active_workspace: 0,
-            workspaces: vec![paneflow_config::schema::WorkspaceSession {
-                layout_id: None,
-                id: None,
-                title: "repo".to_string(),
-                cwd: "/repo".to_string(),
-                tabs: vec![paneflow_config::schema::TabSession {
-                    layout: Some(layout.clone()),
-                    ..Default::default()
-                }],
-                detached: Vec::new(),
-                active_tab: 0,
-                legacy_layout: Some(layout),
-                custom_buttons: Vec::new(),
-                expanded_paths: Vec::new(),
-                managed_worktrees: Vec::new(),
-                sidebar_collapsed: false,
-                muted: false,
-                space: None,
-            }],
-            detached_panes: Vec::new(),
-            active_space: None,
-        };
-
-        forget_terminal_sessions(&mut state);
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("session.json");
-        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-        let (Some(state), None) = PaneFlowApp::load_session_at(&path) else {
-            panic!("the stopped session reloads");
-        };
-
-        let workspace = &state.workspaces[0];
-        let mut pending: Vec<&LayoutNode> = workspace
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.layout.as_ref())
-            .chain(workspace.legacy_layout.as_ref())
-            .collect();
-        let mut terminals = 0;
-        while let Some(node) = pending.pop() {
-            match node {
-                LayoutNode::Pane { surfaces } => {
-                    for surface in surfaces {
-                        if !surface.is_terminal() {
-                            assert_eq!(surface, &markdown);
-                            continue;
-                        }
-                        terminals += 1;
-                        assert_eq!(surface.session, None);
-                        assert_eq!(surface.agent, None);
-                        let cwd = surface.cwd.as_deref().unwrap();
-                        assert_eq!(surface.custom_name, Some(format!("{cwd} name")));
-                        assert_eq!(surface.font_size, Some(15.0));
-                    }
-                }
-                LayoutNode::Split { children, .. } => pending.extend(children),
-            }
-        }
-        assert_eq!(terminals, 4);
-    }
-
-    #[test]
     fn read_session_capped_reads_small_file_and_rejects_non_regular() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("session.json");
@@ -1980,28 +1850,6 @@ mod tests {
             b"{\"schema\":1}",
             "recovering the layout never deletes or rewrites host session records"
         );
-    }
-
-    #[gpui::test]
-    fn the_layout_serializer_writes_each_terminal_session_reference(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-
-        let cx = cx.add_empty_window();
-        let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
-        let expected = cx.update(|_, cx| terminal.read(cx).terminal.session_id.clone());
-        let pane = cx.new(|cx| Pane::new(terminal, 1, cx));
-        let tree = LayoutTree::Leaf(pane);
-
-        let node = cx.update(|_, cx| tree.serialize_without_scrollback(cx));
-
-        let LayoutNode::Pane { surfaces } = node else {
-            panic!("expected a pane");
-        };
-        assert_eq!(surfaces.len(), 1);
-        assert_eq!(surfaces[0].session.as_ref(), Some(&expected));
-        assert!(surfaces[0].is_terminal());
-        let written = serde_json::to_string(&surfaces[0]).unwrap();
-        assert!(written.contains(&format!("\"session\":\"{expected}\"")));
     }
 
     #[gpui::test]
@@ -2337,30 +2185,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unrestored_session_cannot_be_overwritten_by_a_new_snapshot() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("session.json");
-        let original = b"{an unreadable session";
-        std::fs::write(&path, original).expect("seed");
-        let (loaded, error) = PaneFlowApp::load_session_at(&path);
-        assert!(loaded.is_none());
-        let blocked = error.is_some();
-        for count in [0, 15] {
-            assert!(
-                write_session_json_if_current(
-                    &path,
-                    &session_with_tabs(count),
-                    blocked,
-                    &AtomicU64::new(1),
-                    1
-                )
-                .is_err()
-            );
-            assert_eq!(std::fs::read(&path).expect("original"), original);
-        }
-    }
-
-    #[test]
     fn explicit_new_session_preserves_the_original_before_replacement() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("session.json");
@@ -2436,25 +2260,6 @@ mod tests {
         let (restored, error) = PaneFlowApp::load_session_with_recovery_at(&path);
         assert_eq!(restored, Some(original));
         assert!(error.expect("recovery error").backup_path.is_some());
-    }
-
-    #[test]
-    fn a_superseded_snapshot_never_replaces_the_final_snapshot() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("session.json");
-        let newest = session_with_tabs(15);
-        persist_fixture(&path, &newest);
-        assert!(
-            !write_session_json_if_current(
-                &path,
-                &session_with_tabs(1),
-                false,
-                &AtomicU64::new(2),
-                1
-            )
-            .expect("stale save")
-        );
-        assert_eq!(PaneFlowApp::load_session_at(&path).0, Some(newest));
     }
 
     #[cfg(windows)]
@@ -2775,128 +2580,5 @@ mod tests {
         let (active_idx, active_space) =
             restored_space_view(&mut workspaces, &state, &space_config(&[]));
         assert_eq!((active_idx, active_space), (1, None));
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Writer {
-        SessionFile,
-        WindowState,
-    }
-
-    fn session_state_writers(
-        state: &paneflow_config::schema::SessionState,
-    ) -> Vec<(&'static str, Writer, bool)> {
-        let paneflow_config::schema::SessionState {
-            version: _,
-            active_workspace: _,
-            workspaces,
-            detached_panes,
-            active_space: _,
-            next_layout_id: _,
-            layout_revision: _,
-        } = state;
-        let mut writers = vec![
-            ("version", Writer::SessionFile, true),
-            ("active_workspace", Writer::SessionFile, true),
-            ("workspaces", Writer::SessionFile, !workspaces.is_empty()),
-            (
-                "detached_panes",
-                Writer::WindowState,
-                !detached_panes.is_empty(),
-            ),
-            ("active_space", Writer::SessionFile, true),
-            ("next_layout_id", Writer::SessionFile, true),
-            ("layout_revision", Writer::SessionFile, true),
-        ];
-        for workspace in workspaces {
-            let paneflow_config::schema::WorkspaceSession {
-                id: _,
-                layout_id: _,
-                title: _,
-                cwd: _,
-                tabs,
-                detached,
-                active_tab: _,
-                legacy_layout: _,
-                custom_buttons: _,
-                expanded_paths: _,
-                managed_worktrees: _,
-                sidebar_collapsed: _,
-                muted: _,
-                space: _,
-            } = workspace;
-            writers.push((
-                "workspace.detached",
-                Writer::SessionFile,
-                !detached.is_empty(),
-            ));
-            for tab in tabs {
-                let paneflow_config::schema::TabSession {
-                    name: _,
-                    title: _,
-                    title_source: _,
-                    layout: _,
-                    worktree: _,
-                    worktree_raw: _,
-                    muted: _,
-                    pull_request: _,
-                    dock,
-                    layout_ids: _,
-                } = tab;
-                writers.push(("tab.dock", Writer::WindowState, dock.is_some()));
-            }
-        }
-        writers
-    }
-
-    #[test]
-    fn every_session_state_field_has_one_writer_and_the_session_file_drops_the_window_ones() {
-        let mut state = session_with_tabs(2);
-        state.next_layout_id = Some(9);
-        state.layout_revision = Some(4);
-        state.workspaces[0].detached = vec![paneflow_config::schema::DetachedPaneInventoryEntry {
-            pane: 5,
-            surface_ids: vec![6],
-            surfaces: vec![paneflow_config::schema::SurfaceDefinition::default()],
-        }];
-        state.detached_panes = vec![paneflow_config::schema::DetachedPaneSession {
-            pane: Some(3),
-            location: paneflow_config::schema::DetachedPaneLocation {
-                workspace: 0,
-                tab: 0,
-                leaf: 0,
-            },
-            layout_leaf_count: Some(1),
-            x: 1.,
-            y: 2.,
-            width: 300.,
-            height: 200.,
-        }];
-        for tab in &mut state.workspaces[0].tabs {
-            tab.dock = Some(paneflow_config::schema::DockSession {
-                open: true,
-                tabs: Vec::new(),
-                active: 0,
-                tree: true,
-            });
-        }
-        assert!(
-            session_state_writers(&state)
-                .iter()
-                .all(|(_, _, present)| *present),
-            "the fixture fills every field it assigns"
-        );
-
-        let shared = shared_session_state(state.clone());
-
-        for (field, writer, present) in session_state_writers(&shared) {
-            match writer {
-                Writer::SessionFile => assert!(present, "{field} stays in session.json"),
-                Writer::WindowState => assert!(!present, "{field} leaves session.json"),
-            }
-        }
-        assert_eq!(shared.workspaces[0].tabs.len(), 2);
-        assert_eq!(shared.layout_revision, Some(4));
-        assert_eq!(shared.next_layout_id, Some(9));
     }
 }

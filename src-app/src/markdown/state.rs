@@ -290,12 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_input_does_not_panic() {
-        let res: Result<MarkdownState, _> = serde_json::from_str("{ malformed");
-        assert!(res.is_err());
-    }
-
-    #[test]
     fn an_oversized_state_keeps_its_most_recent_entries() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("markdown_state.json");

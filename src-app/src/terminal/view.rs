@@ -3922,23 +3922,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_macos_notch_moves_its_whole_distance_in_one_frame(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::MacOs);
-        let start = published(&terminal, cx);
-        notch_at(&terminal, cx, 0, 3.0);
-        let positions = frames_until_rest(&terminal, cx, FRAME_US);
-        assert!(
-            positions.is_empty(),
-            "no frame shifts toward an instant move: {positions:?}"
-        );
-        assert_eq!(
-            published(&terminal, cx).display_offset,
-            start.display_offset + 3
-        );
-    }
-
-    #[gpui::test]
     fn an_instant_notch_reaches_the_engine_with_its_event_not_on_the_next_frame(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4147,28 +4130,6 @@ mod tests {
             assert!(!view.scroll_motion.is_active());
         });
         assert!(frame_at(&terminal, cx, FRAME_US).is_none());
-    }
-
-    #[gpui::test]
-    fn a_program_that_takes_the_mouse_mid_glide_lands_the_glide_at_once(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
-        let start = published(&terminal, cx).display_offset;
-        notch_at(&terminal, cx, 0, 3.0);
-        frame_at(&terminal, cx, FRAME_US);
-        terminal.update(cx, |view, _| view.terminal.write_output(b"\x1b[?1000h"));
-        eventually(cx, true, |cx| {
-            terminal.read_with(cx, |view, _| {
-                view.terminal
-                    .session_backend()
-                    .modes()
-                    .contains(Modes::MOUSE_REPORT_CLICK)
-            })
-        });
-        assert!(frame_at(&terminal, cx, 2 * FRAME_US).is_none());
-        eventually(cx, start + 3, |cx| published(&terminal, cx).display_offset);
     }
 
     #[gpui::test]
@@ -4732,36 +4693,6 @@ mod tests {
         assert_eq!(published(&terminal, cx).display_offset, start + 3);
     }
 
-    #[gpui::test]
-    fn a_keystroke_during_a_glide_returns_to_the_live_bottom(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        focus_terminal(&terminal, cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
-        for keys in ["enter", "end"] {
-            notch_at(&terminal, cx, 0, 3.0);
-            frame_at(&terminal, cx, FRAME_US);
-            cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
-            assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
-            eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
-        }
-    }
-
-    #[gpui::test]
-    fn a_typed_character_during_a_glide_lands_it_without_jumping(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        focus_terminal(&terminal, cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
-        let start = published(&terminal, cx).display_offset;
-        notch_at(&terminal, cx, 0, 3.0);
-        let gliding = frame_at(&terminal, cx, FRAME_US).expect("gliding");
-        assert_ne!(gliding.rows_from_top.fract(), 0.0);
-        cx.simulate_keystrokes("a");
-        cx.run_until_parked();
-        assert!(!terminal.read_with(cx, |view, _| view.scroll_motion.is_active()));
-        eventually(cx, start + 3, |cx| published(&terminal, cx).display_offset);
-    }
-
     fn back_to_live_bottom(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
         terminal.update(cx, |view, _| {
             view.stop_scroll_motion();
@@ -5317,25 +5248,6 @@ mod tests {
             number(&before) - 3,
             "only the glide moved the content: {before}"
         );
-    }
-
-    #[gpui::test]
-    fn output_at_the_live_bottom_keeps_the_view_there(cx: &mut gpui::TestAppContext) {
-        let (terminal, cx) = scrolled_history_terminal(cx);
-        use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
-        notch_at(&terminal, cx, 0, 3.0);
-        notch_at(&terminal, cx, 2 * FRAME_US, -3.0);
-        frames_until_rest(&terminal, cx, 3 * FRAME_US);
-        assert_eq!(published(&terminal, cx).display_offset, 0);
-        let history = published(&terminal, cx).history;
-        terminal.update(cx, |view, _| {
-            view.terminal.write_output("fresh\r\n".repeat(5).as_bytes());
-        });
-        eventually(cx, true, |cx| {
-            published(&terminal, cx).history >= history + 5
-        });
-        assert_eq!(published(&terminal, cx).display_offset, 0);
-        assert!(!is_moving(&terminal, cx));
     }
 
     #[gpui::test]

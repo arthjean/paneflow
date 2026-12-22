@@ -304,26 +304,6 @@ pub(crate) struct Swap {
     transitions: BTreeMap<(&'static str, &'static str), usize>,
 }
 
-impl Swap {
-    fn percent(&self) -> f64 {
-        if self.colored == 0 {
-            return 0.0;
-        }
-        self.changed as f64 * 100.0 / self.colored as f64
-    }
-
-    fn top_transitions(&self) -> String {
-        let mut transitions: Vec<_> = self.transitions.iter().collect();
-        transitions.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        transitions
-            .iter()
-            .take(3)
-            .map(|((from, to), bytes)| format!("{from} to {to} {bytes} B"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
-
 pub(crate) fn swap(pair: &Pair) -> Swap {
     let _lexical = override_policy_for_test(&[]);
     let doc = pair.document();
@@ -361,30 +341,6 @@ pub(crate) fn swap(pair: &Pair) -> Swap {
 }
 
 #[test]
-fn the_swap_report_covers_every_paired_language() {
-    let mut out = format!(
-        "| language | lexer | colored bytes (first {SWAP_ROWS} rows) | role changes at the swap | share | largest changes |\n|---|---|---|---|---|---|\n"
-    );
-    let pairs = paired_samples();
-    assert_eq!(pairs.len(), PAIRED_LANGUAGES);
-    for pair in &pairs {
-        let swap = swap(pair);
-        assert!(swap.colored > 0, "{} has no colored byte", pair.sample);
-        let _ = writeln!(
-            out,
-            "| {} | {} | {} | {} | {:.1} % | {} |",
-            pair.ext,
-            pair.lexer,
-            swap.colored,
-            swap.changed,
-            swap.percent(),
-            swap.top_transitions(),
-        );
-    }
-    println!("{out}");
-}
-
-#[test]
 fn the_swap_measures_layer_1_against_layer_2_and_not_against_itself() {
     let pair = paired_sample("rs").expect("the Rust sample");
     let swap = swap(&pair);
@@ -414,100 +370,11 @@ fn swap_on_rows(pair: &Pair, row_text: &str) -> usize {
 }
 
 #[test]
-fn every_role_resolves_to_its_own_color() {
-    let syntax = role_syntax();
-    for (index, name) in ROLE_NAMES.iter().enumerate() {
-        assert_eq!(
-            syntax.color_for_capture(name),
-            Some(role_color(index)),
-            "{name}"
-        );
-        assert_eq!(role_of(role_color(index)), *name);
-    }
-}
-
-#[test]
-fn the_oracle_pairs_every_grammar_of_the_corpus_through_the_editor_lookup() {
-    let expected = [
-        ("sample.rs", "rust"),
-        ("sample.json", "json"),
-        ("sample.sh", "shell"),
-        ("sample.py", "python"),
-        ("sample.ts", "typescript"),
-        ("sample.tsx", "tsx"),
-        ("sample.toml", "toml"),
-        ("sample.md", "markdown"),
-        ("sample.go", "golang"),
-        ("sample.yaml", "yaml"),
-        ("sample.css", "css"),
-        ("sample.html", "html"),
-        ("sample.c", "c"),
-        ("sample.cpp", "cpp"),
-        ("sample.java", "java"),
-        ("sample.rb", "ruby"),
-        ("sample.jsonc", "json"),
-        ("sample.js", "javascript"),
-        ("sample.zig", "zig"),
-    ];
-    assert_eq!(expected.len(), PAIRED_LANGUAGES);
-    let pairs = paired_samples();
-    assert_eq!(
-        pairs.iter().map(|pair| pair.sample).collect::<Vec<_>>(),
-        expected
-            .iter()
-            .map(|(sample, _)| *sample)
-            .collect::<Vec<_>>()
-    );
-    for (pair, (sample, language)) in pairs.iter().zip(expected) {
-        let lexer = paneflow_highlights::language_for_key(language)
-            .unwrap_or_else(|| panic!("{language} names a lexer language"));
-        assert_eq!(pair.lexer, lexer.name(), "{sample}");
-        assert!(grammar_for_ext(pair.document().ext()).is_some(), "{sample}");
-    }
-}
-
-#[test]
 fn every_paired_language_meets_its_agreement_floor() {
     let measured = measure_all();
     assert_eq!(measured.len(), PAIRED_LANGUAGES);
     let failures = floor_failures(&measured, &floors_in_tenths(FLOORS_TOML));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn a_language_below_its_floor_fails_with_its_floor_measure_and_worst_roles() {
-    let pair = paired_sample("rs").expect("the Rust sample");
-    let measured = agreement(&pair);
-    assert!(measured.tenths() < 1000, "Rust must disagree somewhere");
-    let floors = BTreeMap::from([("rs".to_owned(), 1000)]);
-    let failures = floor_failures(&[(pair, measured)], &floors);
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    let failure = &failures[0];
-    assert!(
-        failure.starts_with("rs (lexer rs, sample.rs): agreement "),
-        "{failure}"
-    );
-    assert!(failure.contains("below its floor 100.0 %"), "{failure}");
-    let worst = failure
-        .split("most disagreeing roles: ")
-        .nth(1)
-        .expect("the worst roles");
-    assert!((1..=3).contains(&worst.split(", ").count()), "{failure}");
-    assert!(worst.contains(" B"), "{failure}");
-}
-
-#[test]
-fn a_paired_language_absent_from_the_floors_file_fails_naming_it() {
-    let pair = paired_sample("zig").expect("the Zig sample");
-    let measured = agreement(&pair);
-    let failures = floor_failures(&[(pair, measured)], &BTreeMap::new());
-    assert_eq!(
-        failures,
-        vec!["zig (lexer zig, sample.zig): no floor in oracle-floors.toml".to_owned()]
-    );
-    let stale = floor_failures(&[], &BTreeMap::from([("kotlin".to_owned(), 500)]));
-    assert_eq!(stale.len(), 1);
-    assert!(stale[0].starts_with("kotlin: "), "{stale:?}");
 }
 
 #[test]

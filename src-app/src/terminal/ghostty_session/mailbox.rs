@@ -73,8 +73,6 @@ pub(super) enum RuntimeMessage {
     },
     HostStream(paneflow_host::data_stream::StreamMessage),
     #[cfg(test)]
-    SimulateWorkerCrash,
-    #[cfg(test)]
     StallForTest(Duration),
     #[cfg(test)]
     HoldForTest {
@@ -82,8 +80,6 @@ pub(super) enum RuntimeMessage {
         release: std::sync::mpsc::Receiver<()>,
         timed_out: std::sync::Arc<AtomicBool>,
     },
-    #[cfg(all(test, unix))]
-    ChildExited,
     Shutdown,
 }
 
@@ -635,10 +631,7 @@ mod tests {
     fn a_new_target_replaces_the_queued_target_even_when_the_queue_is_full() {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
         let backend = state.session_backend();
         while backend.set_default_cursor(ghostty::CursorShape::Block, true) {}
         assert_eq!(
@@ -662,10 +655,7 @@ mod tests {
     fn queued_row_jump_does_not_reject_a_relative_drag_step() {
         let (mut state, pending) = TerminalState::new_pending(80, 24);
         let runtime_pending = pending.ghostty;
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
 
         let backend = state.session_backend();
         assert!(backend.scroll_to_viewport_row(0).is_ok());

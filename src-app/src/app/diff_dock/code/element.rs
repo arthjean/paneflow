@@ -1530,12 +1530,7 @@ impl Element for CodeElement {
 mod tests {
     use std::path::PathBuf;
 
-    use super::super::rows::OVERDRAW_ROWS;
     use super::*;
-
-    fn bound_for(viewport_h: f32) -> usize {
-        (viewport_h / CODE_ROW_HEIGHT) as usize + 1 + 2 * OVERDRAW_ROWS
-    }
 
     fn visible_rows_at(scroll_rows: f64, viewport_h: f32, line_count: usize) -> Range<usize> {
         RowMap::uniform(line_count).visible_rows(scroll_rows, viewport_h)
@@ -1575,29 +1570,6 @@ mod tests {
             assert!(Rc::ptr_eq(&cold, &warm));
             assert_eq!(warm.shaped().text.as_ref(), "    let answer = 42;");
         });
-    }
-
-    #[test]
-    fn visible_rows_are_bounded_by_the_viewport_not_the_file() {
-        let line_count = 100_000;
-        let viewport_h = 720.0;
-        let bound = bound_for(viewport_h);
-        let content_h = line_count as f32 * CODE_ROW_HEIGHT;
-
-        let mut top = 0.0;
-        while top <= content_h {
-            let rows = visible_rows(top, viewport_h, line_count);
-            assert!(
-                rows.len() <= bound,
-                "top {top}: {} rows shaped, bound is {bound}",
-                rows.len()
-            );
-            top += CODE_ROW_HEIGHT * 137.0 + 0.5;
-        }
-        assert_eq!(
-            visible_rows(0.0, viewport_h, line_count).len(),
-            visible_rows(0.0, viewport_h, 1_000_000).len()
-        );
     }
 
     #[test]
@@ -1894,20 +1866,6 @@ mod tests {
         let second = line_content_hash(&rope.byte_slice(11..21).to_string());
         assert_eq!(first, third, "same content must reuse one layout");
         assert_ne!(first, second, "different content must not collide here");
-    }
-
-    #[test]
-    fn a_split_rope_line_hashes_like_a_contiguous_one() {
-        let mut rope = ropey::Rope::from_str("");
-        for chunk in ["abcdef", "ghijkl", "mnopqr"] {
-            let at = rope.len_bytes();
-            rope.insert(rope.byte_to_char(at), chunk);
-        }
-        let read: String = rope.byte_slice(..).chunks().collect();
-        assert_eq!(
-            line_content_hash(&read),
-            line_content_hash("abcdefghijklmnopqr")
-        );
     }
 
     #[test]

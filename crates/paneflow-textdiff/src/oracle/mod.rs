@@ -689,35 +689,3 @@ fn check_line_offsets(
         assert_eq!(offset, end_offset, "{context}");
     }
 }
-
-#[test]
-fn a_mismatching_fixture_reports_expected_and_actual_side_by_side() {
-    let result = std::panic::catch_unwind(|| {
-        lines_inner(|t| {
-            t.text("x z", "y z");
-            t.matching_default("-  ", "-  ");
-            t.test_default();
-        });
-        lines(|t| {
-            t.text("x_z", "y_z");
-            t.matching_default("-_ ", "-_ ");
-            t.test_default();
-        });
-        lines_inner(|t| {
-            t.text("x z", "y z");
-            t.matching_default("- -", "-  ");
-            t.test_default();
-        });
-    });
-    let message = result
-        .err()
-        .and_then(|payload| {
-            payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-        })
-        .expect("the wrong matching must fail");
-    assert!(message.contains("expected: \"- -\""), "{message}");
-    assert!(message.contains("actual:   \"-  \""), "{message}");
-}

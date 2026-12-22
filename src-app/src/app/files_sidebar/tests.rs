@@ -587,9 +587,7 @@ fn wait_for(
 }
 
 #[gpui::test]
-fn refresh_spins_until_the_reread_lands_and_expand_all_stops_at_two_thousand_folders(
-    cx: &mut TestAppContext,
-) {
+fn refresh_spins_until_the_reread_lands_and_expand_all_stops_at_its_limit(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().expect("temporary directory");
     let root = temp.path().to_path_buf();
     std::fs::write(root.join(".gitignore"), "ignored/\n").expect("ignore rules");

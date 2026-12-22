@@ -206,7 +206,6 @@ paneflow-git = { workspace = true, features = ["test-support"] }
 paneflow-process = { workspace = true, features = ["test-support"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "c016f436e60bfa5105de53837935e9de94eb0867", features = ["test-support", "profiler"] }
 minisign = "0.9.1"
-portable-pty = "0.9.0"
 tracing-test = "0.2"
 unicode-linebreak = "0.1.5"
 

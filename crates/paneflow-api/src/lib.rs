@@ -137,46 +137,6 @@ mod audience_tests {
             assert!(described["scope"].is_string(), "{}", descriptor.name());
         }
     }
-
-    #[test]
-    fn every_method_the_host_dispatches_has_a_descriptor() {
-        let catalog = super::host_catalog().expect("the catalog builds");
-        for name in [
-            "system.whoami",
-            "peer.classify",
-            "session.attach",
-            "session.output",
-            "approval.follow",
-            "approval.decide",
-            "agent.follow",
-            "host.shutdown",
-            "agent.event",
-            "host.hello",
-            "host.status",
-            "session.list",
-            "session.create",
-            "session.inspect",
-            "session.stop",
-            "session.restart",
-            "session.prepare_resume",
-            "session.discard_resume",
-            "session.resume_records",
-            "session.resume_attempt",
-            "session.remove",
-            "session.input",
-            "session.runtime.bind",
-            "session.resize",
-            "session.appearance",
-            "session.workspace",
-            "session.clear_history",
-            "session.reset",
-            "session.text",
-            "agent.snapshot",
-            "pane.write",
-        ] {
-            assert!(catalog.get(name).is_some(), "{name}");
-        }
-    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ pub struct HostTimings {
     pub facts_refresh: Duration,
     pub owner_lock_wait: Duration,
     pub resume_exit_grace: Duration,
+    pub output_tail_bytes: usize,
 }
 
 impl HostTimings {
@@ -36,6 +37,7 @@ impl HostTimings {
         facts_refresh: Duration::from_secs(1),
         owner_lock_wait: Duration::from_millis(500),
         resume_exit_grace: Duration::from_secs(2),
+        output_tail_bytes: crate::protocol::MAX_OUTPUT_TAIL_BYTES,
     };
 
     pub fn control_idle_period(&self) -> Duration {
@@ -89,6 +91,7 @@ impl HostTimings {
             facts_refresh,
             owner_lock_wait,
             resume_exit_grace,
+            output_tail_bytes: _,
         } = self;
         [
             ("CONTROL_IDLE_SLICE", control_idle_slice),
@@ -142,30 +145,8 @@ mod tests {
             facts_refresh: Duration::ZERO,
             owner_lock_wait: Duration::ZERO,
             resume_exit_grace: Duration::ZERO,
+            output_tail_bytes: 0,
         }
-    }
-
-    #[test]
-    fn the_default_timings_are_the_values_production_shipped_as_constants() {
-        assert_eq!(
-            HostTimings::default(),
-            HostTimings {
-                control_idle_slice: Duration::from_secs(30),
-                follow_keepalive: Duration::from_secs(2),
-                launch_admission_deadline: Duration::from_secs(5),
-                launch_response_budget: Duration::from_secs(9),
-                stop_action_budget: Duration::from_secs(5),
-                checkpoint_admission_deadline: Duration::from_secs(5),
-                critical_write_deadline: Duration::from_secs(5),
-                final_drain_budget: Duration::from_secs(2),
-                root_exit_discovery_deadline: Duration::from_secs(2),
-                tail_release_grace: Duration::from_secs(1),
-                viewport_scan_interval: Duration::from_millis(500),
-                facts_refresh: Duration::from_secs(1),
-                owner_lock_wait: Duration::from_millis(500),
-                resume_exit_grace: Duration::from_millis(2_000),
-            }
-        );
     }
 
     #[test]

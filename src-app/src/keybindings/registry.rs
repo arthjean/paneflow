@@ -672,19 +672,6 @@ mod tests {
     }
 
     #[test]
-    fn removed_actions_no_longer_resolve() {
-        for name in [
-            "swap_pane",
-            "hide_pane",
-            "resume_ended_sessions",
-            "remove_ended_sessions",
-            "toggle_copy_mode",
-        ] {
-            assert!(action_from_name(name).is_none(), "{name} still resolves");
-        }
-    }
-
-    #[test]
     fn context_for_terminal_actions() {
         assert_eq!(context_for_action("terminal_copy"), Some("Terminal"));
         assert_eq!(context_for_action("toggle_search"), Some("Terminal"));

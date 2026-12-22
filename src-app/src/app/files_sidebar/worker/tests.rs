@@ -410,7 +410,7 @@ fn a_root_watched_recursively_counts_every_loaded_folder_as_watched_without_a_wa
     }
     let mut scanner = Scanner::new(root.clone());
     scanner.recursive_root = Some(root.clone());
-    assert!(!scanner.expand_all(EXPAND_ALL_LIMIT, || false));
+    assert!(!scanner.expand_all(200, || false));
     assert!(scanner.scan(|| false));
 
     assert_eq!(scanner.tree.children.len(), 101);

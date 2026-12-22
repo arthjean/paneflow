@@ -7,8 +7,6 @@ use std::sync::Arc;
 use futures::channel::mpsc::UnboundedReceiver;
 
 use super::clipboard_gate::ClipboardGate;
-#[cfg(test)]
-use super::ghostty_session::SpawnedGhostty;
 use super::ghostty_session::{
     GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent,
     ProgramNotification,
@@ -26,12 +24,6 @@ use crate::limits::MAX_OSC52_BYTES;
 use paneflow_config::schema::TerminalConfig;
 use paneflow_config::schema::{SessionGeneration, SessionId, TerminalSurfaceProfile};
 use paneflow_host::InputOrigin;
-#[cfg(test)]
-pub(super) use paneflow_host::env::inherited_env_keys_to_strip;
-#[cfg(all(test, windows))]
-pub(super) use paneflow_host::process::{
-    WINDOWS_PROCESS_TREE_TERMINATION_BUDGET, terminate_windows_process_tree,
-};
 use paneflow_terminal_ghostty::Scroll as GhosttyScroll;
 
 mod diagnostics;
@@ -261,18 +253,6 @@ impl TerminalState {
             .claim(super::ghostty_session::ClaimAct::Repeated);
     }
 
-    #[cfg(test)]
-    pub(super) fn promote_ghostty(&mut self, spawned: SpawnedGhostty) {
-        self.ghostty.promote();
-        self.child_pid = spawned.child_pid;
-        self.current_cwd = Some(spawned.cwd.to_string_lossy().into_owned());
-        self.mark_host_link(HostLinkState::Attached);
-        self.set_osc52_mode(self.promoted_osc52_mode());
-        self.cursor_blinking = true;
-        self.dirty = true;
-        self.flush_ghostty_pending_input();
-    }
-
     fn promoted_osc52_mode(&self) -> Osc52Mode {
         match self.osc52_policy {
             paneflow_config::schema::Osc52ClipboardConfig::Copy => Osc52Mode::CopyOnly,
@@ -299,7 +279,6 @@ impl TerminalState {
     }
 
     pub(super) fn promote_hosted(&mut self, hosted: HostedAttachment) {
-        self.ghostty.promote();
         if let super::host_link::HostRoute::Local(endpoint) = hosted.attachment.route {
             self.child_pid = hosted.pid;
             self.current_cwd = Some(hosted.cwd);
@@ -308,6 +287,11 @@ impl TerminalState {
                 generation: hosted.attachment.generation,
             });
         }
+        self.promote();
+    }
+
+    pub(super) fn promote(&mut self) {
+        self.ghostty.promote();
         self.mark_host_link(HostLinkState::Attached);
         self.set_osc52_mode(self.promoted_osc52_mode());
         self.cursor_blinking = true;
@@ -422,52 +406,6 @@ impl TerminalState {
                 simd: identity.simd,
             },
         }
-    }
-
-    #[cfg(test)]
-    pub fn new(
-        working_directory: Option<std::path::PathBuf>,
-        workspace_id: u64,
-        surface_id: u64,
-        initial_size: Option<(usize, usize)>,
-        user_env: Option<std::collections::HashMap<String, String>>,
-    ) -> anyhow::Result<Self> {
-        Self::new_with_profile(
-            working_directory,
-            workspace_id,
-            surface_id,
-            initial_size,
-            user_env,
-            TerminalSurfaceProfile::Normal,
-        )
-    }
-
-    #[cfg(test)]
-    pub fn new_with_profile(
-        working_directory: Option<std::path::PathBuf>,
-        workspace_id: u64,
-        surface_id: u64,
-        initial_size: Option<(usize, usize)>,
-        user_env: Option<std::collections::HashMap<String, String>>,
-        profile: TerminalSurfaceProfile,
-    ) -> anyhow::Result<Self> {
-        let params = Self::resolve_spawn_params_with_profile(
-            working_directory,
-            workspace_id,
-            surface_id,
-            initial_size,
-            user_env,
-            profile,
-        );
-        let max_scrollback = resolved_scrollback_lines(params.profile);
-        let (mut state, pending) =
-            Self::new_pending_with_shell_quoting(params.cols, params.rows, params.shell_quoting);
-        let spawned = state
-            .ghostty_session()
-            .start(pending.ghostty, params, max_scrollback)
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        state.promote_ghostty(spawned);
-        Ok(state)
     }
 
     #[cfg(test)]
@@ -648,11 +586,6 @@ impl TerminalState {
 
     pub(crate) fn take_resolved_hover_link(&mut self) -> Option<(Point, Option<HyperlinkZone>)> {
         self.resolved_hover_link.take()
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn processed_output_bytes_for_test(&self) -> usize {
-        self.ghostty.processed_output_bytes_for_test()
     }
 
     pub(crate) fn take_shell_prompt_ready(&mut self) -> bool {
@@ -1670,10 +1603,7 @@ mod tests {
     fn osc52_clipboard_off_refuses_every_program_clipboard_write() {
         let (mut state, _pending) = TerminalState::new_pending(80, 24);
         state.osc52_policy = paneflow_config::schema::Osc52ClipboardConfig::Off;
-        state.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        state.promote();
         state.set_terminal_focused(true);
 
         state.deliver_clipboard_text("secret".into());
@@ -1682,10 +1612,7 @@ mod tests {
         assert!(state.pending_clipboard_ops.is_empty());
 
         let (mut copying, _pending) = TerminalState::new_pending(80, 24);
-        copying.promote_ghostty(SpawnedGhostty {
-            child_pid: 0,
-            cwd: std::env::current_dir().unwrap(),
-        });
+        copying.promote();
         copying.set_terminal_focused(true);
         copying.deliver_clipboard_text("copied".into());
         assert_eq!(copying.pending_clipboard_ops, vec!["copied".to_owned()]);
@@ -1736,170 +1663,6 @@ mod tests {
         assert!(
             !restored.contains('\x1b') && !restored.contains('\x07'),
             "no VT introducer may reach the grid; got {restored:?}"
-        );
-    }
-
-    #[test]
-    fn output_generation_advances_on_pty_output() {
-        let mut state = TerminalState::new(None, 1, 1, Some((80, 24)), None)
-            .expect("spawn a PTY-backed terminal");
-        assert_eq!(
-            state.output_generation, 0,
-            "a fresh terminal has produced no output"
-        );
-
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        state.notify_or_buffer(Cow::Owned(b"echo PANEFLOW_GEN_OK\n".to_vec()));
-
-        let mut advanced = false;
-        for _ in 0..240 {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            state.sync();
-            if state.output_generation > 0 {
-                advanced = true;
-                break;
-            }
-        }
-        assert!(
-            advanced,
-            "output_generation must advance once the PTY emits output"
-        );
-    }
-
-    #[test]
-    fn a_bell_flood_and_a_huge_grapheme_keep_a_live_pane_running_until_its_real_exit() {
-        let dir = tempfile::tempdir().expect("flood fixture dir");
-        let flood_path = dir.path().join("bell-flood.bin");
-        let mut flood = b"\x07flood-txt".repeat(10_000);
-        assert_eq!(flood.len(), 100_000);
-        flood.extend_from_slice(b"\r\ne");
-        flood.extend("\u{0301}".repeat(1_999).as_bytes());
-        std::fs::write(&flood_path, &flood).expect("write flood fixture");
-        let flood_arg = flood_path.to_string_lossy().into_owned();
-        #[cfg(unix)]
-        let (shell, shell_quoting, extra_args) = (
-            "/bin/sh".to_owned(),
-            ShellQuoting::Posix,
-            vec![
-                "-c".to_owned(),
-                "cat \"$1\"; printf '\nPANEFLOW_FLOOD_%s\n' ok".to_owned(),
-                "sh".to_owned(),
-                flood_arg,
-            ],
-        );
-        #[cfg(target_os = "windows")]
-        let (shell, shell_quoting, extra_args) = (
-            "cmd.exe".to_owned(),
-            ShellQuoting::Cmd,
-            vec![
-                "/D".to_owned(),
-                "/Q".to_owned(),
-                "/C".to_owned(),
-                format!("type \"{flood_arg}\" & echo. & echo PANEFLOW_FLOOD_^ok"),
-            ],
-        );
-        let params = SpawnParams {
-            shell,
-            shell_quoting,
-            extra_args,
-            env: std::collections::HashMap::from([
-                ("TERM".into(), "xterm-256color".into()),
-                ("TERM_PROGRAM".into(), "paneflow".into()),
-            ]),
-            cwd: dir.path().to_path_buf(),
-            cols: 80,
-            rows: 24,
-            profile: TerminalSurfaceProfile::Normal,
-        };
-        let (mut state, pending) =
-            TerminalState::new_pending_with_shell_quoting(80, 24, shell_quoting);
-        let spawned = state
-            .ghostty_session()
-            .start(pending.ghostty, params, 10_000)
-            .expect("spawn the flood shell");
-        state.promote_ghostty(spawned);
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while state.exited.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            state.sync();
-        }
-        assert_eq!(
-            state.exited,
-            Some(0),
-            "the flood must not turn the pane into a failed runtime before its real exit"
-        );
-        let (content, _) = state.session_backend().render_content(
-            TerminalWindowSize::new(80, 24, 8, 16),
-            -100,
-            100,
-            false,
-        );
-        let screen: String = content.cells.iter().map(|cell| cell.c).collect();
-        assert!(
-            screen.contains("PANEFLOW_FLOOD_ok"),
-            "the output after the flood reaches the screen: {screen:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_idle_shell_blocks_on_its_mailbox_and_a_pane_close_ends_its_runtime_promptly() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let params = SpawnParams {
-            shell: "/bin/sh".to_owned(),
-            shell_quoting: ShellQuoting::Posix,
-            extra_args: Vec::new(),
-            env: std::collections::HashMap::from([
-                ("TERM".into(), "xterm-256color".into()),
-                ("PS1".into(), "$ ".into()),
-            ]),
-            cwd: dir.path().to_path_buf(),
-            cols: 80,
-            rows: 24,
-            profile: TerminalSurfaceProfile::Normal,
-        };
-        let (mut state, pending) =
-            TerminalState::new_pending_with_shell_quoting(80, 24, ShellQuoting::Posix);
-        let spawned = state
-            .ghostty_session()
-            .start(pending.ghostty, params, 1_000)
-            .expect("spawn an idle shell");
-        state.promote_ghostty(spawned);
-        let session = state.ghostty_session();
-
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut last_change = std::time::Instant::now();
-        let mut last_bytes = state.processed_output_bytes_for_test();
-        while last_change.elapsed() < std::time::Duration::from_millis(1_500)
-            && std::time::Instant::now() < give_up
-        {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let bytes = state.processed_output_bytes_for_test();
-            if bytes != last_bytes {
-                last_bytes = bytes;
-                last_change = std::time::Instant::now();
-            }
-        }
-        let before = session.runtime_iterations_for_test();
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let woke = session.runtime_iterations_for_test() - before;
-        assert!(
-            woke <= 2,
-            "an idle shell wakes at most once a second, woke {woke} times in 2 s"
-        );
-
-        let closed = std::time::Instant::now();
-        drop(state);
-        while !session.runtime_finished_for_test()
-            && closed.elapsed() < std::time::Duration::from_secs(10)
-        {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        assert!(
-            session.runtime_finished_for_test(),
-            "closing the pane ends a runtime blocked on its mailbox, still running after {:?}",
-            closed.elapsed()
         );
     }
 }

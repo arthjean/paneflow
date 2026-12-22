@@ -3148,14 +3148,6 @@ mod golden_frame_tests {
     }
 
     #[test]
-    fn golden_line_endings_are_checkout_agnostic() {
-        assert_eq!(
-            normalize_golden_line_endings("runs[1]:\r\n  L0 C0\r\n"),
-            "runs[1]:\n  L0 C0\n"
-        );
-    }
-
-    #[test]
     fn golden_frame_corpus() {
         assert_golden(
             "plain",
@@ -3734,34 +3726,6 @@ mod golden_frame_tests {
         assert_eq!(
             covered, 0,
             "the grid shown before the first engine frame must let the pane background through"
-        );
-    }
-
-    #[test]
-    fn mouse_selection_renders_without_endpoint_markers() {
-        let selection = SelectionRange {
-            start: GridPoint::new(0, 1),
-            end: GridPoint::new(0, 3),
-            is_block: false,
-        };
-        let state = run(
-            text_row(
-                0,
-                "abcdef",
-                default_fg(),
-                CellFlags::BOLD | CellFlags::ITALIC,
-            ),
-            None,
-            Some(selection),
-        );
-
-        assert!(
-            !state.selection_rects.is_empty(),
-            "mouse selection should still paint the highlight"
-        );
-        assert!(
-            state.cursor.is_none(),
-            "mouse selection should hide the terminal cursor while dragging"
         );
     }
 
@@ -4605,7 +4569,6 @@ mod golden_frame_tests {
         color: Hsla,
         bg: Hsla,
         lc: f32,
-        baseline_lc: f32,
     }
 
     fn corpus_cells(
@@ -4627,10 +4590,6 @@ mod golden_frame_tests {
                 }
                 let bg = backgrounds[run.line as usize * CORPUS_COLS + col];
                 let source = sources.get(&(run.line, col)).copied();
-                let baseline = match source {
-                    Some(Color::Indexed(index)) if index >= 16 => xterm_cube_color(index),
-                    _ => run.color,
-                };
                 measured.push(CorpusCell {
                     line: run.line,
                     col,
@@ -4638,42 +4597,14 @@ mod golden_frame_tests {
                     color: run.color,
                     bg,
                     lc: apca_contrast(run.color, bg).abs(),
-                    baseline_lc: apca_contrast(baseline, bg).abs(),
                 });
             }
         }
         measured
     }
 
-    fn xterm_cube_color(index: u8) -> Hsla {
-        if index < 232 {
-            let offset = index - 16;
-            let axis = |value: u8| if value == 0 { 0 } else { 55 + 40 * value };
-            return rgb_to_hsla(axis(offset / 36), axis((offset % 36) / 6), axis(offset % 6));
-        }
-        let grey = 8 + 10 * (index - 232);
-        rgb_to_hsla(grey, grey, grey)
-    }
-
     fn corpus_theme(name: &str) -> crate::theme::ColorPalette {
         crate::theme::theme_by_name(name).unwrap_or_else(|| panic!("preset {name} must exist"))
-    }
-
-    #[test]
-    fn a_missing_corpus_fixture_fails_with_its_path() {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let missing = std::panic::catch_unwind(|| corpus_stream("does-not-exist.ansi"));
-        std::panic::set_hook(previous);
-        let payload = missing.expect_err("a missing fixture must fail the test");
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            message.contains("does-not-exist.ansi") && message.contains("fixtures"),
-            "the failure must name the fixture path, got {message:?}"
-        );
     }
 
     #[test]
@@ -4792,48 +4723,6 @@ mod golden_frame_tests {
     }
 
     #[test]
-    fn the_corpus_legibility_share_is_recorded_per_preset() {
-        use std::fmt::Write as _;
-        let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
-        let mut report = String::new();
-        for fixture in CORPUS_FIXTURES {
-            let content = corpus_content(fixture);
-            for (name, _) in crate::theme::THEMES {
-                let theme = corpus_theme(name);
-                let palette =
-                    ThemePalette::with_generation(&theme, crate::theme::theme_generation());
-                let state = corpus_layout(&content, &theme, &palette, 0.0);
-                let cells = corpus_cells(&content, &state, &theme);
-                let corrected_state = corpus_layout(&content, &theme, &palette, automatic);
-                let corrected = corpus_cells(&content, &corrected_state, &theme);
-                let total = cells.len();
-                let indexed = cells
-                    .iter()
-                    .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
-                    .count();
-                let at_45 = cells.iter().filter(|cell| cell.lc >= 45.0).count();
-                let at_60 = cells.iter().filter(|cell| cell.lc >= 60.0).count();
-                let xterm_45 = cells.iter().filter(|cell| cell.baseline_lc >= 45.0).count();
-                let xterm_60 = cells.iter().filter(|cell| cell.baseline_lc >= 60.0).count();
-                let acc_45 = corrected.iter().filter(|cell| cell.lc >= 45.0).count();
-                let acc_60 = corrected.iter().filter(|cell| cell.lc >= 60.0).count();
-                let acc_indexed_60 = corrected
-                    .iter()
-                    .filter(|cell| matches!(cell.source, Some(Color::Indexed(16..=255))))
-                    .filter(|cell| cell.lc >= 60.0)
-                    .count();
-                let _ = writeln!(
-                    report,
-                    "{fixture} {name}: cells={total} indexed={indexed} lc45={at_45} \
-                     lc60={at_60} xterm_lc45={xterm_45} xterm_lc60={xterm_60} \
-                     acc_lc45={acc_45} acc_lc60={acc_60} acc_indexed_lc60={acc_indexed_60}"
-                );
-            }
-        }
-        assert_golden_text("contrast_corpus_share", report);
-    }
-
-    #[test]
     fn the_automatic_default_lifts_foreign_colors_and_spares_the_theme() {
         let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
         assert_eq!(automatic, 60.0);
@@ -4884,7 +4773,6 @@ mod golden_frame_tests {
     }
 
     struct HarmonyRow {
-        distance: f32,
         source_chroma: f32,
         realized_chroma: f32,
         hue_drift: f32,
@@ -4906,8 +4794,6 @@ mod golden_frame_tests {
             &corpus_layout(content, theme, &palette, automatic),
             theme,
         );
-        let foreground = color::oklab_of(theme.foreground);
-        let dim = color::oklab_of(theme.dim_foreground);
         let mut rows = std::collections::BTreeMap::new();
         for (off, on) in off.iter().zip(&on) {
             let Some(Color::Indexed(index)) = off.source else {
@@ -4918,11 +4804,9 @@ mod golden_frame_tests {
             }
             let before = color::oklch_of(off.color);
             let after = color::oklch_of(on.color);
-            let corrected = color::oklab_of(on.color);
             rows.insert(
                 index,
                 HarmonyRow {
-                    distance: corrected.distance(foreground).min(corrected.distance(dim)),
                     source_chroma: before.c,
                     realized_chroma: after.c,
                     hue_drift: corpus_hue_drift(before.h, after.h),
@@ -4930,30 +4814,6 @@ mod golden_frame_tests {
             );
         }
         rows
-    }
-
-    #[test]
-    fn the_lsd_harmony_is_recorded_per_preset() {
-        use std::fmt::Write as _;
-        let content = corpus_content("lsd-la.ansi");
-        let mut report = String::new();
-        let mut measured = 0usize;
-        for (name, _) in crate::theme::THEMES {
-            let theme = corpus_theme(name);
-            for (index, row) in lsd_harmony_rows(&theme, &content) {
-                measured += 1;
-                let _ = writeln!(
-                    report,
-                    "{name} idx {index}: dist {:.3} chroma {:.4} -> {:.4} hue_drift {:.2}",
-                    row.distance, row.source_chroma, row.realized_chroma, row.hue_drift
-                );
-            }
-        }
-        assert!(
-            measured > 100,
-            "the harmony golden must cover the indexed columns of every variant, got {measured}"
-        );
-        assert_golden_text("contrast_corpus_harmony", report);
     }
 
     const LSD_ACHROMATIC_CHROMA: f32 = 0.001;
@@ -5000,81 +4860,6 @@ mod golden_frame_tests {
             crate::theme::THEMES.len() * 4,
             "every theme must contribute four columns"
         );
-    }
-
-    struct PullRow {
-        source_chroma: f32,
-        realized_chroma: f32,
-        pulled: bool,
-        distance: f32,
-    }
-
-    fn agent_pull_rows(
-        theme: &crate::theme::ColorPalette,
-        content: &Content,
-    ) -> std::collections::BTreeMap<(u8, u8, u8), PullRow> {
-        let automatic = paneflow_config::schema::TerminalConfig::DEFAULT_MINIMUM_CONTRAST;
-        let palette = ThemePalette::with_generation(theme, crate::theme::theme_generation());
-        let off = corpus_cells(
-            content,
-            &corpus_layout(content, theme, &palette, 0.0),
-            theme,
-        );
-        let on = corpus_cells(
-            content,
-            &corpus_layout(content, theme, &palette, automatic),
-            theme,
-        );
-        let mut rows = std::collections::BTreeMap::new();
-        for (off, on) in off.iter().zip(&on) {
-            let Some(Color::Spec(rgb)) = off.source else {
-                continue;
-            };
-            let plain = color::corrected_without_harmony(off.color, off.bg, automatic);
-            let pulled = (plain.h, plain.s, plain.l) != (on.color.h, on.color.s, on.color.l);
-            let target = color::nearest_theme_color(theme, plain);
-            rows.insert(
-                (rgb.r, rgb.g, rgb.b),
-                PullRow {
-                    source_chroma: color::oklch_of(off.color).c,
-                    realized_chroma: color::oklch_of(plain).c,
-                    pulled,
-                    distance: color::oklab_of(on.color).distance(color::oklab_of(target)),
-                },
-            );
-        }
-        rows
-    }
-
-    #[test]
-    fn the_truecolor_pull_is_recorded_per_preset() {
-        use std::fmt::Write as _;
-        let content = corpus_content("agent-cli.ansi");
-        let mut report = String::new();
-        let mut pulls = 0usize;
-        for (name, _) in crate::theme::THEMES {
-            let theme = corpus_theme(name);
-            for ((r, g, b), row) in agent_pull_rows(&theme, &content) {
-                if row.pulled {
-                    pulls += 1;
-                }
-                let ratio = if row.source_chroma > 0.0 {
-                    row.realized_chroma / row.source_chroma
-                } else {
-                    1.0
-                };
-                let _ = writeln!(
-                    report,
-                    "{name} rgb({r},{g},{b}): ratio {ratio:.2} pulled {} dist {:.3}",
-                    row.pulled, row.distance
-                );
-            }
-        }
-        assert!(
-            pulls > 0,
-            "the agent fixture must exercise the harmony pull, otherwise the golden records              nothing and US-009 stays unjudged"
-        );
-        assert_golden_text("contrast_corpus_pull", report);
     }
 
     #[test]

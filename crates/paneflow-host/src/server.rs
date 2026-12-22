@@ -1514,36 +1514,24 @@ mod tests {
         let (_home, host, server) = start();
         let hello = ClientHello::local("paneflow-host-test");
         let mut client = HostClient::connect(server.endpoint(), &hello).unwrap();
-        let names = crate::work_counters::HOST_COUNTERS;
-        let read = |client: &mut HostClient| {
-            let status = client.call("host.status", json!({})).unwrap();
-            crate::work_counters::sample("host", &status, names)
-        };
-        let before = read(&mut client);
+        let before = client.call("host.status", json!({})).unwrap()["counters"].clone();
         assert_eq!(
-            before.identity,
-            Some(crate::process::ProcessIdentity::capture(std::process::id()))
+            before[crate::work_counters::PROCESS_IDENTITY_KEY],
+            json!(crate::process::ProcessIdentity::capture(std::process::id()))
         );
         HostClient::in_process(host, &hello)
             .unwrap()
             .call(METHOD_AGENT_SNAPSHOT, json!({}))
             .unwrap();
-        let after = read(&mut client);
-        let crate::work_counters::Window::Deltas(deltas) =
-            crate::work_counters::window(&before, &after)
-        else {
-            panic!("the host did not restart between two reads");
-        };
+        let after = client.call("host.status", json!({})).unwrap()["counters"].clone();
+        let count = |counters: &Value, name: &str| counters[name].as_u64().expect(name);
         assert_eq!(
-            deltas["agent_bus_snapshot_broadcasts"],
-            crate::work_counters::Reading::Measured(1)
+            count(&after, "agent_bus_snapshot_broadcasts")
+                - count(&before, "agent_bus_snapshot_broadcasts"),
+            1
         );
-        for name in names {
-            assert!(
-                matches!(deltas[*name], crate::work_counters::Reading::Measured(_)),
-                "{name}: {:?}",
-                deltas[*name]
-            );
+        for name in crate::work_counters::HOST_COUNTERS {
+            assert!(count(&after, name) >= count(&before, name), "{name}");
         }
     }
 

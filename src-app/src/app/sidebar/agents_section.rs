@@ -3215,18 +3215,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_list_caps_at_330_px(cx: &mut TestAppContext) {
-        let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working; 10]), false, 900.);
-        assert_eq!(
-            cx.debug_bounds("agents-section")
-                .expect("section")
-                .size
-                .height,
-            px(330.)
-        );
-    }
-
-    #[gpui::test]
     fn a_short_window_keeps_120_px_of_tree_and_the_header(cx: &mut TestAppContext) {
         let short = 36. + 120. + 55. + 100.;
         let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working; 10]), false, short);

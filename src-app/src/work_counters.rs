@@ -88,19 +88,14 @@ mod tests {
     #[test]
     fn the_desktop_counters_name_every_counter_with_the_process_identity() {
         let value = counters();
-        let sample = paneflow_host::work_counters::sample(
-            "desktop",
-            &value,
-            paneflow_host::work_counters::DESKTOP_COUNTERS,
-        );
-        assert_eq!(
-            sample.identity.map(|identity| identity.pid),
-            Some(std::process::id())
-        );
-        for (name, reading) in &sample.readings {
+        let counted = &value["counters"];
+        assert_eq!(counted["process_identity"]["pid"], std::process::id());
+        for name in paneflow_host::work_counters::DESKTOP_COUNTERS {
             assert!(
-                matches!(reading, paneflow_host::work_counters::Reading::Measured(_)),
-                "{name}: {reading:?}"
+                counted
+                    .pointer(&format!("/{}", name.replace('.', "/")))
+                    .is_some_and(serde_json::Value::is_u64),
+                "{name}: {counted}"
             );
         }
     }

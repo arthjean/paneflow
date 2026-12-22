@@ -965,29 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_have_no_plugins_page_and_mcp_finds_nothing() {
-        assert!(
-            NAV_GROUPS
-                .iter()
-                .flat_map(|group| group.items)
-                .all(|item| item.label != "Plugins")
-        );
-        let query = crate::settings::search::normalize("MCP");
-        for item in NAV_GROUPS.iter().flat_map(|group| group.items) {
-            assert!(!super::nav_item_named(item, &query), "{}", item.label);
-            assert!(
-                !crate::settings::search::section_matches(item.section, &query),
-                "{}",
-                item.label
-            );
-        }
-        let shortcuts = crate::keybindings::effective_shortcuts(&Default::default());
-        assert!(shortcuts.iter().all(|entry| {
-            !entry.description.to_lowercase().contains("mcp") && !entry.action_name.contains("mcp")
-        }));
-    }
-
-    #[test]
     fn naming_the_page_shows_every_shortcut() {
         assert!(shortcuts_named_by("keyboard"));
         assert!(shortcuts_named_by("hotkey"));

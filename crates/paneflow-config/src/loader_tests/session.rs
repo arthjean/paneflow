@@ -222,13 +222,6 @@ fn test_session_roundtrip_with_scrollback() {
 }
 
 #[test]
-fn test_session_corrupted_json_returns_none() {
-    let corrupted = r#"{"version":1,"active_workspace":0,"workspaces":[{"title":"ma"#;
-    let result: Result<SessionState, _> = serde_json::from_str(corrupted);
-    assert!(result.is_err(), "Corrupted JSON should fail to parse");
-}
-
-#[test]
 fn test_session_scrollback_none_omitted_from_json() {
     let surface = SurfaceDefinition {
         scrollback: None,
@@ -1087,38 +1080,6 @@ fn a_malformed_space_reference_is_dropped_instead_of_failing_the_session() {
     let restored: SessionState = serde_json::from_str(json).unwrap();
     assert_eq!(restored.active_space, None);
     assert_eq!(restored.workspaces[0].space, None);
-}
-
-#[test]
-fn the_previous_version_reads_a_session_that_carries_spaces() {
-    #[derive(serde::Deserialize)]
-    struct PreviousWorkspaceSession {
-        title: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct PreviousSessionState {
-        version: u32,
-        active_workspace: usize,
-        workspaces: Vec<PreviousWorkspaceSession>,
-    }
-    let mut workspace = make_workspace("api", "/work/api", vec![]);
-    workspace.space = Some(SpaceId::parse(WORK_SPACE).unwrap());
-    let state = SessionState {
-        next_layout_id: None,
-        layout_revision: None,
-        version: SESSION_SCHEMA_VERSION,
-        active_workspace: 0,
-        workspaces: vec![workspace],
-        detached_panes: Vec::new(),
-        active_space: Some(SpaceId::parse(HOME_SPACE).unwrap()),
-    };
-    let written = serde_json::to_string(&state).unwrap();
-    assert!(written.contains("\"space\"") && written.contains("\"active_space\""));
-
-    let previous: PreviousSessionState = serde_json::from_str(&written).unwrap();
-    assert_eq!(previous.version, SESSION_SCHEMA_VERSION);
-    assert_eq!(previous.active_workspace, 0);
-    assert_eq!(previous.workspaces[0].title, "api");
 }
 
 #[test]

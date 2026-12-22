@@ -51,8 +51,8 @@ impl SpawnHome {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::terminal) fn at(home: &std::path::Path) -> Self {
+    #[cfg(all(test, unix))]
+    fn at(home: &std::path::Path) -> Self {
         Self {
             shell_integration_dir: Some(crate::runtime_paths::shell_integration_dir_in(home)),
             helper_bin_dir: crate::ai_hooks::extract::extract_binaries_in_home(home),
@@ -67,35 +67,7 @@ impl SpawnHome {
     }
 }
 
-#[cfg(test)]
-fn test_spawn_home() -> std::path::PathBuf {
-    std::env::temp_dir().join("paneflow-tests-home")
-}
-
 impl TerminalState {
-    #[cfg(test)]
-    pub(in crate::terminal) fn resolve_spawn_params_with_profile(
-        working_directory: Option<std::path::PathBuf>,
-        workspace_id: u64,
-        surface_id: u64,
-        initial_size: Option<(usize, usize)>,
-        user_env: Option<std::collections::HashMap<String, String>>,
-        profile: TerminalSurfaceProfile,
-    ) -> SpawnParams {
-        Self::resolve_spawn_launch_in(
-            &paneflow_config::loader::load_config(),
-            working_directory,
-            workspace_id,
-            surface_id,
-            initial_size,
-            None,
-            user_env,
-            profile,
-            SpawnHome::at(&test_spawn_home()),
-        )
-        .0
-    }
-
     #[allow(
         clippy::too_many_arguments,
         reason = "the spawn request fields, each layer of the environment kept apart for its precedence"

@@ -142,11 +142,6 @@ impl PaneFlowApp {
 mod tests {
     use super::*;
 
-    use gpui::{
-        AvailableSpace, InteractiveElement, ParentElement, Styled, TestAppContext, div, point, px,
-        size,
-    };
-
     #[test]
     fn a_dragged_tab_shows_a_drop_line_only_in_another_workspace() {
         assert!(!leaves_its_workspace(Some(0), 0));
@@ -208,63 +203,5 @@ mod tests {
                 workspace: Some(2)
             }
         );
-    }
-
-    #[gpui::test]
-    fn a_drop_divider_spans_the_rail_and_reaches_over_its_neighbors(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(
-                AvailableSpace::Definite(px(SIDEBAR_WIDTH)),
-                AvailableSpace::Definite(px(100.)),
-            ),
-            |_, _| {
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(div().h(px(30.)))
-                    .child(
-                        div()
-                            .h(px(SIDEBAR_ROW_SPACING))
-                            .flex_none()
-                            .relative()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(-SIDEBAR_DROP_BAND_REACH))
-                                    .w_full()
-                                    .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
-                                    .h(px(SIDEBAR_ROW_SPACING + SIDEBAR_DROP_BAND_REACH * 2.0))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .debug_selector(|| "band".into())
-                                    .child(
-                                        div()
-                                            .h(px(SIDEBAR_DROP_LINE_PX))
-                                            .w_full()
-                                            .bg(gpui::rgb(0xff0000))
-                                            .debug_selector(|| "line".into()),
-                                    ),
-                            ),
-                    )
-            },
-        );
-        let band = cx.debug_bounds("band").expect("drop band not painted");
-        let line = cx.debug_bounds("line").expect("drop line not painted");
-
-        assert_eq!(band.size.width, px(SIDEBAR_WIDTH));
-        assert_eq!(
-            line.size.width,
-            px(SIDEBAR_WIDTH - 2. * (SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
-        );
-        assert_eq!(band.origin.y, px(30.) - px(SIDEBAR_DROP_BAND_REACH));
-        assert_eq!(
-            band.size.height,
-            px(SIDEBAR_ROW_SPACING + SIDEBAR_DROP_BAND_REACH * 2.0)
-        );
-        assert_eq!(line.origin.y, px(30.) + px(SIDEBAR_ROW_SPACING / 2.0 - 1.0));
     }
 }

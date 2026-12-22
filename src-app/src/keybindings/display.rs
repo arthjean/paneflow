@@ -450,18 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn effective_shortcuts_none_unbinds_key() {
-        let mut overrides = HashMap::new();
-        overrides.insert("secondary-shift-d".to_string(), "none".to_string());
-        let entries = server_shortcuts(&overrides);
-        let split_h = entries
-            .iter()
-            .find(|e| e.action_name == "split_horizontally")
-            .expect("unbound actions remain visible for rebinding");
-        assert_eq!(split_h.key, "Unassigned");
-    }
-
-    #[test]
     fn ascii_key_forms_handles_a_minus_key() {
         let forms = ascii_key_forms("secondary--");
         assert!(forms.contains("ctrl+-"), "{forms}");

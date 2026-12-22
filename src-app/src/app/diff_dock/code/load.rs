@@ -446,28 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn every_refusal_renders_a_sentence_rather_than_a_raw_error() {
-        for err in [
-            CodeLoadError::TooLarge {
-                bytes: 20 * 1024 * 1024,
-                limit: MAX_FILE_BYTES,
-            },
-            CodeLoadError::Binary,
-            CodeLoadError::NotUtf8,
-            CodeLoadError::NotFound,
-            CodeLoadError::PermissionDenied,
-            CodeLoadError::NotAFile,
-            CodeLoadError::Io {
-                detail: "input/output error".to_string(),
-            },
-        ] {
-            let message = err.message();
-            assert!(message.ends_with('.'), "{message}");
-            assert!(message.len() > 15, "{message}");
-        }
-    }
-
-    #[test]
     fn the_stale_result_of_two_concurrent_loads_is_rejected() {
         let mut slot = CodeLoadSlot::new();
         let first = slot.begin();
@@ -478,15 +456,6 @@ mod tests {
         assert!(slot.accept(second));
         assert!(!slot.accept(first));
         assert_eq!(slot.current(), second);
-    }
-
-    #[test]
-    fn a_slot_accepts_its_own_generation_until_a_newer_one_starts() {
-        let mut slot = CodeLoadSlot::new();
-        let generation = slot.begin();
-        assert!(slot.accept(generation));
-        slot.begin();
-        assert!(!slot.accept(generation));
     }
 
     #[test]

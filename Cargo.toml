@@ -32,7 +32,6 @@ members = [
     "crates/paneflow-telemetry",
     "crates/paneflow-terminal-ghostty",
     "crates/paneflow-textdiff",
-    "crates/paneflow-wayland-inject",
     "crates/paneflow-wire",
     "src-app",
 ]

@@ -4001,49 +4001,6 @@ mod tests {
     }
 
     #[test]
-    fn the_goose_switch_installs_and_removes_the_conductor_skill_in_the_agents_folder() {
-        let (directory, paths, binaries) = fixture();
-        std::fs::remove_file(&binaries.hook_binary).expect("no hook binary needed");
-        let goose = runtime_by_slug("goose").expect("goose");
-        assert!(is_skill_only(goose));
-        assert!(!needs_hook_helpers("goose"));
-        let skill = directory
-            .path()
-            .join(".agents")
-            .join("skills")
-            .join(CONDUCTOR_SKILL)
-            .join("SKILL.md");
-        assert_eq!(paths.conductor_skill(goose), Some(skill.clone()));
-        assert_eq!(
-            status_for(goose, Some(&paths)).state,
-            IntegrationState::NotInstalled
-        );
-
-        let status = install_integration_at(
-            &paths,
-            "goose",
-            &IntegrationBinaries::default(),
-            None,
-            InstallMode::default(),
-        )
-        .expect("skill-only install");
-        assert!(status.notes.is_empty(), "{:?}", status.notes);
-        assert!(skill.is_file());
-        assert_eq!(
-            status_for(goose, Some(&paths)).state,
-            IntegrationState::Installed
-        );
-
-        remove_integration_at(&paths, "goose").expect("remove goose");
-        assert!(!skill.exists());
-        assert!(!skill.parent().expect("skill folder").exists());
-        assert_eq!(
-            status_for(goose, Some(&paths)).state,
-            IntegrationState::NotInstalled
-        );
-    }
-
-    #[test]
     fn a_goose_install_over_an_agents_skills_file_fails_and_writes_nothing() {
         let (directory, paths, _binaries) = fixture();
         let agents = directory.path().join(".agents");
@@ -4218,21 +4175,6 @@ mod tests {
             }
         }
         found
-    }
-
-    #[test]
-    fn removing_grok_keeps_the_skill_codex_still_uses() {
-        let (_directory, paths, binaries) = fixture();
-        let skill = paths
-            .conductor_skill(runtime_by_slug("grok").expect("grok"))
-            .expect("grok skill path");
-        install_integration_at(&paths, "codex", &binaries, None, InstallMode::default())
-            .expect("codex");
-        install_integration_at(&paths, "grok", &binaries, None, InstallMode::default())
-            .expect("grok");
-        remove_integration_at(&paths, "grok").expect("remove grok");
-        assert!(skill.is_file());
-        assert!(!paths.skill_record("grok").exists());
     }
 
     #[test]

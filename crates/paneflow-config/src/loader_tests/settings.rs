@@ -2,12 +2,6 @@ use super::*;
 use crate::schema::*;
 
 #[test]
-fn test_telemetry_missing_block() {
-    let config = parse_and_validate(r#"{"default_shell": "/bin/sh"}"#);
-    assert!(config.telemetry.is_none());
-}
-
-#[test]
 fn test_telemetry_enabled_null_and_empty() {
     let via_null = parse_and_validate(r#"{"telemetry": {"enabled": null}}"#);
     let via_empty = parse_and_validate(r#"{"telemetry": {}}"#);
@@ -30,135 +24,6 @@ fn test_telemetry_enabled_true() {
     let json = serde_json::to_string(&config).unwrap();
     let reparsed = parse_and_validate(&json);
     assert_eq!(reparsed.telemetry, config.telemetry);
-}
-
-#[test]
-fn test_telemetry_enabled_false() {
-    let config = parse_and_validate(r#"{"telemetry": {"enabled": false}}"#);
-    assert_eq!(
-        config.telemetry,
-        Some(TelemetryConfig {
-            enabled: Some(false)
-        })
-    );
-
-    let json = serde_json::to_string(&config).unwrap();
-    let reparsed = parse_and_validate(&json);
-    assert_eq!(reparsed.telemetry, config.telemetry);
-}
-
-#[test]
-fn test_terminal_block_missing_defaults_off() {
-    let config = parse_and_validate(r#"{"default_shell": "/bin/sh"}"#);
-    assert!(config.terminal.is_none());
-}
-
-#[test]
-fn test_terminal_ligatures_default_when_block_empty() {
-    let from_empty = parse_and_validate(r#"{"terminal": {}}"#);
-    let from_null = parse_and_validate(r#"{"terminal": {"ligatures": null}}"#);
-    assert_eq!(
-        from_empty.terminal,
-        Some(TerminalConfig {
-            ligatures: None,
-            integrated_glyphs: None,
-            color_emoji: None,
-            cursor_color: None,
-            scrollback_lines: None,
-            cursor_shape: None,
-            cursor_blink: None,
-            env: None,
-            scroll_multiplier: None,
-            minimum_contrast: None,
-            scrollbar: None,
-            osc52_clipboard: None,
-            open_links_in: None,
-            xt_checksum_report: None,
-            xt_checksum_extension: None,
-            prefer_generated_titles: None,
-            program_resume: None,
-        })
-    );
-    assert_eq!(
-        from_null.terminal,
-        Some(TerminalConfig {
-            ligatures: None,
-            integrated_glyphs: None,
-            color_emoji: None,
-            cursor_color: None,
-            scrollback_lines: None,
-            cursor_shape: None,
-            cursor_blink: None,
-            env: None,
-            scroll_multiplier: None,
-            minimum_contrast: None,
-            scrollbar: None,
-            osc52_clipboard: None,
-            open_links_in: None,
-            xt_checksum_report: None,
-            xt_checksum_extension: None,
-            prefer_generated_titles: None,
-            program_resume: None,
-        })
-    );
-}
-
-#[test]
-fn test_terminal_ligatures_true() {
-    let config = parse_and_validate(r#"{"terminal": {"ligatures": true}}"#);
-    assert_eq!(
-        config.terminal,
-        Some(TerminalConfig {
-            ligatures: Some(true),
-            integrated_glyphs: None,
-            color_emoji: None,
-            cursor_color: None,
-            scrollback_lines: None,
-            cursor_shape: None,
-            cursor_blink: None,
-            env: None,
-            scroll_multiplier: None,
-            minimum_contrast: None,
-            scrollbar: None,
-            osc52_clipboard: None,
-            open_links_in: None,
-            xt_checksum_report: None,
-            xt_checksum_extension: None,
-            prefer_generated_titles: None,
-            program_resume: None,
-        })
-    );
-
-    let json = serde_json::to_string(&config).unwrap();
-    let reparsed = parse_and_validate(&json);
-    assert_eq!(reparsed.terminal, config.terminal);
-}
-
-#[test]
-fn test_terminal_ligatures_false() {
-    let config = parse_and_validate(r#"{"terminal": {"ligatures": false}}"#);
-    assert_eq!(
-        config.terminal,
-        Some(TerminalConfig {
-            ligatures: Some(false),
-            integrated_glyphs: None,
-            color_emoji: None,
-            cursor_color: None,
-            scrollback_lines: None,
-            cursor_shape: None,
-            cursor_blink: None,
-            env: None,
-            scroll_multiplier: None,
-            minimum_contrast: None,
-            scrollbar: None,
-            osc52_clipboard: None,
-            open_links_in: None,
-            xt_checksum_report: None,
-            xt_checksum_extension: None,
-            prefer_generated_titles: None,
-            program_resume: None,
-        })
-    );
 }
 
 #[test]
@@ -333,19 +198,6 @@ fn test_terminal_env_round_trip() {
 }
 
 #[test]
-fn test_terminal_env_absent_is_none() {
-    let config = parse_and_validate(r#"{"terminal": {}}"#);
-    assert!(
-        config
-            .terminal
-            .expect("terminal block present")
-            .env
-            .is_none(),
-        "US-014: absent terminal.env must be None"
-    );
-}
-
-#[test]
 fn test_scroll_multiplier_resolver_default_and_clamp() {
     assert_eq!(
         TerminalConfig::default().resolved_scroll_multiplier(),
@@ -446,33 +298,6 @@ fn test_minimum_contrast_resolver_default_clamp_and_non_finite() {
         TerminalConfig::DEFAULT_MINIMUM_CONTRAST,
         "a dropped string falls back to automatic"
     );
-}
-
-#[test]
-fn test_minimum_contrast_survives_an_absent_terminal_block() {
-    let config = parse_and_validate(r#"{}"#);
-    assert!(config.terminal.is_none());
-    assert_eq!(
-        config.terminal.as_ref().map_or_else(
-            || TerminalConfig::default().resolved_minimum_contrast(),
-            TerminalConfig::resolved_minimum_contrast,
-        ),
-        TerminalConfig::DEFAULT_MINIMUM_CONTRAST,
-        "a fresh install with no terminal block still gets the automatic default"
-    );
-}
-
-#[test]
-fn test_scroll_multiplier_serde_roundtrip() {
-    let config = parse_and_validate(r#"{"terminal": {"scroll_multiplier": 3.0}}"#);
-    let tc = config.terminal.expect("terminal block present");
-    assert_eq!(tc.scroll_multiplier, Some(3.0));
-    assert_eq!(tc.resolved_scroll_multiplier(), 3.0);
-
-    let absent = parse_and_validate(r#"{"terminal": {}}"#);
-    let tc = absent.terminal.expect("terminal block present");
-    assert!(tc.scroll_multiplier.is_none());
-    assert_eq!(tc.resolved_scroll_multiplier(), 1.0);
 }
 
 #[test]

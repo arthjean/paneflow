@@ -2,8 +2,6 @@ pub(crate) const EDITOR_CORPUS_SEED: u64 = 0x4544_4954_4f52_5f31;
 
 pub(crate) const HIGHLIGHTED_RUST_BYTES: usize = 295_000;
 
-pub(crate) const MINIFIED_JSON_CHARS: usize = 10_000;
-
 struct Lcg(u64);
 
 impl Lcg {
@@ -308,36 +306,3 @@ const HTML_FIXTURE: &str = r#"<!DOCTYPE html>
 </body>
 </html>
 "#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn corpora_are_deterministic_and_sized() {
-        for target in [4_096usize, HIGHLIGHTED_RUST_BYTES] {
-            let first = rust_source(target);
-            assert_eq!(first, rust_source(target), "the rust corpus must be stable");
-            assert!(first.len() <= target, "{} > {target}", first.len());
-            assert!(first.len() + 512 > target, "{} is too short", first.len());
-            assert!(first.ends_with('\n'));
-        }
-        let markdown = markdown_source(64_000);
-        assert_eq!(markdown, markdown_source(64_000));
-        assert!(markdown.contains("```rust"), "markdown carries fenced code");
-        assert!(markdown.contains('`'), "markdown carries inline code");
-        let json = minified_json_line(MINIFIED_JSON_CHARS);
-        assert_eq!(json, minified_json_line(MINIFIED_JSON_CHARS));
-        assert_eq!(json.lines().count(), 1, "the json corpus is a single line");
-        assert_eq!(json.trim_end().len(), MINIFIED_JSON_CHARS);
-    }
-    #[test]
-    fn the_json_corpus_stays_valid_at_every_size() {
-        for target in [64usize, 2_048, MINIFIED_JSON_CHARS] {
-            let line = minified_json_line(target);
-            assert_eq!(line.trim_end().len(), target, "target {target}");
-            assert!(line.starts_with('{'), "target {target}");
-            assert!(line.trim_end().ends_with("\"}"), "target {target}");
-        }
-    }
-}

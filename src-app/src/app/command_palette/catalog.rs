@@ -1922,34 +1922,6 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_offers_no_mcp_page_and_no_command_answers_to_mcp() {
-        let automations = COMMANDS
-            .iter()
-            .find(|command| command.label == "Automations")
-            .expect("the scripting help entry");
-        assert!(
-            crate::app::command_palette::matcher::match_entry(
-                automations.label,
-                None,
-                automations.keywords,
-                "mcp"
-            )
-            .is_none()
-        );
-        for command in COMMANDS {
-            assert!(
-                !command.label.to_lowercase().contains("mcp")
-                    && !command.keywords.to_lowercase().contains("mcp"),
-                "{}",
-                command.label
-            );
-        }
-        for (label, _) in SETTINGS_PAGES {
-            assert!(!label.to_lowercase().contains("mcp"), "{label}");
-        }
-    }
-
-    #[test]
     fn labels_are_unique() {
         let mut seen = std::collections::HashSet::new();
         for command in COMMANDS {
