@@ -446,6 +446,7 @@ impl HostLinkEnd {
 pub(crate) enum HostLinkState {
     Attaching,
     Attached,
+    CatchingUp,
     Reconnecting,
     Ended(HostLinkEnd),
     Unavailable(String),
@@ -453,7 +454,7 @@ pub(crate) enum HostLinkState {
 
 impl HostLinkState {
     pub(crate) fn accepts_input(&self) -> bool {
-        matches!(self, Self::Attaching | Self::Attached)
+        matches!(self, Self::Attaching | Self::Attached | Self::CatchingUp)
     }
 }
 
@@ -1422,6 +1423,7 @@ mod tests {
             HostLinkEnd::from_reconnection(SessionReconnection::Lost, SessionGeneration::FIRST);
         assert_eq!(lost.kind, HostLinkEndKind::Lost);
         assert!(!HostLinkState::Ended(lost).accepts_input());
+        assert!(HostLinkState::CatchingUp.accepts_input());
         assert!(!HostLinkState::Reconnecting.accepts_input());
         assert!(HostLinkState::Attaching.accepts_input());
     }

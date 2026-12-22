@@ -152,30 +152,14 @@ impl ControlLane {
             data: None,
         })
     }
-}
 
-impl WorkerLane for ControlLane {
-    fn agent_projections(&self) -> Option<Vec<Value>> {
-        Some(self.worker.upgrade()?.lock_state().snapshot())
-    }
-
-    fn save_layout(&self) -> Result<(), String> {
-        self.worker()
-            .map_err(|error| error.message)?
-            .layout
-            .checkpoint()
-    }
-
-    fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
-        self.worker.upgrade()?.layout.terminal_address(session)
-    }
-
-    fn handle_binding(
+    fn run_binding(
         &self,
+        worker: &Arc<Worker>,
         caller: &LaneCaller<'_>,
-        workspace: u64,
-        surface: u64,
-        request: BindingRequest<'_>,
+        (workspace, surface): (u64, u64),
+        revision: u64,
+        binding: paneflow_api::methods::config::KeyBindingRow,
     ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
             BindingTarget, CONFIG_ERROR, InvokeContext, InvokeParams, RunStatus,
@@ -183,10 +167,6 @@ impl WorkerLane for ControlLane {
         use paneflow_api::methods::events::EventIds;
         use serde_json::json;
 
-        let worker = self.worker()?;
-        let Some((revision, binding)) = worker.config.key_binding(request) else {
-            return Ok(BindingOutcome::Unbound);
-        };
         if surface == 0
             && *caller.principal != paneflow_api::Principal::Window
             && !(binding.target == BindingTarget::Builtin && builtin::is_client(&binding.action))
@@ -198,9 +178,9 @@ impl WorkerLane for ControlLane {
             });
         }
         if binding.target == BindingTarget::Builtin {
-            return builtin::dispatch(&worker, caller.principal, workspace, surface, binding);
+            return builtin::dispatch(worker, caller.principal, workspace, surface, binding);
         }
-        let connection = self.connection_of(&worker, caller);
+        let connection = self.connection_of(worker, caller);
         let params = InvokeParams {
             name: binding.action,
             args: binding.args,
@@ -244,6 +224,38 @@ impl WorkerLane for ControlLane {
                 Err(error)
             }
         }
+    }
+}
+
+impl WorkerLane for ControlLane {
+    fn agent_projections(&self) -> Option<Vec<Value>> {
+        Some(self.worker.upgrade()?.lock_state().snapshot())
+    }
+
+    fn save_layout(&self) -> Result<(), String> {
+        self.worker()
+            .map_err(|error| error.message)?
+            .layout
+            .checkpoint()
+    }
+
+    fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
+        self.worker.upgrade()?.layout.terminal_address(session)
+    }
+
+    fn handle_binding(
+        &self,
+        caller: &LaneCaller<'_>,
+        workspace: u64,
+        surface: u64,
+        request: BindingRequest<'_>,
+    ) -> Result<BindingOutcome, LaneError> {
+        let worker = self.worker()?;
+        let Some((revision, binding)) = worker.config.key_binding(request) else {
+            return Ok(BindingOutcome::Unbound);
+        };
+        self.run_binding(&worker, caller, (workspace, surface), revision, binding)
+            .map_err(LaneError::of_action)
     }
 
     fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool> {

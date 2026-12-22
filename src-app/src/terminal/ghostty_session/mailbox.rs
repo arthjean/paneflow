@@ -159,25 +159,14 @@ impl RuntimeMailbox {
             *queued_row = *row;
             return Ok(());
         }
-        if let RuntimeMessage::RestoreCheckpoint { snapshot } = message {
-            for queued in state.queue.iter_mut() {
-                if let RuntimeMessage::RestoreCheckpoint { snapshot: pending } = queued {
-                    *pending = snapshot;
-                    return Ok(());
-                }
-            }
-            if state.control_count >= CONTROL_CAPACITY {
-                return Err(TrySendError::Full(RuntimeMessage::RestoreCheckpoint {
-                    snapshot,
-                }));
-            }
-            state.control_count += 1;
-            state
+        if matches!(message, RuntimeMessage::RestoreCheckpoint { .. })
+            && let Some(superseded) = state
                 .queue
-                .push_back(RuntimeMessage::RestoreCheckpoint { snapshot });
-            drop(state);
-            self.ready.notify_one();
-            return Ok(());
+                .iter()
+                .position(|queued| matches!(queued, RuntimeMessage::RestoreCheckpoint { .. }))
+        {
+            state.queue.remove(superseded);
+            state.control_count = state.control_count.saturating_sub(1);
         }
         if state.control_count >= CONTROL_CAPACITY {
             return Err(TrySendError::Full(message));

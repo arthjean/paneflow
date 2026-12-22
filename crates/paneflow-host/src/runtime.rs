@@ -15,7 +15,7 @@ use crate::host::{CellSize, SessionAppearance};
 use crate::process::ProcessIdentity;
 use crate::process_listing::{LISTING_INTERVAL, ListingSlot};
 use crate::protocol::{InputOrigin, MAX_CHECKPOINT_BYTES, MAX_OUTPUT_TAIL_BYTES, REQUEST_DEADLINE};
-use crate::stream::OutputStream;
+use crate::stream::{LAST_SCREEN_WINDOW, LAST_SCREENS, LastScreen, OutputStream};
 
 const READ_CHUNK_BYTES: usize = 32 * 1024;
 const PTY_INBOX_BYTES: usize = 2 * 1024 * 1024;
@@ -1799,21 +1799,7 @@ impl Session {
         };
         match command {
             Command::Checkpoint(reply) => {
-                let _ = reply.send(
-                    checkpoint(
-                        terminal,
-                        self.generation,
-                        self.shared.stream.end_offset(),
-                        self.cols,
-                        self.rows,
-                    )
-                    .map(|checkpoint| Checkpoint {
-                        cell: self.cell,
-                        appearance: self.appearance.clone(),
-                        runtime_id: self.shared.runtime_id,
-                        ..checkpoint
-                    }),
-                );
+                let _ = reply.send(self.capture());
             }
             Command::CheckpointSize(reply) => {
                 let _ = reply.send(
@@ -1887,6 +1873,50 @@ impl Session {
             Command::Stop { .. } => {}
             #[cfg(test)]
             Command::InjectPanic | Command::InjectStall(_) => {}
+        }
+    }
+
+    fn capture(&mut self) -> Result<Checkpoint, RuntimeError> {
+        let terminal = self.terminal.as_mut().ok_or(RuntimeError::NotLive)?;
+        checkpoint(
+            terminal,
+            self.generation,
+            self.shared.stream.end_offset(),
+            self.cols,
+            self.rows,
+        )
+        .map(|checkpoint| Checkpoint {
+            cell: self.cell,
+            appearance: self.appearance.clone(),
+            runtime_id: self.shared.runtime_id,
+            ..checkpoint
+        })
+    }
+
+    fn keep_last_screen(&mut self, child_exited: serde_json::Value) {
+        if !self.shared.stream.is_followed() {
+            return;
+        }
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let bytes = terminal.encode_snapshot_size().unwrap_or(usize::MAX);
+        let Some(lease) = LAST_SCREENS.reserve(bytes) else {
+            log::warn!(
+                "paneflow-host: no memory left to keep the last screen of this ended session"
+            );
+            return;
+        };
+        match self.capture() {
+            Ok(checkpoint) => self.shared.stream.keep_for_followers(LastScreen {
+                checkpoint,
+                child_exited,
+                kept_until: Instant::now() + LAST_SCREEN_WINDOW,
+                lease,
+            }),
+            Err(error) => log::warn!(
+                "paneflow-host: a client behind this ended session cannot get its last screen: {error}"
+            ),
         }
     }
 
@@ -2136,9 +2166,9 @@ impl Session {
         };
         while self.drain_inbox() {}
         self.completed = true;
-        self.shared
-            .stream
-            .append_inband(&serde_json::json!({"type": "child_exited", "exit_code": exit.code}));
+        let child_exited = serde_json::json!({"type": "child_exited", "exit_code": exit.code});
+        self.shared.stream.append_inband(&child_exited);
+        self.keep_last_screen(child_exited);
         let text = self
             .terminal
             .as_mut()

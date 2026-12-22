@@ -126,6 +126,10 @@ pub(crate) struct ControlShared {
 }
 
 impl ControlShared {
+    pub(crate) fn sweep_streams(&self) {
+        self.data.sweep();
+    }
+
     pub(super) fn close_clients(&self) {
         self.hub.close_clients();
     }
@@ -719,6 +723,11 @@ fn performed_method(action: &str) -> Option<&'static str> {
         .map(|(_, method)| *method)
 }
 
+fn action_failed(mut error: ApiError) -> ApiError {
+    let data = paneflow_api::client_key::mark_action_failed(error.data.take());
+    error.with_data(Some(data))
+}
+
 fn worker_error(error: crate::worker_lane::LaneError) -> ApiError {
     api_error(&serde_json::json!({
         "error": {"code": error.code, "message": error.message, "data": error.data}
@@ -1148,7 +1157,8 @@ impl HostApi {
                     method,
                     payload: serde_json::json!({"session":session,"generation":generation}),
                     ..call
-                })?;
+                })
+                .map_err(action_failed)?;
             }
             BindingOutcome::Client { action, args } => {
                 let mut payload = serde_json::json!({
@@ -1166,10 +1176,10 @@ impl HostApi {
                         .publish(call.client_id, "client_action", payload),
                     Delivery::Queued { .. }
                 ) {
-                    return Err(ApiError::new(
+                    return Err(action_failed(ApiError::new(
                         ErrorCode::ClientUnavailable,
                         "the caller cannot receive this action",
-                    ));
+                    )));
                 }
             }
             BindingOutcome::Shown { surface } => {
@@ -1239,12 +1249,16 @@ impl HostApi {
             };
             ApiError::new(ErrorCode::BadRequest, message)
         })?;
-        let (generation, _, _) = self.host.data_source(&session, None).map_err(|error| {
-            ApiError::new(
-                ErrorCode::NotFound,
-                format!("surface {session} has no terminal data to offer: {error}"),
-            )
-        })?;
+        let (generation, _, _) = self
+            .shared
+            .data
+            .source_for(&self.host, &session, None, &self.origin, principal)
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("surface {session} has no terminal data to offer: {error}"),
+                )
+            })?;
         let address = self
             .host
             .worker_lane()

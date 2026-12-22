@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::runtime::OutputSlice;
+use crate::runtime::{Checkpoint, OutputSlice};
 use crate::tail::{OutputTail, TailEvicted};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,60 @@ pub struct StreamStatus {
     pub allocated_bytes: usize,
 }
 
+pub const LAST_SCREEN_WINDOW: Duration = paneflow_wire::data::RESUME_WINDOW.saturating_mul(3);
+
+pub static LAST_SCREENS: ScreenBudget =
+    ScreenBudget::new(crate::host::CHECKPOINT_STAGING_BUDGET_BYTES);
+
+#[derive(Debug)]
+pub struct ScreenBudget {
+    limit: usize,
+    held: AtomicUsize,
+}
+
+impl ScreenBudget {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            held: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn reserve(&'static self, bytes: usize) -> Option<ScreenLease> {
+        self.held
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(bytes).filter(|total| *total <= self.limit)
+            })
+            .ok()
+            .map(|_| ScreenLease {
+                budget: self,
+                bytes,
+            })
+    }
+}
+
+#[derive(Debug)]
+pub struct ScreenLease {
+    budget: &'static ScreenBudget,
+    bytes: usize,
+}
+
+impl Drop for ScreenLease {
+    fn drop(&mut self) {
+        self.budget.held.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug)]
+pub struct LastScreen {
+    pub checkpoint: Checkpoint,
+    pub child_exited: serde_json::Value,
+    pub kept_until: Instant,
+    pub lease: ScreenLease,
+}
+
 struct StreamState {
+    last_screen: Option<Arc<LastScreen>>,
     tail: Option<OutputTail>,
     end_offset: u64,
     live: bool,
@@ -47,12 +101,33 @@ impl StreamState {
 pub struct OutputStream {
     state: Mutex<StreamState>,
     changed: Condvar,
+    followers: AtomicUsize,
+}
+
+pub struct StreamFollower(Arc<OutputStream>);
+
+impl std::ops::Deref for StreamFollower {
+    type Target = OutputStream;
+
+    fn deref(&self) -> &OutputStream {
+        &self.0
+    }
+}
+
+impl Drop for StreamFollower {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        if self.0.followers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            state.last_screen = None;
+        }
+    }
 }
 
 impl OutputStream {
     pub fn new(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(StreamState {
+                last_screen: None,
                 tail: Some(OutputTail::new(capacity)),
                 end_offset: 0,
                 live: true,
@@ -60,7 +135,37 @@ impl OutputStream {
                 inband: VecDeque::new(),
             }),
             changed: Condvar::new(),
+            followers: AtomicUsize::new(0),
         })
+    }
+
+    pub fn follow(self: &Arc<Self>) -> StreamFollower {
+        self.followers.fetch_add(1, Ordering::AcqRel);
+        StreamFollower(Arc::clone(self))
+    }
+
+    pub fn is_followed(&self) -> bool {
+        self.followers.load(Ordering::Acquire) > 0
+    }
+
+    pub fn keep_for_followers(&self, screen: LastScreen) {
+        let mut state = self.lock();
+        if self.is_followed() {
+            state.last_screen = Some(Arc::new(screen));
+        }
+    }
+
+    pub fn last_screen(&self) -> Option<Arc<LastScreen>> {
+        self.lock()
+            .last_screen
+            .clone()
+            .filter(|screen| Instant::now() < screen.kept_until)
+    }
+
+    pub fn forget_stale_screen(&self) {
+        self.lock()
+            .last_screen
+            .take_if(|screen| Instant::now() >= screen.kept_until);
     }
 
     fn lock(&self) -> MutexGuard<'_, StreamState> {
@@ -271,6 +376,61 @@ mod tests {
         assert_eq!(stream.read(10, 4).unwrap().end_offset, 10);
         assert!(!stream.read(10, 4).unwrap().live);
         assert!(stream.read(8, 4).is_err(), "released bytes are evicted");
+    }
+
+    #[test]
+    fn the_last_screen_outlives_the_tail_until_its_last_follower_leaves() {
+        static BUDGET: ScreenBudget = ScreenBudget::new(5);
+        let screen = |kept_until: Instant| LastScreen {
+            checkpoint: Checkpoint {
+                generation: paneflow_config::schema::SessionGeneration::FIRST,
+                offset: 5,
+                cols: 80,
+                rows: 24,
+                snapshot: vec![1, 2, 3],
+                cell: crate::host::CellSize {
+                    width: 8,
+                    height: 16,
+                },
+                appearance: None,
+                runtime_id: 7,
+            },
+            child_exited: serde_json::json!({"type": "child_exited"}),
+            kept_until,
+            lease: BUDGET.reserve(3).expect("room for one screen"),
+        };
+        let later = Instant::now() + LAST_SCREEN_WINDOW;
+        let unwatched = OutputStream::new(4);
+        unwatched.keep_for_followers(screen(later));
+        assert!(unwatched.last_screen().is_none());
+
+        let stream = OutputStream::new(4);
+        let (behind, reopened) = (stream.follow(), stream.follow());
+        stream.append(b"final");
+        stream.keep_for_followers(screen(later));
+        assert!(
+            BUDGET.reserve(3).is_none(),
+            "the kept screen fills the budget"
+        );
+        stream.finish();
+        stream.release();
+        drop(behind);
+        assert_eq!(
+            reopened.last_screen().unwrap().checkpoint.snapshot,
+            [1, 2, 3]
+        );
+        drop(reopened);
+        assert!(stream.last_screen().is_none());
+
+        let idle = stream.follow();
+        stream.keep_for_followers(screen(Instant::now()));
+        assert!(stream.last_screen().is_none());
+        stream.forget_stale_screen();
+        assert!(
+            BUDGET.reserve(5).is_some(),
+            "a client that never closes does not hold the memory"
+        );
+        drop(idle);
     }
 
     #[test]

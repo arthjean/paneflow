@@ -97,6 +97,12 @@ struct CompletedRuntime {
     final_offset: u64,
 }
 
+struct EndedStream {
+    generation: SessionGeneration,
+    runtime_id: u64,
+    stream: Weak<crate::stream::OutputStream>,
+}
+
 struct QueuedFinalText {
     generation: SessionGeneration,
     text: Arc<str>,
@@ -108,6 +114,7 @@ struct SessionRecord {
     manifest: Arc<Mutex<SessionManifest>>,
     runtime: Option<Arc<SessionRuntime>>,
     completed: Option<CompletedRuntime>,
+    ended_stream: Option<EndedStream>,
     queued_final_text: QueuedFinalTextSlot,
     launch: Option<PendingLaunch>,
     seed: Arc<Mutex<SeedLedger>>,
@@ -124,6 +131,7 @@ impl SessionRecord {
             manifest,
             runtime: None,
             completed: None,
+            ended_stream: None,
             queued_final_text: Arc::new(Mutex::new(None)),
             launch: None,
             seed: Arc::new(Mutex::new(SeedLedger::default())),
@@ -486,6 +494,9 @@ impl SessionHost {
 
     pub fn run_maintenance(&self) {
         self.trim_terminated_records();
+        if let Some(shared) = self.control_shared.get() {
+            shared.sweep_streams();
+        }
         let evicted =
             crate::cold_text::enforce_budget(&self.home, crate::cold_text::COLD_TEXT_BUDGET_BYTES);
         if evicted > 0 {
@@ -2912,6 +2923,21 @@ impl SessionHost {
         })
     }
 
+    pub(crate) fn ended_data_source(
+        &self,
+        session: &SessionId,
+    ) -> Option<(SessionGeneration, u64, Arc<crate::stream::OutputStream>)> {
+        let sessions = self.lock_sessions();
+        let record = sessions.get(session)?;
+        let ended = record
+            .ended_stream
+            .as_ref()
+            .filter(|ended| ended.generation == record.generation())?;
+        let stream = ended.stream.upgrade()?;
+        stream.last_screen()?;
+        Some((ended.generation, ended.runtime_id, stream))
+    }
+
     pub fn current_generation(&self, session: &SessionId) -> Option<SessionGeneration> {
         self.lock_sessions()
             .get(session)
@@ -3856,8 +3882,12 @@ impl SessionHost {
         }) && record
             .completed
             .is_some_and(|completed| completed.generation == generation);
-        if releasable {
-            record.runtime = None;
+        if releasable && let Some(runtime) = record.runtime.take() {
+            record.ended_stream = Some(EndedStream {
+                generation,
+                runtime_id: runtime.runtime_id(),
+                stream: Arc::downgrade(&runtime.stream()),
+            });
         }
     }
 }

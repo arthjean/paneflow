@@ -22,6 +22,16 @@ pub struct LaneError {
     pub data: Option<Value>,
 }
 
+impl LaneError {
+    #[must_use]
+    pub fn of_action(self) -> Self {
+        Self {
+            data: Some(paneflow_api::client_key::mark_action_failed(self.data)),
+            ..self
+        }
+    }
+}
+
 pub struct TeamSplit<'a> {
     pub leader: &'a Principal,
     pub anchor: u64,

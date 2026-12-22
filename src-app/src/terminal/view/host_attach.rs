@@ -59,7 +59,10 @@ fn resume_intent(
             Some((intent, intent == SessionIntent::Create))
         }
         HostLinkState::Unavailable(_) => Some((recorded, false)),
-        HostLinkState::Attaching | HostLinkState::Attached | HostLinkState::Reconnecting => None,
+        HostLinkState::Attaching
+        | HostLinkState::Attached
+        | HostLinkState::CatchingUp
+        | HostLinkState::Reconnecting => None,
     }
 }
 
@@ -531,6 +534,7 @@ impl TerminalView {
     ) -> Option<gpui::AnyElement> {
         let (text, action, secondary) = match &self.terminal.host_link {
             HostLinkState::Attaching | HostLinkState::Attached => return None,
+            HostLinkState::CatchingUp => ("Catching up with the program".into(), None, None),
             HostLinkState::Reconnecting if self.terminal.remote => {
                 ("Reconnecting".into(), None, None)
             }

@@ -351,7 +351,7 @@ pub(super) fn handle_terminal_command(
         } => {
             let _ = entered.send(());
             if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                release.recv_timeout(Duration::from_secs(30))
+                release.recv_timeout(Duration::from_secs(240))
             {
                 timed_out.store(true, Ordering::Release);
             }

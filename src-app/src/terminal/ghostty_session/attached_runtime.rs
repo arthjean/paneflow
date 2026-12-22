@@ -88,14 +88,31 @@ enum ResizeCause {
     Pane,
 }
 
+fn pressed(params: &ClientKeyParams) -> bool {
+    !matches!(
+        params.key.action,
+        paneflow_api::client_key::KeyAction::Release
+    )
+}
+
+fn pasted(params: &EventParams) -> bool {
+    matches!(params.event, SurfaceEvent::Paste { .. })
+}
+
 impl ControlRequest {
     fn acts_on_the_pane(&self) -> bool {
         match self {
-            Self::Key(params, _) => !matches!(
-                params.key.action,
-                paneflow_api::client_key::KeyAction::Release
-            ),
+            Self::Key(params, _) => pressed(params),
             Self::Claim(_) | Self::Touch(_) => true,
+            _ => false,
+        }
+    }
+
+    fn typed_by_the_user(&self) -> bool {
+        match self {
+            Self::Key(params, _) => pressed(params),
+            Self::Surface(params, _) => pasted(params),
+            Self::Input(_, origin, _) => *origin == InputOrigin::Typed,
             _ => false,
         }
     }
@@ -316,6 +333,50 @@ const HOST_HISTORY_NOT_CLEARED: &str =
 const HOST_STATE_NOT_RESET: &str =
     "The session host could not reset its terminal; the old state can come back after a restart.";
 
+const INPUT_NOT_SENT: &str = "Your last input did not reach the terminal. Type it again.";
+const INPUT_UNCONFIRMED: &str =
+    "Your last input may not have reached the terminal. Check the screen before you type it again.";
+
+fn refuse_input(
+    inner: &SessionInner,
+    input_kind: &'static str,
+    error: impl std::fmt::Display,
+    notice: &str,
+) {
+    reject_input(inner, input_kind, error);
+    if !inner.input_refusal_shown.swap(true, Ordering::AcqRel) {
+        let _ = inner
+            .events_tx
+            .unbounded_send(GhosttyUiEvent::HostNotice(notice.to_owned()));
+    }
+}
+
+fn refuse_after_call(
+    inner: &SessionInner,
+    input_kind: &'static str,
+    error: &HostClientError,
+    by_the_user: bool,
+) {
+    let unconfirmed =
+        error.is_connection_loss() || error.code() == Some(paneflow_host::protocol::ERR_DEADLINE);
+    let notice = if unconfirmed {
+        INPUT_UNCONFIRMED
+    } else {
+        INPUT_NOT_SENT
+    };
+    let received = error.is_action_failure();
+    let message = format!("{error}; input not resent");
+    if by_the_user && !received && !error.is_session_gone() {
+        refuse_input(inner, input_kind, message, notice);
+    } else {
+        reject_input(inner, input_kind, message);
+    }
+}
+
+fn input_delivered(inner: &SessionInner) {
+    inner.input_refusal_shown.store(false, Ordering::Release);
+}
+
 struct ControlLink {
     tx: Arc<SyncSender<ControlRequest>>,
     window_resize_waits: Arc<AtomicBool>,
@@ -391,11 +452,14 @@ impl ControlLink {
     fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
         match self.tx.try_send(request) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => reject_input(
-                inner,
-                "host",
-                "the host control queue is full; input discarded before it was sent",
-            ),
+            Err(TrySendError::Full(request)) => {
+                let error = "the host control queue is full; input discarded before it was sent";
+                if request.typed_by_the_user() {
+                    refuse_input(inner, "host", error, INPUT_NOT_SENT);
+                } else {
+                    reject_input(inner, "host", error);
+                }
+            }
             Err(TrySendError::Disconnected(_)) => reject_input(
                 inner,
                 "host",
@@ -713,8 +777,9 @@ impl HostControl {
         matches!(
             self.attachment.route,
             crate::terminal::host_link::HostRoute::Remote(_)
-        ) && (error.is_session_gone()
-            || error.code() == Some(paneflow_host::worker_lane::ERR_NOT_FOUND))
+        ) && !error.is_action_failure()
+            && (error.is_session_gone()
+                || error.code() == Some(paneflow_host::worker_lane::ERR_NOT_FOUND))
     }
 
     fn note_input_failure(&mut self, error: &HostClientError) {
@@ -750,23 +815,21 @@ impl HostControl {
         mut params: ClientKeyParams,
     ) {
         params.attachment = Some(self.surface_attachment());
+        let pressed = pressed(&params);
         let Some(client) = self.lane(inner, link) else {
-            reject_input(inner, "key", "the session is not attached; input discarded");
+            self.refuse_unattached(inner, link, "key", pressed);
             return;
         };
-        let pressed = !matches!(
-            params.key.action,
-            paneflow_api::client_key::KeyAction::Release
-        );
         match client.call("client.key", serde_json::json!(params)) {
             Ok(reply) => {
+                input_delivered(inner);
                 if let Some(owner) = reply["owner"].as_str().filter(|_| pressed) {
                     self.owned_elsewhere(link, inner, owner);
                 }
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                reject_input(inner, "key", format!("{error}; input not resent"));
+                refuse_after_call(inner, "key", &error, pressed);
             }
         }
     }
@@ -778,12 +841,9 @@ impl HostControl {
         mut params: EventParams,
     ) {
         params.attachment = Some(self.surface_attachment());
+        let pasted = pasted(&params);
         let Some(client) = self.lane(inner, link) else {
-            reject_input(
-                inner,
-                "surface",
-                "the session is not attached; input discarded",
-            );
+            self.refuse_unattached(inner, link, "surface", pasted);
             return;
         };
         match client.call("surface.event", serde_json::json!(params)) {
@@ -802,10 +862,10 @@ impl HostControl {
                         .to_owned(),
                 ));
             }
-            Ok(_) => {}
+            Ok(_) => input_delivered(inner),
             Err(error) => {
                 self.note_input_failure(&error);
-                reject_input(inner, "surface", format!("{error}; input not resent"));
+                refuse_after_call(inner, "surface", &error, pasted);
             }
         }
     }
@@ -821,27 +881,32 @@ impl HostControl {
             return;
         }
         let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
+        let typed = origin == InputOrigin::Typed;
         let Some(client) = self.lane(inner, link) else {
-            reject_input(
-                inner,
-                "host",
-                "the session is not attached; input discarded",
-            );
+            self.refuse_unattached(inner, link, "host", typed);
             return;
         };
-        if let Err(error) = client.input_from(&session, generation, bytes, origin) {
-            if error.is_connection_loss() {
-                reject_input(
-                    inner,
-                    "host",
-                    format!(
-                        "input delivery could not be confirmed ({error}); check the terminal before sending it again"
-                    ),
-                );
-            } else {
-                reject_input(inner, "host", format!("{error}; input not resent"));
+        match client.input_from(&session, generation, bytes, origin) {
+            Ok(_) => input_delivered(inner),
+            Err(error) => {
+                refuse_after_call(inner, "host", &error, typed);
+                self.note_failure(&error);
             }
-            self.note_failure(&error);
+        }
+    }
+
+    fn refuse_unattached(
+        &self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        input_kind: &'static str,
+        by_the_user: bool,
+    ) {
+        let error = "the session is not attached; input discarded";
+        if by_the_user && !self.gone && !link.stopped() && link.ended().is_none() {
+            refuse_input(inner, input_kind, error, INPUT_NOT_SENT);
+        } else {
+            reject_input(inner, input_kind, error);
         }
     }
 
@@ -1801,14 +1866,48 @@ fn end_resumable_stream(attachment: &HostAttachment, token: data_stream::Token, 
     }
 }
 
+fn lose_link(link: &HostLinkShared, announce: &dyn Fn(HostLinkState)) {
+    if link.attached.swap(false, Ordering::AcqRel) {
+        announce(HostLinkState::Reconnecting);
+    }
+}
+
+fn regain_link(link: &HostLinkShared, announce: &dyn Fn(HostLinkState)) {
+    if !link.attached.swap(true, Ordering::AcqRel) {
+        announce(HostLinkState::CatchingUp);
+    }
+}
+
+fn server_answered(error: &data_stream::StreamOpenError) -> bool {
+    use data_stream::StreamOpenError;
+    matches!(
+        error,
+        StreamOpenError::SessionGone(_)
+            | StreamOpenError::Refused(_)
+            | StreamOpenError::Rejected(_)
+            | StreamOpenError::Closed(Some(_))
+    )
+}
+
+fn without_last_screen(mut end: HostLinkEnd) -> HostLinkEnd {
+    end.note_final_output(Some(&crate::terminal::host_link::FinalText {
+        text: String::new(),
+        available: false,
+        complete: false,
+    }));
+    end
+}
+
 fn reopen_host_stream(
     attachment: &HostAttachment,
     mailbox: &RuntimeMailbox,
     link: &HostLinkShared,
     resume: Option<(data_stream::Token, u64, InbandScanner)>,
     backoff: &mut ReconnectBackoff,
+    announce: &dyn Fn(HostLinkState),
 ) -> Option<(DataStream, InbandScanner)> {
     let mut resume = resume;
+    let mut last_screen_deadline = None;
     loop {
         if link.stopped() {
             if let Some((token, count, _)) = resume {
@@ -1840,26 +1939,34 @@ fn reopen_host_stream(
                 return None;
             }
             Err(_) => {
+                lose_link(link, announce);
                 if !backoff.wait(link) {
                     return None;
                 }
                 continue;
             }
         };
-        let same_session = client.identity().host_instance == attachment.host_instance
-            && client.inspect(&attachment.session).is_ok_and(|summary| {
-                summary.live && summary.manifest.generation == attachment.generation
-            });
-        if !same_session {
-            if let Some(end) = end_from_host(&mut client, attachment) {
+        let same_host = client.identity().host_instance == attachment.host_instance;
+        let inspected = client
+            .inspect(&attachment.session)
+            .ok()
+            .filter(|summary| same_host && summary.manifest.generation == attachment.generation);
+        let ended = if inspected.as_ref().is_some_and(|summary| summary.live) {
+            None
+        } else {
+            let Some(end) = end_from_host(&mut client, attachment) else {
+                lose_link(link, announce);
+                if !backoff.wait(link) {
+                    return None;
+                }
+                continue;
+            };
+            if inspected.is_none() {
                 finish_host_link(link, mailbox, end);
                 return None;
             }
-            if !backoff.wait(link) {
-                return None;
-            }
-            continue;
-        }
+            Some(end)
+        };
         drop(client);
         match attachment.route.open_stream(&attachment.session) {
             Ok(opened) => {
@@ -1890,15 +1997,27 @@ fn reopen_host_stream(
                     }
                 }
             }
-            Err(data_stream::StreamOpenError::SessionGone(_)) => {
-                finish_host_link(link, mailbox, HostLinkEnd::missing());
-                return None;
-            }
             Err(error) if error.surface_closed() => {
                 finish_after_close(attachment, link, mailbox);
                 return None;
             }
-            Err(_) => {
+            Err(error) => {
+                let gone = matches!(error, data_stream::StreamOpenError::SessionGone(_));
+                let answered = server_answered(&error);
+                if gone || (answered && ended.is_some()) {
+                    let give_up = *last_screen_deadline
+                        .get_or_insert_with(|| Instant::now() + EXIT_SETTLE_BUDGET);
+                    if (gone && ended.is_some()) || Instant::now() >= give_up {
+                        let end = ended.map_or_else(HostLinkEnd::missing, without_last_screen);
+                        finish_host_link(link, mailbox, end);
+                        return None;
+                    }
+                }
+                if !answered {
+                    lose_link(link, announce);
+                } else if !gone && ended.is_none() {
+                    regain_link(link, announce);
+                }
                 if !backoff.wait(link) {
                     return None;
                 }
@@ -1969,9 +2088,12 @@ fn follow_host_stream(
             }
             StreamRead::Dropped => Some((stream.token(), stream.received(), scanner)),
         };
-        link.attached.store(false, Ordering::Release);
-        announce(HostLinkState::Reconnecting);
-        match reopen_host_stream(&attachment, &mailbox, link, resume, &mut backoff) {
+        if resume.is_some() {
+            lose_link(link, &announce);
+        } else {
+            announce(HostLinkState::CatchingUp);
+        }
+        match reopen_host_stream(&attachment, &mailbox, link, resume, &mut backoff, &announce) {
             Some((reopened, reopened_scanner)) => {
                 stream = reopened;
                 scanner = reopened_scanner;
@@ -2330,82 +2452,182 @@ mod tests {
         })
     }
 
+    struct KeyedPane {
+        _stream: HostStream,
+        client: HostClient,
+        attachment: HostAttachment,
+        wire: Link,
+        workspace: serde_json::Value,
+        surface: serde_json::Value,
+        _server: crate::test_server::TestServer,
+        _home: tempfile::TempDir,
+    }
+
+    impl KeyedPane {
+        const WAIT: Duration = Duration::from_secs(30);
+
+        fn open(init_lua: &str) -> Self {
+            use serde_json::json;
+
+            let home = tempfile::tempdir().unwrap();
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            std::fs::write(
+                home.path().join("paneflow.json"),
+                json!({
+                    "default_shell": shell,
+                    "shell_integration": false,
+                    "ipc": {"orchestration": true, "scripting": true}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(home.path().join("init.lua"), init_lua).unwrap();
+            let server = crate::test_server::TestServer::start(home.path());
+            let wire = crate::control_link::link(&server.endpoint).unwrap();
+            let call = |method, params| wire.call(method, params, Self::WAIT).unwrap();
+            call("workspace.attach_all", json!({}));
+            call("workspace.create", json!({"name":"keys","cwd":home.path()}));
+            let workspace =
+                call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
+            let deadline = Instant::now() + Self::WAIT;
+            let surface = loop {
+                let view = call("workspace.view", json!({"workspace_id":workspace}));
+                let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
+                if surface["session"].is_string() {
+                    break surface.clone();
+                }
+                assert!(Instant::now() < deadline, "{view}");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            let hello = paneflow_host::ClientHello::local("paneflow-desktop-test");
+            let mut client = crate::control_link::client(&server.endpoint, &hello).unwrap();
+            let session = serde_json::from_value(surface["session"].clone()).unwrap();
+            let generation = client.inspect(&session).unwrap().manifest.generation;
+            let stream =
+                crate::terminal::host_link::open_host_stream(&server.endpoint, &session).unwrap();
+            let attachment = HostAttachment {
+                route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
+                hello,
+                session,
+                generation,
+                host_instance: client.identity().host_instance.clone(),
+            };
+            Self {
+                _stream: stream,
+                client,
+                attachment,
+                wire,
+                workspace,
+                surface,
+                _server: server,
+                _home: home,
+            }
+        }
+
+        fn key(&self, letter: &str, mods: &str) -> ClientKeyParams {
+            let text = if mods.is_empty() { letter } else { "" };
+            serde_json::from_value(serde_json::json!({
+                "workspace_id":self.workspace,"surface_id":self.surface["surface_id"],
+                "key":{"key":format!("key_{letter}"),"mods":mods,"consumed_mods":"","text":text,
+                       "unshifted_codepoint":0,"composing":false,"action":"press"}
+            }))
+            .unwrap()
+        }
+
+        fn eventually_shows(&mut self, line: &str) {
+            let deadline = Instant::now() + Self::WAIT;
+            loop {
+                let text = self.client.text(&self.attachment.session).unwrap().text;
+                if text.lines().any(|shown| shown.trim() == line) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{text}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortcut_the_server_refuses_never_says_the_key_was_lost_and_the_next_key_arrives() {
+        let mut keyed = KeyedPane::open(
+            r#"
+paneflow.action{ name = 'spin', title = 'Spin', run = function() while true do end end }
+paneflow.bind('z','spin')
+"#,
+        );
+        let remote = HostAttachment {
+            route: crate::terminal::host_link::HostRoute::Remote(keyed.wire.clone()),
+            ..keyed.attachment.clone()
+        };
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        for (attachment, typed) in [(keyed.attachment.clone(), "a"), (remote, "b")] {
+            let (pane, _pending, mut events) =
+                GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+            let mut control = HostControl::new(&attachment, Weak::new());
+            let queued = Instant::now();
+            for (letter, mods, refused) in [
+                ("t", "shift+ctrl", true),
+                ("z", "", true),
+                (typed, "", false),
+            ] {
+                let request = ControlRequest::Key(keyed.key(letter, mods), queued);
+                assert!(control.serve(&link, &pane.inner, request));
+                let answered: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+                assert!(
+                    answered
+                        .iter()
+                        .all(|event| matches!(event, GhosttyUiEvent::InputRejected(_))),
+                    "the server received {mods} {letter}: {answered:?}"
+                );
+                assert_eq!(
+                    answered.len(),
+                    usize::from(refused),
+                    "{letter}: {answered:?}"
+                );
+            }
+            assert!(!control.gone, "a refused shortcut leaves the terminal open");
+        }
+        let (session, generation) = (
+            keyed.attachment.session.clone(),
+            keyed.attachment.generation,
+        );
+        keyed.client.input(&session, generation, b"\r").unwrap();
+        let deadline = Instant::now() + KeyedPane::WAIT;
+        while !keyed.client.text(&session).unwrap().text.contains("ab") {
+            assert!(Instant::now() < deadline, "the next keys were lost");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn lua_failures_keep_the_next_key_on_the_attached_terminal() {
-        use serde_json::json;
-
-        let home = tempfile::tempdir().unwrap();
-        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-        std::fs::write(
-            home.path().join("paneflow.json"),
-            json!({
-                "default_shell": shell,
-                "shell_integration": false,
-                "ipc": {"orchestration": true, "scripting": true}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            home.path().join("init.lua"),
+        let mut keyed = KeyedPane::open(
             r#"
 paneflow.action{ name = 'broken', title = 'Broken', run = function() error('broken key') end }
 paneflow.bind('y','broken')
 "#,
-        )
-        .unwrap();
-        let server = crate::test_server::TestServer::start(home.path());
-        let wire = crate::control_link::link(&server.endpoint).unwrap();
-        let wait = Duration::from_secs(30);
-        let call = |method, params| wire.call(method, params, wait).unwrap();
-        call("workspace.attach_all", json!({}));
-        call("workspace.create", json!({"name":"keys","cwd":home.path()}));
-        let workspace = call("workspace.list", json!({}))["workspaces"][0]["workspace_id"].clone();
-        let deadline = Instant::now() + wait;
-        let surface = loop {
-            let view = call("workspace.view", json!({"workspace_id":workspace}));
-            let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
-            if surface["session"].is_string() {
-                break surface.clone();
-            }
-            assert!(Instant::now() < deadline, "{view}");
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let hello = paneflow_host::ClientHello::local("paneflow-desktop-test");
-        let mut client = crate::control_link::client(&server.endpoint, &hello).unwrap();
-        let session = serde_json::from_value(surface["session"].clone()).unwrap();
-        let generation = client.inspect(&session).unwrap().manifest.generation;
-        let _stream =
-            crate::terminal::host_link::open_host_stream(&server.endpoint, &session).unwrap();
-        let mut control = HostControl::new(
-            &HostAttachment {
-                route: crate::terminal::host_link::HostRoute::Local(server.endpoint.clone()),
-                hello,
-                session: session.clone(),
-                generation,
-                host_instance: client.identity().host_instance.clone(),
-            },
-            Weak::new(),
         );
+        let wire = keyed.wire.clone();
+        let (session, generation) = (
+            keyed.attachment.session.clone(),
+            keyed.attachment.generation,
+        );
+        let mut control = HostControl::new(&keyed.attachment, Weak::new());
         let (mirror, _pending, mut events) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let link = HostLinkShared::default();
         link.attached.store(true, Ordering::Release);
-        let key = |letter: &str| {
-            serde_json::from_value(json!({
-                "workspace_id":workspace,"surface_id":surface["surface_id"],
-                "key":{"key":format!("key_{letter}"),"mods":"","consumed_mods":"","text":letter,
-                       "unshifted_codepoint":0,"composing":false,"action":"press"}
-            }))
-            .unwrap()
-        };
         let id = wire.client_id();
-        client.input(&session, generation, b"echo PF").unwrap();
+        keyed
+            .client
+            .input(&session, generation, b"echo PF")
+            .unwrap();
         for letter in ["y", "a"] {
             assert!(control.serve(
                 &link,
                 &mirror.inner,
-                ControlRequest::Key(key(letter), Instant::now())
+                ControlRequest::Key(keyed.key(letter, ""), Instant::now())
             ));
         }
         let event = events.try_recv().unwrap();
@@ -2414,20 +2636,12 @@ paneflow.bind('y','broken')
             "{event:?}"
         );
         assert!(events.try_recv().is_err(), "the next key was lost");
-        client.input(&session, generation, b"END\r").unwrap();
-        let deadline = Instant::now() + wait;
-        loop {
-            let text = client.text(&session).unwrap().text;
-            if text.lines().any(|line| line.trim() == "PFaEND") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "{text}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        keyed.client.input(&session, generation, b"END\r").unwrap();
+        keyed.eventually_shows("PFaEND");
         assert_eq!(wire.client_id(), id);
         assert!(control.last_failure.is_none());
         wire.close();
-        control.send_key(&mirror.inner, &link, key("q"));
+        control.send_key(&mirror.inner, &link, keyed.key("q", ""));
         let event = events.try_recv().unwrap();
         assert!(
             matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("input not resent")),
@@ -2606,6 +2820,8 @@ paneflow.bind('y','broken')
     #[derive(Default)]
     struct TapCounts {
         busy_own: std::sync::atomic::AtomicBool,
+        lose_answers: std::sync::atomic::AtomicBool,
+        full_input_queue: std::sync::atomic::AtomicBool,
         hold_own: std::sync::atomic::AtomicBool,
         held: Mutex<Option<serde_json::Value>>,
         owns: std::sync::atomic::AtomicUsize,
@@ -2657,6 +2873,7 @@ paneflow.bind('y','broken')
                     Err(error)
                         if paneflow_wire::transport::is_timeout(&error)
                             && Instant::now() < deadline => {}
+                    Ok(_) if self.sent.lose_answers.load(Ordering::Acquire) => {}
                     read => return read,
                 }
             }
@@ -2673,6 +2890,17 @@ paneflow.bind('y','broken')
                 self.sent.asked.fetch_add(1, Ordering::Relaxed);
             }
             if self.swallow.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if method == "client.key" && self.sent.full_input_queue.load(Ordering::Acquire) {
+                self.sent.answer(&serde_json::json!({
+                    "type": "response",
+                    "id": request.as_ref().map(|request| request["id"].clone()),
+                    "error": {
+                        "code": "internal",
+                        "message": "pty error: the child is not reading its input; the input queue is full",
+                    },
+                }));
                 return Ok(());
             }
             if method == "surface.own" {
@@ -2929,6 +3157,87 @@ paneflow.bind('y','broken')
         }
         assert_eq!(rejected, 3, "every request is rejected, none is kept");
         assert!(not_ready, "the view shows it is not ready");
+    }
+
+    #[test]
+    fn typed_input_that_is_refused_or_unconfirmed_is_shown_once_and_never_sent_twice() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let link = HostLinkShared::default();
+        let mut control = tapped.control(&RuntimeTimings {
+            control_budget: Duration::from_secs(2),
+            control_retry: Duration::from_millis(50),
+            ..RuntimeTimings::default()
+        });
+        let mut serve = |request| assert!(control.serve(&link, &pane.inner, request));
+
+        serve(typed("NEVER_SENT\r"));
+        serve(typed("NEVER_SENT\r"));
+        take_events(&mut state, &mut events);
+        assert_eq!(state.pending_host_notices, [INPUT_NOT_SENT]);
+
+        link.attached.store(true, Ordering::Release);
+        serve(typed(&prints_once("PF_DELIVERED")));
+        let text = || {
+            tapped
+                .host
+                .text(&tapped.session)
+                .map(|answer| answer.text)
+                .unwrap_or_default()
+        };
+        eventually("the delivered command never ran", || {
+            text().contains("PF_DELIVERED")
+        });
+        tapped.sent.lose_answers.store(true, Ordering::Release);
+        serve(typed(&prints_once("PF_UNCONFIRMED")));
+        tapped.sent.lose_answers.store(false, Ordering::Release);
+        take_events(&mut state, &mut events);
+        assert_eq!(
+            state.pending_host_notices,
+            [INPUT_NOT_SENT, INPUT_UNCONFIRMED]
+        );
+        eventually("the connection never came back", || {
+            serve(typed(&prints_once("PF_AFTER")));
+            text().contains("PF_AFTER")
+        });
+        eventually("the unconfirmed command never ran", || {
+            text().contains("PF_UNCONFIRMED")
+        });
+        let text = text();
+        assert!(!text.contains("NEVER_SENT"), "{text}");
+        assert_eq!(text.matches("PF_UNCONFIRMED").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_key_the_program_has_no_room_for_shows_that_it_was_refused() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let link = HostLinkShared::default();
+        link.attached.store(true, Ordering::Release);
+        let mut control = tapped.control(&RuntimeTimings::default());
+        tapped.sent.full_input_queue.store(true, Ordering::Release);
+        let key: ClientKeyParams = serde_json::from_value(serde_json::json!({
+            "workspace_id": 1, "surface_id": 1,
+            "key": {"key":"key_a","mods":"","consumed_mods":"","text":"a",
+                    "unshifted_codepoint":0,"composing":false,"action":"press"}
+        }))
+        .unwrap();
+        control.send_key(&pane.inner, &link, key);
+        take_events(&mut state, &mut events);
+        assert_eq!(state.pending_host_notices, [INPUT_NOT_SENT]);
     }
 
     #[test]
@@ -5233,6 +5542,15 @@ paneflow.bind('y','broken')
             host.resource_report().checkpoints.refused >= 1,
             "the fresh snapshot of an evicted resume met a full staging"
         );
+        let answering = Instant::now() + Duration::from_secs(30);
+        while !seen.contains(&HostLinkState::CatchingUp) && Instant::now() < answering {
+            drain(&mut seen);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            seen.contains(&HostLinkState::CatchingUp),
+            "a pane whose server answers again takes keys while its snapshot waits: {seen:?}"
+        );
         drop(held);
 
         let reattached = Instant::now() + Duration::from_secs(30);
@@ -5420,6 +5738,7 @@ paneflow.bind('y','broken')
             &link,
             Some((token, received, scanner)),
             &mut ReconnectBackoff::new(RuntimeTimings::default()),
+            &|_| {},
         );
         assert!(reopened.is_none(), "a stopped follower reopens nothing");
 
@@ -5456,5 +5775,352 @@ paneflow.bind('y','broken')
         drop(mirror);
         host.stop(&session, Some(generation)).expect("stop");
         server.stop().expect("server stop");
+    }
+
+    struct HostedShell {
+        home: tempfile::TempDir,
+        host: Arc<paneflow_host::SessionHost>,
+        server: Option<paneflow_host::server::ServerHandle>,
+        created: paneflow_host::SessionSummary,
+        attachment: HostAttachment,
+        stream: Option<HostStream>,
+    }
+
+    impl HostedShell {
+        fn open(timings: paneflow_host::HostTimings) -> Self {
+            use paneflow_host::server::ServerHandle;
+            use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+
+            let home = tempfile::tempdir().expect("host home");
+            let endpoint = attached_host_endpoint(home.path());
+            let host = SessionHost::open(home.path(), &endpoint, timings).expect("session host");
+            let server =
+                ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).expect("host server");
+            let hello = ClientHello::local("paneflow-desktop-test");
+            let mut client = HostClient::connect(&endpoint, &hello).expect("control connection");
+            #[cfg(windows)]
+            let (shell, args) = ("cmd.exe", vec!["/Q".to_string(), "/D".to_string()]);
+            #[cfg(unix)]
+            let (shell, args) = ("/bin/sh", Vec::<String>::new());
+            let created = client
+                .create(&CreateSession {
+                    shell: Some(shell.to_string()),
+                    args,
+                    cwd: Some(home.path().display().to_string()),
+                    cols: Some(80),
+                    rows: Some(24),
+                    ..CreateSession::default()
+                })
+                .expect("hosted session");
+            let (attachment, stream) = test_attachment(&endpoint, &hello, &created);
+            Self {
+                home,
+                host,
+                server: Some(server),
+                created,
+                attachment,
+                stream: Some(stream),
+            }
+        }
+
+        fn pane(
+            &mut self,
+        ) -> (
+            crate::terminal::pty_session::TerminalState,
+            crate::terminal::pty_session::TerminalBackendEvents,
+        ) {
+            let (mut state, pending) =
+                crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+            let quick_reconnect = RuntimeTimings {
+                first_reconnect_delay: Duration::from_millis(10),
+                longest_reconnect_delay: Duration::from_millis(50),
+                ..RuntimeTimings::default()
+            };
+            state
+                .ghostty_session()
+                .start_attached(
+                    pending.ghostty.with_timings(quick_reconnect),
+                    self.attachment.clone(),
+                    self.stream.take().expect("the opened stream"),
+                    10_000,
+                )
+                .expect("attached mirror");
+            let events = state.take_backend_events();
+            state.promote();
+            (state, events)
+        }
+
+        fn session(&self) -> &paneflow_config::schema::SessionId {
+            &self.created.manifest.session
+        }
+
+        fn runs(&self, command: &str) {
+            self.host
+                .input(self.session(), None, format!("{command}\r").into_bytes())
+                .expect("the shell reads a command");
+        }
+
+        fn prints(&self, bytes: usize, last: &str) -> String {
+            let line = format!("{}\r\n", "e".repeat(70));
+            std::fs::write(
+                self.home.path().join("flood.txt"),
+                line.repeat(bytes / line.len()) + last + "\r\n",
+            )
+            .expect("the flood file");
+            #[cfg(windows)]
+            return "type flood.txt".to_owned();
+            #[cfg(unix)]
+            return "cat flood.txt".to_owned();
+        }
+
+        fn text(&self) -> String {
+            self.host
+                .text(self.session())
+                .map(|answer| answer.text)
+                .unwrap_or_default()
+        }
+
+        fn screen(&self) -> Content {
+            let checkpoint = self
+                .host
+                .checkpoint(self.session(), None)
+                .expect("checkpoint");
+            let mut terminal = data_stream::restore_snapshot(
+                &checkpoint.snapshot,
+                paneflow_host::CellSize {
+                    width: 8,
+                    height: 16,
+                },
+                10_000,
+                ghostty::TerminalAppearance::default(),
+            )
+            .expect("the checkpoint decodes");
+            content_from_ghostty(terminal.snapshot().expect("the server screen"))
+        }
+    }
+
+    impl Drop for HostedShell {
+        fn drop(&mut self) {
+            let _ = self.host.stop(self.session(), None);
+            if let Some(server) = self.server.take() {
+                let _ = server.stop();
+            }
+        }
+    }
+
+    fn prints_once(marker: &str) -> String {
+        let (start, end) = marker.split_at(marker.len() / 2);
+        let gap = if cfg!(windows) { "^" } else { "''" };
+        format!("echo {start}{gap}{end}\r")
+    }
+
+    fn eventually(what: &str, mut reached: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !reached() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn take_events(
+        state: &mut crate::terminal::pty_session::TerminalState,
+        events: &mut crate::terminal::pty_session::TerminalBackendEvents,
+    ) {
+        use futures::{FutureExt, StreamExt};
+        while let Some(Some(event)) = events.next().now_or_never() {
+            state.process_backend_event(event);
+        }
+    }
+
+    fn shown_by(pane: &GhosttySession) -> String {
+        let screen = pane.screen_text().unwrap_or_default();
+        let screen = screen.trim_end();
+        match pane.extract_scrollback() {
+            Some(history) => format!("{history}\n{screen}"),
+            None => screen.to_owned(),
+        }
+    }
+
+    fn a_pane_behind_when_its_program_ends(output_tail_bytes: usize, flood_bytes: usize) {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings {
+            output_tail_bytes,
+            ..paneflow_host::HostTimings::default()
+        });
+        let (mut state, mut events) = shell.pane();
+        let pane = state.ghostty_session();
+
+        let held = pane.hold_runtime_for_test();
+        let print = shell.prints(flood_bytes, "FINAL_LINE");
+        shell.runs(&format!("{print}&& exit"));
+        eventually("the program never ended", || {
+            shell
+                .host
+                .inspect(shell.session())
+                .is_ok_and(|summary| !summary.live)
+                && shell
+                    .host
+                    .output_stream(shell.session(), None)
+                    .is_ok_and(|stream| stream.is_err())
+        });
+        std::thread::sleep(paneflow_host::HostTimings::default().tail_release_grace * 2);
+        let server = shell.text();
+        assert!(server.contains("FINAL_LINE"), "{server}");
+        assert!(held.still_held());
+        held.release();
+
+        eventually("the pane never learned that its program ended", || {
+            take_events(&mut state, &mut events);
+            matches!(state.host_link, HostLinkState::Ended(_))
+        });
+        let shown = shown_by(&pane);
+        assert_eq!(
+            shown.lines().rev().take(40).collect::<Vec<_>>(),
+            server.lines().rev().take(40).collect::<Vec<_>>(),
+            "the ended pane shows the last output the server holds"
+        );
+        pane.shutdown();
+    }
+
+    #[test]
+    fn a_pane_closed_for_being_behind_when_its_program_ends_shows_the_final_screen() {
+        a_pane_behind_when_its_program_ends(64 * 1024, 1024 * 1024);
+    }
+
+    #[test]
+    fn a_pane_still_reading_when_the_server_frees_the_ended_output_shows_the_final_screen() {
+        a_pane_behind_when_its_program_ends(8 * 1024 * 1024, 1024 * 1024);
+    }
+
+    #[test]
+    fn ctrl_c_typed_while_a_flooded_pane_reopens_stops_the_program_and_the_screen_catches_up() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings {
+            output_tail_bytes: 64 * 1024,
+            checkpoint_admission_deadline: Duration::from_millis(50),
+            ..paneflow_host::HostTimings::default()
+        });
+        let (mut state, mut events) = shell.pane();
+        let pane = state.ghostty_session();
+
+        let held = pane.hold_runtime_for_test();
+        let print = shell.prints(128 * 1024, "FLOOD");
+        #[cfg(windows)]
+        shell.runs(&format!("for /L %i in (1,1,2000000000) do @{print}"));
+        #[cfg(unix)]
+        shell.runs(&format!("while :; do {print}; done"));
+        let journal = shell.host.data_source(shell.session(), None).unwrap().2;
+        eventually("the program never flooded its pane", || {
+            journal.end_offset() > 1024 * 1024
+        });
+        let full_staging = [
+            shell.host.checkpoint(shell.session(), None).unwrap(),
+            shell.host.checkpoint(shell.session(), None).unwrap(),
+        ];
+        assert!(held.still_held());
+        held.release();
+        eventually("the pane never tried to reopen its stream", || {
+            take_events(&mut state, &mut events);
+            shell.host.resource_report().checkpoints.refused > 0
+                && state.host_link == HostLinkState::CatchingUp
+        });
+
+        assert_eq!(
+            state.write_to_pty(b"\x03".to_vec()),
+            crate::terminal::pty_session::BackendInputResult::Accepted,
+            "a flooded pane still takes Ctrl+C: {:?}",
+            state.host_link
+        );
+        eventually("Ctrl+C never stopped the program", || {
+            let before = journal.end_offset();
+            std::thread::sleep(Duration::from_millis(300));
+            journal.end_offset() == before
+        });
+        assert_eq!(
+            state.write_to_pty(prints_once("PF_TYPED_ONCE").into_bytes()),
+            crate::terminal::pty_session::BackendInputResult::Accepted,
+            "{:?}",
+            state.host_link
+        );
+        eventually("the typed command never ran", || {
+            shell.text().contains("PF_TYPED_ONCE")
+        });
+        take_events(&mut state, &mut events);
+        assert_eq!(
+            state.host_link,
+            HostLinkState::CatchingUp,
+            "the keys arrived while the pane was still reopening"
+        );
+        drop(full_staging);
+
+        eventually("the pane never attached again", || {
+            take_events(&mut state, &mut events);
+            state.host_link == HostLinkState::Attached
+                && pane
+                    .screen_text()
+                    .is_some_and(|screen| screen.contains("PF_TYPED_ONCE"))
+        });
+        assert_eq!(
+            shell.text().matches("PF_TYPED_ONCE").count(),
+            1,
+            "the shell ran the command once"
+        );
+        let mut screens = (String::new(), String::new());
+        let same = |screens: &mut (String, String)| {
+            let server = shell.screen();
+            let (shown, _) =
+                pane.render_content(TerminalWindowSize::new(80, 24, 8, 16), 0, 23, false);
+            *screens = (
+                format!("{:?} {:?}", shown.cursor, shown.cells),
+                format!("{:?} {:?}", server.cursor, server.cells),
+            );
+            screens.0 == screens.1
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !same(&mut screens) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            screens.0, screens.1,
+            "the reopened screen is the server's screen"
+        );
+        pane.shutdown();
+    }
+
+    #[test]
+    fn output_older_than_a_newer_snapshot_never_lands_on_top_of_it() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings::default());
+        let (state, _events) = shell.pane();
+        let pane = state.ghostty_session();
+        let snapshot = || {
+            let checkpoint = shell.host.checkpoint(shell.session(), None).unwrap();
+            RuntimeMessage::RestoreCheckpoint {
+                snapshot: CheckpointPayload::new(checkpoint.snapshot.clone()),
+            }
+        };
+        eventually("the shell never showed its prompt", || {
+            !shell.text().trim().is_empty()
+        });
+
+        let held = pane.hold_runtime_for_test();
+        let mailbox = &pane.inner.mailbox;
+        assert!(mailbox.try_send_control(snapshot()).is_ok());
+        assert!(push_host_output(mailbox, b"\r\nOLDER_THAN_THE_SNAPSHOT"));
+        shell.runs("echo PF_NEWER");
+        eventually("the shell never answered", || {
+            shell.text().matches("PF_NEWER").count() >= 2
+        });
+        assert!(mailbox.try_send_control(snapshot()).is_ok());
+        assert!(held.still_held());
+        held.release();
+
+        eventually("the newer snapshot never reached the pane", || {
+            pane.screen_text()
+                .is_some_and(|screen| screen.contains("PF_NEWER"))
+        });
+        let shown = pane.screen_text().unwrap_or_default();
+        assert!(!shown.contains("OLDER_THAN_THE_SNAPSHOT"), "{shown}");
+        pane.shutdown();
     }
 }

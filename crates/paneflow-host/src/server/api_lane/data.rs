@@ -14,8 +14,8 @@ use paneflow_wire::data::{
 
 use crate::HostError;
 use crate::host::SessionHost;
-use crate::runtime::RuntimeError;
-use crate::stream::{OutputStream, StreamWait};
+use crate::runtime::{Checkpoint, RuntimeError};
+use crate::stream::{OutputStream, StreamFollower, StreamWait};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 
 use super::Origin;
@@ -85,7 +85,7 @@ struct StreamRecord {
     origin: Origin,
     scope: Option<String>,
     subprotocol: String,
-    stream: Option<Arc<OutputStream>>,
+    stream: Option<StreamFollower>,
     state: Mutex<RecordState>,
 }
 
@@ -208,11 +208,47 @@ impl DataBook {
         Ok(issued)
     }
 
-    fn sweep(&self) {
+    pub(super) fn source_for(
+        &self,
+        host: &SessionHost,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        origin: &Origin,
+        caller: &Principal,
+    ) -> Result<(SessionGeneration, u64, Arc<OutputStream>), HostError> {
+        host.data_source(session, generation).or_else(|error| {
+            host.ended_data_source(session)
+                .filter(|(ended, _, _)| {
+                    generation.is_none_or(|asked| asked == *ended)
+                        && self.cut_off(session, *ended, origin, caller)
+                })
+                .ok_or(error)
+        })
+    }
+
+    fn cut_off(
+        &self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        origin: &Origin,
+        caller: &Principal,
+    ) -> bool {
+        lock(&self.streams).values().any(|record| {
+            record.session == *session
+                && record.generation == generation
+                && record.origin.same_quota(origin, &record.caller, caller)
+                && record.state().unavailable
+        })
+    }
+
+    pub(super) fn sweep(&self) {
         let window = self.resume_window();
         lock(&self.streams).retain(|_, record| {
             if !record.origin.active() || record.opened.elapsed() >= STREAM_LIFETIME {
                 return false;
+            }
+            if let Some(stream) = record.stream.as_ref() {
+                stream.forget_stale_screen();
             }
             let state = record.state();
             state.connected
@@ -302,8 +338,14 @@ impl HostData {
             return Err(Reject::Unknown);
         }
         let source = self
-            .host
-            .data_source(&issued.session, Some(issued.generation))
+            .book
+            .source_for(
+                &self.host,
+                &issued.session,
+                Some(issued.generation),
+                &issued.origin,
+                &issued.caller,
+            )
             .ok();
         let record = Arc::new(StreamRecord {
             client: issued.client,
@@ -316,7 +358,7 @@ impl HostData {
             scope: issued.scope,
             opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
-            stream: source.map(|(_, _, stream)| stream),
+            stream: source.map(|(_, _, stream)| stream.follow()),
             state: Mutex::new(RecordState {
                 token: Token::random(),
                 prefix: None,
@@ -369,6 +411,7 @@ impl HostData {
             if let (Some(prefix), Some(stream)) = (state.prefix.as_ref(), record.stream.as_ref()) {
                 let prefix_len = prefix.len;
                 if count < prefix_len && prefix.bytes.is_none() {
+                    state.unavailable = true;
                     return Err(Reject::Unavailable);
                 }
                 if count >= prefix_len {
@@ -487,14 +530,51 @@ impl Source {
         self.host.current_generation(&self.record.session) != Some(self.record.generation)
     }
 
+    fn last_screen_prefix(&self) -> Option<Prefix> {
+        let last = self.record.stream.as_ref()?.last_screen()?;
+        (!self.surface_closed())
+            .then(|| self.open_with(last.checkpoint.clone(), Some(&last.child_exited)))
+    }
+
+    fn open_with(&self, checkpoint: Checkpoint, ended: Option<&serde_json::Value>) -> Prefix {
+        use crate::data_stream::{encode, resize_message, theme_message};
+        let nonce = self.record.nonce;
+        let mut bytes = checkpoint.snapshot;
+        bytes.extend(encode(
+            nonce,
+            &resize_message(checkpoint.cols, checkpoint.rows, checkpoint.cell),
+        ));
+        if let Some(appearance) = checkpoint.appearance.as_ref() {
+            bytes.extend(encode(nonce, &theme_message(appearance)));
+        }
+        if let Some(ended) = ended {
+            bytes.extend(encode(nonce, ended));
+        }
+        let prefix = Prefix {
+            len: bytes.len() as u64,
+            bytes: Some(Arc::new(bytes)),
+            log_start: checkpoint.offset,
+        };
+        self.record.state().prefix = Some(prefix.clone());
+        prefix
+    }
+
     fn prefix(&mut self) -> Result<Prefix, Pull> {
         if let Some(prefix) = self.record.state().prefix.as_ref() {
             return Ok(prefix.clone());
         }
-        let checkpoint = match self
+        if let Some(prefix) = self.last_screen_prefix() {
+            return Ok(prefix);
+        }
+        let captured = self
             .host
-            .checkpoint(&self.record.session, Some(self.record.generation))
+            .checkpoint(&self.record.session, Some(self.record.generation));
+        if captured.is_err()
+            && let Some(prefix) = self.last_screen_prefix()
         {
+            return Ok(prefix);
+        }
+        let checkpoint = match captured {
             Ok(checkpoint) => checkpoint.into_inner(),
             Err(HostError::SessionNotFound(_) | HostError::GenerationMismatch { .. }) => {
                 return Err(self.close(CLOSE_SURFACE_CLOSED, SURFACE_CLOSED));
@@ -525,24 +605,7 @@ impl Source {
         if self.record.stream.is_none() || Some(checkpoint.runtime_id) != self.record.runtime_id {
             return Err(self.close(CLOSE_SURFACE_CLOSED, SURFACE_CLOSED));
         }
-        let mut bytes = checkpoint.snapshot;
-        bytes.extend(crate::data_stream::encode(
-            self.record.nonce,
-            &crate::data_stream::resize_message(checkpoint.cols, checkpoint.rows, checkpoint.cell),
-        ));
-        if let Some(appearance) = checkpoint.appearance.as_ref() {
-            bytes.extend(crate::data_stream::encode(
-                self.record.nonce,
-                &crate::data_stream::theme_message(appearance),
-            ));
-        }
-        let prefix = Prefix {
-            len: bytes.len() as u64,
-            bytes: Some(Arc::new(bytes)),
-            log_start: checkpoint.offset,
-        };
-        self.record.state().prefix = Some(prefix.clone());
-        Ok(prefix)
+        Ok(self.open_with(checkpoint, None))
     }
 }
 
@@ -577,7 +640,8 @@ impl StreamSource for Source {
             buffer.extend_from_slice(&prefix[start..end]);
             return Pull::Bytes(end - start);
         }
-        let Some(stream) = self.record.stream.clone() else {
+        let record = Arc::clone(&self.record);
+        let Some(stream) = record.stream.as_ref() else {
             return self.close(CLOSE_SURFACE_CLOSED, SURFACE_CLOSED);
         };
         let offset = log_start + (self.position - prefix_len);
@@ -765,6 +829,75 @@ mod tests {
         assert_ne!(hello().welcome.token, token);
         let _ = host.request_shutdown(true);
     }
+    #[test]
+    fn a_stream_dropped_with_its_snapshot_in_transit_still_gets_the_last_screen() {
+        let home = tempfile::tempdir().unwrap();
+        let host = SessionHost::open(
+            home.path(),
+            std::path::Path::new("data-transit"),
+            crate::HostTimings::default(),
+        )
+        .unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let created = host
+            .create(crate::CreateSession {
+                shell: Some(shell.to_string()),
+                cwd: Some(home.path().display().to_string()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap();
+        let (session, generation) = (created.manifest.session, created.manifest.generation);
+        let data = host_data(&host, DataBook::default());
+        let caller = Principal::External;
+        let ticket = data
+            .book
+            .issue(
+                session.clone(),
+                generation,
+                None,
+                &Origin::Local,
+                None,
+                (&caller, "test"),
+            )
+            .unwrap();
+        let mut opening = data.hello(&ticket, TERMINAL_SUBPROTOCOL).unwrap();
+        let token = opening.welcome.token;
+        let record = Arc::clone(&lock(&data.book.streams)[&token]);
+        while record
+            .state()
+            .prefix
+            .as_ref()
+            .is_none_or(|prefix| prefix.bytes.is_some())
+        {
+            let mut sent = Vec::new();
+            let pulled = opening
+                .source
+                .pull(&mut sent, 64 * 1024, Duration::from_secs(1));
+            assert!(matches!(pulled, Pull::Bytes(_)), "{pulled:?}");
+            opening.source.delivered(sent.len() as u64);
+        }
+        opening.source.disconnected(false);
+        host.input(&session, Some(generation), b"exit\r".to_vec())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while host.data_source(&session, Some(generation)).is_ok() {
+            assert!(Instant::now() < deadline, "the program never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(
+            data.resume(&token, 1, TERMINAL_SUBPROTOCOL).err(),
+            Some(Reject::Unavailable)
+        );
+        assert!(
+            data.book
+                .source_for(&host, &session, Some(generation), &Origin::Local, &caller)
+                .is_ok(),
+            "the server cut this caller off, so it still owes it the last screen"
+        );
+        let _ = host.request_shutdown(true);
+    }
+
     #[test]
     fn a_stale_concurrent_resume_leaves_the_new_token_usable() {
         let home = tempfile::tempdir().unwrap();

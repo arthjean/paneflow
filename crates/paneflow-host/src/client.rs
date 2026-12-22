@@ -67,6 +67,14 @@ impl HostClientError {
         )
     }
 
+    pub fn is_action_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc { data: Some(data), .. }
+                if data[paneflow_api::client_key::ACTION_FAILED] == true
+        )
+    }
+
     pub fn is_capacity_refusal(&self) -> bool {
         self.code() == Some(protocol::ERR_BUSY)
             || matches!(

@@ -313,7 +313,11 @@ impl TerminalState {
 
     pub(super) fn mark_host_link(&mut self, state: HostLinkState) {
         self.stream_link = state;
-        let state = if self.control_stalled && self.stream_link == HostLinkState::Attached {
+        let streaming = matches!(
+            self.stream_link,
+            HostLinkState::Attached | HostLinkState::CatchingUp
+        );
+        let state = if self.control_stalled && streaming {
             HostLinkState::Reconnecting
         } else {
             self.stream_link.clone()

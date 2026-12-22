@@ -343,6 +343,7 @@ impl PaneFlowApp {
                     state.host_link,
                     HostLinkState::Attaching
                         | HostLinkState::Attached
+                        | HostLinkState::CatchingUp
                         | HostLinkState::Reconnecting
                 );
             if live && seen.insert(state.session_id.clone()) {
