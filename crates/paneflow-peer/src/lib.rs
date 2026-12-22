@@ -21,6 +21,7 @@ mod linux;
 mod macos;
 mod membership;
 mod start_time;
+mod tcp;
 #[cfg(windows)]
 mod windows;
 
@@ -31,6 +32,7 @@ pub use membership::{Membership, PaneLeader, classify};
 #[cfg(unix)]
 pub use start_time::process_session;
 pub use start_time::{parent_process, process_start_time};
+pub use tcp::{HiddenProcess, TcpPeers, is_address_of_this_machine, read_tcp_peers};
 #[cfg(windows)]
 pub use windows::{PaneJob, pane_job_name, process_runs_as_this_user};
 
@@ -47,6 +49,7 @@ pub enum PeerSource {
     PeerCred,
     AuditToken,
     PipeClient,
+    TcpSocket,
 }
 
 impl PeerSource {
@@ -56,6 +59,7 @@ impl PeerSource {
             Self::PeerCred => "SO_PEERCRED",
             Self::AuditToken => "LOCAL_PEERTOKEN",
             Self::PipeClient => "GetNamedPipeClientProcessId",
+            Self::TcpSocket => "the TCP socket's owner",
         }
     }
 }

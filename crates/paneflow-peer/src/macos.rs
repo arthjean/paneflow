@@ -15,6 +15,7 @@ const KINFO_PROC_BYTES: usize = 648;
 const KINFO_START_SECONDS: usize = 0;
 const KINFO_START_MICROS: usize = 8;
 const KINFO_PID: usize = 40;
+const KINFO_REAL_USER: usize = 392;
 const KINFO_PARENT: usize = 560;
 
 #[repr(C)]
@@ -56,9 +57,10 @@ pub(crate) fn bsd_info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
 pub(crate) struct KernelProcess {
     pub(crate) parent: u32,
     pub(crate) started_at: u64,
+    pub(crate) real_user: u32,
 }
 
-fn field<const N: usize>(buffer: &[u8], offset: usize) -> io::Result<[u8; N]> {
+pub(crate) fn field<const N: usize>(buffer: &[u8], offset: usize) -> io::Result<[u8; N]> {
     buffer
         .get(offset..offset + N)
         .and_then(|bytes| bytes.try_into().ok())
@@ -110,6 +112,7 @@ pub(crate) fn kernel_process(pid: i32) -> io::Result<KernelProcess> {
             .map_err(|_| invalid())?
             .saturating_mul(1_000_000)
             + u64::try_from(micros).map_err(|_| invalid())?,
+        real_user: u32::from_ne_bytes(field(&buffer, KINFO_REAL_USER)?),
     })
 }
 

@@ -1,17 +1,30 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use paneflow_api::Principal;
+use paneflow_peer::{Membership, PeerRead};
 use paneflow_wire::{Duplex, FrontDoor, http::Head, tailnet, transport::TcpLink};
 use serde::Deserialize;
 
-use super::{ConnectionGuard, MAX_CONNECTIONS, RemoteAccess, SessionHost, remote_front_door};
+use super::{
+    ConnectionGuard, MAX_CONNECTIONS, RemoteAccess, SessionHost, classify_read, remote_front_door,
+};
+use crate::host::PEER_LAUNCH_SETTLE_DEADLINE;
+use crate::protocol::ClientHello;
+
+const SECOND_LOOK_DELAY: Duration = Duration::from_millis(50);
+const NETWORK_CLIENT: &str = "paneflow-network";
+const WHO_MAY_USE_THE_LISTENER: &str = "any program of this computer may use this listener, and on Linux and macOS a sandboxed pane is not reliably kept out of it";
+const UNIDENTIFIED_PROGRAM: &str = "the server cannot tell which program of this computer opened this network connection, and its log says why; use the paneflow command or the local endpoint";
+const OWN_TAILNET_PROGRAM: &str = "the tailnet address serves other devices, not the programs of this computer; use the paneflow command or the local endpoint";
+const WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -63,17 +76,150 @@ struct Listener {
     allowed: Vec<String>,
     admission: Admission,
     grants: Mutex<HashMap<String, (RemoteAccess, FrontDoor)>>,
+    warnings: Warnings,
+}
+
+enum Unnamed {
+    PaneHidesItsFiles(String),
+    Unread(String),
+}
+
+impl From<String> for Unnamed {
+    fn from(reason: String) -> Self {
+        Self::Unread(reason)
+    }
+}
+
+#[derive(Default)]
+struct Warnings {
+    hidden_files: Mutex<Option<Instant>>,
+    unread: Mutex<Option<Instant>>,
+}
+
+impl Warnings {
+    fn due(&self, unnamed: &Unnamed, now: Instant) -> bool {
+        let last = match unnamed {
+            Unnamed::PaneHidesItsFiles(_) => &self.hidden_files,
+            Unnamed::Unread(_) => &self.unread,
+        };
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = last.is_none_or(|last| now.saturating_duration_since(last) >= WARNING_INTERVAL);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
+
+    fn report(&self, unnamed: &Unnamed) {
+        let (Unnamed::PaneHidesItsFiles(reason) | Unnamed::Unread(reason)) = unnamed;
+        if self.due(unnamed, Instant::now()) {
+            log::warn!("a network connection from this computer is refused: {reason}");
+        }
+    }
+}
+
+fn named_program(
+    host: &SessionHost,
+    client: SocketAddr,
+    server: SocketAddr,
+) -> Result<Principal, Unnamed> {
+    let started = Instant::now();
+    let peers = paneflow_peer::read_tcp_peers(client, server)?;
+    let hello = ClientHello::control(NETWORK_CLIENT);
+    let mut unverified = None;
+    for holder in peers.holders {
+        match classify_read(host, &PeerRead::Identified(holder), &hello, started) {
+            pane @ Principal::Pane { .. } => return Ok(pane),
+            Principal::Unverified { reason } => unverified = Some(reason),
+            _ => {}
+        }
+    }
+    if let Some(reason) = unverified {
+        return Err(reason.into());
+    }
+    for hidden in peers.hidden {
+        let patience = PEER_LAUNCH_SETTLE_DEADLINE.saturating_sub(started.elapsed());
+        match host.classify_peer_within(hidden.pid, hidden.started_at, patience) {
+            Membership::NotInPane => {}
+            Membership::Stale => {
+                return Err(Unnamed::Unread(format!(
+                    "process {} ({:?}) hides its files and its first thread has ended, so its pane cannot be read",
+                    hidden.pid,
+                    hidden.name.unwrap_or_default()
+                )));
+            }
+            Membership::Pane { session, .. } => {
+                return Err(Unnamed::PaneHidesItsFiles(format!(
+                    "process {} ({:?}) of pane {session} hides its files, so it could share this connection unseen; it blocks every program outside the panes until it ends",
+                    hidden.pid,
+                    hidden.name.unwrap_or_default()
+                )));
+            }
+            Membership::Unverified { reason } => return Err(reason.into()),
+        }
+    }
+    Ok(Principal::External)
+}
+
+fn program_of_this_machine(
+    host: &SessionHost,
+    warnings: &Warnings,
+    ends: io::Result<(SocketAddr, SocketAddr)>,
+) -> Principal {
+    let named = ends
+        .map_err(|error| Unnamed::Unread(error.to_string()))
+        .and_then(|(client, server)| {
+            named_program(host, client, server).or_else(|_| {
+                thread::sleep(SECOND_LOOK_DELAY);
+                named_program(host, client, server)
+            })
+        });
+    named.unwrap_or_else(|unnamed| {
+        warnings.report(&unnamed);
+        Principal::Unverified {
+            reason: UNIDENTIFIED_PROGRAM.into(),
+        }
+    })
 }
 
 impl Listener {
-    fn serve(&self, addr: SocketAddr, peer: SocketAddr, duplex: Duplex) {
-        let identity = match &self.admission {
-            Admission::Loopback => peer.ip().is_loopback().then(|| addr.to_string()),
+    fn serve(&self, addr: SocketAddr, peer: SocketAddr, stream: TcpStream) {
+        let ends = stream
+            .peer_addr()
+            .and_then(|client| Ok((client, stream.local_addr()?)));
+        let Ok(link) = TcpLink::new(stream) else {
+            return;
+        };
+        let duplex = Duplex::remote(link);
+        let device = match &self.admission {
+            Admission::Loopback => peer.ip().is_loopback().then_some(tailnet::Caller::ThisNode),
             Admission::Tailnet { node, socket } => node.caller(socket, peer),
         };
-        let Some(identity) = identity else {
-            FrontDoor::new(Default::default()).serve_if(duplex, |_| false);
-            return;
+        let (identity, access) = match device {
+            None => {
+                FrontDoor::new(Default::default()).serve_if(duplex, |_| false);
+                return;
+            }
+            Some(tailnet::Caller::Device(id))
+                if !paneflow_peer::is_address_of_this_machine(peer.ip()) =>
+            {
+                (format!("device:{id}"), RemoteAccess::tailnet(&id))
+            }
+            Some(_) => {
+                let program = program_of_this_machine(&self.host, &self.warnings, ends);
+                let principal = match (&self.admission, program) {
+                    (Admission::Loopback, program) | (_, program @ Principal::Pane { .. }) => {
+                        program
+                    }
+                    (Admission::Tailnet { .. }, _) => Principal::Unverified {
+                        reason: OWN_TAILNET_PROGRAM.into(),
+                    },
+                };
+                (
+                    format!("local:{}", principal.whoami_value()),
+                    RemoteAccess::program_of_this_machine(principal),
+                )
+            }
         };
         let door = {
             let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
@@ -81,12 +227,8 @@ impl Listener {
                 return;
             }
             grants
-                .entry(identity.clone())
+                .entry(identity)
                 .or_insert_with(|| {
-                    let access = match &self.admission {
-                        Admission::Loopback => RemoteAccess::anonymous(),
-                        Admission::Tailnet { .. } => RemoteAccess::tailnet(&identity),
-                    };
                     let door =
                         remote_front_door(self.host.clone(), self.shutdown.clone(), access.clone());
                     (access, door)
@@ -114,16 +256,18 @@ impl Listener {
     }
 }
 
-fn address(url: &str, allow_anonymous: bool) -> Result<SocketAddr, &'static str> {
+fn address(url: &str, allow_anonymous: bool) -> Result<SocketAddr, String> {
     let addr = url
         .strip_prefix("tcp://")
         .and_then(|s| s.parse::<SocketAddr>().ok())
         .ok_or("expected tcp://<loopback IP>:<port>")?;
     if !addr.ip().is_loopback() {
-        return Err("only loopback addresses are allowed");
+        return Err("only loopback addresses are allowed".into());
     }
     if !allow_anonymous {
-        return Err("server.allow_anonymous must be true because TCP cannot identify local users");
+        return Err(format!(
+            "server.allow_anonymous must be true: {WHO_MAY_USE_THE_LISTENER}"
+        ));
     }
     Ok(addr)
 }
@@ -172,6 +316,7 @@ pub(super) fn start(
             allowed: server.allowed_origins.clone(),
             admission,
             grants: Mutex::default(),
+            warnings: Warnings::default(),
         })
     };
     let mut handles = Vec::new();
@@ -184,7 +329,10 @@ pub(super) fn start(
             }
         };
         match listen(addr, make_listener(Admission::Loopback), active.clone()) {
-            Ok(handle) => handles.push(handle),
+            Ok(handle) => {
+                log::warn!("server.listen at {}: {WHO_MAY_USE_THE_LISTENER}", handle.0);
+                handles.push(handle);
+            }
             Err(error) => log::warn!("server.listen failed for {addr}: {error}"),
         }
     }
@@ -240,9 +388,7 @@ fn listen(
                         .spawn(move || {
                             let _guard = guard;
                             let _ = stream.set_nodelay(true);
-                            if let Ok(link) = TcpLink::new(stream) {
-                                policy.serve(addr, peer, Duplex::remote(link));
-                            }
+                            policy.serve(addr, peer, stream);
                         })
                 {
                     log::warn!("server.listen cannot start connection: {error}");
@@ -256,12 +402,10 @@ fn listen(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpStream;
-
     use paneflow_wire::client::{Control, Opened, hello};
     use paneflow_wire::{CONTROL_PATH, CONTROL_SUBPROTOCOL, Endpoint};
     use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
 
     use super::*;
     use crate::server::{METHOD_WHOAMI, tests::test_endpoint};
@@ -297,7 +441,6 @@ mod tests {
         use interprocess::local_socket::traits::Listener as _;
         use paneflow_wire::data::DATA_PATH;
         use paneflow_wire::http::{self, HeadRead};
-        use std::time::Instant;
 
         let home = tempfile::tempdir().unwrap();
         let socket = test_endpoint(home.path());
@@ -376,6 +519,7 @@ mod tests {
             allowed: Vec::new(),
             admission,
             grants: Mutex::default(),
+            warnings: Warnings::default(),
         });
         let connect = || {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -386,7 +530,7 @@ mod tests {
                 policy.serve(
                     SocketAddr::from(([100, 70, 1, 1], port)),
                     "100.70.1.2:5179".parse().unwrap(),
-                    Duplex::remote(TcpLink::new(stream).unwrap()),
+                    stream,
                 );
             });
             addr
@@ -433,6 +577,335 @@ mod tests {
         service.join().unwrap();
         refuse(DATA_PATH, "desk");
         policy.revoke();
+    }
+
+    const NETWORK_PROGRAM_ADDRESS: &str = "PANEFLOW_TEST_NETWORK_ADDRESS";
+    const NETWORK_PROGRAM_ANSWER: &str = "PANEFLOW_TEST_NETWORK_ANSWER";
+
+    fn who_answers_the_window_claim(endpoint: Endpoint) -> serde_json::Value {
+        let mut request = hello(1, 1, None);
+        request["client"]["kind"] = json!("app");
+        let Opened::Welcome(mut client) = Control::open(endpoint, &request, WAIT).unwrap() else {
+            panic!("expected welcome")
+        };
+        client.call(METHOD_WHOAMI, json!({})).unwrap()["payload"].take()
+    }
+
+    fn save_the_answer(who: &serde_json::Value) {
+        let answer = PathBuf::from(std::env::var_os(NETWORK_PROGRAM_ANSWER).unwrap());
+        let partial = answer.with_extension("partial");
+        std::fs::write(&partial, who.to_string()).unwrap();
+        std::fs::rename(partial, answer).unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    enum Via {
+        Tailnet,
+        #[cfg(unix)]
+        Loopback,
+    }
+
+    struct OwnMachine {
+        host: Arc<SessionHost>,
+        policy: Arc<Listener>,
+        reached: SocketAddr,
+        folder: tempfile::TempDir,
+        _home: tempfile::TempDir,
+    }
+
+    impl OwnMachine {
+        fn start(via: Via, before_serving: impl Fn() + Send + Sync + 'static) -> Self {
+            use interprocess::local_socket::traits::Listener as _;
+            use paneflow_wire::http::{self, HeadRead};
+
+            let home = tempfile::tempdir().unwrap();
+            let socket = test_endpoint(home.path());
+            let local = crate::server::bind_owner_only(&socket, "paneflow-host").unwrap();
+            thread::spawn(move || {
+                while let Ok(stream) = local.accept() {
+                    let mut pipe = Duplex::accepted(stream, Vec::new()).unwrap();
+                    let HeadRead::Head(head) =
+                        http::read_head(pipe.recv_half(), 4096, Instant::now() + WAIT).unwrap()
+                    else {
+                        panic!("missing LocalAPI request")
+                    };
+                    assert!(head.path.ends_with("/status"), "{}", head.path);
+                    let reply = json!({"BackendState":"Running","Self":{
+                        "ID":"server","UserID":42,"DNSName":"desk.lab.ts.net.",
+                        "TailscaleIPs":["100.70.1.1"]
+                    }});
+                    http::write_json(pipe.send_half(), 200, &reply, WAIT).unwrap();
+                }
+            });
+            let config = Tailnet {
+                enabled: true,
+                port: Some(8080),
+            };
+            let (port, tailnet) = config.listener(socket).unwrap().unwrap();
+            let admission = match via {
+                Via::Tailnet => tailnet,
+                #[cfg(unix)]
+                Via::Loopback => Admission::Loopback,
+            };
+            let host = SessionHost::open(
+                home.path(),
+                &test_endpoint(home.path()),
+                crate::HostTimings::default(),
+            )
+            .unwrap();
+            let policy = Arc::new(Listener {
+                host: host.clone(),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                allowed: Vec::new(),
+                admission,
+                grants: Mutex::default(),
+                warnings: Warnings::default(),
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let reached = listener.local_addr().unwrap();
+            let accepting = policy.clone();
+            let before_serving = Arc::new(before_serving);
+            thread::spawn(move || {
+                while let Ok((stream, peer)) = listener.accept() {
+                    let policy = accepting.clone();
+                    let before_serving = before_serving.clone();
+                    thread::spawn(move || {
+                        before_serving();
+                        let own = std::net::IpAddr::from([100, 70, 1, 1]);
+                        let (addr, peer) = match via {
+                            Via::Tailnet => (
+                                SocketAddr::new(own, port),
+                                SocketAddr::new(own, peer.port()),
+                            ),
+                            #[cfg(unix)]
+                            Via::Loopback => (reached, peer),
+                        };
+                        policy.serve(addr, peer, stream);
+                    });
+                }
+            });
+            Self {
+                host,
+                policy,
+                reached,
+                folder: tempfile::tempdir().unwrap(),
+                _home: home,
+            }
+        }
+
+        fn answer_to_a_pane_running(
+            &self,
+            program: &str,
+            extra: &[(&str, String)],
+        ) -> (serde_json::Value, serde_json::Value) {
+            let answer = self.folder.path().join("answer.json");
+            let mut env = json!({
+                NETWORK_PROGRAM_ADDRESS: self.reached.to_string(),
+                NETWORK_PROGRAM_ANSWER: answer,
+            });
+            for (name, value) in extra {
+                env[name] = json!(value);
+            }
+            let created = self
+                .host
+                .create(
+                    serde_json::from_value(json!({
+                        "shell": std::env::current_exe().unwrap(),
+                        "args": [
+                            format!("server::tcp::tests::{program}"),
+                            "--exact", "--ignored", "--nocapture",
+                        ],
+                        "env": env,
+                        "cwd": self.folder.path(),
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            let deadline = Instant::now() + WAIT * 3;
+            while !answer.exists() {
+                assert!(Instant::now() < deadline, "the pane's program answered");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let who = serde_json::from_slice(&std::fs::read(&answer).unwrap()).unwrap();
+            let pane = json!({"principal": "pane", "session": created.manifest.session});
+            (who, pane)
+        }
+    }
+
+    impl Drop for OwnMachine {
+        fn drop(&mut self) {
+            self.policy.revoke();
+            let _ = self.host.request_shutdown(true);
+        }
+    }
+
+    #[test]
+    #[ignore = "helper subprocess for the tailnet pane test"]
+    fn network_program() {
+        let Ok(address) = std::env::var(NETWORK_PROGRAM_ADDRESS) else {
+            return;
+        };
+        let endpoint = Endpoint::websocket("desk:8080", address.parse().unwrap()).unwrap();
+        save_the_answer(&who_answers_the_window_claim(endpoint));
+    }
+
+    #[test]
+    fn a_program_of_this_machine_is_never_the_window_through_its_own_tailnet_address() {
+        let tailnet = OwnMachine::start(Via::Tailnet, || {});
+        let endpoint = Endpoint::websocket("desk:8080", tailnet.reached).unwrap();
+        assert_eq!(
+            who_answers_the_window_claim(endpoint),
+            json!({"principal": "unverified", "reason": OWN_TAILNET_PROGRAM})
+        );
+        let (who, pane) = tailnet.answer_to_a_pane_running("network_program", &[]);
+        assert_eq!(who, pane);
+        let nobody = SocketAddr::from(([127, 0, 0, 1], 1));
+        let unidentified = program_of_this_machine(
+            &tailnet.host,
+            &tailnet.policy.warnings,
+            Ok((nobody, tailnet.reached)),
+        );
+        assert_eq!(unidentified.kind(), "unverified");
+    }
+
+    #[test]
+    fn each_kind_of_refusal_is_logged_at_most_once_a_minute() {
+        let warnings = Warnings::default();
+        let hidden = Unnamed::PaneHidesItsFiles(String::new());
+        let unread = Unnamed::Unread(String::new());
+        let start = Instant::now();
+        assert!(warnings.due(&hidden, start));
+        assert!(warnings.due(&unread, start));
+        assert!(!warnings.due(&hidden, start + WARNING_INTERVAL / 2));
+        assert!(warnings.due(&hidden, start + WARNING_INTERVAL));
+    }
+
+    #[cfg(unix)]
+    mod shared_socket {
+        use super::*;
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::mpsc;
+
+        const OUTSIDE_HOLDER: &str = "PANEFLOW_TEST_OUTSIDE_HOLDER";
+        #[cfg(target_os = "linux")]
+        const HIDES_ITS_FILES: &str = "PANEFLOW_TEST_HIDES_ITS_FILES";
+        const DESCRIPTOR_BYTES: u32 = size_of::<libc::c_int>() as u32;
+
+        fn with_message<R>(using: impl FnOnce(&mut libc::msghdr) -> R) -> R {
+            let mut byte = [0u8; 1];
+            let mut part = libc::iovec {
+                iov_base: byte.as_mut_ptr().cast(),
+                iov_len: byte.len(),
+            };
+            let mut control = [0u64; 8];
+            let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+            message.msg_iov = &raw mut part;
+            message.msg_iovlen = 1;
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = unsafe { libc::CMSG_SPACE(DESCRIPTOR_BYTES) } as _;
+            using(&mut message)
+        }
+
+        fn send_a_copy(channel: &UnixStream, socket: &TcpStream) {
+            with_message(|message| unsafe {
+                let header = libc::CMSG_FIRSTHDR(message);
+                (*header).cmsg_level = libc::SOL_SOCKET;
+                (*header).cmsg_type = libc::SCM_RIGHTS;
+                (*header).cmsg_len = libc::CMSG_LEN(DESCRIPTOR_BYTES) as _;
+                libc::CMSG_DATA(header)
+                    .cast::<libc::c_int>()
+                    .write_unaligned(socket.as_raw_fd());
+                assert_eq!(libc::sendmsg(channel.as_raw_fd(), message, 0), 1);
+            });
+        }
+
+        fn receive_the_copy(channel: &UnixStream) -> OwnedFd {
+            with_message(|message| unsafe {
+                assert_eq!(libc::recvmsg(channel.as_raw_fd(), message, 0), 1);
+                let header = libc::CMSG_FIRSTHDR(message);
+                assert!(!header.is_null(), "the message carries a descriptor");
+                OwnedFd::from_raw_fd(
+                    libc::CMSG_DATA(header)
+                        .cast::<libc::c_int>()
+                        .read_unaligned(),
+                )
+            })
+        }
+
+        #[test]
+        #[ignore = "helper subprocess that shares its connection with an outside program"]
+        fn sharing_program() {
+            use std::io::Write as _;
+
+            let Some(outside) = std::env::var_os(OUTSIDE_HOLDER) else {
+                return;
+            };
+            let address = std::env::var(NETWORK_PROGRAM_ADDRESS).unwrap();
+            let socket = TcpStream::connect(address).unwrap();
+            let mut channel = UnixStream::connect(outside).unwrap();
+            send_a_copy(&channel, &socket);
+            #[cfg(target_os = "linux")]
+            if std::env::var_os(HIDES_ITS_FILES).is_some() {
+                assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+            }
+            channel.write_all(b"r").unwrap();
+            let authority = socket.peer_addr().unwrap().to_string();
+            let endpoint =
+                Endpoint::remote(&authority, move |_| TcpLink::new(socket.try_clone()?)).unwrap();
+            save_the_answer(&who_answers_the_window_claim(endpoint));
+        }
+
+        fn answer_to_a_pane_sharing_its_connection(
+            extra: &[(&str, String)],
+        ) -> (serde_json::Value, serde_json::Value) {
+            use std::io::Read as _;
+
+            let meeting = tempfile::tempdir().unwrap();
+            let outside = meeting.path().join("holder");
+            let listener = UnixListener::bind(&outside).unwrap();
+            let (shared, wait_until_shared) = mpsc::channel();
+            thread::spawn(move || {
+                let (mut channel, _) = listener.accept().unwrap();
+                let copy = receive_the_copy(&channel);
+                channel.read_exact(&mut [0u8; 1]).unwrap();
+                shared.send(()).unwrap();
+                let _ = channel.read(&mut [0u8; 1]);
+                drop(copy);
+            });
+            let wait_until_shared = Mutex::new(wait_until_shared);
+            let machine = OwnMachine::start(Via::Loopback, move || {
+                wait_until_shared
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(WAIT * 3)
+                    .unwrap();
+            });
+            let mut env = vec![(OUTSIDE_HOLDER, outside.display().to_string())];
+            env.extend_from_slice(extra);
+            machine.answer_to_a_pane_running("shared_socket::sharing_program", &env)
+        }
+
+        #[test]
+        fn a_pane_that_shares_its_connection_with_an_outside_program_is_still_the_pane() {
+            let (who, pane) = answer_to_a_pane_sharing_its_connection(&[]);
+            assert_eq!(who, pane);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_pane_that_hides_its_files_behind_an_outside_program_is_refused() {
+            if unsafe { libc::geteuid() } == 0 {
+                eprintln!("skipped: root reads the files of every process");
+                return;
+            }
+            let (who, _) =
+                answer_to_a_pane_sharing_its_connection(&[(HIDES_ITS_FILES, "1".into())]);
+            assert_eq!(
+                who,
+                json!({"principal": "unverified", "reason": UNIDENTIFIED_PROGRAM})
+            );
+        }
     }
 
     fn pairing_http_forbidden(endpoint: impl Fn() -> Endpoint) {

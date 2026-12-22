@@ -10,6 +10,8 @@ use paneflow_config::schema::{SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_R
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::tmux_compat::TEAM_ENV;
 use paneflow_host::{HostClient, HostClientError};
+use paneflow_wire::Endpoint;
+use paneflow_wire::client::call_once;
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::{Value, json};
 
@@ -139,6 +141,28 @@ fn install_a_fake_claude(tools: &Path, started: &Path) {
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+fn call_over_the_network(address: &str, method: &str, params: &Value) -> Value {
+    let endpoint = Endpoint::websocket(address, address.parse().unwrap()).unwrap();
+    let request = json!({"api_revision": 1, "method": method, "payload": params});
+    let answer = call_once(endpoint, &request, PATIENCE)
+        .unwrap()
+        .json()
+        .unwrap();
+    match answer.get("payload") {
+        Some(result) => json!({"result": result}),
+        None => json!({"refused": answer["error"]["message"]}),
+    }
+}
+
+fn logged_address(log: &Path) -> Option<String> {
+    std::fs::read_to_string(log)
+        .ok()?
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .find_map(|line| line.split_once("server listening at "))
+        .map(|(_, address)| address.trim().to_string())
+}
+
 #[test]
 #[ignore = "helper subprocess"]
 fn relay_from_inside_the_sandbox() {
@@ -160,6 +184,8 @@ fn relay_from_inside_the_sandbox() {
             )
             .unwrap();
             json!({"result": {}})
+        } else if let Some(address) = asked["address"].as_str() {
+            call_over_the_network(address, method, &asked["params"])
         } else {
             match client.call(method, asked["params"].clone()) {
                 Ok(result) => json!({"result": result}),
@@ -177,6 +203,7 @@ struct Bench {
     outside: tempfile::TempDir,
     _tools: tempfile::TempDir,
     _user: tempfile::TempDir,
+    address: String,
     child: Child,
     window: Option<Link>,
     round: std::cell::Cell<usize>,
@@ -201,6 +228,7 @@ impl Bench {
                 "default_shell": shell(),
                 "shell_integration": false,
                 "ipc": {"orchestration": true, "scripting": true},
+                "server": {"listen": ["tcp://127.0.0.1:0"], "allow_anonymous": true},
                 "worktrees": {"dir": outside.path().join("worktrees")},
             })
             .to_string(),
@@ -219,6 +247,7 @@ impl Bench {
             ),
         )
         .unwrap();
+        let log = outside.path().join("server.log");
         let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(home.path())
@@ -226,9 +255,10 @@ impl Bench {
             .env("HOME", user.path())
             .env("USERPROFILE", user.path())
             .env("PATH", path)
+            .env("RUST_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let endpoint = paneflow_home::host_endpoint_path(home.path());
@@ -236,12 +266,14 @@ impl Bench {
             Link::open_with_channel(&endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
         })
         .0;
+        let address = wait_for("the listener's address", || logged_address(&log));
         let bench = Self {
             home,
             pane_dir,
             outside,
             _tools: tools,
             _user: user,
+            address,
             child,
             window: Some(window),
             round: std::cell::Cell::new(0),
@@ -461,11 +493,22 @@ struct SandboxedPane<'a> {
 
 impl SandboxedPane<'_> {
     fn call(&self, method: &str, params: Value) -> Value {
+        self.ask(method, json!({"method": method, "params": params}))
+    }
+
+    fn call_over_the_network(&self, method: &str, params: Value) -> Value {
+        self.ask(
+            method,
+            json!({"method": method, "params": params, "address": self.bench.address}),
+        )
+    }
+
+    fn ask(&self, method: &str, request: Value) -> Value {
         let round = self.bench.round.replace(self.bench.round.get() + 1);
         let dir = &self.dir;
         std::fs::write(
             dir.join(format!("request-{round}.json")),
-            json!({"method": method, "params": params}).to_string(),
+            request.to_string(),
         )
         .unwrap();
         wait_for(&format!("the sandboxed pane's {method} answer"), || {
@@ -526,6 +569,33 @@ fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_a
     let nested = json!({"method": "events.follow", "params": [0]});
     let answer = pane.call("client.follow", nested);
     assert!(refused_as(&answer, "params must be an object"), "{answer}");
+}
+
+#[test]
+fn a_sandboxed_pane_keeps_its_rights_and_its_sandbox_through_the_anonymous_listener() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let own = json!({"cwd": bench.pane_dir.path(), "shell": shell(), "title": "by network"});
+    let created = pane.call_over_the_network("session.create", own);
+    assert!(created["result"].is_object(), "{created}");
+    assert_eq!(bench.titled("by network").len(), 1);
+    assert_eq!(
+        bench.unsandboxed("by network"),
+        0,
+        "a sandboxed pane started a session outside its sandbox: {created}"
+    );
+    assert_eq!(
+        pane.call_over_the_network("system.whoami", json!({})),
+        pane.call("system.whoami", json!({})),
+    );
+    assert_eq!(
+        call_over_the_network(&bench.address, "system.whoami", &json!({})),
+        json!({"result": {"principal": "external"}}),
+        "a program outside every pane keeps the anonymous access the user opened"
+    );
 }
 
 #[test]

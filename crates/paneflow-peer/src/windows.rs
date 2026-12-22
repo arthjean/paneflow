@@ -147,7 +147,7 @@ fn server_token_user() -> Result<Vec<u64>, String> {
 
 fn same_user(client: &[u64], server: &[u64]) -> Result<(), String> {
     if unsafe { EqualSid(user_sid(client), user_sid(server)) } == 0 {
-        return Err("the pipe client's token belongs to another user than the server".into());
+        return Err("the client's token belongs to another user than the server".into());
     }
     Ok(())
 }
@@ -162,6 +162,10 @@ fn process_token_user(pid: u32) -> Result<Vec<u64>, String> {
     if !still_running(process.as_raw_handle()) {
         return Err(format!("process {pid} has exited"));
     }
+    opened_process_token_user(process.as_handle())
+}
+
+fn opened_process_token_user(process: BorrowedHandle<'_>) -> Result<Vec<u64>, String> {
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(format!(
@@ -211,6 +215,36 @@ fn identify(pipe: HANDLE, pid: u32) -> PeerRead {
         started_at: started,
         executable: image_path(process.as_raw_handle()),
         source: PeerSource::PipeClient,
+        _anchor: Some(process),
+    })
+}
+
+pub(crate) fn identify_socket_owner(pid: u32, socket_created_at: u64) -> PeerRead {
+    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(process) => process,
+        Err(error) => return PeerRead::unverified(format!("OpenProcess({pid}) failed: {error}")),
+    };
+    let Some(started) = creation_time(process.as_raw_handle()) else {
+        return PeerRead::unverified(format!(
+            "GetProcessTimes({pid}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    };
+    if started > socket_created_at || !still_running(process.as_raw_handle()) {
+        return PeerRead::unverified(format!(
+            "the process {pid} that opened the TCP socket has exited"
+        ));
+    }
+    let same_user = opened_process_token_user(process.as_handle())
+        .and_then(|client| same_user(&client, &server_token_user()?));
+    if let Err(reason) = same_user {
+        return PeerRead::unverified(reason);
+    }
+    PeerRead::Identified(PeerIdentity {
+        pid,
+        started_at: started,
+        executable: image_path(process.as_raw_handle()),
+        source: PeerSource::TcpSocket,
         _anchor: Some(process),
     })
 }

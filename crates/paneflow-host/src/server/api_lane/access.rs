@@ -62,6 +62,13 @@ impl RemoteAccess {
         Self::new(None, Role::Fixed(Principal::External))
     }
 
+    pub(in crate::server) fn program_of_this_machine(principal: Principal) -> Self {
+        Self::new(
+            Some(format!("local:{}", principal.whoami_value())),
+            Role::Fixed(principal),
+        )
+    }
+
     pub(crate) fn paired(id: String) -> Self {
         Self::new(Some(id), Role::ByClientKind)
     }

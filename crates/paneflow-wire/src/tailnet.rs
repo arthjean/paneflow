@@ -59,6 +59,12 @@ fn tailnet_ip(ip: &IpAddr) -> bool {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Caller {
+    ThisNode,
+    Device(String),
+}
+
 impl Node {
     pub fn addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
         self.addresses.iter().filter(|ip| tailnet_ip(ip)).copied()
@@ -88,9 +94,12 @@ impl Node {
         Ok(status.local)
     }
 
-    pub fn caller(&self, socket: &Path, peer: SocketAddr) -> Option<String> {
+    pub fn caller(&self, socket: &Path, peer: SocketAddr) -> Option<Caller> {
         if !tailnet_ip(&peer.ip()) || Self::local(socket).ok()? != *self {
             return None;
+        }
+        if self.addresses.contains(&peer.ip()) {
+            return Some(Caller::ThisNode);
         }
         let route = format!("whois?proto=tcp&addr={peer}");
         let who: WhoIs = get(socket, &route, Duration::from_secs(2)).ok()?;
@@ -100,20 +109,26 @@ impl Node {
             && !who.node.id.is_empty()
             && who.node.tags.is_empty()
             && who.node.addresses.contains(&address))
-        .then_some(who.node.id)
+        .then(|| {
+            if who.node.id == self.id {
+                Caller::ThisNode
+            } else {
+                Caller::Device(who.node.id)
+            }
+        })
     }
 }
 
 #[derive(Deserialize)]
 struct WhoIs {
     #[serde(rename = "Node")]
-    node: Caller,
+    node: CallingNode,
     #[serde(rename = "UserProfile")]
     profile: Profile,
 }
 
 #[derive(Deserialize)]
-struct Caller {
+struct CallingNode {
     #[serde(rename = "StableID")]
     id: String,
     #[serde(rename = "User")]

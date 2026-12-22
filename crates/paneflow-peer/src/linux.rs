@@ -5,16 +5,19 @@ use std::path::PathBuf;
 use crate::membership::{ProcessFacts, ProcessTable};
 use crate::{PeerIdentity, PeerRead, PeerSource};
 
+const PF_EXITING: u32 = 0x4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub(crate) state: char,
     pub(crate) parent: u32,
     pub(crate) session: u32,
     pub(crate) started_at: u64,
+    pub(crate) exiting: bool,
 }
 
 impl Stat {
-    fn exited(&self) -> bool {
+    pub(crate) fn exited(&self) -> bool {
         matches!(self.state, 'Z' | 'X' | 'x')
     }
 }
@@ -27,6 +30,7 @@ pub(crate) fn parse_stat(stat: &str) -> Option<Stat> {
         parent: fields.get(1)?.parse().ok()?,
         session: fields.get(3)?.parse().ok()?,
         started_at: fields.get(19)?.parse().ok()?,
+        exiting: fields.get(6)?.parse::<u32>().ok()? & PF_EXITING != 0,
     })
 }
 
@@ -184,7 +188,7 @@ fn peer_exited() -> PeerRead {
     PeerRead::unverified("the peer process exited before it could be identified")
 }
 
-fn through_pidfd(kernel: &impl Kernel, pidfd: OwnedFd, source: PeerSource) -> PeerRead {
+pub(crate) fn through_pidfd(kernel: &impl Kernel, pidfd: OwnedFd, source: PeerSource) -> PeerRead {
     let pid = match kernel.pidfd_pid(&pidfd) {
         Ok(Some(pid)) => pid,
         Ok(None) => return peer_exited(),
@@ -406,7 +410,8 @@ mod tests {
                 state: 'S',
                 parent: 1,
                 session: 1234,
-                started_at: 9_876_543
+                started_at: 9_876_543,
+                exiting: false,
             })
         );
         assert_eq!(parse_stat(hostile).map(|stat| stat.parent), Some(77));
