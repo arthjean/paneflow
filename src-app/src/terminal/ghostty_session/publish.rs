@@ -873,15 +873,16 @@ mod tests {
         assert_eq!(published_row(&session, 0), "finished");
 
         let seen = session.published_rows().cell_at(0, 0);
+        let pressed =
+            SelectionGeometry::of(&session.published_rows(), 8.0, 16.0).pointer_at((1.0, 1.0));
         let outcome = handle_terminal_command(
             &session.inner,
             &mut terminal,
             &mut gate,
             RuntimeMessage::PressSelection {
                 seen,
-                point: ghostty::Point::new(0, 0),
+                pointer: pressed,
                 behavior: gesture_behavior(SelectionKind::Simple),
-                position: (1.0, 1.0),
             },
         );
         assert!(matches!(outcome, CommandOutcome::Handled));

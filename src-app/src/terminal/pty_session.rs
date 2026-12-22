@@ -9,7 +9,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use super::clipboard_gate::ClipboardGate;
 use super::ghostty_session::{
-    GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent,
+    GhosttyInputSendResult, GhosttyRuntimePending, GhosttySession, GhosttyUiEvent, MissedDrag,
     ProgramNotification,
 };
 use super::host_link::{HostLinkState, HostedAttachment, HostedSession};
@@ -17,7 +17,7 @@ use super::marks::SharedMarkRing;
 use super::scroll_motion::ScrollRefusal;
 use super::service_detector::{ServiceInfo, detect_framework, parse_service_line};
 use super::types::{
-    Content, GridLineText, GridMetrics, HyperlinkZone, Line, Modes, MouseShape, Point,
+    Content, GridLineText, GridMetrics, GridPointer, HyperlinkZone, Line, Modes, MouseShape, Point,
     SelectionGeometry, SelectionKind, ShellQuoting, TerminalWindowSize,
 };
 use crate::limits::MAX_OSC52_BYTES;
@@ -677,6 +677,9 @@ impl TerminalState {
             }
             GhosttyUiEvent::HyperlinkResolved { point, seen, link } => {
                 self.resolved_hover_link = Some((point, seen, link));
+            }
+            GhosttyUiEvent::SelectionDragMissed => {
+                self.dirty = true;
             }
             GhosttyUiEvent::InputRejected(error) => {
                 log::warn!(target: "paneflow::terminal::ghostty", "{error}");

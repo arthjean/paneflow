@@ -807,6 +807,30 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_left_is_not_replaced_by_one_that_starts_the_same_way() {
+        let print = |terminal: &mut DisplayTerminal, rows: std::ops::Range<usize>| {
+            for row in rows {
+                let line = format!("INFO   message {row}\r\n");
+                terminal.feed(line.as_bytes()).expect("output must parse");
+            }
+        };
+        for (scrolled, row) in [(1, 0), (6, 0), (6, 5)] {
+            let mut terminal = terminal(30, 10);
+            print(&mut terminal, 0..60);
+            let painted = rows_of(&mut terminal);
+            print(&mut terminal, 60..60 + scrolled);
+            let seen = painted.cell_at(row, 1).expect("a painted cell");
+            for aim in [Aim::Cell, Aim::Word] {
+                assert_eq!(
+                    rows_of(&mut terminal).line_showing(&seen, aim),
+                    None,
+                    "row {row} after {scrolled} lines"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_footer_below_a_scroll_region_stays_under_the_pointer() {
         let mut terminal = terminal(20, 10);
         print_rows(&mut terminal, 0..30);

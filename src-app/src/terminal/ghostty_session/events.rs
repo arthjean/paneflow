@@ -18,6 +18,7 @@ pub(crate) enum GhosttyUiEvent {
         seen: ghostty::SeenCell,
         link: Option<HyperlinkZone>,
     },
+    SelectionDragMissed,
     InputRejected(String),
     RuntimeFailed(String),
     HostLink(HostLinkState),

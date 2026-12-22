@@ -89,14 +89,13 @@ pub(super) fn handle_terminal_command(
             }
         }
         RuntimeMessage::PressSelection {
-            point,
+            pointer,
             seen,
             behavior,
-            position,
         } => {
             gate.catch_up(inner, terminal);
             let options = ghostty::PressOptions {
-                position: Some(position),
+                position: Some(gesture_position(&pointer)),
                 behaviors: Some(ghostty::GestureBehaviors {
                     single_click: behavior,
                     ..ghostty::GestureBehaviors::default()
@@ -108,7 +107,7 @@ pub(super) fn handle_terminal_command(
                 ghostty::GestureBehavior::Line => ghostty::Aim::Line,
                 _ => ghostty::Aim::Cell,
             };
-            let pressed = match shown_now(inner, point, seen.as_ref(), aim) {
+            let pressed = match shown_now(inner, ghostty_point(pointer.cell), seen.as_ref(), aim) {
                 Some(point) => terminal.gesture_press(point, &options),
                 None => terminal
                     .gesture_reset()
@@ -139,12 +138,13 @@ pub(super) fn handle_terminal_command(
             };
             if let Some(target) = target {
                 let options = ghostty::DragOptions {
-                    position: Some(target.position),
+                    position: Some(gesture_position(&target.pointer)),
                     rectangle: target.rectangle,
                     word_boundaries: Vec::new(),
                 };
                 gate.catch_up(inner, terminal);
-                let result = dragged_to(inner, &target)
+                let reached = dragged_to(inner, &target);
+                let result = reached
                     .map(|point| terminal.gesture_drag(point, target.geometry, &options))
                     .transpose();
                 let mut gesture = lock_gesture(inner);
@@ -156,10 +156,18 @@ pub(super) fn handle_terminal_command(
                     gesture.in_flight = None;
                 }
                 let publish = gesture.generation == generation;
-                if publish && matches!(result, Ok(Some(_))) {
+                let missed = publish && reached.is_none() && gesture.requested.is_none();
+                if missed {
+                    gesture.missed = Some(target);
+                } else if publish && matches!(result, Ok(Some(_))) {
                     gesture.applied = Some(target);
                 }
                 drop(gesture);
+                if missed {
+                    let _ = inner
+                        .events_tx
+                        .unbounded_send(GhosttyUiEvent::SelectionDragMissed);
+                }
                 match result {
                     Ok(range) => {
                         if let Some(range) = range.filter(|_| publish) {
@@ -186,6 +194,7 @@ pub(super) fn handle_terminal_command(
             let mut gesture = lock_gesture(inner);
             gesture.in_flight = None;
             gesture.applied = None;
+            gesture.missed = None;
         }
         RuntimeMessage::ClearSelection => {
             if let Err(error) = terminal.gesture_reset() {
@@ -311,31 +320,13 @@ pub(super) fn handle_terminal_command(
             let _ = reply.send(select_all_text(inner, terminal));
         }
         RuntimeMessage::HyperlinkHover { point, seen } => {
-            let link = match hyperlink_seen_at(inner, terminal, gate, point, &seen) {
-                Ok(link) => link,
-                Err(error) => {
-                    log::warn!(
-                        target: "paneflow::terminal::ghostty",
-                        "Ghostty hyperlink lookup failed: {error}"
-                    );
-                    None
-                }
-            };
+            let link = hyperlink_zone_at(inner, terminal, gate, point, &seen);
             let _ = inner
                 .events_tx
-                .unbounded_send(GhosttyUiEvent::HyperlinkResolved {
-                    point,
-                    seen,
-                    link: link.map(|link| HyperlinkZone {
-                        uri: link.uri.clone(),
-                        start: point,
-                        end: point,
-                        is_openable: super::element::is_url_scheme_openable(&link.uri),
-                        source: HyperlinkSource::Osc8,
-                        line: None,
-                        col: None,
-                    }),
-                });
+                .unbounded_send(GhosttyUiEvent::HyperlinkResolved { point, seen, link });
+        }
+        RuntimeMessage::HyperlinkPressed { point, seen, reply } => {
+            let _ = reply.send(hyperlink_zone_at(inner, terminal, gate, point, &seen));
         }
         #[cfg(test)]
         RuntimeMessage::ExtractScrollback(reply) => {
@@ -446,11 +437,11 @@ pub(super) fn advance_selection_autoscroll(
         return;
     }
     let options = ghostty::DragOptions {
-        position: Some(target.position),
+        position: Some(gesture_position(&target.pointer)),
         rectangle: target.rectangle,
         word_boundaries: Vec::new(),
     };
-    let viewport = ghostty::Point::new(viewport_row, target.point.column);
+    let viewport = ghostty::Point::new(viewport_row, target.pointer.cell.column.0);
     match terminal.gesture_autoscroll_tick(viewport, target.geometry, &options) {
         Ok(_) => {
             if let Err(error) = gate.publish_now(inner, terminal) {
@@ -491,14 +482,42 @@ fn shown_now(
 
 fn dragged_to(inner: &SessionInner, target: &DragTarget) -> Option<ghostty::Point> {
     let shown = inner.state.read().content.viewport.clone();
-    let line = if target.position.1 < 0.0 {
+    let y = target.pointer.position.1;
+    let line = if y < 0.0 {
         shown.first_line()
-    } else if target.position.1 > f64::from(target.geometry.screen_height) {
+    } else if y > target.geometry.screen_height as f32 {
         shown.last_line()
     } else {
         shown.line_nearest(target.seen.as_ref()?)
     };
-    Some(ghostty::Point::new(line?, target.point.column))
+    Some(ghostty::Point::new(line?, target.pointer.cell.column.0))
+}
+
+fn hyperlink_zone_at(
+    inner: &SessionInner,
+    terminal: &mut ghostty::DisplayTerminal,
+    gate: &mut PublishGate,
+    point: Point,
+    seen: &ghostty::SeenCell,
+) -> Option<HyperlinkZone> {
+    match hyperlink_seen_at(inner, terminal, gate, point, seen) {
+        Ok(link) => link.map(|link| HyperlinkZone {
+            is_openable: super::element::is_url_scheme_openable(&link.uri),
+            uri: link.uri,
+            start: point,
+            end: point,
+            source: HyperlinkSource::Osc8,
+            line: None,
+            col: None,
+        }),
+        Err(error) => {
+            log::warn!(
+                target: "paneflow::terminal::ghostty",
+                "Ghostty hyperlink lookup failed: {error}"
+            );
+            None
+        }
+    }
 }
 
 fn hyperlink_seen_at(
@@ -554,14 +573,14 @@ pub(super) fn gesture_behavior(kind: SelectionKind) -> ghostty::GestureBehavior 
 
 pub(super) fn gesture_geometry(geometry: SelectionGeometry) -> Option<ghostty::GestureGeometry> {
     let columns = u32::try_from(geometry.columns).ok()?;
-    let cell_width = geometry.cell_width.max(0.0).round() as u32;
     let height = geometry.height().max(0.0).round() as u32;
-    if columns == 0 || cell_width == 0 || height == 0 {
+    let laid_out = geometry.cell_width > 0.0;
+    if columns == 0 || !laid_out || height == 0 {
         return None;
     }
     Some(ghostty::GestureGeometry {
         columns,
-        cell_width,
+        cell_width: GESTURE_CELL_WIDTH,
         padding_left: 0,
         screen_height: height,
     })
@@ -873,11 +892,12 @@ mod tests {
             cell_width: 8.0,
             line_height: 16.0,
         };
-        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
+        let pressed = geometry.pointer_at((24.0, 32.0));
+        assert_eq!(pressed.cell, Point::new(2, 3));
+        session.press_selection(SelectionKind::Simple, pressed, None);
         for column in 4..80 {
             session.drag_selection(
-                Point::new(2, column),
-                (column as f32 * 8.0, 32.0),
+                geometry.pointer_at((column as f32 * 8.0, 32.0)),
                 geometry,
                 false,
                 None,
@@ -892,13 +912,13 @@ mod tests {
         assert_eq!(gesture.queued_generation, Some(gesture.generation));
         assert_eq!(gesture.kind, Some(SelectionKind::Simple));
         let requested = gesture.requested.clone().expect("the last drag is pending");
-        assert_eq!(requested.point, ghostty::Point::new(2, 79));
-        assert_eq!(requested.position, (79.0 * 8.0, 32.0));
+        assert_eq!(requested.pointer.cell, Point::new(2, 79));
+        assert_eq!(requested.pointer.position, (79.0 * 8.0, 32.0));
         assert!(!requested.rectangle);
         drop(gesture);
 
         session.clear_selection();
-        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
+        session.press_selection(SelectionKind::Simple, pressed, None);
         let queued = pending.mailbox.drain();
         assert_eq!(queued.len(), 2);
         assert!(matches!(queued[0], RuntimeMessage::ClearSelection));
@@ -910,12 +930,15 @@ mod tests {
         let (session, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let select = |line| {
-            session.press_selection(
-                SelectionKind::Simple,
-                Point::new(line, 3),
-                (24.0, 32.0),
-                None,
-            );
+            let pointer = SelectionGeometry {
+                columns: 80,
+                screen_lines: 24,
+                display_offset: 0,
+                cell_width: 8.0,
+                line_height: 16.0,
+            }
+            .pointer_at((24.0, line as f32 * 16.0));
+            session.press_selection(SelectionKind::Simple, pointer, None);
             let selection = SelectionRange {
                 start: Point::new(line, 3),
                 end: Point::new(line, 9),
@@ -956,19 +979,14 @@ mod tests {
     fn a_drag_without_a_press_is_not_a_selection() {
         let (session, pending, _events_rx) =
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-        session.drag_selection(
-            Point::new(2, 4),
-            (32.0, 32.0),
-            SelectionGeometry {
-                columns: 80,
-                screen_lines: 24,
-                display_offset: 0,
-                cell_width: 8.0,
-                line_height: 16.0,
-            },
-            false,
-            None,
-        );
+        let geometry = SelectionGeometry {
+            columns: 80,
+            screen_lines: 24,
+            display_offset: 0,
+            cell_width: 8.0,
+            line_height: 16.0,
+        };
+        session.drag_selection(geometry.pointer_at((32.0, 32.0)), geometry, false, None);
         session.release_selection(Some(Point::new(2, 4)), None);
         assert!(pending.mailbox.drain().is_empty());
     }
@@ -993,7 +1011,7 @@ mod tests {
             line_height: 15.98,
         })
         .expect("a laid-out pane has geometry");
-        assert_eq!(geometry.cell_width, 8);
+        assert_eq!(geometry.cell_width, GESTURE_CELL_WIDTH);
         assert_eq!(geometry.screen_height, 384);
         assert_eq!(geometry.padding_left, 0);
     }

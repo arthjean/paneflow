@@ -223,6 +223,9 @@ impl ViewportRows {
 
     pub fn line_showing(&self, seen: &SeenCell, aim: Aim) -> Option<i32> {
         self.line_of(seen, aim).or_else(|| {
+            if self.rows_crossed(seen) {
+                return None;
+            }
             let here = self.cell_on(seen.row, seen.column)?;
             let unchanged = match aim {
                 Aim::Cell => here.keeps_the_block_of(seen),
@@ -257,6 +260,14 @@ impl ViewportRows {
 
     pub fn last_line(&self) -> Option<i32> {
         self.line(self.len().checked_sub(1)?)
+    }
+
+    fn rows_crossed(&self, seen: &SeenCell) -> bool {
+        (0..seen.rows.len()).any(|row| {
+            self.row_of(&seen.rows, row).is_some_and(|now| {
+                (row > seen.row && now <= seen.row) || (row < seen.row && now >= seen.row)
+            })
+        })
     }
 
     fn row_of(&self, painted: &Self, row: usize) -> Option<usize> {

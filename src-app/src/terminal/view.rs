@@ -388,8 +388,10 @@ pub struct TerminalView {
     pub(super) link_modifier_held: bool,
     pub(super) hover_link_cache: Option<HoverLinkCache>,
     pub(super) hover_link_resolver: HoverLinkResolver,
+    pub(super) open_url: fn(String) -> std::io::Result<()>,
     pub(super) mouse_down_link: Option<HyperlinkZone>,
     pub(super) mouse_down_cell: Option<Point>,
+    pub(super) mouse_down_address: Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>>,
     ime_marked_text: String,
     pub(crate) ime_caret: crate::widgets::ime_caret::ImeCaretReport,
     needs_initial_clear: Arc<std::sync::atomic::AtomicBool>,
@@ -1029,8 +1031,10 @@ impl TerminalView {
             link_modifier_held: false,
             hover_link_cache: None,
             hover_link_resolver: resolve_hover_links,
+            open_url: |url| crate::external_open::open_url(&url),
             mouse_down_link: None,
             mouse_down_cell: None,
+            mouse_down_address: None,
             ime_marked_text: String::new(),
             ime_caret: Default::default(),
             needs_initial_clear: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -2095,6 +2099,14 @@ impl Render for TerminalView {
             cx.on_next_frame(window, |view, _window, cx| view.follow_hovered_link(cx));
         }
 
+        if self.selecting {
+            cx.on_next_frame(window, |view, _window, _cx| {
+                if view.selecting {
+                    view.follow_missed_drag();
+                }
+            });
+        }
+
         let window_active = window.is_window_active();
         let focused = self.focus_handle.is_focused(window) && window_active;
         self.apply_terminal_focus(focused);
@@ -2413,6 +2425,7 @@ pub(crate) use tests::{
 
 #[cfg(test)]
 mod tests {
+    mod exact_cells;
     use gpui::Entity;
 
     use super::*;
@@ -2580,7 +2593,28 @@ mod tests {
         Entity<TerminalHost>,
         &mut gpui::VisualTestContext,
     ) {
-        hosted_terminal_built_by(cx, TerminalView::display_only_for_test)
+        let (terminal, host, cx) =
+            hosted_terminal_built_by(cx, TerminalView::display_only_for_test);
+        wait_for_the_grid(&terminal, cx);
+        (terminal, host, cx)
+    }
+
+    fn wait_for_the_grid(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (usize, usize) {
+        redraw(cx);
+        settle_until(cx, "the grid of the window", |cx| {
+            terminal.update(cx, |view, _| view.terminal.process_backend_wakeup());
+            redraw(cx);
+            let requested = requested_grid(terminal, cx);
+            terminal.read_with(cx, |view, _| {
+                let painted = view.painted_rows.lock().unwrap();
+                (painted.columns(), painted.len()) == requested
+                    && *painted == view.terminal.session_backend().published_rows()
+            })
+        });
+        requested_grid(terminal, cx)
     }
 
     fn hosted_terminal_built_by(
@@ -3293,18 +3327,16 @@ mod tests {
             let seen = backend.published_rows().cell_at(line, columns.start);
             let last = columns.end - 1;
             let seen_last = backend.published_rows().cell_at(line, last);
-            let engine_cell = geometry.cell_width.round();
             let y = (row as f32 + 0.5) * geometry.line_height;
+            let start = (columns.start as f32 + 0.1) * geometry.cell_width;
+            let end = (columns.end as f32 - 0.1) * geometry.cell_width;
             backend.press_selection(
                 crate::terminal::types::SelectionKind::Simple,
-                Point::new(line, columns.start),
-                (columns.start as f32 * engine_cell + 1.0, y),
+                geometry.pointer_at((start, y)),
                 seen,
             );
-            let end = (columns.end as f32 * engine_cell - 1.0, y);
             backend.drag_selection(
-                Point::new(line, last),
-                end,
+                geometry.pointer_at((end, y)),
                 geometry,
                 false,
                 seen_last.clone(),
@@ -5896,13 +5928,7 @@ mod tests {
         let (terminal, cx) = scrolled_history_terminal(cx);
         let (above, below) = crate::terminal::ghostty_session::SMOOTH_SCROLL_OVERSCAN;
         let (above, below) = (f64::from(above), f64::from(below));
-        let mut t_us = 0;
-        for (cols, rows, up) in [(80, 40, Some(20.0)), (80, 24, None), (60, 12, Some(30.0))] {
-            use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
-            let lines =
-                up.unwrap_or_else(|| -(published(&terminal, cx).display_offset as f32 + 3.0));
-            notch_at(&terminal, cx, t_us, lines);
-            frame_at(&terminal, cx, t_us + FRAME_US);
+        let resize = |cx: &mut gpui::VisualTestContext, cols, rows| {
             terminal.update(cx, |view, cx| {
                 view.terminal
                     .notify_window_size(TerminalWindowSize::new(cols, rows, 8, 16));
@@ -5913,6 +5939,16 @@ mod tests {
                     view.terminal.session_backend().grid_metrics().screen_lines
                 })
             });
+        };
+        resize(cx, 180, 46);
+        let mut t_us = 0;
+        for (cols, rows, up) in [(80, 40, Some(20.0)), (80, 24, None), (60, 12, Some(30.0))] {
+            use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
+            let lines =
+                up.unwrap_or_else(|| -(published(&terminal, cx).display_offset as f32 + 3.0));
+            notch_at(&terminal, cx, t_us, lines);
+            frame_at(&terminal, cx, t_us + FRAME_US);
+            resize(cx, cols, rows);
             let mut frame = 2;
             let mut clamped = Vec::new();
             while is_moving(&terminal, cx) {
@@ -6925,10 +6961,11 @@ mod tests {
         });
         terminal.update(cx, |view, _cx| {
             let backend = view.terminal.session_backend();
+            let geometry =
+                backend.selection_geometry(view.cell_width.as_f32(), view.line_height.as_f32());
             backend.press_selection(
                 crate::terminal::types::SelectionKind::Simple,
-                Point::new(top(view).0, 0),
-                (0.0, 0.0),
+                geometry.pointer_at((0.0, 0.0)),
                 backend.published_rows().cell_at(top(view).0, 0),
             );
             backend.scroll_to_bottom();
@@ -6945,12 +6982,19 @@ mod tests {
         terminal.update(cx, |view, _cx| {
             let backend = view.terminal.session_backend();
             let bottom = backend.grid_metrics().bottommost_line.0;
+            let geometry =
+                backend.selection_geometry(view.cell_width.as_f32(), view.line_height.as_f32());
+            let bottom_right = (
+                (geometry.columns as f32 - 0.1) * geometry.cell_width,
+                geometry.height() - geometry.line_height / 2.0,
+            );
             backend.drag_selection(
-                Point::new(bottom, 78),
-                (1.0, 1.0),
-                backend.selection_geometry(view.cell_width.as_f32(), view.line_height.as_f32()),
+                geometry.pointer_at(bottom_right),
+                geometry,
                 false,
-                backend.published_rows().cell_at(bottom, 78),
+                backend
+                    .published_rows()
+                    .cell_at(bottom, geometry.columns - 1),
             );
         });
         settle_until(cx, "the selection", |cx| {
@@ -7113,7 +7157,7 @@ mod tests {
     #[gpui::test]
     fn a_double_click_selects_the_word_drawn_before_newer_output(cx: &mut gpui::TestAppContext) {
         let printed =
-            "later\r\n".repeat(200) + "picked\r\nother1\r\nother2\r\n" + &"end\r\n".repeat(20);
+            "later\r\n".repeat(200) + "picked\r\nother1\r\nother2\r\n" + &"end\r\n".repeat(10);
         let (terminal, _host, cx) = terminal_printing(cx, &printed);
         for late in [&b""[..], b"late\r\nlate\r\n"] {
             let position = drawn_row(&terminal, cx, "picked");
@@ -7142,6 +7186,7 @@ mod tests {
         cx.executor().allow_parking();
         let (terminal, host, cx) =
             hosted_terminal_built_by(cx, TerminalView::pumped_display_only_for_test);
+        wait_for_the_grid(&terminal, cx);
         focus_terminal(&terminal, cx);
         terminal.update(cx, |view, _| view.terminal.write_output(text.as_bytes()));
         (terminal, host, cx)
@@ -7332,10 +7377,10 @@ mod tests {
         for late in [&b""[..], b"late\r\n"] {
             let printed: String = (0..300).map(|row| format!("row {row}\r\n")).collect();
             let (terminal, _host, cx) = terminal_printing(cx, &printed);
-            let start = drawn_row(&terminal, cx, "row 265");
+            let start = drawn_row(&terminal, cx, "row 280");
             let none = gpui::Modifiers::default();
             cx.simulate_mouse_down(start, MouseButton::Left, none);
-            drawn_row(&terminal, cx, "row 265");
+            drawn_row(&terminal, cx, "row 280");
             if !late.is_empty() {
                 publish_without_drawing(&terminal, cx, late);
             }
@@ -7343,7 +7388,7 @@ mod tests {
             cx.simulate_mouse_move(above, Some(MouseButton::Left), none);
             let selected = selected_text(&terminal, cx).unwrap_or_default();
             assert!(
-                selected.contains("row 264"),
+                selected.contains("row 279"),
                 "after {} new bytes: {selected:?}",
                 late.len()
             );

@@ -177,23 +177,33 @@ impl TerminalSessionBackend {
     pub(crate) fn press_selection(
         &self,
         kind: SelectionKind,
-        point: Point,
-        position: (f32, f32),
+        pointer: GridPointer,
         seen: Option<SeenCell>,
     ) {
-        self.ghostty.press_selection(kind, point, position, seen);
+        self.ghostty.press_selection(kind, pointer, seen);
     }
 
     pub(crate) fn drag_selection(
         &self,
-        point: Point,
-        position: (f32, f32),
+        pointer: GridPointer,
         geometry: SelectionGeometry,
         rectangle: bool,
         seen: Option<SeenCell>,
     ) {
         self.ghostty
-            .drag_selection(point, position, geometry, rectangle, seen);
+            .drag_selection(pointer, geometry, rectangle, seen);
+    }
+
+    pub(crate) fn take_missed_drag(&self) -> Option<MissedDrag> {
+        self.ghostty.take_missed_drag()
+    }
+
+    pub(crate) fn request_pressed_link(
+        &self,
+        point: Point,
+        seen: SeenCell,
+    ) -> Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>> {
+        self.ghostty.request_pressed_link(point, seen)
     }
 
     pub(crate) fn release_selection(&self, point: Option<Point>, seen: Option<SeenCell>) {

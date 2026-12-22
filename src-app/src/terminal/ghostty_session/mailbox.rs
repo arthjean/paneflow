@@ -21,10 +21,9 @@ pub(super) enum RuntimeMessage {
     Scroll(ghostty::Scroll),
     ScrollToViewportRow(usize),
     PressSelection {
-        point: ghostty::Point,
+        pointer: GridPointer,
         seen: Option<ghostty::SeenCell>,
         behavior: ghostty::GestureBehavior,
-        position: (f64, f64),
     },
     DragSelection(u64),
     ReleaseSelection {
@@ -64,6 +63,11 @@ pub(super) enum RuntimeMessage {
     HyperlinkHover {
         point: Point,
         seen: ghostty::SeenCell,
+    },
+    HyperlinkPressed {
+        point: Point,
+        seen: ghostty::SeenCell,
+        reply: SyncSender<Option<HyperlinkZone>>,
     },
     #[cfg(test)]
     ExtractScrollback(SyncSender<Result<Option<String>, String>>),

@@ -1748,13 +1748,12 @@ impl TerminalElement {
                 f32::from(event.position.x - origin.x),
                 f32::from(event.position.y - origin.y),
             );
-            let cell = geometry.cell_at(position);
+            let pointer = geometry.pointer_at(position);
             backend.drag_selection(
-                cell,
-                position,
+                pointer,
                 geometry,
                 event.modifiers.alt,
-                rows.cell_at(cell.line.0, cell.column.0),
+                rows.cell_at(pointer.cell.line.0, pointer.cell.column.0),
             );
         });
     }

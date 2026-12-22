@@ -30,10 +30,10 @@ use super::pty_session::SelectionCopy;
 use super::scroll_motion::ScrollRefusal;
 use super::service_detector::ServiceOutputTail;
 use super::types::{
-    Cell, CellFlags, Color, Content, CursorShape, GridLineText, GridMetrics, HyperlinkSource,
-    HyperlinkZone, Line, Modes, MouseShape, NamedColor, OverscanRow, Point, RenderableCursor, Rgb,
-    ScrollbackWindow, SelectionGeometry, SelectionKind, SelectionRange, TerminalQueryError,
-    TerminalWindowSize,
+    Cell, CellFlags, Color, Content, CursorShape, GridLineText, GridMetrics, GridPointer,
+    HyperlinkSource, HyperlinkZone, Line, Modes, MouseShape, NamedColor, OverscanRow, Point,
+    RenderableCursor, Rgb, ScrollbackWindow, SelectionGeometry, SelectionKind, SelectionRange,
+    TerminalQueryError, TerminalWindowSize,
 };
 
 mod attached_runtime;
@@ -202,11 +202,16 @@ struct ResizeCommand {
 
 #[derive(Clone, Debug, PartialEq)]
 struct DragTarget {
-    point: ghostty::Point,
-    position: (f64, f64),
+    pointer: GridPointer,
     geometry: ghostty::GestureGeometry,
     rectangle: bool,
     seen: Option<ghostty::SeenCell>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MissedDrag {
+    pub(crate) position: (f32, f32),
+    pub(crate) rectangle: bool,
 }
 
 #[derive(Clone)]
@@ -222,6 +227,7 @@ struct GestureUpdateState {
     requested: Option<DragTarget>,
     in_flight: Option<(u64, DragTarget)>,
     applied: Option<DragTarget>,
+    missed: Option<DragTarget>,
     queued_generation: Option<u64>,
 }
 
@@ -758,8 +764,7 @@ impl GhosttySession {
     pub(super) fn press_selection(
         &self,
         kind: SelectionKind,
-        point: Point,
-        position: (f32, f32),
+        pointer: GridPointer,
         seen: Option<ghostty::SeenCell>,
     ) {
         {
@@ -770,17 +775,15 @@ impl GhosttySession {
             .inner
             .mailbox
             .try_send_control(RuntimeMessage::PressSelection {
-                point: ghostty_point(point),
+                pointer,
                 seen,
                 behavior: gesture_behavior(kind),
-                position: pixel_position(position),
             });
     }
 
     pub(super) fn drag_selection(
         &self,
-        point: Point,
-        position: (f32, f32),
+        pointer: GridPointer,
         geometry: SelectionGeometry,
         rectangle: bool,
         seen: Option<ghostty::SeenCell>,
@@ -789,8 +792,7 @@ impl GhosttySession {
             return;
         };
         let target = DragTarget {
-            point: ghostty_point(point),
-            position: pixel_position(position),
+            pointer,
             geometry,
             rectangle,
             seen,
@@ -813,8 +815,16 @@ impl GhosttySession {
         {
             return;
         }
+        gesture.missed = None;
         gesture.requested = Some(target);
         self.submit_requested_drag(&mut gesture);
+    }
+
+    pub(super) fn take_missed_drag(&self) -> Option<MissedDrag> {
+        self.lock_gesture().missed.take().map(|target| MissedDrag {
+            position: target.pointer.position,
+            rectangle: target.rectangle,
+        })
     }
 
     pub(super) fn release_selection(&self, point: Option<Point>, seen: Option<ghostty::SeenCell>) {
@@ -960,6 +970,19 @@ impl GhosttySession {
             .mailbox
             .try_send_control(RuntimeMessage::HyperlinkHover { point, seen })
             .is_ok()
+    }
+
+    pub(super) fn request_pressed_link(
+        &self,
+        point: Point,
+        seen: ghostty::SeenCell,
+    ) -> Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>> {
+        let (reply, answer) = sync_channel(1);
+        self.inner
+            .mailbox
+            .try_send_control(RuntimeMessage::HyperlinkPressed { point, seen, reply })
+            .ok()?;
+        Some(answer)
     }
 
     pub(super) fn line_text_seen(
@@ -1525,14 +1548,25 @@ mod tests {
         let mailbox = pending.ghostty.mailbox;
         let session = state.ghostty_session();
         state.promote();
-        session.press_selection(SelectionKind::Simple, Point::new(2, 3), (24.0, 32.0), None);
+        let geometry = SelectionGeometry {
+            columns: 80,
+            screen_lines: 24,
+            display_offset: 0,
+            cell_width: 8.0,
+            line_height: 16.0,
+        };
+        let press = |line: f32| {
+            let pointer = geometry.pointer_at((24.0, line * 16.0));
+            session.press_selection(SelectionKind::Simple, pointer, None);
+        };
+        press(2.0);
         while session.write(vec![b'x']).is_sent() {}
         assert_eq!(
             state.write_ghostty_key(1, 1, None, option_a_key(), false),
             BackendInputResult::Accepted
         );
         mailbox.drain();
-        session.press_selection(SelectionKind::Simple, Point::new(5, 3), (24.0, 80.0), None);
+        press(5.0);
         mailbox.drain();
         let selection = SelectionRange {
             start: Point::new(5, 3),

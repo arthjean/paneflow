@@ -307,21 +307,84 @@ impl SelectionGeometry {
         self.line_height * self.screen_lines as f32
     }
 
-    pub fn cell_at(&self, position: (f32, f32)) -> Point {
-        let column = if self.cell_width > 0.0 {
-            (position.0.max(0.0) / self.cell_width) as usize
-        } else {
-            0
-        };
-        let row = if self.line_height > 0.0 {
-            (position.1.max(0.0) / self.line_height) as i32
-        } else {
-            0
-        };
-        Point::new(
-            row.min(self.screen_lines.saturating_sub(1) as i32) - self.display_offset as i32,
-            column.min(self.columns.saturating_sub(1)),
-        )
+    pub fn contains(&self, position: (f32, f32)) -> bool {
+        position.0 >= 0.0
+            && position.1 >= 0.0
+            && position.0 < self.cell_width * self.columns as f32
+            && position.1 < self.height()
+    }
+
+    pub fn ends_before(&self, position: (f32, f32)) -> bool {
+        position.0 > self.cell_width * self.columns as f32 || position.1 > self.height()
+    }
+
+    pub fn pointer_at(&self, position: (f32, f32)) -> GridPointer {
+        let column = CellOffset::along(position.0, self.cell_width, self.columns);
+        let row = CellOffset::along(position.1, self.line_height, self.screen_lines);
+        GridPointer {
+            cell: Point::new(row.index as i32 - self.display_offset as i32, column.index),
+            position,
+            column,
+            row,
+        }
+    }
+}
+
+const ROUNDING_SLACK: f64 = 1.0 / 1024.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellOffset {
+    index: usize,
+    within: f64,
+}
+
+impl CellOffset {
+    fn along(offset: f32, cell: f32, count: usize) -> Self {
+        let last = count.saturating_sub(1);
+        if offset.is_nan() || cell.is_nan() || cell <= 0.0 {
+            return Self {
+                index: 0,
+                within: 0.0,
+            };
+        }
+        let cells = (f64::from(offset) / f64::from(cell)).max(0.0) + ROUNDING_SLACK;
+        let index = cells as usize;
+        if index > last {
+            return Self {
+                index: last,
+                within: 1.0,
+            };
+        }
+        Self {
+            index,
+            within: (cells.fract() - ROUNDING_SLACK).max(0.0),
+        }
+    }
+
+    fn in_cells_of(self, size: u32) -> u32 {
+        let within = (self.within * f64::from(size) + ROUNDING_SLACK) as u32;
+        u32::try_from(self.index)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(size)
+            .saturating_add(within.min(size.saturating_sub(1)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridPointer {
+    pub cell: Point,
+    pub position: (f32, f32),
+    column: CellOffset,
+    row: CellOffset,
+}
+
+impl GridPointer {
+    pub fn x_in_cells_of(&self, width: u32) -> u32 {
+        self.column.in_cells_of(width)
+    }
+
+    pub fn y_in_cells_of(&self, height: u32) -> u32 {
+        self.row.in_cells_of(height)
     }
 }
 

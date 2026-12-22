@@ -13,8 +13,8 @@ use paneflow_terminal_ghostty as ghostty;
 
 use crate::app::diff_dock::code::spawn_blocking_then;
 use crate::terminal::types::{
-    HyperlinkSource, HyperlinkZone, Modes, Point, SelectionGeometry, SelectionKind, ShellQuoting,
-    terminal_metric_to_u16,
+    GridPointer, HyperlinkSource, HyperlinkZone, Modes, Point, SelectionGeometry, SelectionKind,
+    ShellQuoting, terminal_metric_to_u16,
 };
 
 use super::clipboard_image;
@@ -24,6 +24,7 @@ use super::probe_enabled;
 use super::pty_session::{BackendInputResult, SelectionCopy};
 use super::{TerminalEvent, TerminalView};
 
+const PRESSED_LINK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 const SCROLLBAR_HIT_SLOP: gpui::Pixels = gpui::px(2.0);
 const SCROLLBAR_PAGE_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 const SCROLLBAR_PAGE_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -44,13 +45,12 @@ fn open_link_modifier_held(modifiers: &gpui::Modifiers) -> bool {
     }
 }
 
-fn engine_axis(offset: f32, measured_cell: f32) -> f32 {
-    let engine_cell = f32::from(terminal_metric_to_u16(measured_cell).max(1));
-    if measured_cell > 0.0 {
-        offset * engine_cell / measured_cell
-    } else {
-        offset
-    }
+fn reported_pixels(pointer: &GridPointer, cell_width: f32, line_height: f32) -> (f32, f32) {
+    let engine_cell = |measured| u32::from(terminal_metric_to_u16(measured).max(1));
+    (
+        pointer.x_in_cells_of(engine_cell(cell_width)) as f32,
+        pointer.y_in_cells_of(engine_cell(line_height)) as f32,
+    )
 }
 
 fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
@@ -299,8 +299,7 @@ pub(super) fn link_is_unchanged(
 }
 
 struct PointedCell {
-    cell: Point,
-    position: (f32, f32),
+    pointer: GridPointer,
     geometry: SelectionGeometry,
     seen: Option<ghostty::SeenCell>,
 }
@@ -530,6 +529,10 @@ impl TerminalView {
     }
 
     fn pointed_at(&self, position: gpui::Point<gpui::Pixels>) -> PointedCell {
+        self.pointed_at_offset(self.pane_relative(position))
+    }
+
+    fn pointed_at_offset(&self, position: (f32, f32)) -> PointedCell {
         let painted = self
             .painted_rows
             .lock()
@@ -540,11 +543,10 @@ impl TerminalView {
             f32::from(self.cell_width),
             f32::from(self.line_height),
         );
-        let position = self.pane_relative(position);
-        let cell = geometry.cell_at(position);
+        let pointer = geometry.pointer_at(position);
+        let cell = pointer.cell;
         PointedCell {
-            cell,
-            position,
+            pointer,
             geometry,
             seen: painted.cell_at(cell.line.0, cell.column.0),
         }
@@ -553,8 +555,7 @@ impl TerminalView {
     fn press_selection_on(&self, kind: SelectionKind, pointed: &PointedCell) {
         self.terminal.session_backend().press_selection(
             kind,
-            pointed.cell,
-            pointed.position,
+            pointed.pointer,
             pointed.seen.clone(),
         );
     }
@@ -574,18 +575,26 @@ impl TerminalView {
 
     fn release_selection_at(&self, position: gpui::Point<gpui::Pixels>) {
         let PointedCell {
-            cell,
-            position,
+            pointer,
             geometry,
             seen,
         } = self.pointed_at(position);
-        let inside = position.0 >= 0.0
-            && position.1 >= 0.0
-            && position.0 < geometry.cell_width * geometry.columns as f32
-            && position.1 < geometry.height();
+        let inside = geometry.contains(pointer.position);
         self.terminal
             .session_backend()
-            .release_selection(inside.then_some(cell), seen);
+            .release_selection(inside.then_some(pointer.cell), seen);
+    }
+
+    pub(super) fn follow_missed_drag(&self) {
+        let backend = self.terminal.session_backend();
+        if let Some(missed) = backend.take_missed_drag() {
+            let PointedCell {
+                pointer,
+                geometry,
+                seen,
+            } = self.pointed_at_offset(missed.position);
+            backend.drag_selection(pointer, geometry, missed.rectangle, seen);
+        }
     }
 
     pub(super) fn write_surface_event(&self, event: SurfaceEvent) {
@@ -598,19 +607,10 @@ impl TerminalView {
     }
 
     fn pointer_position(&self, position: gpui::Point<gpui::Pixels>) -> (f32, f32) {
-        let origin = *self
-            .element_origin
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (
-            engine_axis(
-                (position.x - origin.x).max(gpui::px(0.)).as_f32(),
-                self.cell_width.as_f32(),
-            ),
-            engine_axis(
-                (position.y - origin.y).max(gpui::px(0.)).as_f32(),
-                self.line_height.as_f32(),
-            ),
+        reported_pixels(
+            &self.pointed_at(position).pointer,
+            self.cell_width.as_f32(),
+            self.line_height.as_f32(),
         )
     }
 
@@ -884,8 +884,17 @@ impl TerminalView {
             let pointed = self.pointed_at(event.position);
             self.ctrl_hovered_link = self.hovered_link_under(&pointed);
             if let Some(link) = self.ctrl_hovered_link.clone() {
-                self.mouse_down_link = Some(link);
-                self.mouse_down_cell = Some(pointed.cell);
+                self.mouse_down_link = Some(link.clone());
+                self.mouse_down_cell = Some(pointed.pointer.cell);
+                self.mouse_down_address = pointed
+                    .seen
+                    .clone()
+                    .filter(|_| link.source == HyperlinkSource::Osc8)
+                    .and_then(|seen| {
+                        self.terminal
+                            .session_backend()
+                            .request_pressed_link(pointed.pointer.cell, seen)
+                    });
                 self.press_selection_on(SelectionKind::Simple, &pointed);
                 self.start_selecting(window, cx);
                 return;
@@ -997,7 +1006,13 @@ impl TerminalView {
                     Some(reported) => Some(reported),
                     None => return,
                 },
-                None => None,
+                None => {
+                    let pointed = self.pointed_at(event.position);
+                    if pointed.geometry.ends_before(pointed.pointer.position) {
+                        return;
+                    }
+                    None
+                }
             };
             self.write_mouse_report(ReportedMouseInput {
                 position: event.position,
@@ -1017,7 +1032,7 @@ impl TerminalView {
                 return;
             }
 
-            self.refresh_hovered_link(pointed.cell, cx);
+            self.refresh_hovered_link(pointed.pointer.cell, cx);
         } else if self.ctrl_hovered_link.is_some() {
             self.ctrl_hovered_link = None;
             cx.notify();
@@ -1028,20 +1043,22 @@ impl TerminalView {
         }
 
         let PointedCell {
-            cell,
-            position,
+            pointer,
             geometry,
             seen,
         } = pointed;
-        if (position.1 < 0.0 || position.1 > geometry.height()) && self.stop_scroll_motion() {
+        let y = pointer.position.1;
+        if (y < 0.0 || y > geometry.height()) && self.stop_scroll_motion() {
             self.terminal.dirty = true;
         }
-        if self.mouse_down_cell.is_some_and(|down| down != cell) {
+        if self
+            .mouse_down_cell
+            .is_some_and(|down| down != pointer.cell)
+        {
             self.mouse_down_link = None;
         }
         self.terminal.session_backend().drag_selection(
-            cell,
-            position,
+            pointer,
             geometry,
             event.modifiers.alt,
             seen,
@@ -1051,14 +1068,14 @@ impl TerminalView {
     }
 
     fn hover(&mut self, position: gpui::Point<gpui::Pixels>, pointed: &PointedCell) -> bool {
-        let same_cell = self.hovered_cell == Some(pointed.cell);
+        let same_cell = self.hovered_cell == Some(pointed.pointer.cell);
         let same_row = match (&self.hovered_row, &pointed.seen) {
             (Some(hovered), Some(seen)) => seen.is_on_the_row_of(hovered),
             (hovered, seen) => hovered.is_none() && seen.is_none(),
         };
         let keeps_its_link = same_cell && self.hovered_link_under(pointed).is_some();
         self.hover_position = position;
-        self.hovered_cell = Some(pointed.cell);
+        self.hovered_cell = Some(pointed.pointer.cell);
         self.hovered_row = pointed.seen.clone();
         !(same_cell && same_row) && !keeps_its_link
     }
@@ -1069,7 +1086,7 @@ impl TerminalView {
         }
         let pointed = self.pointed_at(self.hover_position);
         if self.hover(self.hover_position, &pointed) {
-            self.refresh_hovered_link(pointed.cell, cx);
+            self.refresh_hovered_link(pointed.pointer.cell, cx);
         }
     }
 
@@ -1117,7 +1134,7 @@ impl TerminalView {
             if self.hovered_cell.is_some() {
                 let pointed = self.pointed_at(self.hover_position);
                 self.hover(self.hover_position, &pointed);
-                self.refresh_hovered_link(pointed.cell, cx);
+                self.refresh_hovered_link(pointed.pointer.cell, cx);
             }
         } else if self.ctrl_hovered_link.is_some() {
             self.ctrl_hovered_link = None;
@@ -1128,6 +1145,7 @@ impl TerminalView {
     fn open_hyperlink(
         &self,
         link: &HyperlinkZone,
+        address_now: Option<std::sync::mpsc::Receiver<Option<HyperlinkZone>>>,
         alternate: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1154,9 +1172,20 @@ impl TerminalView {
                 });
             }
             HyperlinkSource::Osc8 | HyperlinkSource::Regex => {
-                let uri = link.uri.clone();
+                let link = link.clone();
+                let open_url = self.open_url;
                 cx.spawn(async move |this, cx| {
-                    let Err(err) = crate::external_open::open_url_off_thread(uri).await else {
+                    let opened = smol::unblock(move || {
+                        let link = address_now
+                            .and_then(|answer| answer.recv_timeout(PRESSED_LINK_PATIENCE).ok()?)
+                            .unwrap_or(link);
+                        if link.is_openable {
+                            open_url(link.uri)
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    let Err(err) = opened.await else {
                         return;
                     };
                     log::warn!("terminal: open URL failed: {err}");
@@ -1235,8 +1264,10 @@ impl TerminalView {
         if event.button != MouseButton::Left {
             return;
         }
+        self.follow_missed_drag();
         self.selecting = false;
         let down_link = self.mouse_down_link.take();
+        let address_now = self.mouse_down_address.take();
         self.mouse_down_cell = None;
         let backend = self.terminal.session_backend();
         self.release_selection_at(event.position);
@@ -1246,7 +1277,7 @@ impl TerminalView {
         {
             backend.clear_selection();
             let alternate = event.modifiers.shift && !mode.intersects(Modes::MOUSE_MODE);
-            self.open_hyperlink(&link, alternate, window, cx);
+            self.open_hyperlink(&link, address_now, alternate, window, cx);
             cx.notify();
             return;
         }
@@ -1848,8 +1879,10 @@ mod tests {
     mod client_key;
     use paneflow_terminal_ghostty as ghostty;
 
-    use super::{engine_axis, normalize_paste_text, paste_needs_confirmation, paths_to_pty_text};
-    use crate::terminal::types::ShellQuoting;
+    use super::{
+        normalize_paste_text, paste_needs_confirmation, paths_to_pty_text, reported_pixels,
+    };
+    use crate::terminal::types::{SelectionGeometry, ShellQuoting};
     use std::path::PathBuf;
 
     #[test]
@@ -1868,14 +1901,23 @@ mod tests {
         )
         .unwrap();
         terminal.feed(b"\x1b[?1000h\x1b[?1006h").unwrap();
+        let pointer = SelectionGeometry {
+            columns: 80,
+            screen_lines: 24,
+            display_offset: 0,
+            cell_width: measured.0,
+            line_height: measured.1,
+        }
+        .pointer_at((79.5 * measured.0, 0.5 * measured.1));
+        let (x, y) = reported_pixels(&pointer, measured.0, measured.1);
 
         let report = terminal
             .encode_mouse(ghostty::MouseInput {
                 action: ghostty::MouseAction::Press,
                 button: Some(ghostty::MouseButton::Left),
                 modifiers: ghostty::Modifiers::empty(),
-                x: engine_axis(79.5 * measured.0, measured.0),
-                y: engine_axis(0.5 * measured.1, measured.1),
+                x,
+                y,
                 screen_width: 80
                     * u32::from(crate::terminal::types::terminal_metric_to_u16(measured.0)),
                 screen_height: 24 * 17,

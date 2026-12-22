@@ -35,8 +35,13 @@ pub(super) fn window_size(size: TerminalWindowSize) -> ghostty::Result<ghostty::
     )
 }
 
-pub(super) fn pixel_position(position: (f32, f32)) -> (f64, f64) {
-    (f64::from(position.0), f64::from(position.1))
+pub(super) const GESTURE_CELL_WIDTH: u32 = 1_000;
+
+pub(super) fn gesture_position(pointer: &GridPointer) -> (f64, f64) {
+    (
+        f64::from(pointer.x_in_cells_of(GESTURE_CELL_WIDTH)),
+        f64::from(pointer.position.1),
+    )
 }
 
 pub(super) fn ghostty_point(point: Point) -> ghostty::Point {
