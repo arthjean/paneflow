@@ -121,6 +121,8 @@ pub(crate) struct ControlShared {
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
     follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     attachments: Mutex<HashMap<String, Arc<Mutex<attach::Attachment>>>>,
+    #[cfg(windows)]
+    pub(super) pipe_accept: super::pipe_accept::PipeAccept,
 }
 
 impl ControlShared {
@@ -142,6 +144,8 @@ impl ControlShared {
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
             follows: Mutex::new(HashMap::new()),
             attachments: Mutex::new(HashMap::new()),
+            #[cfg(windows)]
+            pipe_accept: Default::default(),
         }
     }
 

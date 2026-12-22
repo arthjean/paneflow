@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use interprocess::local_socket::{Listener, Stream, prelude::*};
+#[cfg(unix)]
+use interprocess::local_socket::prelude::*;
+use interprocess::local_socket::{Listener, Stream};
 use paneflow_api::Principal;
 
 use crate::server::ConnectionGuard;
@@ -31,10 +33,17 @@ impl PaneIdentity {
     }
 }
 
+#[derive(Default)]
+struct PaneShutdown {
+    raised: AtomicBool,
+    #[cfg(windows)]
+    pipe_accept: crate::server::pipe_accept::PipeAccept,
+}
+
 pub struct PaneListener {
     endpoint: PathBuf,
     identity: PaneIdentity,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<PaneShutdown>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -42,13 +51,15 @@ impl PaneListener {
     pub fn open(home: &Path, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
         let endpoint = paneflow_home::pane_endpoint_path(home, &identity.session);
         let listener = bind_pane_endpoint(home, &identity.session, &endpoint)?;
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(PaneShutdown::default());
         let flag = Arc::clone(&shutdown);
         let principal = identity.principal();
         let retired = endpoint.clone();
         let thread = std::thread::Builder::new()
             .name("paneflow-pane-accept".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let _running = flag.pipe_accept.enter();
                 accept_pane_connections(&listener, &flag, &principal, &serve);
                 crate::server::retire_listener(listener, &retired);
             })?;
@@ -80,9 +91,9 @@ impl PaneListener {
 
 impl Drop for PaneListener {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
+        self.shutdown.raised.store(true, Ordering::Release);
         #[cfg(windows)]
-        wake(&self.endpoint);
+        self.shutdown.pipe_accept.stop_after_shutdown_is_raised();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -94,21 +105,11 @@ impl Drop for PaneListener {
     }
 }
 
-#[cfg(windows)]
-fn wake(endpoint: &Path) {
-    use interprocess::ConnectWaitMode;
-    use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
-    let _ = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
-        endpoint.as_os_str(),
-        ConnectWaitMode::Timeout(std::time::Duration::from_millis(250)),
-    );
-}
-
 #[cfg(unix)]
 const ACCEPT_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 #[cfg(unix)]
-fn next_stream(listener: &Listener, shutdown: &AtomicBool) -> Option<io::Result<Stream>> {
+fn next_stream(listener: &Listener, shutdown: &PaneShutdown) -> Option<io::Result<Stream>> {
     use interprocess::local_socket::ListenerNonblockingMode;
     use std::os::fd::{AsFd, AsRawFd};
     if let Err(error) = listener.set_nonblocking(ListenerNonblockingMode::Accept) {
@@ -116,7 +117,7 @@ fn next_stream(listener: &Listener, shutdown: &AtomicBool) -> Option<io::Result<
     }
     let Listener::UdSocket(socket) = listener;
     loop {
-        if shutdown.load(Ordering::Acquire) {
+        if shutdown.raised.load(Ordering::Acquire) {
             return None;
         }
         let mut pollfd = libc::pollfd {
@@ -147,9 +148,12 @@ fn next_stream(listener: &Listener, shutdown: &AtomicBool) -> Option<io::Result<
 }
 
 #[cfg(windows)]
-fn next_stream(listener: &Listener, shutdown: &AtomicBool) -> Option<io::Result<Stream>> {
-    let accepted = listener.accept();
-    if shutdown.load(Ordering::Acquire) {
+fn next_stream(listener: &Listener, shutdown: &PaneShutdown) -> Option<io::Result<Stream>> {
+    if shutdown.raised.load(Ordering::Acquire) {
+        return None;
+    }
+    let accepted = shutdown.pipe_accept.accept(listener);
+    if shutdown.raised.load(Ordering::Acquire) {
         return None;
     }
     Some(accepted)
@@ -157,7 +161,7 @@ fn next_stream(listener: &Listener, shutdown: &AtomicBool) -> Option<io::Result<
 
 fn accept_pane_connections(
     listener: &Listener,
-    shutdown: &AtomicBool,
+    shutdown: &PaneShutdown,
     principal: &Principal,
     serve: &ServeStream,
 ) {
@@ -365,5 +369,121 @@ mod tests {
             &serve_whoami(),
         );
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(windows)]
+    mod closing_a_pane_endpoint_returns {
+        use super::*;
+        use crate::server::pipe_accept::accept_order::{NextAccept, assert_returns};
+        use interprocess::local_socket::{GenericFilePath, prelude::*};
+
+        fn connect(endpoint: &Path) -> Stream {
+            Stream::connect(endpoint.to_fs_name::<GenericFilePath>().unwrap()).unwrap()
+        }
+
+        fn identity() -> PaneIdentity {
+            PaneIdentity {
+                session: "a-session".into(),
+                workspace: None,
+            }
+        }
+
+        fn hold_next_accept_after_a_client_left(
+            pane: &PaneListener,
+            endpoint: &Path,
+        ) -> NextAccept {
+            let accept = pane
+                .shutdown
+                .pipe_accept
+                .order
+                .hold_next_accept_until_a_cancel();
+            drop(connect(endpoint));
+            accept
+        }
+
+        #[test]
+        fn when_closed_before_the_accept_loop_waits() {
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
+            let pane = PaneListener::open(home.path(), identity(), serve_whoami()).unwrap();
+            hold_next_accept_after_a_client_left(&pane, &endpoint).wait_until_held();
+            assert_returns("closing the pane endpoint", move || drop(pane));
+            PaneListener::open(home.path(), identity(), serve_whoami())
+                .expect("a closed pane endpoint can be opened again");
+        }
+
+        #[test]
+        fn when_the_accept_loop_just_refused_a_client_over_its_limit() {
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
+            let (served, serving) = std::sync::mpsc::channel();
+            let serve: ServeStream = Arc::new(move |stream: Stream, _| {
+                use std::io::Read as _;
+                let _ = served.send(());
+                let _ = (&stream).read(&mut [0]);
+            });
+            let pane = PaneListener::open(home.path(), identity(), serve).unwrap();
+            let clients: Vec<Stream> = (0..CONNECTIONS_PER_PANE_ENDPOINT)
+                .map(|_| {
+                    let client = connect(&endpoint);
+                    serving
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .expect("a client under the limit is served");
+                    client
+                })
+                .collect();
+            hold_next_accept_after_a_client_left(&pane, &endpoint).wait_until_held();
+            assert_returns("closing the pane endpoint", move || drop(pane));
+            drop(clients);
+        }
+
+        fn listen_on_another_instance(endpoint: &Path) -> std::os::windows::io::OwnedHandle {
+            use std::os::windows::io::FromRawHandle as _;
+            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+            use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+            use windows_sys::Win32::System::Pipes::{
+                CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+            };
+            let name = widestring::U16CString::from_os_str(endpoint).unwrap();
+            let instance = unsafe {
+                CreateNamedPipeW(
+                    name.as_ptr(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE,
+                    PIPE_UNLIMITED_INSTANCES,
+                    512,
+                    512,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_ne!(
+                instance,
+                INVALID_HANDLE_VALUE,
+                "{}",
+                io::Error::last_os_error()
+            );
+            unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(instance) }
+        }
+
+        #[test]
+        fn when_another_process_listens_on_the_same_pipe() {
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
+            let (served, serving) = std::sync::mpsc::channel();
+            let serve: ServeStream = Arc::new(move |stream: Stream, _| {
+                let _ = served.send(stream);
+            });
+            let pane = PaneListener::open(home.path(), identity(), serve).unwrap();
+            let foreign: Vec<_> = (0..4)
+                .map(|_| listen_on_another_instance(&endpoint))
+                .collect();
+            let client = connect(&endpoint);
+            let accepted = serving
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the pane endpoint makes a younger instance once it served a client");
+            assert_returns("closing the pane endpoint", move || drop(pane));
+            drop((foreign, client, accepted));
+        }
     }
 }

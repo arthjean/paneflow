@@ -37,6 +37,8 @@ use paneflow_peer::{Membership, PeerRead};
 pub(crate) mod api_lane;
 pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
+#[cfg(windows)]
+pub(crate) mod pipe_accept;
 mod tcp;
 
 const METHOD_WHOAMI: &str =
@@ -124,7 +126,7 @@ impl ServerHandle {
     pub fn stop(mut self) -> io::Result<()> {
         self.shutdown.store(true, Ordering::Release);
         self.control.close_clients();
-        wake_accept_loop(&self.endpoint);
+        wake_accept_loop(&self.control, &self.endpoint);
         match self.thread.take() {
             Some(thread) => thread
                 .join()
@@ -139,16 +141,45 @@ impl Drop for ServerHandle {
         if let Some(thread) = self.thread.take() {
             self.shutdown.store(true, Ordering::Release);
             self.control.close_clients();
-            wake_accept_loop(&self.endpoint);
+            wake_accept_loop(&self.control, &self.endpoint);
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(windows)]
+fn wake_accept_loop(control: &api_lane::ControlShared, _endpoint: &Path) {
+    control.pipe_accept.stop_after_shutdown_is_raised();
+}
+
+#[cfg(unix)]
+fn wake_accept_loop(_control: &api_lane::ControlShared, endpoint: &Path) {
+    if let Ok(name) = endpoint.to_fs_name::<GenericFilePath>() {
+        let _ = Stream::connect(name);
     }
 }
 
 fn stop_serving(host: &SessionHost, shutdown: &AtomicBool) {
     shutdown.store(true, Ordering::Release);
     host.wake_followers();
-    wake_accept_loop(Path::new(&host.identity().endpoint));
+    let control = host.control_shared();
+    let endpoint = PathBuf::from(&host.identity().endpoint);
+    #[cfg(unix)]
+    wake_accept_loop(&control, &endpoint);
+    #[cfg(windows)]
+    wake_accept_loop_in_background(control, endpoint);
+}
+
+#[cfg(windows)]
+fn wake_accept_loop_in_background(control: Arc<api_lane::ControlShared>, endpoint: PathBuf) {
+    let (stopping, stopped) = (Arc::clone(&control), endpoint.clone());
+    let spawned = std::thread::Builder::new()
+        .name("paneflow-host-stop".into())
+        .spawn(move || wake_accept_loop(&stopping, &stopped));
+    if let Err(error) = spawned {
+        log::warn!("paneflow-host: cannot start the thread that stops the accept loop: {error}");
+        wake_accept_loop(&control, &endpoint);
+    }
 }
 
 pub fn end_with_owner(
@@ -318,6 +349,10 @@ fn accept_loop(
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
 ) -> io::Result<()> {
+    #[cfg(windows)]
+    let control = host.control_shared();
+    #[cfg(windows)]
+    let _running = control.pipe_accept.enter();
     serve_connections(&listener, host, shutdown, active);
     retire_listener(listener, endpoint);
     Ok(())
@@ -383,7 +418,13 @@ fn serve_connections(
         return;
     }
     let front_door = api_lane::front_door(Arc::clone(&host), Arc::clone(&shutdown));
-    for connection in listener.incoming() {
+    #[cfg(windows)]
+    let control = host.control_shared();
+    loop {
+        #[cfg(windows)]
+        let connection = control.pipe_accept.accept(listener);
+        #[cfg(unix)]
+        let connection = listener.accept();
         if shutdown.load(Ordering::Acquire) {
             break;
         }
@@ -915,22 +956,6 @@ fn classify_for(host: &SessionHost, caller: &Principal, id: &Value, params: &Val
     };
     let membership = host.classify_peer(asked.pid, asked.started_at);
     result_envelope(id, to_value(&crate::peer::membership_reply(&membership)))
-}
-
-fn wake_accept_loop(endpoint: &Path) {
-    #[cfg(windows)]
-    {
-        use interprocess::ConnectWaitMode;
-        use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
-        let _ = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
-            endpoint.as_os_str(),
-            ConnectWaitMode::Timeout(Duration::from_millis(250)),
-        );
-    }
-    #[cfg(not(windows))]
-    if let Ok(name) = endpoint.to_fs_name::<GenericFilePath>() {
-        let _ = Stream::connect(name);
-    }
 }
 
 fn audit_control_input(client: &str, params: &Value, result: &Value) {
@@ -2273,18 +2298,70 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_second_shutdown_wakeup_is_bounded_when_an_accepted_pipe_outlives_its_listener() {
+        let (_home, host, server) = start();
+        let connected =
+            Stream::connect(server.endpoint().to_fs_name::<GenericFilePath>().unwrap()).unwrap();
+        while server.active_connections() == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop_serving(&host, &server.shutdown);
+        while !server.thread.as_ref().unwrap().is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        server.stop().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(connected);
+    }
+
+    #[cfg(windows)]
+    fn host_whose_first_accept_waits_for_a_cancel() -> (
+        tempfile::TempDir,
+        Arc<SessionHost>,
+        PathBuf,
+        pipe_accept::accept_order::NextAccept,
+    ) {
         let home = tempfile::tempdir().unwrap();
         let endpoint = test_endpoint(home.path());
-        let listener = bind_owner_only(&endpoint, "paneflow-host").unwrap();
-        let connected =
-            Stream::connect(endpoint.as_path().to_fs_name::<GenericFilePath>().unwrap()).unwrap();
-        let accepted = listener.accept().unwrap();
-        drop(listener);
-        let started = Instant::now();
-        wake_accept_loop(&endpoint);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        drop(accepted);
-        drop(connected);
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let accept = host
+            .control_shared()
+            .pipe_accept
+            .order
+            .hold_next_accept_until_a_cancel();
+        (home, host, endpoint, accept)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_server_handle_ends_when_stopped_before_the_accept_loop_waits() {
+        let ends_with = |what: &str, end: fn(ServerHandle)| {
+            let (_home, host, endpoint, accept) = host_whose_first_accept_waits_for_a_cancel();
+            let server = ServerHandle::spawn(host, endpoint.clone()).unwrap();
+            accept.wait_until_held();
+            pipe_accept::accept_order::assert_returns(what, move || end(server));
+            bind_owner_only(&endpoint, "paneflow-host")
+                .unwrap_or_else(|error| panic!("{what} left the endpoint served: {error}"));
+        };
+        ends_with("ServerHandle::stop", |server| server.stop().unwrap());
+        ends_with("dropping ServerHandle", drop);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serve_returns_when_stopped_before_the_accept_loop_waits() {
+        let (_home, host, endpoint, accept) = host_whose_first_accept_waits_for_a_cancel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (serving, stopping) = (Arc::clone(&host), Arc::clone(&shutdown));
+        let served = endpoint.clone();
+        let server = std::thread::spawn(move || serve(serving, &served, shutdown, || Ok(())));
+        accept.wait_until_held();
+        stop_serving(&host, &stopping);
+        pipe_accept::accept_order::assert_returns("serve", move || {
+            server.join().unwrap().unwrap();
+        });
+        bind_owner_only(&endpoint, "paneflow-host").expect("a successor can serve the endpoint");
     }
 
     #[test]
