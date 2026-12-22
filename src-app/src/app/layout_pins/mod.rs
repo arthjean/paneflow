@@ -9,6 +9,7 @@ mod parity;
 mod prompts;
 mod read_scope;
 mod rearrange;
+mod server_restart;
 mod settings_writes;
 mod sidebar;
 mod team_tokens;

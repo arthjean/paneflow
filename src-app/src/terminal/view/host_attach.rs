@@ -581,14 +581,19 @@ impl TerminalView {
             ));
         }
         if let Some(label) = secondary {
-            bar = bar.child(crate::settings::components::secondary_button(
-                "host-link-secondary-action",
-                label,
-                ui,
-                cx.listener(|_, _: &gpui::ClickEvent, _, _| {
-                    crate::app::server_restart::notify(true);
-                }),
-            ));
+            bar = bar.child(
+                crate::settings::components::secondary_button(
+                    "host-link-secondary-action",
+                    label,
+                    ui,
+                    cx.listener(|_, _: &gpui::ClickEvent, _, _| {
+                        crate::app::server_restart::notify(
+                            crate::app::server_restart::Outdated::IncompatibleHost,
+                        );
+                    }),
+                )
+                .debug_selector(|| "host-link-secondary-action".into()),
+            );
         }
 
         Some(

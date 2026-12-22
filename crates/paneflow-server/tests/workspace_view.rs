@@ -637,7 +637,10 @@ fn a_tab_event_arrives_before_the_view_change_and_attachments_survive_a_resumed_
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "the link never reconnected");
-        if let Ok(LinkEvent::Connected { client_id, resumed }) = received.recv_timeout(left) {
+        if let Ok(LinkEvent::Connected {
+            client_id, resumed, ..
+        }) = received.recv_timeout(left)
+        {
             assert_eq!((client_id, resumed), (first_id.clone(), true));
             break;
         }

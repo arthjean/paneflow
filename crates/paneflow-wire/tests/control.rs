@@ -1070,7 +1070,7 @@ fn server_restart_notice_only_for_no_overlap_or_an_unsupported_call() {
     );
     assert_eq!(
         events.recv_timeout(TIMEOUT).unwrap(),
-        LinkEvent::RevisionTooLow
+        LinkEvent::RevisionTooLow { required: 2 }
     );
     assert_eq!(
         link.follow("demo.newer", json!({})).unwrap_err().code,
@@ -1078,7 +1078,7 @@ fn server_restart_notice_only_for_no_overlap_or_an_unsupported_call() {
     );
     assert_eq!(
         events.recv_timeout(TIMEOUT).unwrap(),
-        LinkEvent::RevisionTooLow
+        LinkEvent::RevisionTooLow { required: 2 }
     );
     assert_eq!(link.requests_sent(), sent);
     assert_eq!(
@@ -1121,7 +1121,7 @@ fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
         matches!(first, LinkEvent::Connected { .. }),
         "{first:?} then {second:?}"
     );
-    assert_eq!(second, LinkEvent::RevisionTooLow);
+    assert_eq!(second, LinkEvent::RevisionTooLow { required: 2 });
 }
 
 fn crowded_link(admitted: usize) -> (Server, paneflow_wire::link::Link) {

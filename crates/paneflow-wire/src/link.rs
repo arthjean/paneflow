@@ -79,12 +79,24 @@ impl LinkHello {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkEvent {
-    Event { event_type: String, payload: Value },
-    Followed { method: String, header: Value },
-    Connected { client_id: String, resumed: bool },
+    Event {
+        event_type: String,
+        payload: Value,
+    },
+    Followed {
+        method: String,
+        header: Value,
+    },
+    Connected {
+        client_id: String,
+        resumed: bool,
+        revision: u32,
+    },
     Disconnected,
     NoCommonRevision,
-    RevisionTooLow,
+    RevisionTooLow {
+        required: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -455,7 +467,11 @@ impl Link {
             admits,
             generation: state.generation,
         });
-        self.emit(LinkEvent::Connected { client_id, resumed });
+        self.emit(LinkEvent::Connected {
+            client_id,
+            resumed,
+            revision,
+        });
         self.inner.changed.notify_all();
         state.generation
     }
@@ -660,7 +676,7 @@ impl Link {
         self.send_request(method, payload, timeout, None, required)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
-                    self.emit(LinkEvent::RevisionTooLow);
+                    self.emit(LinkEvent::RevisionTooLow { required });
                 }
             })
     }
@@ -676,7 +692,7 @@ impl Link {
         self.send_request(method, payload, timeout, Some(send_by), required)
             .inspect_err(|error| {
                 if error.code == "revision_too_low" {
-                    self.emit(LinkEvent::RevisionTooLow);
+                    self.emit(LinkEvent::RevisionTooLow { required });
                 }
             })
     }
@@ -931,12 +947,13 @@ mod tests {
             events.recv_timeout(OPEN_DEADLINE).expect("first event"),
             LinkEvent::Connected {
                 client_id,
-                resumed: true
+                resumed: true,
+                revision: 1,
             }
         );
         assert_eq!(
             events.recv_timeout(OPEN_DEADLINE).expect("second event"),
-            LinkEvent::RevisionTooLow
+            LinkEvent::RevisionTooLow { required: 2 }
         );
         assert!(
             events.try_recv().is_err(),

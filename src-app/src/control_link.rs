@@ -10,6 +10,8 @@ use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
 use serde_json::{Value, json};
 
+use crate::app::server_restart::Outdated;
+
 pub(crate) const APP_KIND: &str = "app";
 const PERFORM_EVENT: &str = "client.perform";
 const REPLY_METHOD: &str = "client.reply";
@@ -334,18 +336,26 @@ fn answer_event_at(endpoint: &Path, link: &Link, event: LinkEvent) {
             forward(endpoint, Some(&method), StreamFrame::Restarted(header));
             return;
         }
-        LinkEvent::Connected { resumed, .. } => {
+        LinkEvent::Connected {
+            resumed, revision, ..
+        } => {
             if current_endpoint().as_deref() == Some(endpoint) {
-                crate::app::server_restart::connected();
+                crate::app::server_restart::connected(revision, resumed);
             }
             if resumed {
                 forward(endpoint, None, StreamFrame::Resumed);
             }
             return;
         }
-        LinkEvent::NoCommonRevision | LinkEvent::RevisionTooLow => {
+        LinkEvent::NoCommonRevision => {
             if current_endpoint().as_deref() == Some(endpoint) {
-                crate::app::server_restart::notify(matches!(event, LinkEvent::NoCommonRevision));
+                crate::app::server_restart::notify(Outdated::NoCommonRevision);
+            }
+            return;
+        }
+        LinkEvent::RevisionTooLow { required } => {
+            if current_endpoint().as_deref() == Some(endpoint) {
+                crate::app::server_restart::notify(Outdated::RevisionTooLow { required });
             }
             return;
         }
@@ -418,15 +428,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compatible_connections_clear_stale_server_restart_choices() {
+    fn passes_in_its_own_window(test: &str) {
         let home = tempfile::tempdir().expect("a new server home");
         let output = crate::app::layout_pins::isolated_child(
             home.path(),
             &[
                 "--ignored",
                 "--exact",
-                "control_link::tests::server_restart_window",
+                &format!("control_link::tests::{test}"),
             ],
         )
         .output()
@@ -439,20 +448,124 @@ mod tests {
         );
     }
 
+    fn heard(events: &Receiver<LinkEvent>, wanted: impl Fn(&LinkEvent) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !wanted(
+            &events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the window's connection reports the awaited event"),
+        ) {}
+    }
+
+    fn window_already_connected<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        endpoint: &Path,
+        history: paneflow_api::history::History,
+    ) -> (
+        Link,
+        Receiver<LinkEvent>,
+        gpui::Entity<crate::PaneFlowApp>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let mut hello = LinkHello::new(APP_KIND, "test", "1");
+        hello.history = history;
+        let (sent, events) = channel();
+        let link = Link::open(endpoint, hello, move |link, event| {
+            answer_event(link, event.clone());
+            let _ = sent.send(event);
+        })
+        .expect("the window's connection");
+        LINKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(endpoint.to_path_buf(), link.clone());
+        heard(&events, |event| {
+            matches!(event, LinkEvent::Connected { .. })
+        });
+        let (app, cx) = cx.add_window_view(|window, cx| {
+            crate::PaneFlowApp::watch_server_revision(window, cx);
+            crate::PaneFlowApp::start(crate::app::bootstrap::Startup::Conformance, cx)
+        });
+        cx.run_until_parked();
+        (link, events, app, cx)
+    }
+
+    #[test]
+    fn compatible_connections_clear_stale_server_restart_choices() {
+        passes_in_its_own_window("server_restart_window");
+    }
+
+    #[test]
+    fn reconnecting_to_the_same_old_server_keeps_its_restart_notice() {
+        passes_in_its_own_window("same_old_server_window");
+    }
+
     #[gpui::test]
-    #[ignore = "run by compatible_connections_clear_stale_server_restart_choices"]
-    fn server_restart_window(cx: &mut gpui::TestAppContext) {
-        use crate::PaneFlowApp;
-        use crate::app::bootstrap::Startup;
+    #[ignore = "run by reconnecting_to_the_same_old_server_keeps_its_restart_notice"]
+    fn same_old_server_window(cx: &mut gpui::TestAppContext) {
+        use paneflow_api::history::{History, Revision, unchanged};
         crate::app::layout_pins::assert_isolated_home();
         cx.executor().allow_parking();
         let home = paneflow_home::paneflow_home().expect("isolated test home");
         let server = crate::test_server::TestServer::start(&home);
-        let (app, cx) = cx.add_window_view(|window, cx| {
-            PaneFlowApp::watch_server_revision(window, cx);
-            PaneFlowApp::start(Startup::Conformance, cx)
+        let served = History::shipped();
+        let needed = served.newest() + 1;
+        let history = History::new(
+            served.min(),
+            served.newest(),
+            vec![Revision {
+                number: needed,
+                added_methods: &["demo.newer"],
+                up: unchanged,
+                down_result: unchanged,
+                down_event: unchanged,
+            }],
+        )
+        .expect("fixture history");
+        let (link, events, app, cx) = window_already_connected(cx, &server.endpoint, history);
+        link.call("demo.newer", json!({}), WAIT)
+            .expect_err("the server is too old for this action");
+        heard(&events, |event| {
+            matches!(event, LinkEvent::RevisionTooLow { .. })
         });
         cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).server_restart.is_some()));
+        link.drop_connection_for_test();
+        heard(&events, |event| {
+            matches!(event, LinkEvent::Connected { resumed: true, .. })
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| app.read(cx).server_restart.is_some()),
+            "reconnecting to the same old server closed a notice that is still true"
+        );
+        answer_event(
+            &link,
+            LinkEvent::Connected {
+                client_id: link.client_id(),
+                resumed: false,
+                revision: needed,
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| app.read(cx).server_restart.is_none()),
+            "a server new enough for the action left its notice open"
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "run by compatible_connections_clear_stale_server_restart_choices"]
+    fn server_restart_window(cx: &mut gpui::TestAppContext) {
+        crate::app::layout_pins::assert_isolated_home();
+        cx.executor().allow_parking();
+        let home = paneflow_home::paneflow_home().expect("isolated test home");
+        let server = crate::test_server::TestServer::start(&home);
+        let (_window, _events, app, cx) = window_already_connected(
+            cx,
+            &server.endpoint,
+            paneflow_api::history::History::shipped(),
+        );
         let mut hello = LinkHello::new(APP_KIND, "test", "1");
         let newer = hello.history.newest() + 1;
         hello.history =
@@ -487,6 +600,7 @@ mod tests {
                 LinkEvent::Connected {
                     client_id: link.client_id(),
                     resumed,
+                    revision: paneflow_api::history::API_REVISION,
                 },
             );
             cx.run_until_parked();

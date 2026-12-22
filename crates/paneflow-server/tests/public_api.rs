@@ -411,7 +411,10 @@ fn client_follow_delivers_a_stream_as_control_events_and_a_dropped_link_resumes_
     let resumed = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "the link never reconnected");
-        if let Ok(LinkEvent::Connected { client_id, resumed }) = received.recv_timeout(left) {
+        if let Ok(LinkEvent::Connected {
+            client_id, resumed, ..
+        }) = received.recv_timeout(left)
+        {
             break (client_id, resumed);
         }
     };

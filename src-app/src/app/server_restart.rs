@@ -16,20 +16,29 @@ use crate::{FocusReturn, PaneFlowApp};
 const NOTICE: &str = "The running Paneflow server is out of date.";
 const WARNING: &str = "Restarting the server ends everything running in your workspaces. Programs that report Program Resume come back.";
 
+#[derive(Clone, Copy)]
+pub(crate) enum Outdated {
+    NoCommonRevision,
+    RevisionTooLow { required: u32 },
+    IncompatibleHost,
+}
+
 enum RevisionEvent {
-    Connected,
-    Outdated { blocked: bool },
+    Connected { revision: u32, resumed: bool },
+    Outdated(Outdated),
 }
 
 static NOTICES: LazyLock<(Sender<RevisionEvent>, Receiver<RevisionEvent>)> =
     LazyLock::new(smol::channel::unbounded);
 
-pub(crate) fn notify(blocked: bool) {
-    let _ = NOTICES.0.try_send(RevisionEvent::Outdated { blocked });
+pub(crate) fn notify(cause: Outdated) {
+    let _ = NOTICES.0.try_send(RevisionEvent::Outdated(cause));
 }
 
-pub(crate) fn connected() {
-    let _ = NOTICES.0.try_send(RevisionEvent::Connected);
+pub(crate) fn connected(revision: u32, resumed: bool) {
+    let _ = NOTICES
+        .0
+        .try_send(RevisionEvent::Connected { revision, resumed });
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -42,16 +51,43 @@ enum Step {
 
 #[derive(Default)]
 pub(crate) struct Dialog {
-    blocked: bool,
+    no_common_revision: bool,
+    incompatible_host: bool,
+    required_revision: Option<u32>,
     step: Step,
     origin: Option<FocusReturn>,
     error: Option<String>,
 }
 
 impl Dialog {
+    fn raise(&mut self, cause: Outdated) {
+        match cause {
+            Outdated::NoCommonRevision => self.no_common_revision = true,
+            Outdated::IncompatibleHost => self.incompatible_host = true,
+            Outdated::RevisionTooLow { required } => {
+                self.required_revision = self.required_revision.max(Some(required));
+            }
+        }
+    }
+
+    fn settled_by_connection(&mut self, revision: u32, resumed: bool) -> bool {
+        self.no_common_revision = false;
+        self.incompatible_host &= resumed;
+        self.required_revision = self
+            .required_revision
+            .filter(|required| *required > revision);
+        !self.keeps_from_workspaces()
+            && self.required_revision.is_none()
+            && self.step != Step::Restarting
+    }
+
+    fn keeps_from_workspaces(&self) -> bool {
+        self.no_common_revision || self.incompatible_host
+    }
+
     fn dismiss(&mut self) -> bool {
         match self.step {
-            Step::Notice => !self.blocked,
+            Step::Notice => !self.no_common_revision,
             Step::Confirm => {
                 self.step = Step::Notice;
                 false
@@ -94,18 +130,16 @@ impl PaneFlowApp {
                 if this
                     .update_in(cx, |app, window, cx| {
                         match event {
-                            RevisionEvent::Connected => {
-                                if app
-                                    .server_restart
-                                    .as_ref()
-                                    .is_none_or(|dialog| dialog.step == Step::Restarting)
-                                {
+                            RevisionEvent::Connected { revision, resumed } => {
+                                let Some(dialog) = &mut app.server_restart else {
                                     return;
+                                };
+                                if dialog.settled_by_connection(revision, resumed) {
+                                    app.close_server_restart(window, cx);
                                 }
-                                app.close_server_restart(window, cx);
                             }
-                            RevisionEvent::Outdated { blocked } => {
-                                app.server_restart.get_or_insert_default().blocked |= blocked
+                            RevisionEvent::Outdated(cause) => {
+                                app.server_restart.get_or_insert_default().raise(cause)
                             }
                         }
                         cx.notify();
@@ -175,11 +209,14 @@ impl PaneFlowApp {
         let (title, body) = match dialog.step {
             Step::Notice => (
                 NOTICE,
-                dialog.error.as_deref().unwrap_or(if dialog.blocked {
-                    "Restart the server to connect to your workspaces."
-                } else {
-                    "This action needs a newer server. You can keep using your workspaces."
-                }),
+                dialog
+                    .error
+                    .as_deref()
+                    .unwrap_or(if dialog.keeps_from_workspaces() {
+                        "Restart the server to connect to your workspaces."
+                    } else {
+                        "This action needs a newer server. You can keep using your workspaces."
+                    }),
             ),
             Step::Confirm => ("Restart server?", WARNING),
             Step::Restarting => ("Restarting server…", "Restoring your workspaces."),
@@ -194,14 +231,17 @@ impl PaneFlowApp {
             };
             content = content.child(
                 modal_footer()
-                    .child(secondary_button(
-                        "server-restart-dismiss",
-                        if confirm { "Cancel" } else { "Not now" },
-                        ui,
-                        cx.listener(|app, _: &ClickEvent, window, cx| {
-                            app.dismiss_server_restart(window, cx)
-                        }),
-                    ))
+                    .child(
+                        secondary_button(
+                            "server-restart-dismiss",
+                            if confirm { "Cancel" } else { "Not now" },
+                            ui,
+                            cx.listener(|app, _: &ClickEvent, window, cx| {
+                                app.dismiss_server_restart(window, cx)
+                            }),
+                        )
+                        .debug_selector(|| "server-restart-dismiss".into()),
+                    )
                     .child(
                         action.on_activate(cx.listener(|app, _: &ClickEvent, window, cx| {
                             app.advance_server_restart(window, cx)
@@ -243,7 +283,7 @@ mod tests {
     fn only_confirmation_restarts_once_and_declining_keeps_an_unusable_connection_blocked() {
         for blocked in [false, true] {
             let mut dialog = Dialog {
-                blocked,
+                no_common_revision: blocked,
                 ..Default::default()
             };
             assert_eq!(dialog.dismiss(), !blocked);
@@ -256,5 +296,39 @@ mod tests {
             assert!(!dialog.advance());
             assert!(!dialog.dismiss());
         }
+    }
+
+    #[test]
+    fn a_connection_settles_only_the_causes_it_disproves() {
+        let raised = |causes: &[Outdated]| {
+            let mut dialog = Dialog::default();
+            causes.iter().for_each(|cause| dialog.raise(*cause));
+            dialog
+        };
+        let no_common = Outdated::NoCommonRevision;
+        let too_low = Outdated::RevisionTooLow { required: 3 };
+        let incompatible = Outdated::IncompatibleHost;
+
+        assert!(raised(&[no_common]).settled_by_connection(1, true));
+        assert!(!raised(&[too_low]).settled_by_connection(2, true));
+        assert!(!raised(&[too_low]).settled_by_connection(2, false));
+        assert!(raised(&[too_low]).settled_by_connection(3, false));
+        assert!(!raised(&[incompatible]).settled_by_connection(3, true));
+        assert!(raised(&[incompatible]).settled_by_connection(3, false));
+
+        let mut both = raised(&[no_common, too_low]);
+        assert!(!both.dismiss());
+        assert!(!both.settled_by_connection(2, false));
+        assert!(both.dismiss(), "the workspaces are connected again");
+    }
+
+    #[test]
+    fn a_connection_during_a_failed_restart_leaves_a_notice_the_user_can_dismiss() {
+        let mut dialog = Dialog::default();
+        dialog.raise(Outdated::NoCommonRevision);
+        dialog.step = Step::Restarting;
+        assert!(!dialog.settled_by_connection(1, false));
+        dialog.step = Step::Notice;
+        assert!(dialog.dismiss());
     }
 }
