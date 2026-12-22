@@ -256,3 +256,59 @@ fn a_pane_process_that_calls_setsid_and_double_forks_escapes_layer_one() {
         "{screen}"
     );
 }
+
+struct HeldLaunch(SessionId);
+
+impl Host {
+    fn hold_a_launch(&self) -> HeldLaunch {
+        let session = SessionId::new();
+        let request = CreateSession {
+            session: Some(session.clone()),
+            shell: Some(fixture_executable().display().to_string()),
+            args: vec!["idle".into()],
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            env: [("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "30000".into())].into(),
+            ..CreateSession::default()
+        };
+        let creating = Arc::clone(&self.host);
+        std::thread::spawn(move || creating.create(request));
+        let held = HeldLaunch(session);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.still_holds(&held) {
+            assert!(Instant::now() < deadline, "the launch never began");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        held
+    }
+
+    fn still_holds(&self, held: &HeldLaunch) -> bool {
+        self.host
+            .inspect(&held.0)
+            .is_ok_and(|summary| summary.pending_launch)
+    }
+}
+
+#[test]
+fn a_pane_slow_to_start_refuses_neither_a_program_of_another_pane_nor_an_outside_caller() {
+    let host = Host::start();
+    let held = host.hold_a_launch();
+    let outside = whoami(&mut host.client(&ClientHello::control("paneflow-cli")));
+    let window = whoami(&mut host.client(&ClientHello::local("paneflow-desktop")));
+    let (session, _) = host.pane("whoami", &["control"]);
+    let screen = host.screen_until(&session, "whoami done");
+    assert!(
+        host.still_holds(&held),
+        "the launch must outlast every call"
+    );
+    assert_eq!(outside, json!({"principal": "external"}));
+    assert_eq!(window, json!({"principal": "window"}));
+    assert_eq!(
+        line_value(&screen, "whoami principal="),
+        Some("pane"),
+        "{screen}"
+    );
+    assert_eq!(
+        line_value(&screen, "whoami session="),
+        Some(session.as_str())
+    );
+}

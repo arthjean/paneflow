@@ -79,8 +79,44 @@ const FOLLOWED: &[&str] = &[METHOD_APPROVAL_FOLLOW, METHOD_AGENT_FOLLOW];
 pub(super) struct Caller {
     principal: Principal,
     client: String,
-    peer: Option<paneflow_peer::PeerIdentity>,
+    peer: Option<Arc<paneflow_peer::PeerIdentity>>,
     _control: Option<Arc<Peer>>,
+    doubt: Option<Doubt>,
+}
+
+struct Doubt {
+    claim: &'static str,
+    resolved: std::sync::OnceLock<Box<Caller>>,
+}
+
+impl Caller {
+    fn without_doubt(&self, host: &SessionHost) -> &Self {
+        let (Some(doubt), Some(peer)) = (&self.doubt, &self.peer) else {
+            return self;
+        };
+        if let Some(resolved) = doubt.resolved.get() {
+            return resolved;
+        }
+        let membership = host.classify_peer_within(peer.pid(), peer.started_at(), Duration::ZERO);
+        let principal = crate::peer::host_principal(
+            membership,
+            &ClientHello::control(doubt.claim),
+            host.genuine_callers(),
+            Some(peer),
+        );
+        if matches!(principal, Principal::Unverified { .. }) {
+            return self;
+        }
+        doubt.resolved.get_or_init(|| {
+            Box::new(Self {
+                principal,
+                client: self.client.clone(),
+                peer: Some(Arc::clone(peer)),
+                _control: self._control.clone(),
+                doubt: None,
+            })
+        })
+    }
 }
 
 struct Pending {
@@ -1000,7 +1036,7 @@ impl HostApi {
         let caller = LaneCaller {
             client_id: call.client_id,
             principal: &call.principal.principal,
-            peer: call.principal.peer.as_ref(),
+            peer: call.principal.peer.as_deref(),
         };
         lane.call(&caller, method, call.payload.clone())
             .map_err(worker_error)
@@ -1042,7 +1078,7 @@ impl HostApi {
         let caller = LaneCaller {
             client_id: call.client_id,
             principal,
-            peer: call.principal.peer.as_ref(),
+            peer: call.principal.peer.as_deref(),
         };
         let host = &*self.host;
         let mut scope = serde_json::json!({});
@@ -1316,7 +1352,7 @@ impl HostApi {
         let caller = LaneCaller {
             client_id: call.client_id,
             principal: &call.principal.principal,
-            peer: call.principal.peer.as_ref(),
+            peer: call.principal.peer.as_deref(),
         };
         let sink = self.shared.start_follow(call.client_id, method);
         lane.follow(&caller, method, stream_params, sink)
@@ -1372,7 +1408,7 @@ impl HostApi {
             let caller = LaneCaller {
                 client_id: call.client_id,
                 principal: &call.principal.principal,
-                peer: call.principal.peer.as_ref(),
+                peer: call.principal.peer.as_deref(),
             };
             let sink = self
                 .shared
@@ -1564,6 +1600,7 @@ impl Service for HostApi {
                 client: name,
                 peer: None,
                 _control: Some(access.register(peer)),
+                doubt: None,
             };
         }
         let claim = if app {
@@ -1577,18 +1614,22 @@ impl Service for HostApi {
             _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
         };
         Caller {
+            doubt: matches!(principal, Principal::Unverified { .. }).then(|| Doubt {
+                claim,
+                resolved: std::sync::OnceLock::new(),
+            }),
             principal,
             _control: cfg!(test).then(|| Arc::new(peer.clone())),
             client: name,
             peer: match read {
-                PeerRead::Identified(identity) => Some(identity),
+                PeerRead::Identified(identity) => Some(Arc::new(identity)),
                 PeerRead::Unverified { .. } => None,
             },
         }
     }
 
     fn client_pid(&self, caller: &Caller) -> Option<u32> {
-        caller.peer.as_ref().map(paneflow_peer::PeerIdentity::pid)
+        caller.peer.as_ref().map(|peer| peer.pid())
     }
 
     fn caller_key(&self, caller: &Caller) -> String {
@@ -1614,6 +1655,7 @@ impl Service for HostApi {
             return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
         }
         let host = &*self.host;
+        call.principal = call.principal.without_doubt(host);
         let principal = &call.principal.principal;
         let method = call.method;
         let id = Value::Null;
@@ -1649,7 +1691,7 @@ impl Service for HostApi {
             && let Some(report) = resume_start_from_unplaced_caller(
                 host,
                 principal,
-                call.principal.peer.as_ref(),
+                call.principal.peer.as_deref(),
                 &params,
             )
         {
@@ -2037,6 +2079,7 @@ mod tests {
             client: "perform-test".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         let perform = |action: &str| {
             api.call(Call {
@@ -2082,6 +2125,7 @@ mod tests {
             client: "perform-scope".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         let replay_everywhere = || {
             api.call(Call {
@@ -2195,6 +2239,7 @@ mod tests {
                     client: "decision-table".to_string(),
                     peer: None,
                     _control: None,
+                    doubt: None,
                 };
                 let answer = api.call(Call {
                     client_id: "decision-table",
@@ -2257,6 +2302,7 @@ mod tests {
             client: "client-list".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         api.call(Call {
             client_id: "client-list",
@@ -2385,6 +2431,7 @@ mod tests {
             client: "window-dispatch-fixture".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         let args = serde_json::json!({"name": "fixture_action"});
         std::thread::scope(|scope| {
@@ -2575,6 +2622,7 @@ mod tests {
             client: "perform-read".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         let read = |args: Value| {
             api.call(Call {
@@ -2673,6 +2721,7 @@ mod tests {
             client: "perform-waits".to_string(),
             peer: None,
             _control: None,
+            doubt: None,
         };
         let attached_by = std::time::Instant::now() + Duration::from_secs(10);
         while !api

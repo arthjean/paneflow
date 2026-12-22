@@ -64,7 +64,7 @@ fn short_scan() -> HostTimings {
     }
 }
 
-fn shell_request(cols: u16, rows: u16) -> CreateSession {
+pub(super) fn shell_request(cols: u16, rows: u16) -> CreateSession {
     #[cfg(windows)]
     let (shell, args) = (
         Some("cmd.exe".to_string()),
@@ -190,7 +190,7 @@ fn a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx() {
     host.stop(&session, None).unwrap();
 }
 
-fn wait_until(deadline: Duration, mut check: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(deadline: Duration, mut check: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + deadline;
     while Instant::now() < until {
         if check() {
@@ -1836,6 +1836,8 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
             cancelled: false,
             fallback_owner: None,
             early_start: None,
+            child: LaunchChild::Starting,
+            replaced_leader: None,
         });
     }
     host.fail_launch_owner_spawn.store(true, Ordering::Release);
@@ -1911,6 +1913,8 @@ fn hold_unresolved_launches(host: &SessionHost, count: usize) -> Vec<(SessionId,
                 cancelled: false,
                 fallback_owner: None,
                 early_start: None,
+                child: LaunchChild::Starting,
+                replaced_leader: None,
             });
             sessions.insert(session.clone(), record);
             (session, operation)

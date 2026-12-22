@@ -825,6 +825,8 @@ fn fill_every_launch_slot(host: &SessionHost) -> Vec<SessionId> {
                 cancelled: false,
                 fallback_owner: None,
                 early_start: None,
+                child: LaunchChild::Starting,
+                replaced_leader: None,
             });
             sessions.insert(session.clone(), record);
             session

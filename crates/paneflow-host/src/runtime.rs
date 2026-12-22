@@ -91,8 +91,10 @@ pub struct CompletedRecord {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum RuntimeNotice {
+    ChildStarting,
+    ChildStarted(paneflow_peer::PaneLeader),
     Title(String, Option<crate::pane_facts::ProcessRef>),
     WorkingDirectory(String),
     Exited(ExitOutcome),
@@ -1315,6 +1317,7 @@ fn start(
     if let Some(delay) = test_spawn_delay(&spec.env) {
         std::thread::sleep(delay);
     }
+    observer(RuntimeNotice::ChildStarting);
     let child = pair
         .slave
         .spawn_command(command)
@@ -1323,6 +1326,19 @@ fn start(
     shared.contain(child_pid, spec.session.as_ref(), generation);
     #[cfg(unix)]
     shared.watch_foreground_of(pair.master.as_ref());
+    if let (Some(session), Some(started_at)) =
+        (&spec.session, paneflow_peer::process_start_time(child_pid))
+    {
+        observer(RuntimeNotice::ChildStarted(paneflow_peer::PaneLeader {
+            session: session.to_string(),
+            workspace: None,
+            pid: child_pid,
+            started_at,
+            process_session: shared.process_session(),
+            #[cfg(windows)]
+            job: shared.pane_job(),
+        }));
+    }
     drop(pair.slave);
     let resume_origin = resume_origin(&spec, child_pid, shared);
     let resume_unavailable = (spec.program_resume.is_some() && resume_origin.is_none())

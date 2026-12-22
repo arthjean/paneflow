@@ -5,6 +5,7 @@ pub use builtin::runs_on_server;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use paneflow_api::Principal;
 use paneflow_host::worker_lane::{
     BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
 };
@@ -31,10 +32,17 @@ impl ControlLane {
 
     fn connection_of(&self, worker: &Worker, caller: &LaneCaller<'_>) -> ConnectionId {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(connection) = clients.get(caller.client_id) {
-            return *connection;
+        let known = clients.get(caller.client_id).copied();
+        if let Some(connection) = known
+            && (matches!(caller.principal, Principal::Unverified { .. })
+                || !matches!(
+                    worker.principal_of(connection),
+                    Principal::Unverified { .. }
+                ))
+        {
+            return connection;
         }
-        let connection = crate::server::next_connection();
+        let connection = known.unwrap_or_else(crate::server::next_connection);
         worker.admit_connection(
             connection,
             caller.principal.clone(),
@@ -482,6 +490,18 @@ mod tests {
         let direct = cli
             .call("peer.classify", json!({"pid": 1, "started_at": 1}))
             .unwrap();
+        let refused_until_now = lane
+            .call(
+                &LaneCaller {
+                    client_id: "unverified",
+                    principal: &Principal::External,
+                    peer: None,
+                },
+                "action.invoke",
+                invoke.clone(),
+            )
+            .unwrap();
+        assert_eq!(refused_until_now["result"], direct);
         let action = cli.call("action.invoke", invoke).unwrap();
         assert_eq!(action["result"], direct);
         drop(cli);

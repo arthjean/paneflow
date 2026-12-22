@@ -83,6 +83,21 @@ impl CriticalFlush {
     }
 }
 
+enum LaunchChild {
+    NotStarted,
+    Starting,
+    Started(paneflow_peer::PaneLeader),
+}
+
+impl LaunchChild {
+    fn leader(&self) -> Option<&paneflow_peer::PaneLeader> {
+        match self {
+            Self::Started(leader) => Some(leader),
+            Self::NotStarted | Self::Starting => None,
+        }
+    }
+}
+
 struct PendingLaunch {
     operation: OperationId,
     generation: SessionGeneration,
@@ -90,6 +105,8 @@ struct PendingLaunch {
     cancelled: bool,
     fallback_owner: Option<crate::runtime::LaunchHandle>,
     early_start: Option<resume::EarlyStart>,
+    child: LaunchChild,
+    replaced_leader: Option<paneflow_peer::PaneLeader>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +249,9 @@ fn with_launch_binding(
 pub(crate) enum Barrier {
     RestartChecked,
     RestartPersist,
+    ChildNotStarted,
+    ChildStarting,
+    CallerUndecided,
     LaunchCommit,
     StopCommit,
     ShutdownSnapshot,
@@ -1670,6 +1690,8 @@ impl SessionHost {
                 cancelled: false,
                 fallback_owner: None,
                 early_start: None,
+                child: LaunchChild::NotStarted,
+                replaced_leader: None,
             });
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
@@ -1930,6 +1952,7 @@ impl SessionHost {
             let mut guard = manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let replaced_leader = leader_of(session, &guard, record.runtime.as_deref());
             guard.generation = next;
             guard.host_instance = self.identity.host_instance.clone();
             guard.lifecycle = SessionLifecycle::Starting;
@@ -2073,6 +2096,8 @@ impl SessionHost {
                 cancelled: false,
                 fallback_owner: None,
                 early_start: None,
+                child: LaunchChild::NotStarted,
+                replaced_leader,
             });
             record.durability.clear_error();
             self.persistence.reserve_final(&record.durability);
@@ -3253,51 +3278,87 @@ impl SessionHost {
     }
 
     pub fn classify_peer(&self, pid: u32, started_at: u64) -> paneflow_peer::Membership {
-        let (leaders, in_flight) = {
-            let sessions = self.lock_sessions();
-            (leaders_of(&sessions), launch_operations(&sessions))
-        };
-        let membership = paneflow_peer::classify(pid, started_at, &leaders);
-        if membership != paneflow_peer::Membership::NotInPane || in_flight.is_empty() {
-            return membership;
-        }
-        let leaders = match self.leaders_after_launches(&in_flight) {
-            Ok(leaders) => leaders,
-            Err(pending) => {
-                return paneflow_peer::Membership::Unverified {
-                    reason: format!(
-                        "{pending} pane launches that began before process {pid} was read were still unresolved after {PEER_LAUNCH_SETTLE_DEADLINE:?}"
-                    ),
-                };
-            }
-        };
-        paneflow_peer::classify(pid, started_at, &leaders)
+        self.classify_peer_within(pid, started_at, PEER_LAUNCH_SETTLE_DEADLINE)
     }
 
-    fn leaders_after_launches(
+    pub(crate) fn classify_peer_within(
         &self,
-        in_flight: &[OperationId],
-    ) -> Result<Vec<paneflow_peer::PaneLeader>, usize> {
-        let deadline = Instant::now() + PEER_LAUNCH_SETTLE_DEADLINE;
+        pid: u32,
+        started_at: u64,
+        patience: Duration,
+    ) -> paneflow_peer::Membership {
+        use paneflow_peer::Membership;
+        let deadline = Instant::now() + patience;
         let mut sessions = self.lock_sessions();
+        let may_have_started_the_caller = launches_with_a_child(&sessions);
         loop {
-            let pending = launch_operations(&sessions)
+            let mut leaders = leaders_of(&sessions);
+            leaders.extend(
+                pending_launches(&sessions).filter_map(|launch| launch.replaced_leader.clone()),
+            );
+            let launches: Vec<_> = pending_launches(&sessions)
+                .filter(|launch| may_have_started_the_caller.contains(&launch.operation))
+                .map(|launch| (launch.operation, launch.child.leader().cloned()))
+                .collect();
+            drop(sessions);
+            let membership = paneflow_peer::classify(pid, started_at, &leaders);
+            if membership != Membership::NotInPane {
+                return membership;
+            }
+            let undecided: Vec<_> = launches
                 .into_iter()
-                .filter(|operation| in_flight.contains(operation))
-                .count();
-            if pending == 0 {
-                return Ok(leaders_of(&sessions));
+                .filter(|(_, leader)| {
+                    leader.as_ref().is_none_or(|leader| {
+                        paneflow_peer::classify(pid, started_at, std::slice::from_ref(leader))
+                            != Membership::NotInPane
+                    })
+                })
+                .map(|(operation, leader)| (operation, leader.is_some()))
+                .collect();
+            if undecided.is_empty() {
+                return Membership::NotInPane;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(pending);
+                return Membership::Unverified {
+                    reason: format!(
+                        "process {pid} may belong to a pane that was still starting after {patience:?}"
+                    ),
+                };
             }
+            #[cfg(test)]
+            self.barrier(Barrier::CallerUndecided);
             sessions = self
                 .launch_slots
-                .wait_timeout(sessions, remaining)
+                .wait_timeout_while(self.lock_sessions(), remaining, |sessions| {
+                    undecided.iter().all(|(operation, started)| {
+                        pending_launches(sessions).any(|launch| {
+                            launch.operation == *operation
+                                && launch.child.leader().is_some() == *started
+                        })
+                    })
+                })
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+    }
+
+    fn record_launch_child(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        generation: SessionGeneration,
+        child: LaunchChild,
+    ) {
+        if let Some(launch) = self
+            .lock_sessions()
+            .values_mut()
+            .filter(|record| Arc::ptr_eq(&record.manifest, manifest))
+            .find_map(|record| record.launch.as_mut())
+            .filter(|launch| launch.generation == generation)
+        {
+            launch.child = child;
+        }
+        self.launch_slots.notify_all();
     }
 
     pub fn live_sessions(&self) -> Vec<SessionSummary> {
@@ -3696,6 +3757,21 @@ impl SessionHost {
                 }
                 return;
             }
+            match notice {
+                RuntimeNotice::ChildStarting => {
+                    #[cfg(test)]
+                    host.barrier(Barrier::ChildNotStarted);
+                    host.record_launch_child(&manifest, generation, LaunchChild::Starting);
+                    #[cfg(test)]
+                    host.barrier(Barrier::ChildStarting);
+                    return;
+                }
+                RuntimeNotice::ChildStarted(leader) => {
+                    host.record_launch_child(&manifest, generation, LaunchChild::Started(leader));
+                    return;
+                }
+                _ => {}
+            }
             let session = manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3732,7 +3808,10 @@ impl SessionHost {
                     RuntimeNotice::Unverified(reason) => {
                         guard.lifecycle = SessionLifecycle::Unverified { reason };
                     }
-                    RuntimeNotice::Completed(_) | RuntimeNotice::ProgramResume(_) => {}
+                    RuntimeNotice::ChildStarting
+                    | RuntimeNotice::ChildStarted(_)
+                    | RuntimeNotice::Completed(_)
+                    | RuntimeNotice::ProgramResume(_) => {}
                 },
             );
             if lifecycle_settled {
@@ -4031,27 +4110,42 @@ fn leaders_of(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<paneflow_pee
                 .manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let process = manifest.process?;
-            Some(paneflow_peer::PaneLeader {
-                session: session.to_string(),
-                workspace: manifest.workspace.as_ref().map(ToString::to_string),
-                pid: process.pid,
-                started_at: process.started_at?,
-                process_session: manifest.process_session,
-                #[cfg(windows)]
-                job: record
-                    .runtime
-                    .as_ref()
-                    .and_then(|runtime| runtime.pane_job()),
-            })
+            leader_of(session, &manifest, record.runtime.as_deref())
         })
         .collect()
 }
 
-fn launch_operations(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<OperationId> {
+fn leader_of(
+    session: &SessionId,
+    manifest: &SessionManifest,
+    runtime: Option<&SessionRuntime>,
+) -> Option<paneflow_peer::PaneLeader> {
+    let process = manifest.process?;
+    #[cfg(not(windows))]
+    let _ = runtime;
+    Some(paneflow_peer::PaneLeader {
+        session: session.to_string(),
+        workspace: manifest.workspace.as_ref().map(ToString::to_string),
+        pid: process.pid,
+        started_at: process.started_at?,
+        process_session: manifest.process_session,
+        #[cfg(windows)]
+        job: runtime.and_then(SessionRuntime::pane_job),
+    })
+}
+
+fn pending_launches(
+    sessions: &BTreeMap<SessionId, SessionRecord>,
+) -> impl Iterator<Item = &PendingLaunch> {
     sessions
         .values()
-        .filter_map(|record| record.launch.as_ref().map(|launch| launch.operation))
+        .filter_map(|record| record.launch.as_ref())
+}
+
+fn launches_with_a_child(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<OperationId> {
+    pending_launches(sessions)
+        .filter(|launch| !matches!(launch.child, LaunchChild::NotStarted))
+        .map(|launch| launch.operation)
         .collect()
 }
 
@@ -4065,6 +4159,8 @@ fn test_sandbox_sid(_user: &BTreeMap<String, String>) -> Option<&String> {
     None
 }
 
+#[cfg(test)]
+mod launch_caller_tests;
 #[cfg(all(test, unix))]
 mod resume_launch_tests;
 #[cfg(test)]
