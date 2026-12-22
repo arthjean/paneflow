@@ -434,22 +434,7 @@ impl crate::server::Worker {
                 return Ok(PromptOutcome::ended(PromptStatus::RateLimited, None));
             }
         }
-        self.prompts.request(&params)
-    }
-
-    pub fn wait_prompt(
-        &self,
-        id: u64,
-        wait_ms: Option<u64>,
-        principal: &Principal,
-    ) -> Result<PromptOutcome, ServeError> {
-        if let (Some(caller), Some(Some(asker))) =
-            (calling_session(principal), self.prompts.asker_of(id))
-            && caller != asker
-        {
-            return Err(crate::prompts::unknown_prompt(id));
-        }
-        self.prompts.wait(id, wait_ms)
+        self.prompts.request(&params, principal)
     }
 }
 

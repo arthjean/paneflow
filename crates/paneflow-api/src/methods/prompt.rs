@@ -698,7 +698,7 @@ method! {
 method! {
     Wait {
         name: "prompt.wait",
-        summary: "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request.",
+        summary: "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         gate: Gate::Open,

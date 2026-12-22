@@ -40,7 +40,7 @@ pub(super) struct AskArgs {
         long,
         value_name = "ID",
         conflicts_with_all = ["question", "options", "multiple"],
-        help = "Keep waiting for the question a previous `paneflow ask` printed as `pending <id>`"
+        help = "Keep waiting for the question a previous `paneflow ask` printed as `pending <id>`; in a pane, only for a question that same pane asked"
     )]
     resume: Option<u64>,
 }

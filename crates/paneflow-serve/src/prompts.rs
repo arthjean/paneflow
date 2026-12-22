@@ -24,6 +24,7 @@ pub const ASKER_GONE: &str = "the asker stopped waiting for the answer";
 struct Open {
     spec: PromptSpec,
     origin: Option<PromptOrigin>,
+    requested_by: Principal,
     asker: PromptAsker,
     tokens: BTreeMap<u64, String>,
     requested_at_ms: u64,
@@ -33,10 +34,11 @@ struct Open {
 }
 
 impl Open {
-    fn asked_by(&self) -> Option<String> {
+    fn names_session(&self, session: &str) -> bool {
         self.origin
             .as_ref()
-            .and_then(|origin| origin.session.clone())
+            .and_then(|origin| origin.session.as_deref())
+            == Some(session)
     }
 
     fn took(&self, offered: Option<&str>) -> bool {
@@ -50,8 +52,17 @@ impl Open {
 
 struct Ended {
     outcome: PromptOutcome,
-    asked_by: Option<String>,
+    requested_by: Principal,
     at_ms: u64,
+}
+
+fn may_wait(caller: &Principal, requested_by: &Principal) -> bool {
+    match (caller, requested_by) {
+        (Principal::Pane { session, .. }, Principal::Pane { session: asker, .. }) => {
+            session == asker
+        }
+        _ => caller.is_outside_every_pane(),
+    }
 }
 
 struct Follower {
@@ -146,6 +157,7 @@ impl BrokerState {
     pub fn request(
         &mut self,
         params: &RequestParams,
+        requested_by: &Principal,
         now_ms: u64,
     ) -> Result<PromptOutcome, String> {
         let spec = params.spec();
@@ -193,6 +205,7 @@ impl BrokerState {
             expires_at_ms: now_ms.saturating_add(spec.timeout_ms()),
             spec,
             origin: params.origin.clone(),
+            requested_by: requested_by.clone(),
             asker,
             tokens,
             requested_at_ms: now_ms,
@@ -249,7 +262,7 @@ impl BrokerState {
             id,
             Ended {
                 outcome,
-                asked_by: open.asked_by(),
+                requested_by: open.requested_by,
                 at_ms: now_ms,
             },
         );
@@ -425,18 +438,19 @@ impl BrokerState {
         changed
     }
 
-    pub fn asker_of(&self, id: u64) -> Option<Option<String>> {
+    pub fn waitable_by(&self, id: u64, caller: &Principal) -> bool {
         self.open
             .get(&id)
-            .map(Open::asked_by)
-            .or_else(|| self.ended.get(&id).map(|ended| ended.asked_by.clone()))
+            .map(|open| &open.requested_by)
+            .or_else(|| self.ended.get(&id).map(|ended| &ended.requested_by))
+            .is_some_and(|requested_by| may_wait(caller, requested_by))
     }
 
-    pub fn cancel_asked_by(&mut self, session: &str, now_ms: u64) -> bool {
+    pub fn cancel_naming(&mut self, session: &str, now_ms: u64) -> bool {
         let asked: Vec<u64> = self
             .open
             .iter()
-            .filter(|(_, open)| open.asked_by().as_deref() == Some(session))
+            .filter(|(_, open)| open.names_session(session))
             .map(|(id, _)| *id)
             .collect();
         for id in &asked {
@@ -494,10 +508,14 @@ impl PromptBroker {
         crate::state::now_ms()
     }
 
-    pub fn request(&self, params: &RequestParams) -> Result<PromptOutcome, ServeError> {
+    pub fn request(
+        &self,
+        params: &RequestParams,
+        requested_by: &Principal,
+    ) -> Result<PromptOutcome, ServeError> {
         let outcome = self
             .lock()
-            .request(params, Self::now())
+            .request(params, requested_by, Self::now())
             .map_err(ServeError::invalid_params)?;
         match (outcome.status, outcome.id) {
             (PromptStatus::Pending, Some(id)) => Ok(self.wait_for(id, params.wait_ms.unwrap_or(0))),
@@ -505,7 +523,12 @@ impl PromptBroker {
         }
     }
 
-    pub fn wait(&self, id: u64, wait_ms: Option<u64>) -> Result<PromptOutcome, ServeError> {
+    pub fn wait(
+        &self,
+        id: u64,
+        wait_ms: Option<u64>,
+        caller: &Principal,
+    ) -> Result<PromptOutcome, ServeError> {
         let wait_ms = wait_ms.unwrap_or(0);
         if wait_ms > MAX_WAIT_MS {
             return Err(ServeError::invalid_params(format!(
@@ -514,6 +537,9 @@ impl PromptBroker {
         }
         let mut state = self.lock();
         state.sweep(Self::now());
+        if !state.waitable_by(id, caller) {
+            return Err(unknown_prompt(id));
+        }
         match state.lookup(id) {
             Lookup::Unknown => Err(unknown_prompt(id)),
             Lookup::Ended(outcome) => Ok(outcome),
@@ -581,12 +607,8 @@ impl PromptBroker {
         self.lock().followers()
     }
 
-    pub fn asker_of(&self, id: u64) -> Option<Option<String>> {
-        self.lock().asker_of(id)
-    }
-
-    pub fn cancel_asked_by(&self, session: &str) {
-        if self.lock().cancel_asked_by(session, Self::now()) {
+    pub fn cancel_naming(&self, session: &str) {
+        if self.lock().cancel_naming(session, Self::now()) {
             self.changed.notify_all();
         }
     }
@@ -643,10 +665,14 @@ mod tests {
     #[test]
     fn with_no_follower_a_prompt_is_no_client_and_with_none_able_to_show_it_unsupported() {
         let mut state = BrokerState::default();
-        let outcome = state.request(&input("Name"), 0).unwrap();
+        let outcome = state
+            .request(&input("Name"), &Principal::External, 0)
+            .unwrap();
         assert_eq!(outcome, PromptOutcome::ended(PromptStatus::NoClient, None));
         let _feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let outcome = state.request(&pick(&["a"]), 0).unwrap();
+        let outcome = state
+            .request(&pick(&["a"]), &Principal::External, 0)
+            .unwrap();
         assert_eq!(
             outcome,
             PromptOutcome::ended(PromptStatus::Unsupported, None)
@@ -663,7 +689,11 @@ mod tests {
             Principal::External,
             0,
         );
-        let id = pending_id(&state.request(&input("Name"), 10).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 10)
+                .unwrap(),
+        );
         let requested = frames(&first);
         assert_eq!(requested[0]["type"], "requested");
         assert_eq!(requested[0]["id"], id);
@@ -707,7 +737,11 @@ mod tests {
     fn a_cancel_reaches_the_asker_and_closes_the_prompt_on_the_followers() {
         let mut state = BrokerState::default();
         let feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let id = pending_id(&state.request(&input("Name"), 0).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 0)
+                .unwrap(),
+        );
         state
             .reply(
                 ReplyParams {
@@ -731,7 +765,11 @@ mod tests {
     fn the_timeout_defaults_to_300_seconds_and_ends_the_prompt_for_everyone() {
         let mut state = BrokerState::default();
         let feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let id = pending_id(&state.request(&input("Name"), 1_000).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 1_000)
+                .unwrap(),
+        );
         state.begin_wait(id);
         assert!(!state.sweep(300_999));
         assert!(state.sweep(301_000));
@@ -742,7 +780,7 @@ mod tests {
         );
         let mut short = input("Quick");
         short.timeout = Some(2.0);
-        let id = pending_id(&state.request(&short, 0).unwrap());
+        let id = pending_id(&state.request(&short, &Principal::External, 0).unwrap());
         state.begin_wait(id);
         assert!(state.sweep(2_000));
     }
@@ -752,10 +790,16 @@ mod tests {
         let mut state = BrokerState::default();
         let _feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
         for _ in 0..MAX_PENDING {
-            pending_id(&state.request(&input("Name"), 0).unwrap());
+            pending_id(
+                &state
+                    .request(&input("Name"), &Principal::External, 0)
+                    .unwrap(),
+            );
         }
         assert_eq!(
-            state.request(&input("One more"), 0).unwrap(),
+            state
+                .request(&input("One more"), &Principal::External, 0)
+                .unwrap(),
             PromptOutcome::ended(PromptStatus::Busy, None)
         );
     }
@@ -765,7 +809,11 @@ mod tests {
         let mut state = BrokerState::default();
         let first = state.follow(vec![PromptKind::Input], Principal::External, 0);
         let second = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let id = pending_id(&state.request(&input("Name"), 0).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 0)
+                .unwrap(),
+        );
         state.unfollow(first.id, 1);
         assert_eq!(state.pending(), 1);
         state.unfollow(second.id, 2);
@@ -786,7 +834,7 @@ mod tests {
         );
         let ids: Vec<u64> = [input("a"), pick(&["x"]), input("c")]
             .iter()
-            .map(|params| pending_id(&state.request(params, 0).unwrap()))
+            .map(|params| pending_id(&state.request(params, &Principal::External, 0).unwrap()))
             .collect();
         let late = state.follow(
             vec![PromptKind::Input, PromptKind::Pick],
@@ -808,7 +856,11 @@ mod tests {
     fn a_reply_must_match_the_prompt_kind_and_items() {
         let mut state = BrokerState::default();
         let _feed = state.follow(vec![PromptKind::Pick], Principal::External, 0);
-        let id = pending_id(&state.request(&pick(&["a", "b"]), 0).unwrap());
+        let id = pending_id(
+            &state
+                .request(&pick(&["a", "b"]), &Principal::External, 0)
+                .unwrap(),
+        );
         assert!(matches!(
             state.reply(answer(id, "z"), &Principal::External, 1),
             Err(ReplyError::Invalid(_))
@@ -840,7 +892,11 @@ mod tests {
     fn a_shutdown_fails_every_pending_prompt_saying_the_worker_stopped() {
         let mut state = BrokerState::default();
         let feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let id = pending_id(&state.request(&input("Name"), 0).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 0)
+                .unwrap(),
+        );
         state.close(1);
         assert_eq!(
             state.lookup(id),
@@ -852,7 +908,10 @@ mod tests {
             "the follower's stream is dropped"
         );
         assert_eq!(
-            state.request(&input("After"), 2).unwrap().status,
+            state
+                .request(&input("After"), &Principal::External, 2)
+                .unwrap()
+                .status,
             PromptStatus::Failed
         );
     }
@@ -861,7 +920,11 @@ mod tests {
     fn an_asker_that_stopped_waiting_abandons_its_prompt_after_the_grace() {
         let mut state = BrokerState::default();
         let _feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let id = pending_id(&state.request(&input("Name"), 0).unwrap());
+        let id = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 0)
+                .unwrap(),
+        );
         state.begin_wait(id);
         assert!(!state.sweep(ASKER_GRACE_MS * 4), "a waiting asker keeps it");
         state.end_wait(id, ASKER_GRACE_MS * 4);
@@ -882,20 +945,25 @@ mod tests {
         both.allow_other = Some(true);
         assert!(
             state
-                .request(&both, 0)
+                .request(&both, &Principal::External, 0)
                 .unwrap_err()
                 .contains("'allow_other'")
         );
         let repeated = pick(&["a", "a"]);
         assert!(
             state
-                .request(&repeated, 0)
+                .request(&repeated, &Principal::External, 0)
                 .unwrap_err()
                 .contains("'items[1].id'")
         );
         let mut slow = pick(&["a"]);
         slow.wait_ms = Some(MAX_WAIT_MS + 1);
-        assert!(state.request(&slow, 0).unwrap_err().contains("'wait_ms'"));
+        assert!(
+            state
+                .request(&slow, &Principal::External, 0)
+                .unwrap_err()
+                .contains("'wait_ms'")
+        );
         assert_eq!(state.pending(), 0);
     }
 
@@ -914,7 +982,7 @@ mod tests {
             workspace_id: None,
             session: None,
         });
-        state.request(&params, 0).unwrap();
+        state.request(&params, &Principal::External, 0).unwrap();
         let frame = &frames(&feed)[0];
         assert_eq!(frame["origin"]["title"], "New branch");
         assert_eq!(frame["origin"]["surface_id"], 7);
@@ -939,13 +1007,23 @@ mod tests {
     fn the_end_of_an_asking_session_cancels_only_its_own_prompts() {
         let mut state = BrokerState::default();
         let feed = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        let mine = pending_id(&state.request(&asked_by("s1"), 0).unwrap());
-        let other = pending_id(&state.request(&asked_by("s2"), 0).unwrap());
-        let unowned = pending_id(&state.request(&input("Name"), 0).unwrap());
-        assert_eq!(state.asker_of(mine), Some(Some("s1".into())));
-        assert_eq!(state.asker_of(unowned), Some(None));
-        assert!(state.cancel_asked_by("s1", 5));
-        assert!(!state.cancel_asked_by("s1", 6), "nothing left to cancel");
+        let mine = pending_id(
+            &state
+                .request(&asked_by("s1"), &Principal::External, 0)
+                .unwrap(),
+        );
+        let other = pending_id(
+            &state
+                .request(&asked_by("s2"), &Principal::External, 0)
+                .unwrap(),
+        );
+        let unowned = pending_id(
+            &state
+                .request(&input("Name"), &Principal::External, 0)
+                .unwrap(),
+        );
+        assert!(state.cancel_naming("s1", 5));
+        assert!(!state.cancel_naming("s1", 6), "nothing left to cancel");
         assert_eq!(
             state.lookup(mine),
             Lookup::Ended(PromptOutcome::ended(PromptStatus::Cancelled, Some(mine)))
@@ -966,7 +1044,9 @@ mod tests {
     fn the_blocking_broker_returns_pending_then_the_answer_through_wait() {
         let broker = std::sync::Arc::new(PromptBroker::default());
         let feed = broker.follow(vec![PromptKind::Input], Principal::External);
-        let outcome = broker.request(&input("Name")).unwrap();
+        let outcome = broker
+            .request(&input("Name"), &Principal::External)
+            .unwrap();
         let id = pending_id(&outcome);
         let replier = std::sync::Arc::clone(&broker);
         let answering = std::thread::spawn(move || {
@@ -976,11 +1056,16 @@ mod tests {
                 .reply(answer(id, "done"), &Principal::External)
                 .unwrap();
         });
-        let outcome = broker.wait(id, Some(MAX_WAIT_MS)).unwrap();
+        let outcome = broker
+            .wait(id, Some(MAX_WAIT_MS), &Principal::External)
+            .unwrap();
         answering.join().unwrap();
         assert_eq!(outcome.status, PromptStatus::Answered);
         assert_eq!(outcome.answer, Some(PromptAnswer::Text("done".into())));
-        assert!(broker.wait(id, None).is_err(), "the outcome was taken");
+        assert!(
+            broker.wait(id, None, &Principal::External).is_err(),
+            "the outcome was taken"
+        );
     }
 
     fn pane(session: &str) -> Principal {
@@ -1021,8 +1106,10 @@ mod tests {
         let mut state = BrokerState::default();
         let first = state.follow(vec![PromptKind::Input], Principal::Window, 0);
         let second = state.follow(vec![PromptKind::Input], Principal::External, 0);
-        state.request(&input("a"), 0).unwrap();
-        state.request(&asked_by("s1"), 0).unwrap();
+        state.request(&input("a"), &Principal::External, 0).unwrap();
+        state
+            .request(&asked_by("s1"), &Principal::External, 0)
+            .unwrap();
         let mut tokens: Vec<String> = frames(&first)
             .iter()
             .chain(frames(&second).iter())
@@ -1048,7 +1135,7 @@ mod tests {
         for params in [asked_by("s1"), run_by_agent()] {
             let mut state = BrokerState::default();
             let window = state.follow(vec![PromptKind::Input], Principal::External, 0);
-            let id = pending_id(&state.request(&params, 0).unwrap());
+            let id = pending_id(&state.request(&params, &Principal::External, 0).unwrap());
             let token = token_of(&frames(&window)[0]);
             let unknown = state.reply(with_token(id + 100, "x", None), &Principal::External, 1);
             assert_eq!(unknown, Err(ReplyError::NotPending(id + 100)));
@@ -1088,13 +1175,23 @@ mod tests {
         let mut state = BrokerState::default();
         let in_pane = state.follow(vec![PromptKind::Input], pane("s2"), 0);
         assert_eq!(
-            state.request(&asked_by("s1"), 0).unwrap(),
+            state
+                .request(&asked_by("s1"), &Principal::External, 0)
+                .unwrap(),
             PromptOutcome::ended(PromptStatus::NoClient, None),
             "a pane alone cannot show an agent's prompt"
         );
         let window = state.follow(vec![PromptKind::Input], Principal::Window, 0);
-        let agent = pending_id(&state.request(&asked_by("s1"), 0).unwrap());
-        let by_agent_run = pending_id(&state.request(&run_by_agent(), 0).unwrap());
+        let agent = pending_id(
+            &state
+                .request(&asked_by("s1"), &Principal::External, 0)
+                .unwrap(),
+        );
+        let by_agent_run = pending_id(
+            &state
+                .request(&run_by_agent(), &Principal::External, 0)
+                .unwrap(),
+        );
         assert!(frames(&in_pane).is_empty(), "no frame and no token");
         let late_pane = state.follow(vec![PromptKind::Input], pane("s1"), 0);
         assert!(late_pane.pending.is_empty());
@@ -1127,7 +1224,7 @@ mod tests {
             ..run_by_agent().origin.unwrap()
         });
         for params in [input("Name"), by_user] {
-            let id = pending_id(&state.request(&params, 0).unwrap());
+            let id = pending_id(&state.request(&params, &Principal::External, 0).unwrap());
             assert_eq!(frames(&in_pane).len(), 1);
             assert_eq!(
                 state.reply(answer(id, "done"), &pane("s2"), 1),
@@ -1141,13 +1238,33 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_prompt_still_names_its_asker_until_its_outcome_is_taken() {
-        let mut state = BrokerState::default();
-        let _window = state.follow(vec![PromptKind::Input], Principal::Window, 0);
-        let id = pending_id(&state.request(&asked_by("s1"), 0).unwrap());
-        assert!(state.withdraw(id, 1));
-        assert_eq!(state.asker_of(id), Some(Some("s1".into())));
-        assert!(matches!(state.lookup(id), Lookup::Ended(_)));
-        assert_eq!(state.asker_of(id), None);
+    fn only_the_pane_that_asked_and_callers_outside_every_pane_wait_on_a_question() {
+        let gone = Principal::Unverified {
+            reason: "gone".into(),
+        };
+        let outside = [Principal::Window, Principal::Worker, Principal::External];
+        for requested_by in outside.iter().cloned().chain([pane("s1")]) {
+            let mut state = BrokerState::default();
+            let _window = state.follow(vec![PromptKind::Input], Principal::Window, 0);
+            let id = pending_id(&state.request(&asked_by("s2"), &requested_by, 0).unwrap());
+            for ended in [false, true] {
+                if ended {
+                    assert!(state.withdraw(id, 1));
+                }
+                assert!(outside.iter().all(|caller| state.waitable_by(id, caller)));
+                assert_eq!(
+                    state.waitable_by(id, &pane("s1")),
+                    requested_by.is_pane(),
+                    "asked by {requested_by:?}"
+                );
+                assert!(
+                    !state.waitable_by(id, &pane("s2")),
+                    "the session the origin names is only a claim"
+                );
+                assert!(!state.waitable_by(id, &gone));
+            }
+            assert!(matches!(state.lookup(id), Lookup::Ended(_)));
+            assert!(!state.waitable_by(id, &requested_by), "it was taken");
+        }
     }
 }

@@ -115,6 +115,67 @@ fn wait_on_own_run(home: &Path) {
     pane::report("asked", &asked);
 }
 
+fn publish(home: &Path, name: &str, value: &Value) {
+    let draft = home.join(format!("{name}.draft"));
+    std::fs::write(&draft, value.to_string()).unwrap();
+    std::fs::rename(&draft, home.join(name)).unwrap();
+}
+
+fn await_published(home: &Path, name: &str) -> Value {
+    let path = home.join(name);
+    let deadline = Instant::now() + PATIENCE;
+    while !path.is_file() {
+        assert!(Instant::now() < deadline, "{name} was never published");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+}
+
+fn wait_on(control: &mut HostControl, id: &Value, wait_ms: u64) -> Result<Value, Value> {
+    pane::worker_call(
+        control,
+        "prompt.wait",
+        json!({"id": id, "wait_ms": wait_ms}),
+    )
+}
+
+fn ask_without_a_session(home: &Path) {
+    let mut control = pane::connect(home, "asking-pane");
+    let mut ids = Vec::new();
+    for params in [
+        json!({"kind": "input", "title": "No session", "wait_ms": 0, "origin": {"kind": "script", "file": "ship.lua"}}),
+        json!({"kind": "input", "title": "No origin", "wait_ms": 0}),
+    ] {
+        let asked = pane::worker_call(&mut control, "prompt.request", params).unwrap();
+        assert_eq!(asked["status"], "pending", "{asked}");
+        ids.push(asked["id"].clone());
+    }
+    publish(home, "asked-in-pane", &json!(ids));
+    await_published(home, "tried-after");
+    for (label, id) in ["no-session", "no-origin"].iter().zip(&ids) {
+        pane::report(label, &wait_on(&mut control, id, 0));
+    }
+}
+
+fn wait_on_questions_of_others(home: &Path) {
+    let mut control = pane::connect(home, "other-pane");
+    let ids = await_published(home, "asked");
+    for (moment, published) in [("before", "tried-before"), ("after", "tried-after")] {
+        if moment == "after" {
+            await_published(home, "answered");
+        }
+        for (name, id) in ids.as_object().unwrap() {
+            for wait_ms in [0, 25_001] {
+                pane::report(
+                    &format!("{moment}-{name}-{wait_ms}"),
+                    &wait_on(&mut control, id, wait_ms),
+                );
+            }
+        }
+        publish(home, published, &json!(true));
+    }
+}
+
 #[test]
 #[ignore = "helper subprocess"]
 fn pane_client() {
@@ -150,6 +211,8 @@ fn pane_client() {
             pane::report("prompt", &prompt);
         }
         "typed" => act_as_caller(&home),
+        "asks" => ask_without_a_session(&home),
+        "reads-others" => wait_on_questions_of_others(&home),
         _ => panic!("unknown pane client mode {mode}"),
     }
     pane::finish(&home);
@@ -338,4 +401,87 @@ fn only_the_agent_that_started_a_run_or_asked_a_prompt_reads_its_outcome() {
             .starts_with("no prompt with id"),
         "another pane cannot read an ended agent prompt: {prompt}"
     );
+}
+
+#[test]
+fn a_question_asked_with_no_session_is_answered_to_its_asker_and_reads_as_unknown_to_a_pane() {
+    const UNKNOWN_ID: u64 = 999_999;
+    let instance = instance();
+    let home = instance.home();
+    let mut follower = window(home);
+    let mut outside = pane::connect(home, "outside");
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| instance.run_in_pane(pane_client, "reads-others"));
+        let asker = scope.spawn(|| instance.run_in_pane(pane_client, "asks"));
+        let in_pane = await_published(home, "asked-in-pane");
+        let by_outside = pane::worker_call(
+            &mut outside,
+            "prompt.request",
+            json!({"kind": "input", "title": "Outside", "wait_ms": 0}),
+        )
+        .unwrap()["id"]
+            .clone();
+        let lua = scope.spawn(|| {
+            pane::worker_call(
+                &mut pane::connect(home, "runs-lua"),
+                "action.invoke",
+                json!({"name": "confirm", "ctx": {"origin": "key"}}),
+            )
+        });
+        let shown: Vec<Value> = (0..4).map(|_| next_requested(&mut follower)).collect();
+        let by_lua = &shown[3];
+        assert_eq!(by_lua["origin"]["kind"], "action", "{by_lua}");
+        assert_eq!(shown[0]["origin"]["kind"], "script", "{shown:?}");
+        assert!(shown[0]["origin"]["session"].is_null(), "{shown:?}");
+        assert!(shown[1]["origin"].is_null(), "{shown:?}");
+        let asked = json!({
+            "no-session": in_pane[0],
+            "no-origin": in_pane[1],
+            "outside": by_outside,
+            "lua": by_lua["id"],
+            "unknown": UNKNOWN_ID,
+        });
+        publish(home, "asked", &asked);
+        await_published(home, "tried-before");
+        for question in &shown {
+            pane::worker_call(
+                &mut outside,
+                "prompt.reply",
+                json!({"id": question["id"], "token": question["token"], "answer": "yes"}),
+            )
+            .unwrap();
+        }
+        publish(home, "answered", &json!(true));
+        let refusals = other.join().unwrap();
+        for moment in ["before", "after"] {
+            for wait_ms in [0, 25_001] {
+                let refusal_of = |name: &str| {
+                    let answer = pane::labelled(&refusals, &format!("{moment}-{name}-{wait_ms}"));
+                    assert!(
+                        answer["error"].is_object(),
+                        "another pane read it: {answer}"
+                    );
+                    answer["error"]
+                        .to_string()
+                        .replace(&format!("id {}", asked[name]), "id N")
+                };
+                for name in ["no-session", "no-origin", "outside", "lua"] {
+                    assert_eq!(
+                        refusal_of(name),
+                        refusal_of("unknown"),
+                        "{name} {moment} its answer"
+                    );
+                }
+            }
+        }
+        let answers = asker.join().unwrap();
+        for label in ["no-session", "no-origin"] {
+            let answer = pane::labelled(&answers, label);
+            assert_eq!(answer["ok"]["status"], "answered", "{answer}");
+            assert_eq!(answer["ok"]["answer"], "yes", "{answer}");
+        }
+        let answer = wait_on(&mut outside, &asked["outside"], 0).unwrap();
+        assert_eq!(answer["answer"], "yes", "{answer}");
+        assert_eq!(lua.join().unwrap().unwrap()["result"], "yes");
+    });
 }

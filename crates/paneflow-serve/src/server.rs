@@ -416,7 +416,7 @@ impl Worker {
         let events = state.drain_events();
         for event in &events {
             if event.kind == crate::state::TERMINAL_EXITED {
-                self.prompts.cancel_asked_by(&event.session.to_string());
+                self.prompts.cancel_naming(&event.session.to_string());
             }
         }
         self.report(
@@ -695,7 +695,8 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         })
         .ready::<prompt::Wait>(|worker, call| {
             worker
-                .wait_prompt(
+                .prompts
+                .wait(
                     call.params.id,
                     call.params.wait_ms,
                     &call.authority.principal,

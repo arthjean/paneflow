@@ -1023,7 +1023,7 @@ paneflow.prompt.request = function(params) end
 ---@field id? integer
 ---@field status "answered"|"pending"|"cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"rate_limited"|"failed"
 
----Keep waiting on a pending prompt by id, with the same outcomes as prompt.request.
+---Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown.
 ---@param params paneflow.prompt.wait.params
 ---@return paneflow.prompt.wait.result? result
 ---@return string? message

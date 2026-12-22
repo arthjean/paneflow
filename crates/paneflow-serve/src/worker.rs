@@ -557,7 +557,7 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
             }
         }
         CoreFrame::SessionRemoved(session) => {
-            worker.prompts.cancel_asked_by(&session);
+            worker.prompts.cancel_naming(&session);
             let removed = paneflow_config::schema::SessionId::parse(&session)
                 .is_ok_and(|session| worker.lock_state().forget_core_session(&session));
             if removed {
@@ -1481,12 +1481,20 @@ mod tests {
         apply(worker, CoreFrame::SessionRemoved(removed.to_string()), true);
         for id in [on_exit, on_removal] {
             assert_eq!(
-                worker.prompts.wait(id, None).unwrap().status,
+                worker
+                    .prompts
+                    .wait(id, None, &Principal::External)
+                    .unwrap()
+                    .status,
                 PromptStatus::Cancelled
             );
         }
         assert_eq!(
-            worker.prompts.wait(kept, None).unwrap().status,
+            worker
+                .prompts
+                .wait(kept, None, &Principal::External)
+                .unwrap()
+                .status,
             PromptStatus::Pending
         );
         running.stop();
@@ -1520,14 +1528,14 @@ mod tests {
             .try_recv()
             .expect("the window is shown the question");
         assert_eq!(shown["origin"]["session"], "real");
-        assert!(worker.wait_prompt(id, None, &pane("forged")).is_err());
-        assert!(worker.wait_prompt(id, None, &pane("other")).is_err());
+        assert!(worker.prompts.wait(id, None, &pane("forged")).is_err());
+        assert!(worker.prompts.wait(id, None, &pane("other")).is_err());
         assert_eq!(
-            pending(worker.wait_prompt(id, None, &pane("real")).unwrap()),
+            pending(worker.prompts.wait(id, None, &pane("real")).unwrap()),
             id
         );
         assert_eq!(
-            pending(worker.wait_prompt(id, None, &Principal::Window).unwrap()),
+            pending(worker.prompts.wait(id, None, &Principal::Window).unwrap()),
             id,
             "a caller outside every pane is not a competing agent"
         );
@@ -1547,9 +1555,9 @@ mod tests {
                 .expect("the window is shown the question");
             assert_eq!(shown["origin"]["kind"], kind);
             assert_eq!(shown["origin"]["session"], "a-shell", "{shown}");
-            assert!(worker.wait_prompt(id, None, &pane("forged")).is_err());
+            assert!(worker.prompts.wait(id, None, &pane("forged")).is_err());
             assert_eq!(
-                pending(worker.wait_prompt(id, None, &pane("a-shell")).unwrap()),
+                pending(worker.prompts.wait(id, None, &pane("a-shell")).unwrap()),
                 id
             );
         }

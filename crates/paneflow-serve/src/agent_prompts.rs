@@ -216,14 +216,19 @@ impl crate::server::Worker {
             .agent_prompts_in_paneflow()
     }
 
-    pub(crate) fn ask_until(&self, mut params: RequestParams, deadline: &Deadline) -> Asked {
+    pub(crate) fn ask_until(
+        &self,
+        mut params: RequestParams,
+        principal: &Principal,
+        deadline: &Deadline,
+    ) -> Asked {
         let left = deadline.left();
         if left.is_zero() {
             return Asked::Declined("timeout");
         }
         params.timeout = Some(left.as_secs_f64().max(1.0));
         params.wait_ms = Some(MAX_WAIT_MS.min(left.as_millis() as u64));
-        let mut outcome = match self.prompts.request(&params) {
+        let mut outcome = match self.prompts.request(&params, principal) {
             Ok(outcome) => outcome,
             Err(_) => return Asked::Declined("failed"),
         };
@@ -244,10 +249,11 @@ impl crate::server::Worker {
                         self.prompts.withdraw(id);
                         return Asked::Declined("timeout");
                     }
-                    outcome = match self
-                        .prompts
-                        .wait(id, Some(MAX_WAIT_MS.min(left.as_millis() as u64)))
-                    {
+                    outcome = match self.prompts.wait(
+                        id,
+                        Some(MAX_WAIT_MS.min(left.as_millis() as u64)),
+                        principal,
+                    ) {
                         Ok(outcome) => outcome,
                         Err(_) => return Asked::Declined("failed"),
                     };
@@ -306,9 +312,11 @@ impl crate::server::Worker {
         let deadline = Deadline(Instant::now() + budget);
         let origin = self.agent_origin(&params, principal, connection);
         match params.event {
-            AgentPromptEvent::AskUserQuestion => self.resolve_questions(&params, origin, &deadline),
+            AgentPromptEvent::AskUserQuestion => {
+                self.resolve_questions(&params, origin, principal, &deadline)
+            }
             AgentPromptEvent::PermissionRequest => {
-                self.resolve_permission(&params, origin, &deadline)
+                self.resolve_permission(&params, origin, principal, &deadline)
             }
         }
     }
@@ -317,6 +325,7 @@ impl crate::server::Worker {
         &self,
         params: &ResolveParams,
         origin: Option<PromptOrigin>,
+        principal: &Principal,
         deadline: &Deadline,
     ) -> Resolved {
         if is_codex(params.agent.as_deref()) {
@@ -341,7 +350,7 @@ impl crate::server::Worker {
                 origin: origin.clone(),
                 wait_ms: None,
             };
-            match self.ask_until(request, deadline) {
+            match self.ask_until(request, principal, deadline) {
                 Asked::Answer(answer) => match chosen_label(question, &answer) {
                     Some(label) => {
                         answers.insert(question.text.clone(), Value::String(label));
@@ -358,6 +367,7 @@ impl crate::server::Worker {
         &self,
         params: &ResolveParams,
         origin: Option<PromptOrigin>,
+        principal: &Principal,
         deadline: &Deadline,
     ) -> Resolved {
         let Some(tool) = params
@@ -390,7 +400,7 @@ impl crate::server::Worker {
             .items
             .as_deref()
             .is_some_and(|items| items.iter().any(|item| item.id() == "allow"));
-        match self.ask_until(request, deadline) {
+        match self.ask_until(request, principal, deadline) {
             Asked::Answer(PromptAnswer::Text(choice)) if choice == "allow" && may_allow => {
                 Resolved::answered(permission_output(true))
             }

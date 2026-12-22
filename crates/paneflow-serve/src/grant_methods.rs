@@ -510,7 +510,7 @@ impl Worker {
             return Ok(not_granted(REASON_UNANSWERED));
         }
         let deadline = Deadline(Instant::now() + budget);
-        match self.ask_until(request, &deadline) {
+        match self.ask_until(request, principal, &deadline) {
             Asked::Answer(PromptAnswer::Text(answer)) if answer == ALLOW => {
                 let now = now_ms();
                 let issued = self.pane_grants.issue(
