@@ -55,7 +55,7 @@ forces a sooner bump).
    - `Cargo.toml` -> `rust-version = "<new-version>"`
    - `.github/workflows/*.yml` -> every `toolchain: "<new-version>"`, except
      the two exempt steps above
-   - `README.md`, `CONTRIBUTING.md`, `AGENTS.md` and this file's prose
+   - `README.md`, `CONTRIBUTING.md`, and this file's prose
      references
    - a `CHANGELOG.md` entry under `[Unreleased]`
 

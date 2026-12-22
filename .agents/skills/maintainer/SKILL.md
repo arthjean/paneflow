@@ -1,6 +1,6 @@
 ---
 name: maintainer
-description: Maintain Paneflow's pinned inputs and test corpora. Use to bump or rebuild libghostty or ConPTY, bump the Rust toolchain, add an agent runtime, regenerate icons or golden fixtures, change the text diff, or check layout gestures by hand.
+description: Maintain Paneflow's pinned inputs, fixtures, and packaging. Use for Rust, libghostty, ConPTY, GPUI, agent runtimes, icons, text diffs, layout checks, debug probes, Xvfb tests, benchmarks, and performance gates.
 ---
 
 # Maintainer
@@ -22,5 +22,24 @@ Read only the reference that matches the task.
 | Change syntax capture priorities | [syntax-priority.md](references/syntax-priority.md) |
 | Change `paneflow-textdiff` | [textdiff.md](references/textdiff.md) |
 | Check layout gestures by hand | [layout-gestures.md](references/layout-gestures.md) |
+| Update Zed or work on GPUI controls | [gpui.md](references/gpui.md) |
+| Enable debug probes or simulate updates | [debugging.md](references/debugging.md) |
+| Test a desktop under Xvfb | [desktop-testing.md](references/desktop-testing.md) |
+| Run a suite or record a baseline | [benchmarks.md](references/benchmarks.md) |
+| Check budgets or compare commits | [performance-gates.md](references/performance-gates.md) |
 
-A measurement, verdict, or decision you produce goes into the PRD Changelog, or into the pull request when no PRD covers the work (RULES.md R6.4), never into a new file.
+## Packaging
+
+Review the attributions in `THIRD_PARTY_NOTICES.md` when adding or replacing
+bundled code, fonts, or artwork.
+
+Keep the GPL-3.0-or-later metadata in sync with `LICENSE` and `Cargo.toml`.
+When shipping a new binary, add it to the roots in
+`scripts/generate-crate-licenses.sh`. A new package format must install the
+target's `CRATE_LICENSES.md` and check it with `scripts/require-crate-licenses.sh`
+(R8.4). Check helper limits in `scripts/check-helper-sizes.sh` and
+`src-app/build.rs`. The build enforces a separate cap on `paneflow-resume`
+in addition to the combined limit in R5.1.
+
+Record measurements, verdicts, and decisions in the commit message or pull
+request (R6.4).

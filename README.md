@@ -106,7 +106,7 @@ Paneflow pins Rust 1.100.0 through [rust-toolchain.toml](rust-toolchain.toml). L
 git clone https://github.com/arthjean/paneflow.git
 cd paneflow
 scripts/fetch-libghostty.sh   # terminal engine archives, verified against native/libghostty/manifest.toml
-cargo run --release -p paneflow-app
+scripts/dev.sh --release
 ```
 
 On Windows, also run `scripts/fetch-conpty.ps1` in PowerShell 7 before building,

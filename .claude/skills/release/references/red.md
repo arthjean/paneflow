@@ -4,7 +4,7 @@ Read the failed job's log (`gh run view <id> --log-failed`) before choosing a mo
 
 ## Where the failure sits decides the move
 
-**Before publication.** The `Publish GitHub Release` job has not published: the release is absent or still a draft, and neither `repo_publish` nor `update_cask` has run for the tag. Nothing has reached a user, so fix and re-tag the same version, as `AGENTS.md` prescribes for a dirty tag:
+**Before publication.** Confirm the release is absent or still a draft and neither `repo_publish` nor `update_cask` has run for the tag. Only then can you fix and re-tag the same version (R8.3).
 
 ```bash
 git tag -d "v$VERSION"
@@ -21,7 +21,7 @@ The guard deletes a draft and nothing else. Commit the fix on `main`, rerun the 
 
 | Evidence | Move |
 |---|---|
-| `ci-verdict` names a required `run_tests` job as `failure` | The tagged commit is red on `main`. Reproduce locally with the exact `AGENTS.md` gate, fix the source, re-tag (before publication). A `#[cfg(windows)]` clippy failure is invisible on Linux: read the file's item order, the `items_after_test_module` trap in `AGENTS.md` is the usual cause. |
+| `ci-verdict` names a required `run_tests` job as `failure` | Reproduce the failing [check](../../../../AGENTS.md#gates-you-must-not-skip) on the affected target. For `items_after_test_module`, check item order across all target branches (R6.3). Fix the source and re-tag only before publication. |
 | `ci-verdict` names a required job as `skipped` or `cancelled`, or times out | Run the command it prints, `gh workflow run run_tests.yml --ref <tag>`, wait for it to go green, then `gh run rerun <id> --failed` on the release run. |
 | `preflight` fails on the tag or `target_ref` | Its message names the rule: a tag that is not `v` plus the `Cargo.toml` version, an abbreviated `target_ref`, or an MSI version that does not upgrade the latest release. Fix the input; no build ran. |
 | Compile failure in a build leg | Reproduce locally with the exact `AGENTS.md` gate, fix the source, re-tag (before publication). |

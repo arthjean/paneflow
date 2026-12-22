@@ -251,6 +251,6 @@ scw apple-silicon server list zone=fr-par-1
 
 The report records the deletion time and confirms the server is gone from the
 list and from the console's billing view. The measurement artifacts go under
-`benchmarks/results/`, and the report into the PRD Changelog, or into the
-pull request when no PRD covers the work (RULES.md R6.4), with one row per
+`benchmarks/results/`. Include the report in the commit message or
+pull request (RULES.md R6.4), with one row per
 required cell as the runbook requires.

@@ -51,11 +51,13 @@ state, pass a tag:
 
 ```bash
 scripts/dev.sh --tag review
+PANEFLOW_HOME=~/.paneflow-dev-review target/debug/paneflow server status
 PANEFLOW_HOME=~/.paneflow-dev-review target/debug/paneflow server stop --yes
 ```
 
-Stop a dev instance through its home's `server stop` or by the PID you
-started. **Never stop Paneflow processes by name** (`pkill paneflow-server`,
+Check that `server status` reports the PID of the server you started, and
+run `paneflow ls` with the same `PANEFLOW_HOME`: if it lists live sessions,
+finish those first. **Never stop Paneflow processes by name** (`pkill paneflow-server`,
 `killall paneflow`): the installed app's processes carry the same names, and
 killing them ends every live pane on your machine.
 

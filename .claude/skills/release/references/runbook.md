@@ -211,12 +211,9 @@ gh run watch --exit-status "$(gh run list --workflow run_tests.yml --commit "$(g
   --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Before tagging a minor version (`X.Y.0`), when the version changes rendering
-(GPUI elements, animations, the sidebar, tabs, the terminal painter), the real
-hardware protocol of
-[AGENTS.md](../../../../AGENTS.md#real-hardware-protocol) must also have
-been run on this commit under Linux against the previous minor version, with
-its summary quoted in the release pull request or notes (RULES.md R6.4). No CI gate covers it.
+Before tagging a minor version (`X.Y.0`) that changes rendering, run the
+[real hardware protocol](#real-hardware-protocol) on Linux. Compare this
+commit with the previous minor version. No CI gate covers this check.
 
 ```bash
 git tag -a "v$VERSION" -m "Release v$VERSION"
@@ -543,6 +540,40 @@ installed.
 | `require-tag-at-commit.sh` (fixtures) | `<tag> <sha>` | `GITHUB_REPOSITORY` | Fails when the tag no longer points at the commit the run built |
 | `sign-release-assets.sh` | `<asset-dir>` | `MINISIGN_SECRET_KEY` | Writes a `.minisig` next to every asset |
 | `install-minisign.sh` | `<install-dir>` | `GITHUB_PATH`, optional | Installs the pinned minisign as `<install-dir>/minisign`, checked against a pinned SHA-256, on Linux, macOS (arm64 only) and Windows (Git Bash). `sign-release-assets.sh` and `sign-update-e2e-tarball.sh` call it themselves |
+
+## Real hardware protocol
+
+Use physical hardware for frame timing and GPU load. CI has no reliable GPU.
+
+Run from a terminal outside Paneflow. The script needs exactly one desktop
+and one `paneflow-server`. If a personal instance or another server would
+interfere, defer the measurement. Never close the user's
+apps or stop their sessions. Use a quiet GPU because `nvidia-smi` and the
+amdgpu sysfs file report the whole device.
+
+`benchmarks/hardware.sh` (Linux, macOS) or `benchmarks/hardware.ps1`
+(Windows) runs the ignored test `hardware_protocol` against the one running
+instance.
+
+```bash
+benchmarks/hardware.sh --state idle-4-panes --label v0.17.5
+benchmarks/hardware.sh --state agent-thinking --label main-abc1234 --frame-log /tmp/hw/paneflow_*.csv
+benchmarks/hardware.ps1 -State stream-4 -Label v0.17.5 -FrameLog C:\hw\presentmon.csv
+```
+
+- Launch the build under test from the same terminal with an isolated
+  `PANEFLOW_HOME` (`~/.paneflow-hw-<label>`), seeded like the
+  [startup suite](../../../../.agents/skills/maintainer/references/benchmarks.md),
+  so the daily state is never migrated.
+- States: `idle-4-panes`, `agent-thinking`, `stream-4`
+  (`paneflow-session-fixture stream 16384 600` in four panes), `panes-8`, and
+  `tui-30-workspaces` (`benchmarks/tui-agent.sh 600` in the active pane).
+  Hold each state, untouched, for the 60 s window.
+- Frame time comes from a MangoHud log on Linux or PresentMon 2.x on Windows
+  (`--frame-log`). A reading that cannot be taken is written
+  `{"not_measured": "<reason>"}`, never 0.
+- Record the measured values and summary in the commit message or PR (R6.4).
+  Include the summary in the release notes if there is no release PR.
 
 ## Downstream packagers
 

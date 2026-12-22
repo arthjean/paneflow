@@ -350,8 +350,7 @@ The per-OS report adds: OS edition and build, architecture, package identity
 and installed paths, the candidate manifest, screenshots or recordings for the
 interactive cells, and one row per cell of the matrix above with `pass`,
 `fail`, `unavailable`, or `pending` and a reason. The report goes
-into the PRD Changelog, or into the pull request when no PRD covers the work
-(RULES.md R6.4).
+in the commit message or pull request (RULES.md R6.4).
 
 ## Platform flush contract
 

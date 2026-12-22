@@ -1016,7 +1016,7 @@ fn windows_thread_samples_read_the_context_switches_of_every_live_thread() {
 }
 
 #[test]
-#[ignore = "US-003 headless desktop spike; the Desktop tests under Xvfb section of AGENTS.md has the local command"]
+#[ignore = "US-003 headless desktop spike; see .agents/skills/maintainer/references/desktop-testing.md"]
 fn desktop_headless_spike() {
     allow_breakaway_like_the_desktop_does();
     let started = Instant::now();
@@ -1165,7 +1165,7 @@ fn process_cpu_ns(_pid: u32) -> Option<u64> {
 }
 
 #[test]
-#[ignore = "US-005 tab badge cost; run under a display with PANEFLOW_BENCH_CONTROLLER, see AGENTS.md"]
+#[ignore = "US-005 tab badge cost; see .agents/skills/maintainer/references/desktop-testing.md"]
 fn desktop_tab_badges_cpu() {
     allow_breakaway_like_the_desktop_does();
     let path = output_path();

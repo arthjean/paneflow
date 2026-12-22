@@ -11,11 +11,11 @@ CPU and resident memory of the desktop and server, their work counters
 (root_renders among them), GPU load from every source the machine offers, and
 frame times from --frame-log. A source that cannot be read is recorded
 not_measured with its reason, never 0. See "Real hardware protocol" in
-AGENTS.md.
+.claude/skills/release/references/runbook.md.
 
 States: idle-4-panes, agent-thinking, stream-4, panes-8, tui-30-workspaces.
         tui-30-workspaces needs benchmarks/tui-agent.sh running in the
-        active pane of the measured instance (AGENTS.md).
+        active pane of the measured instance (runbook.md).
 Label:  the build under test, for example v0.17.5 or main-0a74eb30.
 USAGE
 }
