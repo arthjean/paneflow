@@ -35,7 +35,7 @@ const AGENTS_EMPTY_INSET: f32 = 15.;
 const AGENT_LINE_HEIGHT: f32 = SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT;
 const AGENT_GROUP_HEADER_HEIGHT: f32 = 24.;
 const AGENT_GROUP_SPACING: f32 = SIDEBAR_TITLE_ROW_GAP;
-const AGENT_GROUP_HEADER_INSET: f32 = SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_X;
+const AGENT_GROUP_HEADER_INSET: f32 = SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_LEFT;
 const AGENT_GROUP_COUNT_GAP: f32 = 6.;
 const AGENT_GROUP_HEADING_LEVEL: usize = 2;
 const AGENT_BADGE_WIDTH: f32 = crate::pane::TAB_BADGE_WIDTH;
@@ -2891,11 +2891,11 @@ mod tests {
         let (cx, _, _) = harness(cx, rows, false, 800.);
         let section = cx.debug_bounds("agents-section").expect("section");
         let logo_slot_edge =
-            cx.debug_bounds("agent-row-1").expect("row 1").left() + px(SIDEBAR_ROW_PADDING_X);
+            cx.debug_bounds("agent-row-1").expect("row 1").left() + px(SIDEBAR_ROW_PADDING_LEFT);
         let bare_title = cx.debug_bounds("agent-title-3").expect("title 3");
-        assert_eq!(AGENT_GROUP_HEADER_INSET, 15.);
-        assert_eq!(logo_slot_edge, section.left() + px(15.));
-        assert_eq!(bare_title.left(), section.left() + px(15.));
+        assert_eq!(AGENT_GROUP_HEADER_INSET, 18.);
+        assert_eq!(logo_slot_edge, section.left() + px(18.));
+        assert_eq!(bare_title.left(), section.left() + px(18.));
         let shown = [
             (
                 "agent-group-working",
@@ -2967,7 +2967,7 @@ mod tests {
         assert_eq!(row.size.height, px(32.));
         assert_eq!(
             title.left() - row.left(),
-            px(SIDEBAR_ROW_PADDING_X + AGENT_BADGE_WIDTH + SIDEBAR_TITLE_ROW_GAP)
+            px(SIDEBAR_ROW_PADDING_LEFT + AGENT_BADGE_WIDTH + SIDEBAR_TITLE_ROW_GAP)
         );
         let status = cx.debug_bounds("agent-status-1").expect("status");
         assert!(logo.right() < title.left());
@@ -2980,7 +2980,7 @@ mod tests {
         assert!(suffix.right() <= status.left() - px(SIDEBAR_TITLE_ROW_GAP));
         assert!(status.contains(&badge.center()));
         assert!(
-            close(status.right(), row.right() - px(SIDEBAR_ROW_PADDING_X)),
+            close(status.right(), row.right() - px(SIDEBAR_ROW_PADDING_RIGHT)),
             "the status closes the line"
         );
 
@@ -3072,7 +3072,7 @@ mod tests {
         assert_eq!(bare.size.height, px(32.));
         assert!(cx.debug_bounds("agent-logo-1").is_none());
         assert!(cx.debug_bounds("agent-workspace-1").is_some());
-        assert_eq!(title.left() - bare.left(), px(SIDEBAR_ROW_PADDING_X));
+        assert_eq!(title.left() - bare.left(), px(SIDEBAR_ROW_PADDING_LEFT));
 
         let unnamed = cx.debug_bounds("agent-row-2").expect("row 2");
         assert_eq!(unnamed.size.height, px(32.));
@@ -3116,7 +3116,7 @@ mod tests {
         assert_eq!(status.size.width, px(SIDEBAR_LANE_GLYPH_SIZE));
         assert!(close(
             status.right(),
-            row.right() - px(SIDEBAR_ROW_PADDING_X)
+            row.right() - px(SIDEBAR_ROW_PADDING_RIGHT)
         ));
     }
 
@@ -3187,7 +3187,7 @@ mod tests {
             );
             assert_eq!(
                 logo.left() - row.left(),
-                px(SIDEBAR_ROW_PADDING_X),
+                px(SIDEBAR_ROW_PADDING_LEFT),
                 "{tool:?}"
             );
             assert_eq!(logo.center().y, title.center().y, "{tool:?}");

@@ -1,17 +1,43 @@
 use super::*;
 
 pub(crate) const SIDEBAR_ROW_MARGIN_X: f32 = 8.0;
-pub(crate) const SIDEBAR_ROW_PADDING_X: f32 = 7.0;
+pub(crate) const SIDEBAR_ROW_PADDING_LEFT: f32 = 10.0;
+pub(crate) const SIDEBAR_ROW_PADDING_RIGHT: f32 = 8.0;
+pub(crate) const SIDEBAR_TAB_TEXT_SIZE: f32 = 40. / 3.;
 pub(crate) const SIDEBAR_ROW_PADDING_Y: f32 = 6.0;
 pub(super) const SIDEBAR_ROW_GAP: f32 = 3.0;
 pub(crate) const SIDEBAR_ROW_LINE_HEIGHT: f32 = 20.0;
 pub(crate) const SIDEBAR_TITLE_ROW_GAP: f32 = 8.0;
+pub(super) const SIDEBAR_BADGE_TITLE_GAP: f32 = 6.0;
+pub(super) const SIDEBAR_HEADING_TEXT_SIZE: f32 = 12.0;
+pub(crate) const SIDEBAR_COMPACT_BELOW: f32 = 120.0;
+const SIDEBAR_COMPACT_DIVIDER_HEIGHT: f32 = 13.0;
+const SIDEBAR_COMPACT_DIVIDER_INSET: f32 = 6.0;
+const SIDEBAR_COMPACT_ICON_SIZE: f32 = 16.0;
+pub(super) const SIDEBAR_HEADING_FIRST_HEIGHT: f32 = 24.0;
+pub(super) const SIDEBAR_HEADING_HEIGHT: f32 = 30.0;
+pub(super) const SIDEBAR_HEADING_PADDING_LEFT: f32 = 8.0;
+pub(super) const SIDEBAR_HEADING_GAP: f32 = 2.0;
+pub(super) const SIDEBAR_HEADING_BUTTON_OPACITY: f32 = 0.7;
+const SIDEBAR_HEADING_BUTTON_SIZE: f32 = 22.0;
+const SIDEBAR_HEADING_BUTTON_RADIUS: f32 = 4.0;
+const SIDEBAR_HEADING_BUTTON_HOVER_TINT: f32 = 0.1;
+const SIDEBAR_HEADING_BUTTON_PRESS_TINT: f32 = 0.2;
 pub(super) const SIDEBAR_BRANCH_GAP: f32 = 6.0;
 const TITLE_LINE_SNAP_SLACK: f32 = 1.0;
 pub(super) const SIDEBAR_TRAILING_MAX_SHARE: f32 = 0.5;
 const SIDEBAR_ROW_MIN_HEIGHT: f32 = 32.0;
-const SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA: f32 = 0.06;
-const SIDEBAR_RAISED_ROW_DARK_SHADOW_ALPHA: f32 = 0.6;
+const SIDEBAR_ROW_RADIUS: gpui::Pixels = px(6.);
+const SIDEBAR_SELECTED_LIFT_BELOW: f32 = 0.21;
+const SIDEBAR_SELECTED_SHADOW_ALPHA: f32 = 0.03;
+const SIDEBAR_DARK_EDGE: EdgeRamp = EdgeRamp {
+    top: 0.14,
+    bottom: 0.44,
+};
+const SIDEBAR_LIGHT_EDGE: EdgeRamp = EdgeRamp {
+    top: 0.025,
+    bottom: 0.1,
+};
 pub(crate) const SIDEBAR_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
 pub(super) const SIDEBAR_DRAG_THRESHOLD: f32 = 12.0;
 pub(crate) const SIDEBAR_FOLDER_SLOT_WIDTH: f32 = 20.0;
@@ -27,13 +53,12 @@ const SIDEBAR_GLYPH_HOVER_SIDE_INSET: f32 =
 pub(super) const SIDEBAR_GLYPH_HOVER_ROW_INSET: f32 =
     SIDEBAR_ROW_PADDING_Y + (SIDEBAR_ROW_LINE_HEIGHT - SIDEBAR_GLYPH_HOVER_SIZE) / 2.;
 pub(super) const SIDEBAR_GLYPH_EDGE_SPACE: f32 =
-    SIDEBAR_GLYPH_HOVER_ROW_INSET - (SIDEBAR_ROW_PADDING_X - SIDEBAR_GLYPH_HOVER_SIDE_INSET);
+    SIDEBAR_GLYPH_HOVER_ROW_INSET - (SIDEBAR_ROW_PADDING_RIGHT - SIDEBAR_GLYPH_HOVER_SIDE_INSET);
 const GEIST_ASCENT_EM: f32 = 1.005;
 const GEIST_DESCENT_EM: f32 = 0.295;
 pub(crate) const GEIST_X_HEIGHT_EM: f32 = 0.532;
 pub(crate) const GEIST_CAP_HEIGHT_EM: f32 = 0.710;
 pub(super) const SIDEBAR_ROW_SPACING: f32 = 2.0;
-pub(super) const SIDEBAR_GROUP_SPACING: f32 = SIDEBAR_ROW_SPACING + SIDEBAR_TITLE_ROW_GAP;
 pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
 pub(super) const SIDEBAR_WORKSPACE_FOLDER_ICON_WIDTH: f32 = 15.0;
 pub(super) const SIDEBAR_TITLE_TOOLTIP_MIN_CHARS: usize = 13;
@@ -42,12 +67,21 @@ pub(super) fn sidebar_row_radius() -> gpui::Pixels {
     use crate::ui_primitives::interface_style::{Shape, shape};
     match shape() {
         Shape::Rounded | Shape::Capsule => SIDEBAR_ROW_CAPSULE_RADIUS,
-        Shape::Surface | Shape::Classic => rail_row_radius(),
+        Shape::Surface => SIDEBAR_ROW_RADIUS,
+        Shape::Classic => rail_row_radius(),
+    }
+}
+
+pub(super) fn sidebar_row_hover_color() -> gpui::Hsla {
+    if crate::window_chrome::veil::frame_backdrop().is_blended() {
+        crate::app::constants::sidebar_tab_hover_background()
+    } else {
+        crate::theme::active_palette().surface_hover_color
     }
 }
 
 pub(super) fn sidebar_row_fills(active: bool) -> (Option<gpui::Hsla>, Option<gpui::Hsla>) {
-    let fill = crate::app::constants::sidebar_tab_hover_background();
+    let fill = sidebar_row_hover_color();
     if active {
         (Some(fill), None)
     } else {
@@ -55,77 +89,126 @@ pub(super) fn sidebar_row_fills(active: bool) -> (Option<gpui::Hsla>, Option<gpu
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct EdgeRamp {
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+}
+
+impl EdgeRamp {
+    fn halved(self) -> Self {
+        Self {
+            top: self.top / 2.,
+            bottom: self.bottom / 2.,
+        }
+    }
+
+    fn background(self) -> gpui::Background {
+        gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(gpui::black().opacity(self.top), 0.),
+            gpui::linear_color_stop(gpui::black().opacity(self.bottom), 1.),
+        )
+    }
+}
+
 pub(super) struct RaisedRowSkin {
     pub(super) fill: gpui::Hsla,
-    pub(super) edge: Option<gpui::Hsla>,
+    pub(super) edge: EdgeRamp,
     pub(super) shadows: Vec<gpui::BoxShadow>,
 }
 
-fn drop_shadow(alpha: f32, offset_y: f32, blur: f32, spread: f32) -> gpui::BoxShadow {
-    gpui::BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: gpui::point(px(0.), px(offset_y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: false,
+fn relative_luminance(color: gpui::Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    0.2126 * rgb.r.clamp(0., 1.).powf(2.2)
+        + 0.7152 * rgb.g.clamp(0., 1.).powf(2.2)
+        + 0.0722 * rgb.b.clamp(0., 1.).powf(2.2)
+}
+
+pub(super) fn sidebar_selected_fill(ui: crate::theme::ColorPalette) -> gpui::Hsla {
+    let base = ui.tooltip_background_color;
+    let rgb = base.to_rgb();
+    let lift = |channel: f32| {
+        let toward = if channel < 0.5 { 2. * channel } else { 1. };
+        channel + (toward - channel) * 0.5
+    };
+    let rgb = if relative_luminance(base) < SIDEBAR_SELECTED_LIFT_BELOW {
+        gpui::Rgba {
+            r: lift(rgb.r),
+            g: lift(rgb.g),
+            b: lift(rgb.b),
+            a: 1.,
+        }
+    } else {
+        gpui::Rgba { a: 1., ..rgb }
+    };
+    rgb.into()
+}
+
+fn sidebar_edge_ramp(ui: crate::theme::ColorPalette) -> EdgeRamp {
+    if ui.background.l > 0.5 {
+        SIDEBAR_LIGHT_EDGE
+    } else {
+        SIDEBAR_DARK_EDGE
     }
 }
 
 pub(super) fn sidebar_raised_row_skin(ui: crate::theme::ColorPalette) -> RaisedRowSkin {
-    if ui.background.l > 0.5 {
-        RaisedRowSkin {
-            fill: ui.background,
-            edge: Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
-            shadows: vec![
-                drop_shadow(0.08, 1., 2., -1.),
-                drop_shadow(0.06, 2., 4., 0.),
-            ],
-        }
-    } else {
-        RaisedRowSkin {
-            fill: ui.background,
-            edge: None,
-            shadows: vec![drop_shadow(
-                SIDEBAR_RAISED_ROW_DARK_SHADOW_ALPHA,
-                1.,
-                2.,
-                0.,
-            )],
-        }
+    RaisedRowSkin {
+        fill: sidebar_selected_fill(ui),
+        edge: sidebar_edge_ramp(ui),
+        shadows: vec![gpui::BoxShadow {
+            color: gpui::black().opacity(SIDEBAR_SELECTED_SHADOW_ALPHA),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
     }
+}
+
+fn sidebar_ramped_card(radius: gpui::Pixels, fill: gpui::Hsla, edge: EdgeRamp) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .child(crate::ui_primitives::squircle::squircle_fill(radius, fill))
+        .child(crate::ui_primitives::squircle::squircle_background_fill(
+            radius,
+            edge.background(),
+        ))
+        .child(
+            div()
+                .absolute()
+                .inset(px(1.))
+                .child(crate::ui_primitives::squircle::squircle_fill(
+                    (radius - px(1.)).max(px(0.)),
+                    fill,
+                )),
+        )
 }
 
 pub(super) fn sidebar_raised_row(ui: crate::theme::ColorPalette) -> gpui::Div {
     let skin = sidebar_raised_row_skin(ui);
     with_sidebar_row_shape(|| {
         let radius = sidebar_row_radius();
-        let card = div()
+        div()
             .absolute()
             .inset_0()
             .rounded(crate::ui_primitives::interface_style::corner(
                 radius,
                 px(SIDEBAR_ROW_MIN_HEIGHT),
             ))
-            .shadow(skin.shadows);
-        match skin.edge {
-            Some(edge) => card
-                .child(
-                    crate::ui_primitives::squircle::squircle_fill_beneath_border(
-                        radius,
-                        skin.fill,
-                        px(1.),
-                        edge,
-                    ),
-                )
-                .child(crate::ui_primitives::squircle::squircle_border(
-                    radius,
-                    px(1.),
-                    edge,
-                )),
-            None => card.child(crate::ui_primitives::squircle::squircle_fill(
-                radius, skin.fill,
-            )),
-        }
+            .shadow(skin.shadows)
+            .child(sidebar_ramped_card(radius, skin.fill, skin.edge))
+    })
+}
+
+pub(super) fn sidebar_hover_edge(ui: crate::theme::ColorPalette) -> AnyElement {
+    let edge = sidebar_edge_ramp(ui).halved();
+    let mid = gpui::black().opacity((edge.top + edge.bottom) / 2.);
+    with_sidebar_row_shape(|| {
+        crate::ui_primitives::squircle::squircle_border(sidebar_row_radius(), px(1.), mid)
+            .into_any_element()
     })
 }
 
@@ -138,7 +221,10 @@ pub(super) fn with_sidebar_row_shape<T>(build: impl FnOnce() -> T) -> T {
 }
 
 pub(super) fn sidebar_workspace_row_content_width(sidebar_width: f32) -> f32 {
-    sidebar_width - SIDEBAR_ROW_MARGIN_X * 2.0 - SIDEBAR_ROW_PADDING_X * 2.0
+    sidebar_width
+        - SIDEBAR_ROW_MARGIN_X * 2.0
+        - SIDEBAR_ROW_PADDING_LEFT
+        - SIDEBAR_ROW_PADDING_RIGHT
 }
 
 pub(super) fn sidebar_title_row(
@@ -160,7 +246,7 @@ pub(super) fn sidebar_title_row(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(SIDEBAR_TITLE_ROW_GAP)),
+                .gap(px(SIDEBAR_BADGE_TITLE_GAP)),
         )
         .child(trailing)
 }
@@ -351,9 +437,101 @@ impl gpui::Element for TitleLine {
     }
 }
 
+pub(crate) fn sidebar_is_compact(sidebar_width: f32) -> bool {
+    sidebar_width < SIDEBAR_COMPACT_BELOW
+}
+
+pub(super) fn sidebar_compact_divider(ui: crate::theme::ColorPalette, folded: bool) -> gpui::Div {
+    div()
+        .h(px(SIDEBAR_COMPACT_DIVIDER_HEIGHT))
+        .px(px(SIDEBAR_COMPACT_DIVIDER_INSET))
+        .flex_none()
+        .relative()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .child(div().h(px(1.)).w_full().bg(if folded {
+            ui.text_muted_color
+        } else {
+            ui.divider_color
+        }))
+}
+
+pub(super) fn sidebar_compact_tile_icon(ui: crate::theme::ColorPalette) -> AnyElement {
+    svg()
+        .flex_none()
+        .size(px(SIDEBAR_COMPACT_ICON_SIZE))
+        .path("icons/terminal.svg")
+        .text_color(ui.text_muted_color)
+        .into_any_element()
+}
+
+pub(super) fn sidebar_heading_shell(first: bool) -> gpui::Div {
+    div()
+        .h(px(if first {
+            SIDEBAR_HEADING_FIRST_HEIGHT
+        } else {
+            SIDEBAR_HEADING_HEIGHT
+        }))
+        .pl(px(SIDEBAR_HEADING_PADDING_LEFT))
+        .justify_center()
+        .flex_none()
+        .relative()
+        .overflow_x_hidden()
+        .flex()
+        .flex_col()
+}
+
+pub(super) fn sidebar_heading_content_width(sidebar_width: f32) -> f32 {
+    sidebar_width - SIDEBAR_ROW_MARGIN_X * 2.0 - SIDEBAR_HEADING_PADDING_LEFT
+}
+
+pub(super) fn sidebar_heading_button(
+    id: SharedString,
+    icon: &'static str,
+    label: SharedString,
+    opacity: f32,
+    ui: crate::theme::ColorPalette,
+    on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(|| selector)
+        .flex_none()
+        .size(px(SIDEBAR_HEADING_BUTTON_SIZE))
+        .rounded(px(SIDEBAR_HEADING_BUTTON_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(opacity)
+        .hover(move |style| {
+            style.bg(ui
+                .overlay_tint_color
+                .opacity(SIDEBAR_HEADING_BUTTON_HOVER_TINT))
+        })
+        .active(move |style| {
+            style.bg(ui
+                .overlay_tint_color
+                .opacity(SIDEBAR_HEADING_BUTTON_PRESS_TINT))
+        })
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .on_activate(on_press)
+        .child(
+            svg()
+                .flex_none()
+                .size(px(SIDEBAR_TAB_TEXT_SIZE))
+                .path(icon)
+                .text_color(ui.text_color),
+        )
+}
+
 pub(super) fn sidebar_row_shell() -> gpui::Div {
     div()
-        .px(px(SIDEBAR_ROW_PADDING_X))
+        .pl(px(SIDEBAR_ROW_PADDING_LEFT))
+        .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
         .py(px(SIDEBAR_ROW_PADDING_Y))
         .min_h(px(SIDEBAR_ROW_MIN_HEIGHT))
         .justify_center()
@@ -378,7 +556,7 @@ pub(super) fn sidebar_list_row(row: impl IntoElement, amount: f32, height: f32) 
 
 pub(super) fn render_sidebar_indent_guide(ui: crate::theme::ColorPalette) -> gpui::Div {
     let color = ui.text_color.opacity(0.08);
-    let left = px(SIDEBAR_ROW_PADDING_X + (SIDEBAR_FOLDER_SLOT_WIDTH / 2.).floor());
+    let left = px(SIDEBAR_ROW_PADDING_LEFT + (SIDEBAR_FOLDER_SLOT_WIDTH / 2.).floor());
     div()
         .absolute()
         .left(left)
@@ -537,7 +715,7 @@ impl PaneFlowApp {
             .min_w_0()
             .overflow_x_hidden()
             .text_color(ui.text_color)
-            .text_size(px(14.))
+            .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
             .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
             .bg(ui.chrome_color)
             .px_1()
@@ -806,7 +984,7 @@ mod tests {
                 div()
                     .id("overhang")
                     .absolute()
-                    .left(px(SIDEBAR_ROW_PADDING_X))
+                    .left(px(SIDEBAR_ROW_PADDING_LEFT))
                     .top(px(-SIDEBAR_ROW_SPACING))
                     .bottom_0()
                     .w(px(4.))
@@ -841,7 +1019,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let spacing = cx.debug_bounds("spacing").expect("spacing not painted");
             cx.simulate_click(
-                point(px(SIDEBAR_ROW_PADDING_X + 2.), spacing.center().y),
+                point(px(SIDEBAR_ROW_PADDING_LEFT + 2.), spacing.center().y),
                 gpui::Modifiers::default(),
             );
             cx.run_until_parked();
@@ -882,7 +1060,7 @@ mod tests {
                     .debug_selector(|| "row".into())
                     .child(
                         sidebar_title_row(
-                            row_width - 2. * SIDEBAR_ROW_PADDING_X,
+                            row_width - SIDEBAR_ROW_PADDING_LEFT - SIDEBAR_ROW_PADDING_RIGHT,
                             div().line_height(px(SIDEBAR_ROW_LINE_HEIGHT)).child("api"),
                             sidebar_row_trailing(button, None, 1.),
                         )
@@ -959,33 +1137,44 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_tab_is_a_piece_of_the_work_surface_raised_by_a_drop_shadow() {
+    fn the_header_fits_whole_slots_after_the_brand_and_a_narrow_sidebar_shows_none() {
+        use crate::app::sidebar::sidebar_title_action_slots as slots;
+        assert_eq!(slots(240., 0.), 6);
+        assert_eq!(slots(240., 100.), 5);
+        assert_eq!(slots(120., 0.), 1);
+        assert_eq!(slots(119.9, 0.), 0);
+        assert!(sidebar_is_compact(119.9) && !sidebar_is_compact(120.));
+    }
+
+    #[test]
+    fn the_focused_tab_lifts_a_dark_tooltip_fill_and_rims_it_with_a_darker_lower_edge() {
         let ui = crate::theme::active_palette();
-        let skin = sidebar_raised_row_skin(ui);
-        assert_eq!(
-            skin.fill, ui.background,
-            "the card takes the pane surface color, as in Rex"
-        );
+        let dark = crate::theme::ColorPalette {
+            background: gpui::black(),
+            tooltip_background_color: gpui::rgb(0x2b2b2b).into(),
+            ..ui
+        };
+        let skin = sidebar_raised_row_skin(dark);
+        let fill = skin.fill.to_rgb();
+        let lifted = 1.5 * f32::from(0x2b_u8) / 255.;
+        assert!((fill.r - lifted).abs() < 0.002, "{fill:?}");
+        assert_eq!(fill.a, 1.);
+        assert_eq!(skin.edge, SIDEBAR_DARK_EDGE);
+        assert!(skin.edge.bottom > skin.edge.top);
         assert!(
             skin.shadows
                 .iter()
-                .all(|shadow| shadow.offset.y > px(0.) && !shadow.inset),
-            "every shadow falls below the card"
+                .all(|shadow| shadow.offset.y == px(1.) && !shadow.inset)
         );
+
         let light = crate::theme::ColorPalette {
             background: gpui::white(),
+            tooltip_background_color: gpui::white(),
             ..ui
         };
-        assert_eq!(
-            sidebar_raised_row_skin(light).edge,
-            Some(gpui::black().opacity(SIDEBAR_RAISED_ROW_LIGHT_EDGE_ALPHA)),
-            "a white card on a light shell keeps a hairline"
-        );
-        let dark = crate::theme::ColorPalette {
-            background: gpui::black(),
-            ..ui
-        };
-        assert_eq!(sidebar_raised_row_skin(dark).edge, None);
+        let skin = sidebar_raised_row_skin(light);
+        assert_eq!(skin.fill.to_rgb(), gpui::white().to_rgb());
+        assert_eq!(skin.edge, SIDEBAR_LIGHT_EDGE);
     }
 
     #[test]

@@ -97,7 +97,7 @@ impl PaneFlowApp {
         }
         if let Some(animation) = self.primary_sidebar_animation {
             animation.width_at(now)
-        } else if self.primary_sidebar_visible {
+        } else if self.primary_sidebar_visible() {
             self.primary_sidebar_expanded_width()
         } else {
             0.
@@ -119,7 +119,7 @@ impl PaneFlowApp {
                 window.request_animation_frame();
                 animation.width_at(now)
             }
-        } else if self.primary_sidebar_visible {
+        } else if self.primary_sidebar_visible() {
             self.primary_sidebar_expanded_width()
         } else {
             0.
@@ -162,34 +162,33 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn toggle_primary_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.primary_sidebar_visible {
+        if self.primary_sidebar_visible() {
             self.commit_rename(cx);
         }
-        let now = std::time::Instant::now();
-        let from_width = self.primary_sidebar_width_at(now);
+        let from_width = self.primary_sidebar_width_at(std::time::Instant::now());
         if self.settings_section.is_some() {
             self.close_settings(cx);
         }
-        self.primary_sidebar_visible = !self.primary_sidebar_visible;
+        let collapse = self.primary_sidebar_visible();
+        self.sidebar_resize.set_collapsed(collapse);
+        self.reveal_primary_sidebar_from(from_width);
+        self.save_primary_sidebar(cx);
+        cx.notify();
+    }
 
-        let to_width = if self.primary_sidebar_visible {
+    pub(crate) fn reveal_primary_sidebar_from(&mut self, from_width: f32) {
+        let to_width = if self.primary_sidebar_visible() {
             self.primary_sidebar_expanded_width()
         } else {
             0.
         };
-
-        self.primary_sidebar_animation = if !crate::ui_primitives::reduce_motion()
-            && (from_width - to_width).abs() > PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA
-        {
-            Some(SidebarWidthAnimation {
+        self.primary_sidebar_animation = (!crate::ui_primitives::reduce_motion()
+            && (from_width - to_width).abs() > PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA)
+            .then_some(SidebarWidthAnimation {
                 from_width,
                 to_width,
-                started_at: now,
-            })
-        } else {
-            None
-        };
-        cx.notify();
+                started_at: std::time::Instant::now(),
+            });
     }
 
     fn menu_bar_actions(content: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -334,11 +333,10 @@ impl Render for PaneFlowApp {
         let primary_sidebar_width = self.rendered_primary_sidebar_width(window);
         let title_bar_rail_width = self.primary_sidebar_expanded_width();
         let primary_sidebar_mounted = self.settings_section.is_some()
-            || self.primary_sidebar_visible
+            || self.primary_sidebar_visible()
             || self.primary_sidebar_animation.is_some();
-        let primary_sidebar_resizable = self.settings_section.is_none()
-            && self.primary_sidebar_visible
-            && self.primary_sidebar_animation.is_none();
+        let primary_sidebar_resizable =
+            self.settings_section.is_none() && self.primary_sidebar_animation.is_none();
         let primary_sidebar_resize_dragging =
             primary_sidebar_resizable && self.sidebar_resize.dragging();
         let primary_sidebar_opacity = if self.settings_section.is_some() {
@@ -417,7 +415,7 @@ impl Render for PaneFlowApp {
             let width = self.sidebar_width();
             self.title_bar.update(cx, |bar, _| {
                 bar.workspace_name = None;
-                bar.sidebar_visible = self.primary_sidebar_visible;
+                bar.sidebar_visible = self.primary_sidebar_visible();
                 bar.diff_dock_open = Some(false);
             });
             let mut content = div()
@@ -437,7 +435,7 @@ impl Render for PaneFlowApp {
                         .flex_1()
                         .min_h_0()
                         .flex()
-                        .when(self.primary_sidebar_visible, |row| {
+                        .when(self.primary_sidebar_visible(), |row| {
                             row.child(SidebarView::faded_column(
                                 sidebar_view.into(),
                                 width,
@@ -735,7 +733,7 @@ impl Render for PaneFlowApp {
             .then_some(self.diff_dock.open);
         self.title_bar.update(cx, |tb, _| {
             tb.workspace_name = ws_name;
-            tb.sidebar_visible = self.primary_sidebar_visible;
+            tb.sidebar_visible = self.primary_sidebar_visible();
             tb.diff_dock_open = diff_dock_toggle;
             tb.left_rail_width = title_bar_rail_width;
             tb.main_menu_open = self.title_bar_menu_open.is_some();
@@ -824,6 +822,7 @@ impl Render for PaneFlowApp {
             .on_action(cx.listener(Self::handle_dismiss_update))
             .on_action(cx.listener(Self::handle_toggle_files_sidebar))
             .on_action(cx.listener(Self::handle_focus_workspaces_sidebar))
+            .on_action(cx.listener(Self::handle_toggle_workspaces_sidebar))
             .on_action(cx.listener(Self::handle_toggle_diff_dock))
             .on_action(cx.listener(Self::handle_toggle_diff_dock_maximize))
             .on_action(cx.listener(Self::handle_open_command_palette))

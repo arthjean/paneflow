@@ -7,19 +7,20 @@ use gpui::{
 
 use super::*;
 use crate::SidebarWidthAnimation;
-use crate::app::constants::SIDEBAR_MAX_WIDTH;
+use crate::ui_primitives::AnimatedHoverExt as _;
 use crate::ui_primitives::resize_edge::{
     ResizeEdge, ResizeEdgeBounce, ResizeSettle, resize_drag_sample,
 };
 
-pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 240.;
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 44.;
+const SIDEBAR_COLLAPSE_BELOW: f32 = SIDEBAR_MIN_WIDTH / 2.;
 const SIDEBAR_MAIN_PANEL_FLOOR: f32 = 200.;
 const SIDEBAR_DETENT_REACH: f32 = 12.;
-const SIDEBAR_RESIZE_HIT_WIDTH: f32 = 7.;
-const SIDEBAR_RESIZE_HIT_INSIDE: f32 = 2.;
-const SIDEBAR_RESIZE_RULE_ALPHA: f32 = 0.16;
-const SIDEBAR_RESIZE_GROUP: &str = "sidebar-resize-group";
-const _: () = assert!(SIDEBAR_WIDTH + SIDEBAR_DETENT_REACH < SIDEBAR_MAX_WIDTH);
+const SIDEBAR_RESIZE_REACH: f32 = 8.;
+const SIDEBAR_RESIZE_COLLAPSED_REACH: f32 = 16.;
+const SIDEBAR_RESIZE_LINE_WIDTH: f32 = 2.;
+const SIDEBAR_RESIZE_COLLAPSED_LINE_WIDTH: f32 = 6.;
+const SIDEBAR_RESIZE_HOVER_SHADE: f32 = 0.33;
 const _: () = assert!(SIDEBAR_WIDTH - SIDEBAR_DETENT_REACH > SIDEBAR_MIN_WIDTH);
 
 type ResizeSidebar = Rc<dyn Fn(SidebarResizeInput, &mut Window, &mut App)>;
@@ -36,12 +37,14 @@ pub(crate) enum SidebarResizeInput {
 struct SidebarResizeDrag {
     press_x: f32,
     press_width: f32,
+    restore: f32,
     edge: Option<ResizeEdge>,
     on_detent: bool,
 }
 
 pub(crate) struct SidebarResize {
     chosen: f32,
+    collapsed: bool,
     ceiling: f32,
     shown: f32,
     drag: Option<SidebarResizeDrag>,
@@ -51,15 +54,14 @@ pub(crate) struct SidebarResize {
 }
 
 impl SidebarResize {
-    pub(crate) fn restored(persisted: Option<f32>) -> Self {
+    pub(crate) fn restored(persisted: Option<f32>, collapsed: bool) -> Self {
         let chosen = persisted
             .filter(|width| width.is_finite())
-            .map_or(SIDEBAR_WIDTH, |width| {
-                width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-            });
+            .map_or(SIDEBAR_WIDTH, |width| width.max(SIDEBAR_MIN_WIDTH));
         Self {
             chosen,
-            ceiling: SIDEBAR_MAX_WIDTH,
+            collapsed,
+            ceiling: f32::INFINITY,
             shown: chosen,
             drag: None,
             bounce: None,
@@ -72,13 +74,25 @@ impl SidebarResize {
         (self.chosen != SIDEBAR_WIDTH).then_some(self.chosen)
     }
 
+    pub(crate) fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    pub(crate) fn set_collapsed(&mut self, collapsed: bool) {
+        self.drag = None;
+        self.bounce = None;
+        self.settle = None;
+        self.glide = None;
+        self.collapsed = collapsed;
+    }
+
     pub(crate) fn ceiling_for(
         content_width: f32,
         right_rail_width: f32,
         main_panel_floor: f32,
     ) -> f32 {
         (content_width - right_rail_width - main_panel_floor.max(SIDEBAR_MAIN_PANEL_FLOOR))
-            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+            .max(SIDEBAR_MIN_WIDTH)
     }
 
     pub(crate) fn width(&self) -> f32 {
@@ -93,6 +107,7 @@ impl SidebarResize {
         self.drag.is_some()
     }
 
+    #[cfg(test)]
     fn held_at_an_edge(&self) -> bool {
         self.drag.is_some_and(|drag| drag.edge.is_some())
     }
@@ -132,10 +147,15 @@ impl SidebarResize {
         match input {
             SidebarResizeInput::Press(x) => {
                 self.glide = None;
-                let press_width = self.chosen.min(self.ceiling);
+                let press_width = if self.collapsed {
+                    0.
+                } else {
+                    self.chosen.min(self.ceiling)
+                };
                 self.drag = Some(SidebarResizeDrag {
                     press_x: x,
                     press_width,
+                    restore: self.chosen,
                     edge: None,
                     on_detent: press_width == SIDEBAR_WIDTH,
                 });
@@ -145,12 +165,23 @@ impl SidebarResize {
                 let Some(drag) = self.drag.as_mut() else {
                     return false;
                 };
+                let requested = drag.press_width + x - drag.press_x;
+                if requested < SIDEBAR_COLLAPSE_BELOW {
+                    self.collapsed = true;
+                    self.chosen = drag.restore;
+                    self.bounce = None;
+                    self.settle = None;
+                    drag.edge = None;
+                    drag.on_detent = false;
+                    return false;
+                }
+                let reopened = std::mem::replace(&mut self.collapsed, false);
                 let sample = resize_drag_sample(
-                    drag.press_width + x - drag.press_x,
+                    requested,
                     SIDEBAR_MIN_WIDTH,
                     self.ceiling,
                     drag.edge,
-                    animate,
+                    animate && !reopened,
                 );
                 let on_detent = sample.edge.is_none()
                     && SIDEBAR_WIDTH <= self.ceiling
@@ -160,7 +191,7 @@ impl SidebarResize {
                 } else {
                     sample.size
                 };
-                if animate && on_detent != drag.on_detent {
+                if animate && !reopened && on_detent != drag.on_detent {
                     let carried = self
                         .settle
                         .and_then(|settle| settle.offset_at(now))
@@ -185,12 +216,14 @@ impl SidebarResize {
             SidebarResizeInput::Release => self.drag.take().is_some(),
             SidebarResizeInput::Reset => {
                 let from_width = self.shown;
+                let was_collapsed = std::mem::replace(&mut self.collapsed, false);
                 self.drag = None;
                 self.bounce = None;
                 self.settle = None;
                 self.chosen = SIDEBAR_WIDTH;
                 let to_width = SIDEBAR_WIDTH.min(self.ceiling);
                 self.glide = (animate
+                    && !was_collapsed
                     && (from_width - to_width).abs() > crate::PRIMARY_SIDEBAR_MIN_ANIMATION_DELTA)
                     .then_some(SidebarWidthAnimation {
                         from_width,
@@ -203,39 +236,38 @@ impl SidebarResize {
     }
 }
 
-fn fading_rule(color: gpui::Hsla) -> (gpui::Background, gpui::Background) {
-    let clear = with_alpha(color, 0.);
-    (
-        gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(clear, 0.),
-            gpui::linear_color_stop(color, 1.),
-        ),
-        gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(color, 0.),
-            gpui::linear_color_stop(clear, 1.),
-        ),
-    )
-}
-
 impl PaneFlowApp {
     pub(crate) fn sidebar_width(&self) -> f32 {
         self.sidebar_resize.width()
     }
 
+    pub(crate) fn primary_sidebar_visible(&self) -> bool {
+        !self.sidebar_resize.collapsed()
+    }
+
     fn resize_primary_sidebar(&mut self, input: SidebarResizeInput, cx: &mut Context<Self>) {
+        let was_visible = self.primary_sidebar_visible();
         let persist = self.sidebar_resize.resize(
             input,
             Instant::now(),
             !crate::ui_primitives::reduce_motion(),
         );
+        if input == SidebarResizeInput::Reset && !was_visible {
+            self.reveal_primary_sidebar_from(0.);
+        }
         if persist {
-            crate::window_state::record_sidebar_width(self.sidebar_resize.persisted());
-            cx.background_spawn(async { crate::window_state::save() })
-                .detach();
+            self.save_primary_sidebar(cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn save_primary_sidebar(&self, cx: &mut Context<Self>) {
+        crate::window_state::record_sidebar(
+            self.sidebar_resize.persisted(),
+            self.sidebar_resize.collapsed(),
+        );
+        cx.background_spawn(async { crate::window_state::save() })
+            .detach();
     }
 
     fn sidebar_resizer(cx: &mut Context<Self>) -> ResizeSidebar {
@@ -254,34 +286,57 @@ impl PaneFlowApp {
         let ui = crate::theme::active_palette();
         let on_resize = Self::sidebar_resizer(cx);
         let dragging = self.sidebar_resize.dragging();
-        let (upper, lower) = fading_rule(with_alpha(ui.text_color, SIDEBAR_RESIZE_RULE_ALPHA));
-        let lit = dragging && !self.sidebar_resize.held_at_an_edge();
-        let half = |fill: gpui::Background| {
-            let half = div().flex_1().when(lit, |half| half.bg(fill));
-            if dragging {
-                half
-            } else {
-                half.group_hover(SIDEBAR_RESIZE_GROUP, move |style| style.bg(fill))
-            }
+        let collapsed = self.sidebar_resize.collapsed();
+        let held = ui.accent_color;
+        let hovered =
+            crate::ui_primitives::lerp_color(held, gpui::black(), SIDEBAR_RESIZE_HOVER_SHADE);
+        let (band_left, band_width, line_width) = if collapsed {
+            (
+                (seam - SIDEBAR_RESIZE_REACH).max(0.),
+                SIDEBAR_RESIZE_COLLAPSED_REACH + seam.min(SIDEBAR_RESIZE_REACH),
+                SIDEBAR_RESIZE_COLLAPSED_LINE_WIDTH,
+            )
+        } else {
+            (
+                seam - SIDEBAR_RESIZE_REACH,
+                2. * SIDEBAR_RESIZE_REACH,
+                SIDEBAR_RESIZE_LINE_WIDTH,
+            )
         };
-        let press = on_resize.clone();
-        div()
+        let line_left = seam - band_left - line_width / 2.;
+        let line = move |color: gpui::Hsla| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(line_left))
+                .w(px(line_width))
+                .bg(color)
+                .debug_selector(|| "sidebar-resize-rule".into())
+                .into_any_element()
+        };
+        let band = div()
             .id("sidebar-resize")
-            .group(SIDEBAR_RESIZE_GROUP)
             .absolute()
-            .left(px(seam - SIDEBAR_RESIZE_HIT_INSIDE))
+            .left(px(band_left))
             .top(top)
             .bottom_0()
-            .w(px(SIDEBAR_RESIZE_HIT_WIDTH))
+            .w(px(band_width))
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
             .role(Role::Splitter)
             .aria_label("Resize the Workspaces sidebar")
             .aria_orientation(Orientation::Vertical)
-            .aria_numeric_value(f64::from(self.sidebar_resize.chosen))
+            .aria_numeric_value(f64::from(if collapsed {
+                0.
+            } else {
+                self.sidebar_resize.chosen
+            }))
             .aria_min_numeric_value(f64::from(SIDEBAR_MIN_WIDTH))
             .aria_max_numeric_value(f64::from(self.sidebar_resize.ceiling()))
-            .debug_selector(|| "sidebar-resize".into())
+            .debug_selector(|| "sidebar-resize".into());
+        let press = on_resize.clone();
+        let band = band
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 cx.stop_propagation();
                 window.prevent_default();
@@ -294,21 +349,15 @@ impl PaneFlowApp {
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                 on_resize(SidebarResizeInput::Release, window, cx);
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(SIDEBAR_RESIZE_HIT_INSIDE - 1.))
-                    .w(px(1.))
-                    .flex()
-                    .flex_col()
-                    .debug_selector(|| "sidebar-resize-rule".into())
-                    .child(half(upper))
-                    .child(half(lower)),
-            )
-            .into_any_element()
+            });
+        if dragging {
+            return band.child(line(held)).into_any_element();
+        }
+        band.animated_hover_element(move |element, delta| {
+            element.extend([line(with_alpha(hovered, hovered.a * delta))]);
+        })
+        .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
+        .into_any_element()
     }
 
     pub(crate) fn render_primary_sidebar_resize_veil(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -357,10 +406,11 @@ mod tests {
     use crate::ui_primitives::resize_edge::{RESIZE_EDGE_BOUNCE, RESIZE_EDGE_NUDGE, RESIZE_SETTLE};
 
     const OFF_DEFAULT: f32 = 360.;
+    const WIDE: f32 = 600.;
 
     fn at_rest(width: Option<f32>, now: Instant) -> SidebarResize {
-        let mut sidebar = SidebarResize::restored(width);
-        sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, true);
+        let mut sidebar = SidebarResize::restored(width, false);
+        sidebar.begin_frame(now, WIDE, true);
         sidebar
     }
 
@@ -373,20 +423,20 @@ mod tests {
 
     #[test]
     fn a_missing_or_unusable_width_restores_the_default() {
-        assert!((SIDEBAR_MIN_WIDTH..SIDEBAR_MAX_WIDTH).contains(&SIDEBAR_WIDTH));
-        assert_eq!(SidebarResize::restored(None).width(), SIDEBAR_WIDTH);
+        assert_eq!(SIDEBAR_WIDTH, 240.);
+        assert_eq!(SidebarResize::restored(None, false).width(), SIDEBAR_WIDTH);
         assert_eq!(
-            SidebarResize::restored(Some(f32::NAN)).width(),
+            SidebarResize::restored(Some(f32::NAN), false).width(),
             SIDEBAR_WIDTH
         );
         assert_eq!(
-            SidebarResize::restored(Some(12.)).width(),
+            SidebarResize::restored(Some(12.), false).width(),
             SIDEBAR_MIN_WIDTH
         );
-        assert_eq!(
-            SidebarResize::restored(Some(9000.)).width(),
-            SIDEBAR_MAX_WIDTH
-        );
+        let mut wide = SidebarResize::restored(Some(9000.), false);
+        wide.begin_frame(Instant::now(), WIDE, true);
+        assert_eq!(wide.width(), WIDE);
+        assert_eq!(wide.persisted(), Some(9000.));
     }
 
     #[test]
@@ -407,12 +457,12 @@ mod tests {
         let mut sidebar = at_rest(Some(OFF_DEFAULT), now);
         sidebar.resize(SidebarResizeInput::Press(OFF_DEFAULT + 3.), now, true);
         sidebar.resize(SidebarResizeInput::Drag(OFF_DEFAULT + 43.), now, true);
-        sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, true);
+        sidebar.begin_frame(now, WIDE, true);
         assert_eq!(sidebar.width(), OFF_DEFAULT + 40.);
 
         sidebar.resize(SidebarResizeInput::Release, now, true);
         sidebar.resize(SidebarResizeInput::Drag(250.), now, true);
-        sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, true);
+        sidebar.begin_frame(now, WIDE, true);
         assert_eq!(sidebar.width(), OFF_DEFAULT + 40.);
     }
 
@@ -420,19 +470,19 @@ mod tests {
     fn a_pointer_held_past_the_floor_nudges_once_and_settles_on_the_floor() {
         let started = Instant::now();
         let mut sidebar = pressed(Some(SIDEBAR_MIN_WIDTH + 20.), started);
-        sidebar.resize(SidebarResizeInput::Drag(100.), started, true);
+        sidebar.resize(SidebarResizeInput::Drag(30.), started, true);
         assert!(sidebar.held_at_an_edge());
 
         let peak = started + RESIZE_EDGE_BOUNCE.mul_f32(0.32);
-        assert!(sidebar.begin_frame(peak, SIDEBAR_MAX_WIDTH, true));
+        assert!(sidebar.begin_frame(peak, WIDE, true));
         assert!((sidebar.width() - (SIDEBAR_MIN_WIDTH - RESIZE_EDGE_NUDGE)).abs() < 0.01);
 
-        sidebar.resize(SidebarResizeInput::Drag(60.), peak, true);
-        assert!(sidebar.begin_frame(peak, SIDEBAR_MAX_WIDTH, true));
+        sidebar.resize(SidebarResizeInput::Drag(24.), peak, true);
+        assert!(sidebar.begin_frame(peak, WIDE, true));
         assert!((sidebar.width() - (SIDEBAR_MIN_WIDTH - RESIZE_EDGE_NUDGE)).abs() < 0.01);
 
         let settled = started + RESIZE_EDGE_BOUNCE;
-        assert!(!sidebar.begin_frame(settled, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(settled, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_MIN_WIDTH);
         assert_eq!(sidebar.persisted(), Some(SIDEBAR_MIN_WIDTH));
     }
@@ -440,27 +490,27 @@ mod tests {
     #[test]
     fn a_pointer_held_past_the_ceiling_nudges_outward() {
         let started = Instant::now();
-        let mut sidebar = pressed(Some(SIDEBAR_MAX_WIDTH - 20.), started);
+        let mut sidebar = pressed(Some(WIDE - 20.), started);
         sidebar.resize(SidebarResizeInput::Drag(900.), started, true);
 
         let peak = started + RESIZE_EDGE_BOUNCE.mul_f32(0.32);
-        assert!(sidebar.begin_frame(peak, SIDEBAR_MAX_WIDTH, true));
-        assert!((sidebar.width() - (SIDEBAR_MAX_WIDTH + RESIZE_EDGE_NUDGE)).abs() < 0.01);
+        assert!(sidebar.begin_frame(peak, WIDE, true));
+        assert!((sidebar.width() - (WIDE + RESIZE_EDGE_NUDGE)).abs() < 0.01);
     }
 
     #[test]
     fn leaving_the_edge_drops_the_nudge_and_returning_starts_a_new_one() {
         let started = Instant::now();
         let mut sidebar = pressed(Some(SIDEBAR_MIN_WIDTH + 20.), started);
-        sidebar.resize(SidebarResizeInput::Drag(100.), started, true);
+        sidebar.resize(SidebarResizeInput::Drag(30.), started, true);
 
         let midway = started + RESIZE_EDGE_BOUNCE.mul_f32(0.2);
         sidebar.resize(SidebarResizeInput::Drag(270.), midway, true);
-        assert!(!sidebar.begin_frame(midway, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(midway, WIDE, true));
         assert_eq!(sidebar.width(), 270.);
 
-        sidebar.resize(SidebarResizeInput::Drag(100.), midway, true);
-        assert!(sidebar.begin_frame(midway, SIDEBAR_MAX_WIDTH, true));
+        sidebar.resize(SidebarResizeInput::Drag(30.), midway, true);
+        assert!(sidebar.begin_frame(midway, WIDE, true));
     }
 
     #[test]
@@ -517,25 +567,25 @@ mod tests {
             true,
         );
         sidebar.resize(SidebarResizeInput::Drag(SIDEBAR_WIDTH + 5.), started, true);
-        assert!(sidebar.begin_frame(started, SIDEBAR_MAX_WIDTH, true));
+        assert!(sidebar.begin_frame(started, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH + 5.);
 
         let midway = started + RESIZE_SETTLE.mul_f32(0.5);
-        assert!(sidebar.begin_frame(midway, SIDEBAR_MAX_WIDTH, true));
+        assert!(sidebar.begin_frame(midway, WIDE, true));
         assert!(sidebar.width() > SIDEBAR_WIDTH && sidebar.width() < SIDEBAR_WIDTH + 5.);
 
         let caught = started + RESIZE_SETTLE;
-        assert!(!sidebar.begin_frame(caught, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(caught, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
 
         sidebar.resize(SidebarResizeInput::Drag(SIDEBAR_WIDTH - 40.), caught, true);
-        assert!(sidebar.begin_frame(caught, SIDEBAR_MAX_WIDTH, true));
+        assert!(sidebar.begin_frame(caught, WIDE, true));
         assert_eq!(
             sidebar.width(),
             SIDEBAR_WIDTH - 40. + SIDEBAR_DETENT_REACH,
             "a fast pointer is trailed by the detent reach at most"
         );
-        assert!(!sidebar.begin_frame(caught + RESIZE_SETTLE, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(caught + RESIZE_SETTLE, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH - 40.);
     }
 
@@ -545,7 +595,7 @@ mod tests {
         let mut sidebar = pressed(None, now);
         assert!(sidebar.held_on_the_detent());
         sidebar.resize(SidebarResizeInput::Drag(SIDEBAR_WIDTH + 3.), now, true);
-        assert!(!sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(now, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
     }
 
@@ -567,16 +617,16 @@ mod tests {
         let mut sidebar = at_rest(Some(420.), now);
         sidebar.resize(SidebarResizeInput::Press(420.), now, false);
         sidebar.resize(SidebarResizeInput::Drag(900.), now, false);
-        assert!(!sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, false));
-        assert_eq!(sidebar.width(), SIDEBAR_MAX_WIDTH);
+        assert!(!sidebar.begin_frame(now, WIDE, false));
+        assert_eq!(sidebar.width(), WIDE);
 
         sidebar.resize(SidebarResizeInput::Drag(SIDEBAR_WIDTH + 2.), now, false);
-        assert!(!sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, false));
+        assert!(!sidebar.begin_frame(now, WIDE, false));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
 
         sidebar.resize(SidebarResizeInput::Drag(900.), now, false);
         assert!(sidebar.resize(SidebarResizeInput::Reset, now, false));
-        assert!(!sidebar.begin_frame(now, SIDEBAR_MAX_WIDTH, false));
+        assert!(!sidebar.begin_frame(now, WIDE, false));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
     }
 
@@ -587,7 +637,7 @@ mod tests {
         assert!(sidebar.resize(SidebarResizeInput::Reset, started, true));
         assert_eq!(sidebar.persisted(), None);
 
-        assert!(sidebar.begin_frame(started, SIDEBAR_MAX_WIDTH, true));
+        assert!(sidebar.begin_frame(started, WIDE, true));
         assert_eq!(sidebar.width(), 420.);
 
         let landed = SidebarWidthAnimation {
@@ -596,7 +646,7 @@ mod tests {
             started_at: started,
         }
         .finishes_at();
-        assert!(!sidebar.begin_frame(landed, SIDEBAR_MAX_WIDTH, true));
+        assert!(!sidebar.begin_frame(landed, WIDE, true));
         assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
     }
 
@@ -617,7 +667,7 @@ mod tests {
     #[test]
     fn a_main_panel_that_needs_more_room_lowers_the_ceiling() {
         assert_eq!(SidebarResize::ceiling_for(778., 0., 464.), 314.);
-        assert_eq!(SidebarResize::ceiling_for(778., 0., 100.), 480.);
+        assert_eq!(SidebarResize::ceiling_for(778., 0., 100.), 578.);
         assert_eq!(
             SidebarResize::ceiling_for(778., 300., 464.),
             SIDEBAR_MIN_WIDTH
@@ -625,12 +675,12 @@ mod tests {
     }
 
     #[test]
-    fn the_ceiling_stays_within_the_resize_range() {
+    fn the_ceiling_keeps_two_hundred_pixels_for_the_panes_and_never_drops_below_the_floor() {
         assert_eq!(
             SidebarResize::ceiling_for(300., 300., 0.),
             SIDEBAR_MIN_WIDTH
         );
-        assert_eq!(SidebarResize::ceiling_for(4000., 0., 0.), SIDEBAR_MAX_WIDTH);
+        assert_eq!(SidebarResize::ceiling_for(4000., 0., 0.), 3800.);
     }
 
     #[test]
@@ -643,5 +693,89 @@ mod tests {
         assert!(sidebar.held_at_an_edge());
         assert!(!sidebar.begin_frame(started + RESIZE_EDGE_BOUNCE, 320., true));
         assert_eq!(sidebar.width(), 320.);
+    }
+
+    #[test]
+    fn a_drag_below_half_the_floor_collapses_and_keeps_the_width_to_restore() {
+        let now = Instant::now();
+        let mut sidebar = pressed(Some(OFF_DEFAULT), now);
+        sidebar.resize(SidebarResizeInput::Drag(SIDEBAR_COLLAPSE_BELOW), now, true);
+        assert!(!sidebar.collapsed());
+        assert_eq!(sidebar.chosen, SIDEBAR_MIN_WIDTH);
+
+        sidebar.resize(
+            SidebarResizeInput::Drag(SIDEBAR_COLLAPSE_BELOW - 1.),
+            now,
+            true,
+        );
+        assert!(sidebar.collapsed());
+        assert!(sidebar.resize(SidebarResizeInput::Release, now, true));
+        assert!(sidebar.collapsed());
+        assert_eq!(sidebar.persisted(), Some(OFF_DEFAULT));
+    }
+
+    #[test]
+    fn a_drag_from_the_collapsed_edge_reopens_at_the_floor_or_wider() {
+        let now = Instant::now();
+        let mut sidebar = SidebarResize::restored(Some(OFF_DEFAULT), true);
+        sidebar.begin_frame(now, WIDE, true);
+        sidebar.resize(SidebarResizeInput::Press(4.), now, true);
+        sidebar.resize(
+            SidebarResizeInput::Drag(4. + SIDEBAR_COLLAPSE_BELOW - 1.),
+            now,
+            true,
+        );
+        assert!(sidebar.collapsed());
+
+        sidebar.resize(
+            SidebarResizeInput::Drag(4. + SIDEBAR_COLLAPSE_BELOW),
+            now,
+            true,
+        );
+        assert!(!sidebar.collapsed());
+        assert!(
+            !sidebar.begin_frame(now, WIDE, true),
+            "a reopening drag has no bounce"
+        );
+        assert_eq!(sidebar.width(), SIDEBAR_MIN_WIDTH);
+
+        sidebar.resize(SidebarResizeInput::Drag(4. + 150.), now, true);
+        assert!(sidebar.resize(SidebarResizeInput::Release, now, true));
+        assert_eq!(sidebar.persisted(), Some(150.));
+    }
+
+    #[test]
+    fn a_collapsed_drag_that_never_reopens_keeps_the_remembered_width() {
+        let now = Instant::now();
+        let mut sidebar = SidebarResize::restored(Some(OFF_DEFAULT), true);
+        sidebar.begin_frame(now, WIDE, true);
+        sidebar.resize(SidebarResizeInput::Press(4.), now, true);
+        sidebar.resize(SidebarResizeInput::Drag(60.), now, true);
+        sidebar.resize(SidebarResizeInput::Drag(10.), now, true);
+        assert!(sidebar.resize(SidebarResizeInput::Release, now, true));
+        assert!(sidebar.collapsed());
+        assert_eq!(sidebar.persisted(), Some(OFF_DEFAULT));
+    }
+
+    #[test]
+    fn a_reset_reopens_a_collapsed_sidebar_at_the_default() {
+        let now = Instant::now();
+        let mut sidebar = SidebarResize::restored(Some(OFF_DEFAULT), true);
+        assert!(sidebar.resize(SidebarResizeInput::Reset, now, true));
+        assert!(!sidebar.collapsed());
+        assert!(!sidebar.begin_frame(now, WIDE, true));
+        assert_eq!(sidebar.width(), SIDEBAR_WIDTH);
+        assert_eq!(sidebar.persisted(), None);
+    }
+
+    #[test]
+    fn toggling_keeps_the_chosen_width_for_the_next_reveal() {
+        let now = Instant::now();
+        let mut sidebar = at_rest(Some(OFF_DEFAULT), now);
+        sidebar.set_collapsed(true);
+        assert!(sidebar.collapsed());
+        sidebar.set_collapsed(false);
+        sidebar.begin_frame(now, WIDE, true);
+        assert_eq!(sidebar.width(), OFF_DEFAULT);
     }
 }

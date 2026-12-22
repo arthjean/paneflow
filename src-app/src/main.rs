@@ -250,7 +250,6 @@ struct PaneFlowApp {
     app_wake: app::wake::AppWake,
     tmux_teams: tmux_compat::teams::TmuxTeams,
     title_bar: Entity<title_bar::TitleBar>,
-    primary_sidebar_visible: bool,
     primary_sidebar_animation: Option<SidebarWidthAnimation>,
     sidebar_resize: app::sidebar::SidebarResize,
     density_target: Option<layout::PaneDensity>,

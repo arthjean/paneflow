@@ -180,7 +180,7 @@ impl PaneFlowApp {
                 .overflow_x_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(14.))
+                .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
                 .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
                 .font_weight(FontWeight::NORMAL);
             title_text
@@ -191,7 +191,8 @@ impl PaneFlowApp {
                 .child(self.sidebar_filter_label(title.clone(), cx))
         };
 
-        let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled();
+        let compact = sidebar_is_compact(self.sidebar_width());
+        let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled() && !compact;
         let title_indent = SIDEBAR_FOLDER_SLOT_WIDTH + SIDEBAR_TITLE_ROW_GAP;
         let row_inset = if indent_guide { title_indent } else { 0. };
         let content_width = sidebar_workspace_row_content_width(self.sidebar_width()) - row_inset;
@@ -222,6 +223,18 @@ impl PaneFlowApp {
                 this.close_workspace_tab(at_ws, at_tab, window, cx);
             }
         });
+        let (compact_tile, tab_logo) = if compact {
+            let tile = div()
+                .w_full()
+                .h(px(SIDEBAR_ROW_LINE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tab_logo.unwrap_or_else(|| sidebar_compact_tile_icon(ui)));
+            (Some(tile), None)
+        } else {
+            (None, tab_logo)
+        };
         let title_main = div()
             .when(SIDEBAR_FOLDER_DISCLOSURE && !indent_guide, |row| {
                 row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH)))
@@ -236,7 +249,9 @@ impl PaneFlowApp {
 
         let prettified = tab_text.raw != tab_text.shown;
         let title_tooltip = (!is_renaming
-            && (prettified || row_name.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS))
+            && (compact
+                || prettified
+                || row_name.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS))
             .then(|| {
                 SharedString::from(if prettified {
                     tab_text.raw.clone()
@@ -245,6 +260,7 @@ impl PaneFlowApp {
                 })
             });
         let row_shell = sidebar_row_shell()
+            .when(compact, |shell| shell.px_0())
             .ml(px(row_inset))
             .id(SharedString::from(format!("tab-row-{tab_id}")))
             .debug_selector(move || format!("tab-row-{tab_id}"))
@@ -285,7 +301,8 @@ impl PaneFlowApp {
                 ) {
                     return;
                 }
-                let is_double = matches!(e, ClickEvent::Mouse(m) if m.down.click_count == 2);
+                let is_double =
+                    !compact && matches!(e, ClickEvent::Mouse(m) if m.down.click_count == 2);
                 if is_double {
                     this.begin_tab_rename(ws_idx, tab_idx, cx);
                 } else {
@@ -369,13 +386,26 @@ impl PaneFlowApp {
                 } else {
                     sidebar_row_trailing(close_button, None, reveal)
                 };
-                let title_row = sidebar_title_row(content_width, title_main, trailing);
+                let title_row = match compact_tile {
+                    Some(tile) => tile.into_any_element(),
+                    None => {
+                        sidebar_title_row(content_width, title_main, trailing).into_any_element()
+                    }
+                };
+                let hovered = hovered_bg.filter(|_| reveal > 0.);
                 row.extend(
-                    hovered_bg
-                        .filter(|_| reveal > 0.)
+                    hovered
                         .map(|fill| sidebar_row_hover_fill(shape, fill, reveal))
                         .into_iter()
-                        .chain([title_row.into_any_element()]),
+                        .chain(hovered.map(|_| {
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .opacity(reveal)
+                                .child(sidebar_hover_edge(ui))
+                                .into_any_element()
+                        }))
+                        .chain([title_row]),
                 );
             })
             .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
@@ -517,7 +547,7 @@ impl PaneFlowApp {
                     .overflow_x_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(14.))
+                    .text_size(px(SIDEBAR_TAB_TEXT_SIZE))
                     .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
                     .text_color(ui.text_muted_color)
                     .child(self.sidebar_filter_label(label, cx)),

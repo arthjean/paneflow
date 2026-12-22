@@ -371,10 +371,10 @@ impl PaneFlowApp {
             app_wake,
             tmux_teams: crate::tmux_compat::teams::TmuxTeams::default(),
             title_bar,
-            primary_sidebar_visible: true,
             primary_sidebar_animation: None,
             sidebar_resize: crate::app::sidebar::SidebarResize::restored(
                 crate::window_state::sidebar_width(),
+                crate::window_state::sidebar_collapsed(),
             ),
             density_target: None,
             density_animation: None,

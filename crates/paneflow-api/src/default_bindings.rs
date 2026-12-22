@@ -361,6 +361,11 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         context: None,
     },
     DefaultBinding {
+        key: "secondary-/",
+        action_name: "toggle_workspaces_sidebar",
+        context: None,
+    },
+    DefaultBinding {
         key: "secondary-alt-b",
         action_name: "toggle_diff_dock",
         context: None,

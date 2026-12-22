@@ -48,6 +48,12 @@ struct PersistedWindowState {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_flag"
+    )]
+    sidebar_collapsed: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_width"
     )]
     files_tree_width: Option<f32>,
@@ -76,6 +82,14 @@ where
         .unwrap_or_default())
 }
 
+fn lenient_flag<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool())
+}
+
 fn lenient_width<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -97,6 +111,7 @@ impl PersistedWindowState {
                 .filter(|height| is_valid_section_height(*height)),
             agents_section_collapsed: agents.collapsed.then_some(true),
             sidebar_width: sidebar_width.filter(|width| is_valid_section_height(*width)),
+            sidebar_collapsed: None,
             files_tree_width: None,
             docks: Vec::new(),
         }
@@ -104,6 +119,11 @@ impl PersistedWindowState {
 
     fn with_layout(mut self, layout: WindowLayoutState) -> Self {
         self.docks = layout.docks;
+        self
+    }
+
+    fn with_sidebar_collapsed(mut self, collapsed: bool) -> Self {
+        self.sidebar_collapsed = collapsed.then_some(true);
         self
     }
 
@@ -139,6 +159,7 @@ static AGENTS_SECTION: Mutex<AgentsSectionState> = Mutex::new(AgentsSectionState
     collapsed: false,
 });
 static SIDEBAR_WIDTH: Mutex<Option<f32>> = Mutex::new(None);
+static SIDEBAR_COLLAPSED: Mutex<bool> = Mutex::new(false);
 static FILES_TREE_WIDTH: Mutex<Option<f32>> = Mutex::new(None);
 static LAYOUT_STATE: Mutex<Option<WindowLayoutState>> = Mutex::new(None);
 static LOADED_LAYOUT: Mutex<Option<WindowLayoutState>> = Mutex::new(None);
@@ -160,6 +181,9 @@ pub(crate) fn initial_bounds(cx: &App) -> Bounds<Pixels> {
     *sidebar_width_guard() = loaded
         .as_ref()
         .and_then(PersistedWindowState::sidebar_width);
+    *sidebar_collapsed_guard() = loaded
+        .as_ref()
+        .is_some_and(|state| state.sidebar_collapsed == Some(true));
     *files_tree_width_guard() = loaded.as_ref().and_then(|state| state.files_tree_width());
     *loaded_layout_guard() = loaded.as_ref().map(|state| WindowLayoutState {
         docks: state.docks.clone(),
@@ -240,8 +264,13 @@ pub(crate) fn sidebar_width() -> Option<f32> {
     *sidebar_width_guard()
 }
 
-pub(crate) fn record_sidebar_width(width: Option<f32>) {
+pub(crate) fn sidebar_collapsed() -> bool {
+    *sidebar_collapsed_guard()
+}
+
+pub(crate) fn record_sidebar(width: Option<f32>, collapsed: bool) {
     *sidebar_width_guard() = width;
+    *sidebar_collapsed_guard() = collapsed;
 }
 
 pub(crate) fn files_tree_width() -> Option<f32> {
@@ -298,6 +327,7 @@ fn save_to(path: &std::path::Path) {
         return;
     };
     let state = PersistedWindowState::new(size, *agents_section_guard(), *sidebar_width_guard())
+        .with_sidebar_collapsed(*sidebar_collapsed_guard())
         .with_files_tree_width(*files_tree_width_guard())
         .with_layout(layout_to_save(
             layout_state_guard().clone(),
@@ -372,6 +402,12 @@ fn agents_section_guard() -> MutexGuard<'static, AgentsSectionState> {
 
 fn sidebar_width_guard() -> MutexGuard<'static, Option<f32>> {
     SIDEBAR_WIDTH.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn sidebar_collapsed_guard() -> MutexGuard<'static, bool> {
+    SIDEBAR_COLLAPSED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn layout_state_guard() -> MutexGuard<'static, Option<WindowLayoutState>> {
@@ -563,6 +599,40 @@ mod tests {
         )
         .expect("seed");
         assert_eq!(load_from(&path).expect("loaded").sidebar_width(), None);
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_round_trips_and_an_unusable_flag_keeps_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("window-state.json");
+
+        write_state(
+            &path,
+            &PersistedWindowState::new(size(), AgentsSectionState::default(), Some(300.))
+                .with_sidebar_collapsed(true),
+        )
+        .expect("write");
+        assert_eq!(read_json(&path)["sidebar_collapsed"], true);
+        let loaded = load_from(&path).expect("loaded");
+        assert_eq!(loaded.sidebar_collapsed, Some(true));
+        assert_eq!(loaded.sidebar_width(), Some(300.));
+
+        write_state(
+            &path,
+            &PersistedWindowState::new(size(), AgentsSectionState::default(), None)
+                .with_sidebar_collapsed(false),
+        )
+        .expect("write");
+        assert!(read_json(&path).get("sidebar_collapsed").is_none());
+
+        std::fs::write(
+            &path,
+            r#"{"width": 1400.0, "height": 950.0, "sidebar_width": 300.0, "sidebar_collapsed": "yes"}"#,
+        )
+        .expect("seed");
+        let loaded = load_from(&path).expect("the file stays readable");
+        assert_eq!(loaded.sidebar_collapsed, None);
+        assert_eq!(loaded.sidebar_width(), Some(300.));
     }
 
     #[test]

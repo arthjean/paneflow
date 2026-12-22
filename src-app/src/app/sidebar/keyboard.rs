@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::app::drag::TabDrag;
-use crate::{FocusWorkspacesSidebar, PaneFlowApp};
+use crate::{FocusWorkspacesSidebar, PaneFlowApp, ToggleWorkspacesSidebar};
 
 use super::SidebarRow;
 
@@ -73,13 +73,40 @@ fn sidebar_nav_order(tree: Vec<SidebarRow>, agents: &[u64]) -> Vec<SidebarNavRow
 }
 
 impl PaneFlowApp {
+    pub(crate) fn handle_toggle_workspaces_sidebar(
+        &mut self,
+        _: &ToggleWorkspacesSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sidebar_held_focus = self.sidebar_focus.is_focused(window)
+            || self
+                .sidebar_filter_input
+                .read(cx)
+                .focus_handle
+                .is_focused(window);
+        self.toggle_workspaces_sidebar(cx);
+        if sidebar_held_focus && !self.primary_sidebar_visible() {
+            self.return_focus_to_active_pane(window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_workspaces_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.toggle_primary_sidebar(cx);
+        if self.primary_sidebar_visible() {
+            self.title_bar_menu_open = None;
+        } else {
+            self.dismiss_transient_surfaces();
+        }
+    }
+
     pub(crate) fn handle_focus_workspaces_sidebar(
         &mut self,
         _: &FocusWorkspacesSidebar,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.primary_sidebar_visible {
+        if !self.primary_sidebar_visible() {
             self.toggle_primary_sidebar(cx);
         }
         if self.sidebar_cursor_row(cx).is_none() {
@@ -162,12 +189,7 @@ impl PaneFlowApp {
     }
 
     fn sidebar_nav_rows(&self, cx: &Context<Self>) -> Vec<SidebarNavRow> {
-        let query = self
-            .sidebar_filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let query = self.sidebar_filter_query(cx);
         sidebar_nav_order(self.sidebar_rows(&query, cx), &self.agents_nav_surfaces(cx))
     }
 

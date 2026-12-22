@@ -110,9 +110,21 @@ fn sidebar_matching_tabs(
     (workspace_matches || !tabs.is_empty()).then_some(tabs)
 }
 
+const SIDEBAR_SCROLLBAR_TINT: f32 = 0.25;
+
+pub(crate) fn sidebar_title_action_slots(sidebar_width: f32, brand_extent: f32) -> usize {
+    if sidebar_is_compact(sidebar_width) {
+        return 0;
+    }
+    let room = sidebar_width
+        - brand_extent.max(crate::app::constants::SIDEBAR_TITLE_LEADING_EXTENT)
+        - crate::app::constants::SIDEBAR_TITLE_ACTIONS_INSET;
+    (room / SIDEBAR_HEADER_BUTTON_WIDTH).floor().max(0.) as usize
+}
+
 fn sidebar_no_match_message(query: &str, ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
-        .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_X))
+        .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_LEFT))
         .py(px(8.))
         .text_color(ui.text_muted_color)
         .text_size(crate::ui_primitives::BODY_EMPHASIS)
@@ -292,13 +304,19 @@ impl Drop for SidebarRenderTimeCanary {
 }
 
 impl PaneFlowApp {
-    fn sidebar_filter_label(&self, label: String, cx: &gpui::App) -> gpui::StyledText {
-        let query = self
-            .sidebar_filter_input
+    fn sidebar_filter_query(&self, cx: &gpui::App) -> String {
+        if sidebar_is_compact(self.sidebar_width()) {
+            return String::new();
+        }
+        self.sidebar_filter_input
             .read(cx)
             .value()
             .trim()
-            .to_lowercase();
+            .to_lowercase()
+    }
+
+    fn sidebar_filter_label(&self, label: String, cx: &gpui::App) -> gpui::StyledText {
+        let query = self.sidebar_filter_query(cx);
         crate::ui_primitives::highlight_matches(label, &query)
     }
 
@@ -452,28 +470,36 @@ impl PaneFlowApp {
             || "New workspace".to_string(),
             |key| format!("New workspace  {key}"),
         );
-        div()
-            .id("sidebar-title-actions")
-            .occlude()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(self.render_sidebar_activity_button(ui, cx))
-            .child(self.render_sidebar_command_palette_button(ui, cx))
-            .children(self.render_space_header(ui, cx))
-            .child(customize_menu::render_customize_sidebar_button(
-                customize_menu::CustomizeMenuState {
-                    open: self.sidebar_customize_menu_open,
-                    show: self.cached_config.sidebar_show,
-                    all_expanded: self.all_workspaces_expanded(),
-                    spaces_declared: !self.cached_config.spaces.is_empty(),
-                },
-                SIDEBAR_HEADER_ICON_WIDTH,
-                ui,
-                cx,
-            ))
-            .child(
+        let slots = sidebar_title_action_slots(
+            self.sidebar_width(),
+            self.title_bar.read(cx).brand_extent.get(),
+        );
+        let buttons: Vec<AnyElement> = [
+            Some(
+                self.render_sidebar_activity_button(ui, cx)
+                    .into_any_element(),
+            ),
+            Some(
+                self.render_sidebar_command_palette_button(ui, cx)
+                    .into_any_element(),
+            ),
+            self.render_space_header(ui, cx)
+                .map(IntoElement::into_any_element),
+            Some(
+                customize_menu::render_customize_sidebar_button(
+                    customize_menu::CustomizeMenuState {
+                        open: self.sidebar_customize_menu_open,
+                        show: self.cached_config.sidebar_show,
+                        all_expanded: self.all_workspaces_expanded(),
+                        spaces_declared: !self.cached_config.spaces.is_empty(),
+                    },
+                    SIDEBAR_HEADER_ICON_WIDTH,
+                    ui,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            Some(
                 sidebar_header_button(
                     "sidebar-new-workspace",
                     "sidebar-new-workspace-group",
@@ -495,8 +521,22 @@ impl PaneFlowApp {
                         .group_hover("sidebar-new-workspace-group", move |style| {
                             style.text_color(ui.text_color)
                         }),
-                ),
-            )
+                )
+                .into_any_element(),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .take(slots)
+        .collect();
+        div()
+            .id("sidebar-title-actions")
+            .occlude()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .children(buttons)
             .into_any_element()
     }
 
@@ -582,7 +622,8 @@ impl PaneFlowApp {
                 .flex()
                 .flex_col()
                 .mx(px(SIDEBAR_ROW_MARGIN_X))
-                .px(px(SIDEBAR_ROW_PADDING_X))
+                .pl(px(SIDEBAR_ROW_PADDING_LEFT))
+                .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
                 .mt(px(8.))
                 .child(
                     div()
@@ -656,7 +697,7 @@ impl PaneFlowApp {
             self.sidebar_edge_fade_surface(window),
             edge_fade,
         );
-        let agents_shown = self.agents_section_shown();
+        let agents_shown = self.agents_section_shown() && !sidebar_is_compact(self.sidebar_width());
         let bubble_top = self.usage.bubble_top();
         sidebar = sidebar.child(crate::ui_primitives::clip_below_line(
             self.sidebar_list_wrapper(list, fade, cx)
@@ -687,7 +728,8 @@ impl PaneFlowApp {
             .flex_none()
             .mx(px(SIDEBAR_ROW_MARGIN_X))
             .mb(px(4.))
-            .px(px(SIDEBAR_ROW_PADDING_X))
+            .pl(px(SIDEBAR_ROW_PADDING_LEFT))
+            .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
             .py(px(SIDEBAR_ROW_PADDING_Y))
             .rounded(rail_row_radius())
             .bg(with_alpha(ui.danger_color, 0.08))
@@ -887,12 +929,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let query = self
-            .sidebar_filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let query = self.sidebar_filter_query(cx);
         if self.activity_view_open() {
             return self.render_activity_rows(list, edge_fade, ui, cx);
         }
@@ -940,16 +977,10 @@ impl PaneFlowApp {
         let now = std::time::Instant::now();
         let dragging = cx.has_active_drag();
         for (k, (row, amount)) in animated_rows.iter().enumerate() {
-            let group_opening = match row {
-                SidebarRow::Folder(_) => k
-                    .checked_sub(1)
-                    .and_then(|above| animated_rows.get(above))
-                    .filter(|(above, _)| matches!(above, SidebarRow::Tab(..)))
-                    .map_or(0., |(_, above_amount)| *above_amount),
-                SidebarRow::Tab(..) => 0.,
+            let spacing = match row {
+                SidebarRow::Folder(_) => 0.,
+                SidebarRow::Tab(..) => SIDEBAR_ROW_SPACING,
             };
-            let spacing =
-                SIDEBAR_ROW_SPACING + (SIDEBAR_GROUP_SPACING - SIDEBAR_ROW_SPACING) * group_opening;
             let bridge = self.render_sidebar_seam(seams[k], ui);
             if query.is_empty() && !animating {
                 let divider = self.render_drop_divider(k, slots[k], spacing, ui, cx);
@@ -979,6 +1010,7 @@ impl PaneFlowApp {
                 SidebarRow::Folder(i) => self
                     .render_workspace_row(
                         i,
+                        k == 0,
                         keyboard_focused && self.sidebar_cursor_matches(*row),
                         folder,
                         ui,
@@ -1128,6 +1160,14 @@ impl PaneFlowApp {
             )
             .child(list)
             .child(fade)
+            .child(
+                crate::ui_primitives::floating_scrollbar::floating_scrollbar(
+                    self.sidebar_scroll.clone(),
+                    crate::theme::active_palette()
+                        .overlay_tint_color
+                        .opacity(SIDEBAR_SCROLLBAR_TINT),
+                ),
+            )
             .child(Self::render_sidebar_drop_placeholder(cx))
     }
 }

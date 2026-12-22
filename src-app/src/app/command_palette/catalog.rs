@@ -1051,6 +1051,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("focus_workspaces_sidebar"),
     },
     Command {
+        label: "Toggle Workspaces sidebar",
+        icon: Some("icons/palette/sidebar-left-01.svg"),
+        keywords: "hide show collapse rail",
+        needs: Needs::Always,
+        section: Section::Sidebar,
+        kind: Kind::Action("toggle_workspaces_sidebar"),
+    },
+    Command {
         label: "Toggle Files sidebar",
         icon: Some("icons/palette/folder-tree.svg"),
         keywords: "tree explorer",

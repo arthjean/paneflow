@@ -12,6 +12,10 @@ use crate::settings::components::with_alpha;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{DISMISS_BUTTON_SIZE, ROW_RADIUS, dismiss_button};
 
+pub(crate) const SIDEBAR_FOOTER_HEIGHT: f32 = 36.;
+const SIDEBAR_FOOTER_PADDING_X: f32 = 9.;
+pub(crate) const SIDEBAR_FOOTER_BUTTON_WIDTH: f32 = 26.;
+
 impl PaneFlowApp {
     pub(crate) fn render_sidebar_update_banner(
         &self,
@@ -107,8 +111,6 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = crate::theme::active_palette();
-        let active_bg = crate::app::constants::sidebar_tab_active_background();
-        let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         let settings_open = self.settings_section.is_some();
         let focus = self.sidebar_filter_input.read(cx).focus_handle.clone();
         let has_query = !self.sidebar_filter_input.read(cx).value().is_empty();
@@ -163,53 +165,70 @@ impl PaneFlowApp {
                 cx.stop_propagation();
             }
         }));
-        let settings_row = squircle_skin(
-            div()
-                .id("sidebar-settings-trigger")
-                .flex_none()
-                .size(px(36.))
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center(),
-            "sidebar-settings-trigger-group",
-            px(12.),
-            settings_open.then_some(active_bg),
-            (!settings_open).then_some(hover_bg),
-        )
-        .cursor_pointer()
-        .delayed_tooltip(crate::ui_primitives::text_tooltip("Settings"))
-        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.open_settings_window(window, cx);
-        }))
-        .child(
-            svg()
-                .size(px(18.))
-                .flex_none()
-                .path("icons/settings.svg")
-                .text_color(ui.text_muted_color),
-        );
+        let resting_ink = crate::ui_primitives::lerp_color(ui.surface_color, ui.text_color, 0.5)
+            .opacity(ui.text_color.a);
+        let settings_row = div()
+            .id("sidebar-settings-trigger")
+            .group("sidebar-settings-trigger-group")
+            .flex_none()
+            .w(px(SIDEBAR_FOOTER_BUTTON_WIDTH))
+            .h(px(SIDEBAR_FOOTER_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .delayed_tooltip(crate::ui_primitives::text_tooltip("Settings"))
+            .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_settings_window(window, cx);
+            }))
+            .child(
+                svg()
+                    .size(px(crate::app::sidebar::SIDEBAR_TAB_TEXT_SIZE))
+                    .flex_none()
+                    .path("icons/settings.svg")
+                    .text_color(if settings_open {
+                        ui.text_color
+                    } else {
+                        resting_ink
+                    })
+                    .group_hover("sidebar-settings-trigger-group", move |style| {
+                        style.text_color(ui.text_color)
+                    }),
+            );
 
         let usage = self.sidebar_usage_view();
         let capsule = usage
             .as_ref()
             .map(|view| self.render_usage_capsule(view, window, cx));
-        let footer_row: AnyElement = div()
-            .id("sidebar-footer-row")
-            .mx(px(crate::app::sidebar::SIDEBAR_ROW_MARGIN_X))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .child(filter)
-            .children(capsule)
-            .child(settings_row)
-            .into_any_element();
+        let compact = crate::app::sidebar::sidebar_is_compact(self.sidebar_width());
+        let footer_row: AnyElement = if compact {
+            div()
+                .id("sidebar-footer-row")
+                .py(px(SIDEBAR_FOOTER_PADDING_X))
+                .flex()
+                .flex_col()
+                .items_center()
+                .children(capsule)
+                .child(settings_row)
+                .into_any_element()
+        } else {
+            div()
+                .id("sidebar-footer-row")
+                .h(px(SIDEBAR_FOOTER_HEIGHT))
+                .px(px(SIDEBAR_FOOTER_PADDING_X))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .child(filter)
+                .children(capsule)
+                .child(settings_row)
+                .into_any_element()
+        };
 
         let bubble_top = self.usage.bubble_top();
         bubble_top.set(None);
-        let mut footer = div().relative().flex_none().py(px(9.5));
+        let mut footer = div().relative().flex_none();
         let mut banners: Vec<AnyElement> =
             self.render_sidebar_update_banner(cx).into_iter().collect();
         if banners.is_empty() {

@@ -146,6 +146,7 @@ pub(super) fn forget_the_previous_pin() {
     #[cfg(target_os = "linux")]
     crate::window_chrome::csd::override_decorations_for_test(None);
     crate::layout_ids::restart_below_the_placeholders();
+    crate::window_state::record_sidebar(None, false);
     if let Some(ledger) = paneflow_home::kept_worktrees_path() {
         let _ = std::fs::remove_file(ledger);
     }

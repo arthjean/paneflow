@@ -484,12 +484,7 @@ impl PaneFlowApp {
     }
 
     fn sidebar_visible_picks(&self, cx: &gpui::App) -> Vec<SidebarPick> {
-        let query = self
-            .sidebar_filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let query = self.sidebar_filter_query(cx);
         self.sidebar_rows(&query, cx)
             .into_iter()
             .filter_map(|row| self.sidebar_pick_for(row))

@@ -7,6 +7,7 @@ impl PaneFlowApp {
     pub(super) fn render_workspace_row(
         &self,
         i: usize,
+        first: bool,
         cursor: bool,
         folder: FolderGlyphs,
         ui: crate::theme::ColorPalette,
@@ -33,8 +34,17 @@ impl PaneFlowApp {
         let title_tooltip =
             (title.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS).then(|| ws_title.clone());
         let drag_preview_width = self.sidebar_width() - 2. * SIDEBAR_ROW_MARGIN_X;
-        let row_shell = sidebar_row_shell()
+        let compact = sidebar_is_compact(self.sidebar_width());
+        let row_shell = if compact {
+            sidebar_compact_divider(ui, !is_expanded)
+        } else {
+            sidebar_heading_shell(first)
+        };
+        let compact_tooltip = compact.then(|| ws_title.clone());
+        let title_tooltip = if compact { None } else { title_tooltip };
+        let row_shell = row_shell
             .id(SharedString::from(format!("ws-{ws_id}")))
+            .debug_selector(move || format!("ws-heading-{ws_id}"))
             .role(Role::TreeItem)
             .aria_level(1)
             .aria_label(row_name)
@@ -42,7 +52,7 @@ impl PaneFlowApp {
             .aria_selected(!self.remote_hosts.active() && self.shown_workspace_idx() == Some(i))
             .aria_description(SIDEBAR_ROW_MENU_HINT)
             .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
-            .when_some(title_tooltip, |shell, title| {
+            .when_some(title_tooltip.or(compact_tooltip), |shell, title| {
                 shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
             })
             .group(group_name.clone())
@@ -103,10 +113,7 @@ impl PaneFlowApp {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_color(sidebar_row_title_color(ui, picked))
-            .group_hover(group_name.clone(), move |style| {
-                style.text_color(ui.text_color)
-            })
-            .text_size(px(12.))
+            .text_size(px(SIDEBAR_HEADING_TEXT_SIZE))
             .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
             .font_weight(FontWeight::MEDIUM)
             .child(self.sidebar_filter_label(title, cx));
@@ -137,7 +144,7 @@ impl PaneFlowApp {
                 slot.child(folder_glyph(folder.open, openness))
             });
 
-        let row_content_width = sidebar_workspace_row_content_width(self.sidebar_width());
+        let row_content_width = sidebar_heading_content_width(self.sidebar_width());
         let title_main = div()
             .when(SIDEBAR_FOLDER_DISCLOSURE, |row| row.child(disclosure))
             .child(sidebar_title_with_trailing(
@@ -173,34 +180,48 @@ impl PaneFlowApp {
             ("icons/chevron-right.svg", format!("Expand {ws_title}"))
         };
 
+        let dragging = cx.has_active_drag();
         let row = sidebar_row_skin(row_shell, group_name, shape, None, None)
             .animated_hover_element(move |row, reveal| {
-                let new_tab_button = sidebar_hover_revealed_glyph_button(
+                let hover = if dragging { 0. } else { reveal };
+                let new_tab_button = sidebar_heading_button(
                     SharedString::from(format!("ws-new-tab-{ws_id}")),
                     "icons/plus.svg",
                     SharedString::from(format!("New tab in {ws_title}")),
-                    reveal,
-                    SIDEBAR_TITLE_ROW_GAP,
+                    SIDEBAR_HEADING_BUTTON_OPACITY * hover,
                     ui,
                     open_new_tab,
                 );
-                let chevron_button = sidebar_hover_revealed_glyph_button(
+                let chevron_opacity = if is_expanded {
+                    SIDEBAR_HEADING_BUTTON_OPACITY * hover
+                } else {
+                    SIDEBAR_HEADING_BUTTON_OPACITY
+                };
+                let chevron_button = sidebar_heading_button(
                     SharedString::from(format!("ws-disclosure-{ws_id}")),
                     chevron_icon,
                     SharedString::from(chevron_label),
-                    reveal,
-                    SIDEBAR_GLYPH_EDGE_SPACE,
+                    chevron_opacity,
                     ui,
                     toggle_expanded,
                 );
-                let trailing = sidebar_row_trailing(new_tab_button, lane_slot, reveal)
+                let trailing = div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(SIDEBAR_HEADING_GAP))
+                    .pl(px(SIDEBAR_HEADING_GAP))
+                    .children(lane_slot)
                     .when(lane_shown, |trailing| {
-                        trailing.child(div().flex_none().w(px(SIDEBAR_TITLE_ROW_GAP * reveal)))
+                        trailing.child(div().flex_none().w(px(SIDEBAR_TITLE_ROW_GAP)))
                     })
+                    .child(new_tab_button)
                     .child(chevron_button);
-                row.extend([
-                    sidebar_title_row(row_content_width, title_main, trailing).into_any_element()
-                ]);
+                if !compact {
+                    row.extend([sidebar_title_row(row_content_width, title_main, trailing)
+                        .into_any_element()]);
+                }
             })
             .with_motion(SIDEBAR_MOTION, crate::ui_primitives::ease_out_cubic)
             .when(picked > 0., |row| {

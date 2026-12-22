@@ -523,6 +523,12 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Workspaces,
     },
     ActionMeta {
+        name: "toggle_workspaces_sidebar",
+        factory: || Box::new(crate::ToggleWorkspacesSidebar),
+        description: "Toggle Workspaces sidebar",
+        group: ShortcutGroup::Workspaces,
+    },
+    ActionMeta {
         name: "toggle_files_sidebar",
         factory: || Box::new(crate::ToggleFilesSidebar),
         description: "Toggle Files sidebar",

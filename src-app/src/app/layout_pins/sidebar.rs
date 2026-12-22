@@ -8,7 +8,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 8;
+pub(super) const PINS: usize = 9;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 
@@ -509,6 +509,98 @@ fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestAppContext) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let (ws_id, tab_id, terminal) = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal.clone(), ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+            (ws_id, app.workspaces[idx].tabs()[0].id, terminal)
+        })
+    });
+    cx.run_until_parked();
+    let heading = cx
+        .debug_bounds(Box::leak(format!("ws-heading-{ws_id}").into_boxed_str()))
+        .expect("the session heading is painted");
+    assert_eq!(
+        heading.size.height,
+        px(24.),
+        "a first session heading is 24 px"
+    );
+
+    let narrow = 80.;
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_resize = crate::app::sidebar::SidebarResize::restored(Some(narrow), false);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let divider = cx
+        .debug_bounds(Box::leak(format!("ws-heading-{ws_id}").into_boxed_str()))
+        .expect("the session divider is painted");
+    let tile = cx
+        .debug_bounds(Box::leak(format!("tab-row-{tab_id}").into_boxed_str()))
+        .expect("the tab tile is painted");
+    assert_eq!(
+        divider.size.height,
+        px(13.),
+        "a narrow sidebar divides sessions with a line"
+    );
+    assert_eq!(
+        (tile.size.width, tile.size.height),
+        (px(narrow - 16.), px(32.)),
+        "a narrow sidebar shows each tab as a full-width icon tile"
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            app.sidebar_filter_input
+                .update(cx, |input, cx| input.set_value("no tab has this name", cx));
+        });
+    });
+    cx.run_until_parked();
+    let filtered_tile = cx.debug_bounds(Box::leak(format!("tab-row-{tab_id}").into_boxed_str()));
+    cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
+    assert!(
+        filtered_tile.is_some(),
+        "a narrow sidebar hides its filter field, so a query left in it filters nothing"
+    );
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_focus_workspaces_sidebar(&FocusWorkspacesSidebar, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_toggle_workspaces_sidebar(&crate::ToggleWorkspacesSidebar, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let pane_focused = cx.update(|window, cx| {
+        gpui::Focusable::focus_handle(terminal.read(cx), cx).is_focused(window)
+    });
+    assert!(
+        pane_focused,
+        "collapsing the sidebar from the keyboard hands focus back to the pane"
+    );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContext) {
     forget_the_previous_pin();
     cx.executor().allow_parking();
@@ -617,7 +709,7 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
     let toggle = cx
         .debug_bounds("toggle-primary-sidebar")
         .expect("the sidebar toggle is painted");
-    let sidebar_visible = cx.update(|_, cx| app.read(cx).primary_sidebar_visible);
+    let sidebar_visible = cx.update(|_, cx| app.read(cx).primary_sidebar_visible());
     cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(
@@ -631,7 +723,7 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
         "a click outside the dialog dismisses it"
     );
     assert_eq!(
-        cx.update(|_, cx| app.read(cx).primary_sidebar_visible),
+        cx.update(|_, cx| app.read(cx).primary_sidebar_visible()),
         sidebar_visible,
         "a click outside the dialog never reaches the control behind it"
     );

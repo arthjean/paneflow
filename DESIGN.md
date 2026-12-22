@@ -79,8 +79,7 @@ history names them:
 Paneflow borrows the reasoning of these products, not their pixels, with one
 exception: the Changes surface ports the measurements of T3 Code's diff view
 and keeps Paneflow's theme colors for its hues. The
-bundled themes are Rex's palettes poured into one structure; the structure is
-Paneflow's.
+bundled themes share a single palette structure.
 
 ### 2.3 Three words
 
@@ -188,8 +187,8 @@ region table below gives the card geometry; 4.9 lists what Classic changes.
 | Region | Role | Geometry | Source |
 | --- | --- | --- | --- |
 | Window | Client-side decorations on every platform | Default 1200 by 800, minimum 800 by 500, corner radius 10, border 1, resize border 10, shadow black 0.4 blurred 5 when floating | `src-app/src/window_state.rs`, `src-app/src/app/constants.rs`, `src-app/src/window_chrome/csd.rs` |
-| Title bar | Drag region, the app icon (`icons/paneflow-app-icon.svg`, the Apricot mark on every platform: two panes joined by one flowing stroke, warm orange at the top right cooling through pink and lavender to sky blue at the bottom left, a 96 px raster of the portable master, a 16 px glyph centered in a 20 px control, the optical size of Rex's title bar mascot) before the sidebar toggle, the sidebar toggle, the main menu, the sidebar's actions, workspace name, diff dock toggle, caption controls | Height max(1.75 rem, 32 px); control size 20; edge inset 8; control spacing 12; macOS brand padding 80 for the traffic lights | `src-app/src/window_chrome/title_bar.rs` |
-| Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail is 432 wide by default, 90 % of the widest, and resizes from 240 to 480 by its right edge, with a detent on the default, capped so the main panel keeps 200 px beside the right rail; the Settings navigation is a fixed 300; slides in 280 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
+| Title bar | Drag region, the app icon (`icons/paneflow-app-icon.svg`, the Apricot mark on every platform: two panes joined by one flowing stroke, warm orange at the top right cooling through pink and lavender to sky blue at the bottom left, a 96 px raster of the portable master, a 16 px glyph centered in a 20 px control) before the sidebar toggle, the sidebar toggle, the main menu, the sidebar's actions, workspace name, diff dock toggle, caption controls | Height max(1.75 rem, 32 px); control size 20; edge inset 8; control spacing 12; macOS brand padding 80 for the traffic lights | `src-app/src/window_chrome/title_bar.rs` |
+| Primary sidebar | Workspaces rail in Agents, navigation in Settings | The Workspaces rail is 240 wide by default and resizes by its right edge from 44 up to what leaves the main panel 200 px beside the right rail, collapsing below 22, with a detent on the default; the Settings navigation is a fixed 300; slides in 150 ms | `src-app/src/app/sidebar/mod.rs`, `src-app/src/app/sidebar/resize.rs`, `src-app/src/app/render.rs` |
 | Main panel | The inset card that holds the pane grid or a Settings page | Inset 4 on right and bottom, and on the left only when the sidebar is hidden; radius 10; four corner masks painted in the shell color, transparent while a chrome material is active, so no surface inside the panel paints its own square background | `src-app/src/app/render.rs`, `src-app/src/window_chrome/mod.rs` |
 | Pane grid | Binary split tree of pane cards, one per workspace tab | Comfortable density: gutter 8, divider hit area 7, minimum pane 80. Compact density (`comfortable_density: false`): no outer gutter, a 1 px `divider_color` divider whose 7 px hit area straddles both panes, minimum pane 80 | `src-app/src/layout/tree.rs`, `src-app/src/layout/render.rs` |
 | Right rail | Sessions rail | Width 300 | `src-app/src/app/sessions_sidebar.rs` |
@@ -217,7 +216,7 @@ hides the workspace name while Settings is open.
 | Pane palette | Fills an empty tab, titled `New pane` | A centered 260 px column on an 8 px squircle (`PANE_RADIUS`) of the terminal background: 13 px Semibold title, an optional branch row 28 tall, preset rows 34 tall with a 14 px agent mark, gap 2, list capped at 420 tall, inline error at 11 px | `src-app/src/app/pane_palette.rs` |
 | Diff dock surface picker | Fills a fresh dock | A centered list 320 wide at most, padding 24: a 13 px Semibold title 12 above three 32 px rows, row gap 2, a 16 px muted icon, content gap 10, the keycap of the row's digit at the right | `src-app/src/app/diff_dock/surface_picker.rs` |
 | Menus and selects | Deferred, anchored under the trigger | Radius 6, list padding 4, item height 26: the menu contract of 5.6, the same in every interface style | `src-app/src/ui_primitives/action_menu.rs`, `src-app/src/settings/components.rs` |
-| Tooltip | After 500 ms of hover, 4 px under the trigger and centered on it, flipped above when the window has no room below, held 4 px inside the window | Rex's tooltip, read from its binary: radius 4 on `tooltip_background_color` with a 1 px `tooltip_border_color` edge, 6 px horizontal and 2 px vertical inset, Geist 12 px on a 16 px line in `tooltip_text_color`, wrapping past 480 px, a shadow of 4 px blur and 2 px spread in black at 0.05; no fade | `src-app/src/ui_primitives.rs` |
+| Tooltip | After 500 ms of hover, 4 px under the trigger and centered on it, flipped above when the window has no room below, held 4 px inside the window | Radius 4 on `tooltip_background_color` with a 1 px `tooltip_border_color` edge, 6 px horizontal and 2 px vertical inset, Geist 12 px on a 16 px line in `tooltip_text_color`, wrapping past 480 px, a shadow of 4 px blur and 2 px spread in black at 0.05; no fade | `src-app/src/ui_primitives.rs` |
 | Terminal search | Top right of the pane, 8 px inset | Squircle 14 on `surface_hover_color` with a 1 px `divider_color`, 325 by 36, padding 14 left and 4 right, gap 8: the field, a `.*` mark only while regex mode is on, the match count, a 1 px divider, then previous, next and close as 28 px icon buttons | `src-app/src/terminal/view.rs` |
 | File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The command palette panel of 5.7 at 560 wide: the search field, then up to 200 files with a 14 px language icon and the matched characters in Semibold, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 29 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
 | Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | The command palette panel of 5.7 at 420 wide, ten rows before the list scrolls | `src-app/src/terminal/path_picker/` |
@@ -226,7 +225,7 @@ hides the workspace name while Settings is open.
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `surface_hover_color` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
 | Quit dialog | Centered | The card of the unsaved files dialog at `PANE_CARD_RADIUS`, 460 wide: the question with the session and agent counts, one muted line of consequence, the `Remember my choice` toggle row on `surface_hover_color` at 0.5 on radius 8 (after a failed stop, a muted 11 px `Show details` trigger with a 12 px chevron instead, collapsed by default, that unfolds a `menu_panel` of the raw host errors, one per line in Geist Mono 11, scrolling past 160 px), then a footer whose alternative destructive action (`destructive_button`) sits alone on the leading edge, apart from `Cancel` and the default action on the trailing edge. The default action is the one Enter runs: a solid `switch_blue` button, or `Cancel` when every other choice ends sessions. Tab, Shift-Tab, left and right move a 1 px `outline_color` ring at 0.35, drawn 3 px outside the control with a concentric radius, across the toggle row or the details trigger and the buttons; Enter or Space runs the ringed control and Escape cancels | `src-app/src/app/quit_dialog.rs` |
 | System Info dialog | Centered | The card of the unsaved files dialog at squircle 20, 560 wide, padding 20: a 44 px app icon beside a 16 px Semibold title and the build line at 11 px muted, then one 11 px muted eyebrow and one `menu_panel` per report section (`System`, `Rendering`) whose rows set a 116 px muted label column beside the value in Geist Mono 12, then the privacy line at 11 px muted, `Close`, and a solid `Copy` button in the toggle blue `#339cff` with a white label (`solid_button`). Escape closes, Enter copies, and focus returns to where it was | `src-app/src/app/system_info_dialog.rs` |
-| About dialog | Centered | Opened by the app icon at the top left of the title bar, the main menu, the command palette and the macOS app menu. A compact card at squircle 8 (`PANE_RADIUS`, the radius of the Rex dialog it follows), 320 wide: an 80 px box holding the full-color app icon (`icons/paneflow-app-icon-large.svg`, the Apricot mark about 64 px), `Paneflow` at 16 px Semibold, `Version <version>` and `Built on <Month D, YYYY>` at 13 px muted, `Copyright <year> Arthur Jean` 16 px below, and a centered update button that follows the update state the title bar pill shows (`about_update_button`): `Check for Updates` before any check or after a failed one, `Checking…`, `Up to Date` once the last check found nothing, `Try Again` after a failed manual check, `Update to <version>` in the pill's blue when an update is available (it starts the same install as the pill), `Downloading…` and `Installing…`, `Restart to Update` in blue, `Retry Update`, and `Update via rpm-ostree` or `Update via Package Manager` for a system install. A state with nothing to do draws the button disabled: `surface_hover_color` at 0.5, muted ink at 0.7, no hover. A 24 px close button with a 12 px glyph sits 12 px from the top right corner. The build date comes from `build.rs` (`PANEFLOW_BUILD_DATE`, `SOURCE_DATE_EPOCH` when set, otherwise the day the build script last ran, so an incremental debug build can show an older day). Escape, Enter and a click outside the card close it, and focus returns to where it was. Like every dialog on `modal_backdrop`, the 0.55 black scrim occludes the window: nothing behind it takes a hover, a click or a selection, and the click that closes it reaches nothing else | `src-app/src/app/about_dialog.rs` |
+| About dialog | Centered | Opened by the app icon at the top left of the title bar, the main menu, the command palette and the macOS app menu. A compact card at squircle 8 (`PANE_RADIUS`), 320 wide: an 80 px box holding the full-color app icon (`icons/paneflow-app-icon-large.svg`, the Apricot mark about 64 px), `Paneflow` at 16 px Semibold, `Version <version>` and `Built on <Month D, YYYY>` at 13 px muted, `Copyright <year> Arthur Jean` 16 px below, and a centered update button that follows the update state the title bar pill shows (`about_update_button`): `Check for Updates` before any check or after a failed one, `Checking…`, `Up to Date` once the last check found nothing, `Try Again` after a failed manual check, `Update to <version>` in the pill's blue when an update is available (it starts the same install as the pill), `Downloading…` and `Installing…`, `Restart to Update` in blue, `Retry Update`, and `Update via rpm-ostree` or `Update via Package Manager` for a system install. A state with nothing to do draws the button disabled: `surface_hover_color` at 0.5, muted ink at 0.7, no hover. A 24 px close button with a 12 px glyph sits 12 px from the top right corner. The build date comes from `build.rs` (`PANEFLOW_BUILD_DATE`, `SOURCE_DATE_EPOCH` when set, otherwise the day the build script last ran, so an incremental debug build can show an older day). Escape, Enter and a click outside the card close it, and focus returns to where it was. Like every dialog on `modal_backdrop`, the 0.55 black scrim occludes the window: nothing behind it takes a hover, a click or a selection, and the click that closes it reaches nothing else | `src-app/src/app/about_dialog.rs` |
 
 ## 4. Foundations
 
@@ -235,9 +234,9 @@ hides the workspace name while Settings is open.
 Color resolves in two layers.
 
 1. **Palette**: one flat `ColorPalette` per theme variant, whose roles carry
-   the key names of Rex's palette files (`surface_color`, `divider_color`,
+   the palette keys (`surface_color`, `divider_color`,
    `overlay_tint_color`, `tooltip_background_color`, and the rest of 4.2),
-   plus the roles Rex has no key for (diff colors, title bar, cards, the
+   plus derived roles (diff colors, title bar, cards, the
    syntax palette of the diff and the editor). The terminal and the chrome read
    the same struct: there is no separate terminal theme and no derived UI
    palette. `src-app/src/theme/model.rs`, values in
@@ -253,15 +252,13 @@ inside `theme/builtin.rs`.
 
 ### 4.2 Semantic roles
 
-Default Dark and Default Light reproduce Rex's Default Light and Default Dark palettes
-(Superlogical, read from the `default_light.ini` and `default_dark.ini` the Rex
-binary embeds on 2026-12-11). Rex's dark file sets no ANSI colors: the sixteen
-below were measured on screen with its adaptive palette off, and are Tomorrow
-Night. Four of them, and `danger_color`, are lightened in OKLab at the same hue
+Default Dark and Default Light use the palettes below. Default Dark uses
+the sixteen Tomorrow Night ANSI colors as a starting point. The dark theme
+lightens selected colors, including `danger_color`, in OKLab at the same hue
 until they clear APCA Lc 45 on the dark background, the floor every theme
 meets: `danger_color` `#db262e` to `#ff6963`, red `#cc6666` to `#e17878`,
 bright red `#d54e53` to `#f46a6c`, bright black `#666666` to `#989898`. Default
-Light is Rex's file unchanged. Rex's `background_color` (transparent) has no
+Light needs no adjustment. The transparent `background_color` has no
 consumer and is not carried.
 
 | Role | Use | Default Dark | Default Light |
@@ -284,20 +281,18 @@ consumer and is not carried.
 | `highlight_color` | Search matches: the editor paints it as is, the terminal opaque | `#ffd60a` at 0.45 | `#ffd60a` at 0.45 |
 | `selection_background`, `selection_foreground` | The selected row of a quick pick, the clone bubble's primary action | `#1b3fa2`, `#ffffff` | `#1b3fa2`, `#ffffff` |
 | `colors[0..16]` | The sixteen ANSI colors | Tomorrow Night, see above | `#24292f` `#cf222e` `#116329` `#9d5c00` `#0969da` `#8250df` `#1b7c83` `#6e7781`, bright `#57606a` `#a40e26` `#1a7f37` `#a86a00` `#1f6feb` `#9a5cf0` `#2b8a99` `#8c959f` |
-| `title_bar_color`, `title_bar_inactive_color` | Window chrome; Default paints it with `surface_color`, as Rex paints its sidebar | `#262626` | `#e6e6e9` |
+| `title_bar_color`, `title_bar_inactive_color` | Window chrome; Default paints it with `surface_color` | `#262626` | `#e6e6e9` |
 | `card_color` | Modal cards; a Settings card (`kit::group`) paints white at 0.031 in dark and 0.4 in light inside a `text_color` edge at 0.04 (0.09 in light) instead | `#2b2b2b` | `#ffffff` |
 | `chrome_color` | Popups and floating chrome | `#262626` | `#ffffff` |
 | `added_color`, `modified_color`, `deleted_color`, `conflict_color` | Diffstat, status letters, change bars, attention border | `#b5bd68`, `#f0c674`, `#ff7b72`, `#de935f` | `#1a7f37`, `#9d5c00`, `#cf222e`, `#bc4c00` |
 | `added_background_color`, `deleted_background_color` | Row washes in the diff for a theme that sets `own_diff_washes`; every other theme washes rows with the change color at 0.07 over `background` | added, deleted at 0.12 | `#2da44e`, `#cf222e` at 0.16 |
 | `added_word_color`, `deleted_word_color` | Word washes inside a changed diff row for a theme that sets `own_diff_washes` | added, deleted at 0.40 | `#2da44e`, `#cf222e` at 0.40 |
 
-The other 31 themes are palettes Rex ships beside its defaults, read from
-the same binary (`src-app/src/theme/catalog.rs`): 8 light and 23 dark, each
-under a Paneflow name of its own, in alphabetical order, and tagged with the
-appearance Rex files it under. Each takes every key its Rex file sets; what a
-file leaves out comes from the Default of its appearance, as Rex does
+The other 31 themes in `src-app/src/theme/catalog.rs` include 8 light and
+23 dark palettes, listed alphabetically. Missing values come from the
+Default palette of the same appearance
 (`outline_color`, `highlight_color`, `selection_background`,
-`selection_foreground`). The roles Rex has no key for are derived from the
+`selection_foreground`). Additional roles are derived from the
 file: the title bar paints `surface_color` and cards and chrome paint
 `tooltip_background_color`, as Default does; `link_color` is the accent;
 `added_color`, `modified_color` and `deleted_color` are its ANSI green, yellow
@@ -306,7 +301,7 @@ and red, `conflict_color` their red and yellow mixed in OKLab; every theme sets
 syntax palette is drawn from the sixteen ANSI colors, with variables,
 namespaces and punctuation on `text_color`.
 
-Rex's palettes do not all meet the APCA floors the theme tests hold (Lc 60
+The source palettes do not all meet the APCA floors the theme tests hold (Lc 60
 for text, 45 for muted text, accents, status colors and ANSI colors on the
 background): muted text on most dark themes reads at Lc 31 to 37. Each color
 that falls short is moved in OKLab lightness only, at the same hue and chroma,
@@ -340,8 +335,9 @@ theme load until it clears APCA Lc 45 against the selection background.
 | Tint | Dark | Light | Where |
 | --- | --- | --- | --- |
 | Pane tab active | `overlay_tint_color` at 0.16 | same | `sidebar_tab_active_background` |
-| Sidebar row hover and active, Classic pane tab hover | `overlay_tint_color` at 0.10: an active sidebar tab or agent row rests in the hover color and does not change on hover | same | `sidebar_tab_hover_background`, through `sidebar_row_fills` in the sidebar |
-| Rounded pane tab hover | `text_color` at 0.08 on the tab's own capsule, faded in over 80 ms ease-out cubic, on every tab, active included; the tab's icon gives way to Lucide `move` at 13 px in `text_color` while the pointer rests on it. Ported from Rex's pane header handle (`Pane__handle`) | same | `rounded_tab_hover_fill`, `move_glyph_on_hover` |
+| Sidebar row hover and active, Classic pane tab hover | `surface_hover_color` over an opaque backdrop, `overlay_tint_color` at 0.10 over a blended one; a hovered tab also takes half the selected tab's edge ramp: an active sidebar tab or agent row rests in the hover color and does not change on hover | same | `sidebar_row_hover_color`, through `sidebar_row_fills` in the sidebar; `sidebar_tab_hover_background` elsewhere |
+| Sidebar focused tab | `tooltip_background_color`, opaque, each channel lifted halfway toward twice itself (or toward 1 above 0.5) when its luminance is under 0.21; a 1 px edge darkened by a vertical black ramp, 0.14 to 0.44 in dark and 0.025 to 0.10 in light; shadow (0, 1) blur 3 black 0.03 | same | `sidebar_raised_row_skin` |
+| Rounded pane tab hover | `text_color` at 0.08 on the tab's own capsule, faded in over 80 ms ease-out cubic, on every tab, active included; the tab's icon gives way to Lucide `move` at 13 px in `text_color` while the pointer rests on it | same | `rounded_tab_hover_fill`, `move_glyph_on_hover` |
 | Tab icon card | title bar color blended with the active tint, then darkened 0.10 | darkened 0.05 | `sidebar_tab_icon_card_background` |
 | Menu item selected | `overlay_tint_color` at 0.10 | same | `select_item` |
 | Menu item hover | `overlay_tint_color` at 0.05 | same | `select_item` |
@@ -368,7 +364,7 @@ to the surfaces named:
 | `#5aa6ff`, light `#0550ae` | Filter and settings search match text, `filter_match_color` | Match blue, identical in every theme of an appearance; each value keeps 14 px semibold text at 4.5:1 on the active row tint |
 | `#fbbf24`, light `#92400e` | Workspace row and Agents section `Need you` badge | Amber request signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
 | `#83c3ff`, light `#0369a1` | Workspace row and Agents section `Done` badge | Light blue completion signal, identical in every theme of an appearance; the light value keeps the 10 px word at 4.5:1 |
-| `#408fff` (`STATUS_DONE_RGBA`, 0.25 0.56 1.0) and `#f27a29` (`STATUS_BLOCKED_RGBA`, 0.95 0.48 0.16) | Tab row icon badge of a Done and of a Blocked tab, and the activity view's `Done` and `Blocked` headings | Rex's fixed status hues, identical in every theme and appearance; Error uses `danger_color` |
+| `#408fff` (`STATUS_DONE_RGBA`, 0.25 0.56 1.0) and `#f27a29` (`STATUS_BLOCKED_RGBA`, 0.95 0.48 0.16) | Tab row icon badge of a Done and of a Blocked tab, and the activity view's `Done` and `Blocked` headings | Fixed status hues, identical in every theme and appearance; Error uses `danger_color` |
 | `#1a6ff6` | Title bar update pill when a release is known or staged for restart | Solid update blue with a white glyph and label, no border, identical in every theme; white text holds 4.52:1 at rest, and hover darkens the lightness by 0.05 like `solid_button` (5.3:1) instead of lightening |
 | `#1a6ff6` at 0.30 to 0.07, light 0.16 to 0.04 | Sidebar star banner wash, a left-to-right gradient interpolated in Oklab; glyph `#8fb8ff`, light `#1a6ff6` (`star_banner_wash`, `star_banner_glyph_color`) | The update blue, so the one invitation in the app reads as a positive action and never as a status; the wash fades toward the dismiss button |
 | `hsl(40 85% 55%)` | Callout warning, plan usage `Warn` level | Severity hue independent of theme |
@@ -400,17 +396,18 @@ activity registers use their own ramp, never the level colors: level 0 is
 | Settings card | 12 | circular, the surface contract of 4.9 | none |
 | Pane palette ground | 8 | squircle | none |
 | Menu, select popup | 6 | circular, the menu contract of 5.6 in every style | 1 px `text_color` at 0.12 and the menu shadow |
-| Menu row, select option | 4 | circular, inside 4 px of padding (Rex keeps 4 in a radius 6 panel) | none |
+| Menu row, select option | 4 | circular, inside 4 px of padding | none |
 | Usage bubble | 14 | circular, the surface contract of 4.9 | 1 px `text_color` at 0.12 and the surface shadow |
-| Primary sidebar workspace, tab and agent rows | 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
+| Primary sidebar tab and agent rows | 6 in Surface, 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
-| Primary sidebar Settings button | 12 | continuous corner approximation | 36 px high, glyph 18 px for optical balance with the 20 px filter glyph |
+| Primary sidebar Settings button | none | ghost | 26 by 36 px, glyph 13.33 px at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
+| Session heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity: the new tab button on hover, the fold chevron on hover while open and always while folded |
 | Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
 | Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
 | Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; sizes 16 (stroke 2.5), 44 (4.5), and 76 (7); two concentric rings sit 3 px apart |
 | Usage register cell | 2 | round | none; 8 px cells, 2 px gap |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
-| Sidebar row glyphs revealed on hover (workspace new tab, tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
+| Sidebar row glyphs revealed on hover (tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
 | Tab icon cards, shared row skin, secondary button, terminal search, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card and terminal search, 1 px `divider_color` |
 | Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 6 | round, clipped | 1 px `divider_color` of the active theme; 2 px of the tile palette's own `accent_color` when selected |
@@ -458,10 +455,14 @@ call site never branches on the style to pick a radius.
 | Pane header | One 44 px surface tab and action row; the new tab button and the actions are 26 by 24 px header buttons with 13 px glyphs, and the actions touch. The first tab sits `unified_tab_bar_inset` from the card's edge: 4 px in Rounded, as far as from the header's top and bottom, 6 px in Classic. When the title bar's trailing controls sit at the end of the top right header (under the window controls card in Rounded, inline in Classic), the actions (split right, split down, pop out, maximize, close) keep their 26 px rhythm (26 by 24 px header buttons that touch, with 13 px glyphs, one pixel under the sidebar header's so the row stays lighter than the tabs beside it) up to the dock toggle. The anchor is the left edge of the first trailing control (`trailing_controls_left`: the trailing origin, plus the card's 8 px gap when the card is shown), and the inset is measured from the bar's right edge (`actions_trailing_inset`, less the header's own 10 px end padding) |
 | Pane tab bar | 26 chips plus 6 below, 32 total; gap 3; 8 tabs maximum. A labelled tab keeps at least 96; when the bar cannot hold that tab beside its controls, the pane actions (split and pop-out, with their divider) go first, then the new tab button, and below 96 the tab shows only its icon in a 44 wide chip with no label and no close slot; the pane menu and the shortcuts keep every action. When the strip changes width it scrolls the active tab back into view, in the pane and in the dock. A sandboxed terminal tab shows the 12 px `shield-sandbox` glyph in `text_muted_color` between its label and the close slot, and its tooltip adds `Sandboxed: Paneflow and other panes are out of reach`; an icon-only tab drops the glyph and keeps the tooltip line (`sandbox_tab_marker` in `pane.rs`) |
 | Diff dock tab bar | The pane header's height (`pane_header_height`: 32 in Rounded, 44 in Classic), so its tabs and its 28 px buttons share the pane tabs' line. When the window controls card covers its end, its actions keep their 31 px rhythm up to the title bar's dock toggle: the last one sits one 28 px action and one 3 px gap from the toggle's center (`actions_trailing_inset`, from the bar's measured right edge). The toolbar under it, the Changes toolbar or a file header, drops by the depth the card hangs below the bar (`toolbar_clearance`: the title row's height minus the bar's measured bottom, 6 px in Rounded), so it starts where the card ends. No divider runs under it, and its first tab sits `unified_tab_bar_inset` from the card's edge, like a pane's; the pane header chips (`unified_tab_chip`, `tab_close_button`, the terminal `tab_badge`); an open file leads with its file icon, a terminal with its badge, and Changes and Files with the `git-changes` and `files` tiles of the paneflow.dev icon library (`tile_tab_badge`: the 24x20 card in Classic, the 18 px round badge in Rounded); sized to the label between 64 and 208 instead of the pane's fixed 208; 32 tall, radius from the dock card frame; the strip scrolls with edge fades and the new tab button sits at the right beside the maximize action, with no close button since the title bar toggle closes the dock; a 1 px bottom divider, dropped while Changes is the active tab so its toolbar sits under the strip without a line; in Classic the strip sits in the title band at the title bar height with no divider (4.9) |
-| Sidebar row | margin 8, padding 7 by 6, minimum height 32, content gap 3, icon-to-title gap 8, line height 20, spacing 2 (10 before the workspace that opens a new group), radius 16 as a capsule in Rounded, 8 in Classic |
+| Sidebar row | margin 8, padding 10 leading, 8 trailing, 6 vertical, minimum height 32, content gap 3, icon-to-title gap 6, title 13.33 px, line height 20, spacing 2 between tabs, radius 6 in Surface, 16 as a capsule in Rounded, 8 in Classic |
+| Session heading | 24 tall for the first workspace, 30 for the others, padding 8 leading, no fill; title 12 px medium in `text_muted_color` (`text_color` when selected), branch and diffstat after it; buttons 22 px with a 2 px gap |
+| Sidebar header actions | 9 px from the sidebar edge, as many 26 px slots as fit after the title bar's leading controls (at least 64 px), none in the compact layout |
+| Compact sidebar | below 120 px wide: tabs are 32 px icon tiles with the tab icon (or a 16 px terminal glyph) centered and the title in a tooltip; workspaces are 13 px dividers, a 1 px `divider_color` line inset 6 (`text_muted_color` while folded) with the name in a tooltip; no header actions, no Agents section, no filter; the footer stacks the usage capsule and Settings |
+| Sidebar scrollbar | floating thumb 6 wide, radius 2, 4 px from the right edge and from both ends, at least 24 tall, `overlay_tint_color` at 0.25, shown only when the list overflows; the edge fades stay |
 | Sidebar tab icon stack | 16 px icons, cap 4, overlap 11, 24 by 24 icon card |
 | Sidebar action button | 22, gap 1; folder glyph 15 in a 20 px slot |
-| Sidebar footer | padding 0 top and 9.5 bottom; filter and gear 36 tall, gap 6, margin 8 shared with workspace rows; filter glyph 20, Settings glyph 18; filter text 15 with line height 20 and horizontal padding 10; banners margin 6 with 2 below, update banner 30 tall with padding 8 leading and 3 trailing |
+| Sidebar footer | 36 tall with 9 px side padding; filter and usage capsule 36 tall, gap 6, Settings 26 wide; filter glyph 20, Settings glyph 13.33; filter text 15 with line height 20 and horizontal padding 10; banners margin 6 with 2 below, update banner 30 tall with padding 8 leading and 3 trailing |
 | Sessions row | minimum height 32, terminal glyph on the tab title column; 5 rows per agent group before Show all |
 | Settings row | padding 16 by 12, gap 16, a 32 px lead 12 before the text, control at most 240 wide (`kit::wide_row` uncaps it); section head 8 above its card, sections 32 apart, page text inset 17 |
 | Select trigger | padding 10 by 6, width 190 to 260 |
@@ -502,7 +503,7 @@ non-Mono variant so icon glyphs keep their designed size; the renderer
 constrains them to their cells.
 
 Sentence case everywhere, except menu rows and menu headings, which follow
-Rex and the platform menus in Title Case (`Rename Tab…`, `Close Other Tabs`,
+platform menus in Title Case (`Rename Tab…`, `Close Other Tabs`,
 `Move to Space`): every major word capitalized, articles, conjunctions and
 prepositions lowercase unless they open or close the label. Tooltips, toasts,
 accessible descriptions and status sentences in a menu (`This folder is
@@ -549,7 +550,7 @@ sidebar footer settings button uses the matching `settings.svg` gear.
 | Size | Use |
 | --- | --- |
 | 10 | Filter clear glyph |
-| 10.7 | Menu row glyph (Lucide at 8 pt, Rex) |
+| 10.7 | Menu row glyph (Lucide at 8 pt) |
 | 11 | Sidebar agent state glyphs (bell, error, pull request) and the thinking matrix |
 | 12 | Small icon button, select chevron, drag ghost, menu check mark |
 | 13 | Medium icon button, filter search, preset logo, path picker recent clock |
@@ -587,12 +588,12 @@ middle) leads each Settings › Usage tile, and the 44 px size is reserved.
 | Toggle switch | 180 ms, scaled by the distance left to travel | ease-out quint | `animated_toggle`: the knob slides and the track crossfades between off and `switch_blue`; retargets mid-flight, and a switch seen for the first time rests |
 | Pane header buttons | 120 ms | ease-out quint | Tint of the action buttons and the close glyph; the close slot itself toggles with the header hover |
 | Unfocused pane dim | 130 ms, scaled by distance | ease-out quint | Overlay of the terminal background |
-| Primary sidebar slide | 280 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
+| Primary sidebar slide | 150 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
 | Resize edge nudge | 220 ms | smoothstep out over the first 32 %, smoothstep home over the rest | `resize_edge`: a drag that reaches the floor or the ceiling of a resizable edge pushes it 5 px past the limit and brings it home, once per visit to the limit however long the pointer is held there; the stored size never leaves its range. Used by the Workspaces sidebar |
 | Resize detent settle | 120 ms | cubic ease-out | `resize_edge`: when a drag catches or leaves a detent, the edge eases over the gap instead of jumping, trailing the pointer by the detent reach at most. Used by the Workspaces sidebar's default width |
 | Workspaces rows | 180 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
 | Workspaces selection | 150 ms | cubic ease-out | `SidebarSelectionMotion`: selecting or releasing a row fades its `accent_color` wash and turns a workspace title to `text_color`; where it touches a selected row, the wash between them fades in and the shared corners square off at the pace of the slower of the two; a new toggle retargets from the current state. Rows closed from a selection fade and fold over 180 ms, through `SidebarRowMotion` in the folder grouping, and are removed 200 ms after the close is confirmed. Reduced motion applies every state at once and removes the rows immediately |
-| Menu reveal | 100 ms | cubic ease-out | `menu_reveal`: every menu, select popup, context menu, and submenu fades in from 0 while dropping 4 px into place (Rex's 100 ms pop also scales from 0.95, which GPUI cannot draw); the pane palette's `New branch` form and the branch row it folds back to use the same reveal. No exit animation |
+| Menu reveal | 100 ms | cubic ease-out | `menu_reveal`: every menu, select popup, context menu, and submenu fades in from 0 while dropping 4 px into place; the pane palette's `New branch` form and the branch row it folds back to use the same reveal. No exit animation |
 | Terminal wheel notch | 60 ms time constant alone; within a spin, each notch reached 1.5 smoothed notch gaps after it arrives (8 to 160 ms) | exponential alone; constant speed with an exponential tail within a spin | `paneflow_scroll::NotchGlide` through `terminal::scroll_motion`: a notch glides on Linux and Windows and rests on a whole row; a half-row intent rounds away from its start (D15). macOS notches move their whole rows in one frame, as AppKit does |
 | Terminal touchpad stroke | sampled 4 to 20 ms behind the input | linear between samples | `paneflow_scroll::PreciseTracker`: the scrollback follows the fingers per pixel and, once they stop, settles on the first row not short of what they sent. OS momentum on macOS and Windows is tracked as it arrives |
 | Terminal fling | `v(t) = v0 * exp(-4 t)` | exponential decay | Linux only (Wayland, and X11 under the libinput driver), from a stroke ending at 40 px/s or faster; the decay target is adjusted so the fling rests on a whole row. A new stroke, a key that returns to the live bottom, a scrollbar drag, a search match, a prompt jump, a page key or hiding the pane stops it |
@@ -867,33 +868,32 @@ following the supplied larger reference.
 The sidebar uses the same shared renderer as cards, menus, tooltips, Settings,
 pane surfaces, and the diff dock. Each component retains its own radius.
 
-The rail's right edge resizes it. A 7 px handle runs from under the title bar
-to the bottom of the window, 2 px over the rail and 5 px over the main panel,
-absent in Settings, while the rail is hidden, and during its slide. Under the
-pointer, or while dragging, it shows the column resize cursor and a 1 px rule
-in `text_color` at 0.16 on the rail's last pixel column, fading to nothing toward
-both ends so it never meets the panel's rounded corners; the rule is invisible
-at rest and goes out while the drag is held against a limit. The width follows
-the pointer from where it was pressed, between 240 px and the smaller of
-480 px and the window width minus the right rail and the room the main
+The rail's right edge resizes it. The handle is a 16 px band centered on the
+edge, from under the title bar to the bottom of the window, absent in Settings
+and during a slide. It shows the column resize cursor, and a 2 px line centered
+on the edge fades in over 150 ms (cubic ease-out) under the pointer, in
+`accent_color` mixed 33 % toward black, then turns plain `accent_color` while
+the drag is held. The width follows the pointer from where it was pressed,
+from 44 px to the window width minus the right rail and the room the main
 panel needs: 200 px, or while the diff dock is open the dock's 360 px minimum
-plus a minimum pane and its gutters, so in a narrow window the sidebar
-narrows before the dock or the pane grid gives way; rows, the title bar rail, the footer and the drag previews follow it.
-Reaching either limit plays the resize edge nudge of 4.8. The default width,
-432 px, is a detent with no mark of its own: while the pointer asks for a
-width within 12 px of it the edge holds on 432 px and the rule turns solid
-`accent_color` over its whole height, so the default is found by feel and widths
-within 12 px of it cannot be chosen; catching and leaving the detent play the
-resize detent settle of 4.8. A window too narrow to show the default has no
-detent. The cursor stays the
-column resize cursor over the whole window until the button is released.
-Double-clicking the handle glides back to the default. A narrower window caps
-the width shown without forgetting the chosen one. The chosen width persists
-in `window-state.json` (`sidebar_width`), written once a gesture ends and
-absent at the default; a missing or unusable value falls back to the default.
-The handle
-is a vertical splitter named `Resize the Workspaces sidebar` and has no
-keyboard path yet.
+plus a minimum pane and its gutters. A pointer asking for less than 22 px, half
+the floor, collapses the rail to nothing and remembers the width it had when
+the drag started; pulling it back past 22 px reopens it at 44 px or wider.
+While collapsed, the handle is a band from the window's content edge to 16 px
+inside it, with a 6 px line. Reaching either limit plays the resize edge nudge
+of 4.8. The default width, 240 px, is a detent with no mark of its own: while
+the pointer asks for a width within 12 px of it the edge holds on 240 px, and
+catching and leaving it play the resize detent settle of 4.8. A window too
+narrow to show the default has no detent. The cursor stays the column resize
+cursor over the whole window until the button is released. Double-clicking the
+handle glides back to the default, and reopens a collapsed rail at it. A
+narrower window caps the width shown without forgetting the chosen one.
+`window-state.json` keeps the chosen width (`sidebar_width`, absent at the
+default) and whether the rail is collapsed (`sidebar_collapsed`, absent when
+open), written once a gesture or a toggle ends; a missing or unusable value
+falls back to the default. `secondary-/` toggles the rail, as does the title
+bar button. The handle is a vertical splitter named `Resize the Workspaces
+sidebar` and has no keyboard path yet.
 
 The sidebar has no header row of its own: its actions sit in the title bar
 row, right-aligned 8 px inside the sidebar's edge
@@ -925,7 +925,7 @@ diffstat in `added_color` and `deleted_color`; a tab row shows its title, and th
 same two only for a worktree of its own. A tab row's title is the text of the
 tab's focused pane, the first pane when none holds the focus, unless the user
 named the tab: the program's title when the program that set it still runs it,
-else the program's name and its directory (`pwsh ~\dev`), prettified as Rex
+else the program's name and its directory (`pwsh ~\dev`). Paneflow
 prettifies console titles (`Administrator: cmd.exe - build` reads `build
 Administrator`), its tooltip giving the text before prettifying
 (`src-app/src/tab_text.rs`, `src-app/src/pane_text.rs`). The same text, with
@@ -934,7 +934,7 @@ Administrator`), its tooltip giving the text before prettifying
 Past that the title gives way first: the label takes all the room a short
 title leaves and never less than half of the line, so neither ends in an
 ellipsis while the other leaves it room (`sidebar_title_with_trailing`).
-A tab row shows its status as Rex does (`src-app/src/pane_state.rs`,
+A tab row shows its status (`src-app/src/pane_state.rs`,
 `src-app/src/app/sidebar/tab_row.rs`, `lane.rs`). A pane's state is its most
 urgent record, Blocked, then Error, Done, Working, Idle, a Done or Error record
 counting only while unseen, and an OSC 9;4 progress report counting as Working;
@@ -945,7 +945,7 @@ A Done, Error or Blocked tab puts a badge on that icon: Done in
 `STATUS_DONE_RGBA` (0.25, 0.56, 1.0), Blocked in `STATUS_BLOCKED_RGBA`
 (0.95, 0.48, 0.16), both fixed in every theme, Error in `danger_color`. A
 Working tab shows three dots in the trailing slot, 3.5 px wide on a 5.5 px
-pitch, in the row's text color, each fading between 0.30 and 0.85 on Rex's
+pitch, in the row's text color, each fading between 0.30 and 0.85 on a
 1.2 s cycle, offset 0.2 s per dot and sampled on the 90 ms animation clock;
 under the pointer they fade out as the close button fades in, over the row's
 150 ms hover. Any other tab leaves the slot empty at rest, or shows the
@@ -954,8 +954,7 @@ title shimmer and no spinner. A record turns seen while its pane sits in the
 selected tab of an active window; the receipt (`seen.json`, 1024 at most) keeps
 it seen across restarts until the program reports it again, and the tab's
 `Mark as Unread` menu item holds it unseen until the user leaves and comes
-back. A workspace row keeps the aggregated lane at the trailing edge, which
-Rex, having no folders, does not define (Contextual): an agent that needs you,
+back. A workspace row aggregates status at the trailing edge. An agent that needs you,
 failed, or finished shows a status badge and no glyph: `Need you` in amber,
 `Error` in `danger_color`, and `Done` in light blue with the unseen count, each
 in 12 px Medium on its own color at 0.16 (0.08 on a light theme), 18 px tall
@@ -995,13 +994,13 @@ by default) and shows a tab row's icon; the Agents section's logos follow
 Blocked badge on that icon. Turned off, the icon wears no badge. With
 `Agent icons` off there is no icon to flag, so `Agents` turns disabled, keeps
 its value, and says to turn on `Agent icons`; a Done, Error or Blocked tab then
-shows no mark (Migration: Rex draws its dot without an icon). `Shimmer`
+shows no mark. `Shimmer`
 (`sidebar_show.shimmer`) stays in the menu but no row reads it since tab rows
 lost their title shimmer (Migration).
 
 The activity button on the rail header opens the activity view
-(`src-app/src/app/activity.rs`, `src-app/src/app/sidebar/activity_view.rs`),
-Rex's answer to "what needs me". Its label names what a click shows: `Show
+(`src-app/src/app/activity.rs`, `src-app/src/app/sidebar/activity_view.rs`).
+Its label names what a click shows: `Show
 activity` while the rail shows the folder tree, `Show projects` while the view
 is open, when it is also lit and its glyph takes `text`. The view replaces the
 tree with one row per terminal surface that needs attention, across every
@@ -1295,9 +1294,9 @@ blue border, radius 8, margin 8, and a swap variant with its own tint.
 
 #### Detached pane window
 
-A detached pane has one 44px caption and surface-tab row, modeled on the supplied
-Superlogical reference. Closing the native window returns the pane to its
-workspace; there is no separate return button. Tabs are 32px high, up to 208px wide, with ellipsis and
+A detached pane has one 44px row for the caption and surface tabs. Closing
+the native window returns the pane to its workspace. There is no separate
+return button. Tabs are 32px high, up to 208px wide, with ellipsis and
 horizontal overflow. Only the active tab has a capsule background, with no
 shadow: the `text_color` tint of the sidebar rail in dark themes, the `card_color`
 fill in light ones so the tab reads raised instead of greyed, with a `text_color`
@@ -1695,12 +1694,10 @@ secondary ink, and its control at the trailing edge; rows are split by
 blue when on. Buttons are `kit::button_with` in the Primary, Secondary, Ghost
 and Danger tones, and icon-only actions are `kit::icon_button`. Selects open a
 `select_menu` under the trigger. Destructive actions use the fixed red
-button. The Appearance page leads with the Theme section, which follows Rex's Theme
-settings: an `Appearance` row whose select picks System, Light or Dark, then
+button. The Theme section starts with an `Appearance` row for System, Light or Dark, then
 one card per appearance, `Light Mode` and `Dark Mode`, each titled at 14 px
 Semibold on a 20 px line with an `Active` badge on the appearance the window
-shows. Rex writes `Dark Mode — Active`; Paneflow draws the word as a
-`kit::badge` because its prose carries no em dash. Under the title, 20 px
+shows. The badge uses `kit::badge`. Under the title, 20 px
 down, every theme of that appearance sits in one horizontal row of tiles
 12 apart: a 120 by 68 tile filled with the theme's background, holding `Aa` at
 17 px in its foreground, a 23 by 18 `~/` chip in its terminal selection
@@ -1708,8 +1705,8 @@ colors, an 8 by 16 cursor bar and the first eight ANSI colors as 10 px dots on
 a 12 px pitch, all 9 px in from the tile's edge, and the name 5 px below at
 12 px, Semibold in the primary ink when selected, the secondary ink otherwise.
 A tile keeps the default arrow cursor.
-The row scrolls sideways as Rex's scroll areas do: a wheel notch, vertical or
-horizontal, moves the row's target 40 px and the row glides there with
+A vertical or horizontal wheel notch moves the row's target sideways
+by 40 px. The row glides there with
 `1 - exp(-5 dt / 0.2 s)` of the remaining distance per frame (a 40 ms time
 constant), landing once within 0.05 px; every position the row takes, a glide frame,
 a trackpad swipe or a thumb drag, is rounded to a whole device pixel so the
@@ -2042,27 +2039,21 @@ Every menu in the app, context menus, title bar menus, sidebar and dock
 menus and their submenus, is an action menu (`ui_primitives/action_menu.rs`),
 and select popups share its skin through `select_menu`, `select_option`,
 `menu_panel`, `floating_menu_panel`, `menu_row` and `menu_divider` in
-`settings/components.rs`. The geometry follows Rex's context menu
-(Superlogical, read from its binary in December 2026) and is the same in every
+`settings/components.rs`. The geometry is the same in every
 interface style: radius 6 with circular corners on the menu surface fill
 (`select_menu_surface`, or a host fill such as the Agents rows menu), a 1 px
 `text_color` edge at 0.12, one shadow (0 8 24 black at 0.50 in dark, 0.18 in light),
-4 px of padding, and 26 px rows at radius 4 with no gap. Rex keeps a row's
-radius 4 inside the radius 6 panel rather than the concentric 2, and so does
-Paneflow; a unit test in `settings/components.rs` fails if the constants
-drift. Rex draws the panel as frosted glass (its fill at
-0.6 alpha over an 8 px backdrop blur); GPUI has no backdrop blur yet, so the
-fill stays opaque, which is also what Rex draws with its blur turned off.
+4 px of padding, and 26 px rows at radius 4 with no gap. A unit test in
+`settings/components.rs` checks the geometry. The panel fill stays opaque.
 Menus are monochrome. A row reads a 24 px leading inset, or an 8 px one before a glyph,
 the label, then its trailing marks. The selection mark sits in the trailing
-column the submenu chevron uses, 12 px inside the row's end: Rex's vector
+column the submenu chevron uses, 12 px inside the row's end: a vector
 check, about 7.5 by 5.5 px with a 1.5 px stroke (`icons/menu/check-mark.svg`,
 12 px), in `text_color` on a toggled item, a 6 px `text_color` dot on the
-selected item of a radio group. Rex draws it in the leading gutter; Paneflow
-moves it to the end, in every action menu, the settings selects and the
-branch picker, and keeps the leading inset for glyphs. A menu whose rows
+selected item of a radio group. Action menus, settings selects, and the
+branch picker reserve the leading inset for glyphs. A menu whose rows
 carry glyphs drops the gutter for an 8 px inset. The glyph takes a
-16 px column and draws at Rex's size, Lucide at 8 pt, 10.7 px, in
+16 px column and draws Lucide at 8 pt (10.7 px), in
 `text_muted_color` at 0.8 (a Lucide stroke glyph from `icons/menu/`, or an
 editor or agent logo drawn as a mask in the same tint, never its brand
 colors; a space keeps its own mark), and the column ends 4 px before the
@@ -2074,7 +2065,7 @@ highlight share one `text_color` wash at 0.09, and a pointer move clears the
 keyboard highlight so only one row is lit. Dividers are `text_color` at 0.12, inset
 8 px, with 4 px above and below; group headings are 12 px Medium in `text_muted_color` on
 a 26 px row aligned with the labels. Disabled rows stay in place at 0.4
-opacity, as Rex keeps `Restore Tab Name` visible. Destructive rows (closing a
+opacity. Destructive rows (closing a
 workspace, a tab or a pane, removing a worktree) keep the regular colors and
 carry no mnemonic, so a stray key cannot run them. An action menu fits its
 width to the widest row, measured in Geist, between 160 and 320; select popups
@@ -2457,7 +2448,7 @@ already need the same behavior.
 
 ## 10. Known Gaps
 
-- Custom user themes are not loaded: Rex's New Theme, New From Image, Edit,
+- Custom user themes are not loaded: New Theme, New From Image, Edit,
   Duplicate, Delete and Ghostty import are not built. New palettes ship in
   `theme/catalog.rs` with their appearance and a derived syntax palette.
 - `window_decorations` is read once at startup.

@@ -84,6 +84,7 @@ actions!(
         MarkdownCopy,
         ToggleFilesSidebar,
         FocusWorkspacesSidebar,
+        ToggleWorkspacesSidebar,
         ToggleDiffDock,
         ToggleDiffDockMaximize,
         DiffNewFileTab,

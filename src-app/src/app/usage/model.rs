@@ -13,7 +13,7 @@ use paneflow_serve::usage::plans::{AccountPlan, PlanState};
 
 pub(crate) const FILTER_MIN_WIDTH: f32 = 120.;
 pub(crate) const CAPSULE_FULL_WIDTH: f32 = 75.;
-const FOOTER_SETTINGS_WIDTH: f32 = 36.;
+const FOOTER_SETTINGS_WIDTH: f32 = crate::app::sidebar_actions_menu::SIDEBAR_FOOTER_BUTTON_WIDTH;
 const FOOTER_GAP: f32 = 6.;
 const BUBBLE_LIST_MAX_HEIGHT: f32 = 420.;
 const BUBBLE_LIST_MIN_HEIGHT: f32 = 120.;
@@ -1443,9 +1443,9 @@ mod tests {
 
     #[test]
     fn test_the_filter_keeps_its_minimum_width_beside_the_full_capsule() {
-        let footer =
-            crate::app::constants::SIDEBAR_WIDTH - 2. * crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
-        assert!(capsule_shows_percent(footer));
+        assert!(capsule_shows_percent(
+            FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_SETTINGS_WIDTH + CAPSULE_FULL_WIDTH
+        ));
         assert!(!capsule_shows_percent(
             FILTER_MIN_WIDTH + 2. * FOOTER_GAP + FOOTER_SETTINGS_WIDTH + CAPSULE_FULL_WIDTH - 1.
         ));
