@@ -1,7 +1,6 @@
 #![cfg(windows)]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 #[test]
 fn conpty_restores_the_cursor_before_forwarding_the_end_of_synchronized_output()

@@ -10,8 +10,7 @@ use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionHost, SessionSummary};
 use serde_json::{Value, json};
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::InProcessServer;
 
 const STATE_WAIT: Duration = Duration::from_secs(10);

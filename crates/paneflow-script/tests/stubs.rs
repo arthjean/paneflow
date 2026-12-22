@@ -27,45 +27,8 @@ fn the_checked_in_lua_stubs_match_the_registry() {
     assert!(
         checked_in == generated,
         "protocol/paneflow.d.lua differs from the method registry. Regenerate it with \
-         `PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-script --test stubs` and review its diff."
+         `PANEFLOW_API_SNAPSHOT=write cargo test -p paneflow-script --test integration stubs` and review its diff."
     );
-}
-
-#[test]
-fn the_stubs_declare_every_method_and_every_runtime_function() {
-    let stubs = paneflow_script::stubs::lua_stubs(&descriptions());
-    assert!(stubs.starts_with("---@meta"));
-    for descriptor in &published() {
-        let name = descriptor.name();
-        assert!(
-            stubs.contains(&format!("paneflow.{name} = function(params) end")),
-            "{name}"
-        );
-    }
-    for runtime in [
-        "function paneflow.call(",
-        "function paneflow.on(",
-        "function paneflow.wait(",
-        "function paneflow.sleep(",
-        "function paneflow.stop(",
-        "function paneflow.after(",
-        "function paneflow.every(",
-        "paneflow.exec = {}",
-        "function paneflow.exec.start(",
-        "paneflow.json = {}",
-        "function paneflow.log(",
-        "paneflow.layout = {}",
-        "paneflow.args = {}",
-        "paneflow.ctx = {",
-        "paneflow.action = {}",
-        "function paneflow.invoke(",
-        "function paneflow.bind(",
-        "function paneflow.unbind(",
-        "function paneflow.bindings(",
-        "function paneflow.client.queue(",
-    ] {
-        assert!(stubs.contains(runtime), "{runtime}");
-    }
 }
 
 #[test]

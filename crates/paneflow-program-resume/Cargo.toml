@@ -8,6 +8,11 @@ authors.workspace = true
 repository.workspace = true
 description = "Terminal side of the OSC 7577 Program Resume Protocol: strict report parsing, MAC and time verification, and the record store, with no I/O"
 publish = false
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 base64 = "0.22"

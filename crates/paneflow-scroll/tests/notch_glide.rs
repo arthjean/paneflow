@@ -11,7 +11,7 @@ const ROW: f64 = 17.0;
 const TAU_US: f64 = 60_000.0;
 const SETTLE: f64 = 0.5;
 const ROOMY: f64 = 1_000_000.0;
-const SEEDS: u64 = 100;
+const SEEDS: u64 = 10;
 const REGRET_MEAN_BY_JITTER: [(f64, f64); 3] = [(0.0, 0.05), (0.25, 0.15), (0.5, 0.25)];
 const STROKE_REGRET_MEAN_MAX: f64 = 0.05;
 

@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,7 +7,7 @@ use crate::support::Client as HostControl;
 use paneflow_git::fixture;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 
 const REPLY_WAIT: Duration = Duration::from_secs(120);
 const LOCAL_FILE: &str = "local.settings";

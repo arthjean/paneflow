@@ -6,9 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 description = "Per-home Paneflow worker: owns the activity reducer and serves Controllers over the advertised-capability protocol"
 publish = false
+autotests = false
 
 [lib]
 path = "src/lib.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "snapshot_retention"
+path = "tests/snapshot_retention.rs"
 
 [dependencies]
 getrandom = "0.4.3"

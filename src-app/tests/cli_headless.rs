@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 
 use std::io::BufRead as _;
 use std::path::Path;
@@ -533,14 +532,14 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
         .unwrap()
         .local_addr()
         .unwrap();
-    let begin = |home: &Path| {
+    let begin = |home: &Path, first_address: &str| {
         let reply = control(home)
             .call("server.pairing.open", json!({"name":"Studio"}), SETTLE)
             .unwrap();
         let link = reply["link"]
             .as_str()
             .unwrap()
-            .replace("?a=", &format!("?a={offline},"));
+            .replace("?a=", &format!("?a={first_address}"));
         Device::generate().unwrap().begin(&link, "Laptop").unwrap()
     };
     let decide = |home: &Path, method: &str, id: &str| {
@@ -548,7 +547,7 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
             .call(method, json!({"device_id":id}), SETTLE)
             .unwrap();
     };
-    let pending = begin(studio.path());
+    let pending = begin(studio.path(), "");
     decide(
         studio.path(),
         "server.pairing.reject",
@@ -556,14 +555,14 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
     );
     assert!(pending.wait(local.path()).is_err());
     assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
-    let pair = |home: &Path| {
-        let pending = begin(home);
+    let pair = |home: &Path, first_address: &str| {
+        let pending = begin(home, first_address);
         let id = pending.request.device_id.clone();
         decide(home, "server.pairing.confirm", &id);
         (pending.wait(local.path()).unwrap(), id)
     };
-    let (first, id) = pair(studio.path());
-    let (second, _) = pair(office.path());
+    let (first, id) = pair(studio.path(), &format!("{offline},"));
+    let (second, _) = pair(office.path(), "");
     first.register(&here, first.name()).unwrap();
     assert_eq!(
         second.register(&here, "studio").unwrap_err().code,
@@ -731,7 +730,7 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "ssh_reaches_the_remote_control_and_data_lanes",
+                crate::child::name(ssh_reaches_the_remote_control_and_data_lanes),
                 "--nocapture"
             ])
             .env("PATH", path)

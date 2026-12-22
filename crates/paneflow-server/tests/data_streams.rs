@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 use std::io;
 use std::path::{Path, PathBuf};

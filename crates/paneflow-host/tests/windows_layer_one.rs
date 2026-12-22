@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(windows)]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 use std::collections::{BTreeMap, HashMap};
 use std::os::windows::ffi::OsStrExt as _;

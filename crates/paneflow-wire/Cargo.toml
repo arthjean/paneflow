@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 description = "Paneflow's public protocol: the HTTP front door, the control WebSocket and the one-shot call lane over the local endpoint"
 publish = false
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 base64 = "0.22"

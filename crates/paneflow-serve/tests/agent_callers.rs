@@ -5,9 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
-
-mod pane;
+use crate::pane;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -71,7 +69,7 @@ fn run_as_agent(home: &Path, mode: &str) {
     let done = dir.path().join("done");
     let status = std::process::Command::new(&agent)
         .args([
-            pane::child::name(pane_client),
+            crate::child::name(pane_client),
             "--exact",
             "--ignored",
             "--nocapture",

@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "macos")]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 use std::collections::BTreeMap;
 use std::os::unix::net::{UnixListener, UnixStream};

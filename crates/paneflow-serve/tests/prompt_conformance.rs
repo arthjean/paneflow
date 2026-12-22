@@ -5,9 +5,9 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
+use crate::support;
 
-mod pane;
+use crate::pane;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1903,7 +1902,7 @@ fn installed_controller() {
             .args([
                 "--ignored",
                 "--exact",
-                "installed_controller",
+                child::name(installed_controller),
                 "--nocapture",
             ])
             .env_remove("PANEFLOW_TEST_COPY")
@@ -1945,7 +1944,7 @@ fn the_versioned_server_recognizes_the_next_window_of_its_installation() {
         .args([
             "--ignored",
             "--exact",
-            "installed_controller",
+            child::name(installed_controller),
             "--nocapture",
         ])
         .current_dir(home.path())

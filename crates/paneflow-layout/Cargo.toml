@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "The plain-data layout model of Paneflow: workspaces, tabs, split trees, panes and surfaces with stable ids, changed only through operations"
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 paneflow-config.workspace = true

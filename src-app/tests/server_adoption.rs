@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 use paneflow_host::bootstrap::{LEGACY_HOST_EXECUTABLE_FILE_NAME, SERVER_EXECUTABLE_FILE_NAME};
 use serde_json::Value;
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::ServerProcess;
 
 fn isolated_home() -> tempfile::TempDir {

@@ -3,9 +3,7 @@
     reason = "each test binary uses the part of the pane harness it needs"
 )]
 
-#[path = "../../../test_support/child.rs"]
-pub mod child;
-
+use crate::child;
 use crate::support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

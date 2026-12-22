@@ -5,7 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};

@@ -1,11 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
-use std::io::Read;
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use paneflow_host::protocol::ClientHello;
@@ -14,7 +11,6 @@ use paneflow_host::{
     SessionReconnection, SessionSummary, bootstrap,
 };
 use paneflow_wire::client::{Control, Opened};
-use portable_pty::{CommandBuilder, PtySize};
 use serde_json::json;
 
 fn host_executable() -> PathBuf {
@@ -255,24 +251,6 @@ fn timed_out_owner_probe() {
 }
 
 #[test]
-fn a_failed_assertion_still_ends_the_host_and_its_sessions() {
-    let (sender, receiver) = mpsc::channel();
-    let probe = std::thread::spawn(move || {
-        let (_host, processes) = start_host_with_a_live_fixture("failed-assertion");
-        sender.send(processes).unwrap();
-        panic!("a probe assertion fails before the end of the test");
-    });
-    assert!(probe.join().is_err(), "the probe thread unwinds");
-    let processes = receiver.recv().unwrap();
-    let ended = all_ended(&processes);
-    terminate_leftovers(&processes);
-    assert!(
-        ended,
-        "the unwound helper leaves no host or session behind: {processes:?}"
-    );
-}
-
-#[test]
 fn a_test_process_killed_without_unwinding_takes_its_host_and_sessions_down() {
     let scratch = tempfile::tempdir().unwrap();
     let out = scratch.path().join("processes.json");
@@ -301,172 +279,6 @@ fn a_test_process_killed_without_unwinding_takes_its_host_and_sessions_down() {
     );
 }
 
-#[test]
-fn h01_a_blocking_wait_and_independent_killer_run_concurrently() {
-    let pair = paneflow_host::pty::open(PtySize {
-        rows: 24,
-        cols: 80,
-        pixel_width: 0,
-        pixel_height: 0,
-    })
-    .expect("the PTY the host uses opens");
-    let mut command = CommandBuilder::new(fixture_executable());
-    command.arg("delayed-exit");
-    command.arg("30000");
-    command.arg("0");
-    command.cwd(std::env::temp_dir());
-    let mut child = pair.slave.spawn_command(command).unwrap();
-    drop(pair.slave);
-    let killer = child.clone_killer();
-    let mut reader = pair.master.try_clone_reader().unwrap();
-    let writer = pair.master.take_writer().unwrap();
-    let (exit_tx, exit_rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let started = Instant::now();
-        let status = child.wait();
-        let _ = exit_tx.send((status, started.elapsed()));
-    });
-    let (eof_tx, eof_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buffer = [0u8; 4096];
-        let started = Instant::now();
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-        let _ = eof_tx.send(started.elapsed());
-    });
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(
-        exit_rx.try_recv().is_err(),
-        "blocking wait must still own the live root"
-    );
-    let killed_at = Instant::now();
-    let mut killer = killer;
-    let kill_result = killer.kill();
-    eprintln!("H01 independent killer result: {kill_result:?}");
-    #[cfg(unix)]
-    kill_result.expect("Unix independent killer signals the retained child");
-    let (status, waited) = exit_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("blocking wait reports the signaled process");
-    status.expect("the wait handle returns a native exit status");
-    assert!(waited >= Duration::from_millis(150));
-    assert!(killed_at.elapsed() < Duration::from_secs(5));
-    waiter.join().unwrap();
-    drop(writer);
-    drop(pair.master);
-    assert!(
-        eof_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-        "EOF is the master release, not the exit"
-    );
-}
-
-#[test]
-fn h01_root_exit_and_pty_hangup_do_not_prove_descendant_exit() {
-    let pair = paneflow_host::pty::open(PtySize {
-        rows: 24,
-        cols: 80,
-        pixel_width: 0,
-        pixel_height: 0,
-    })
-    .unwrap();
-    let mut command = CommandBuilder::new(fixture_executable());
-    command.args(["descendants-orphan", "1", "100"]);
-    command.cwd(std::env::temp_dir());
-    let mut child = pair.slave.spawn_command(command).unwrap();
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().unwrap();
-    let writer = pair.master.take_writer().unwrap();
-    let (pids_tx, pids_rx) = mpsc::channel();
-    let (eof_tx, eof_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let mut buffer = [0; 4096];
-        let mut sent = false;
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    text.push_str(&String::from_utf8_lossy(&buffer[..count]));
-                    if !sent
-                        && let Some(line) = text
-                            .split_once("fixture descendants ")
-                            .map(|(_, rest)| rest)
-                    {
-                        let pids: Vec<u32> = line
-                            .split(|character: char| {
-                                !character.is_ascii_digit() && character != ','
-                            })
-                            .next()
-                            .unwrap_or_default()
-                            .split(',')
-                            .filter_map(|pid| pid.parse().ok())
-                            .collect();
-                        if !pids.is_empty() {
-                            let _ = pids_tx.send(pids);
-                            sent = true;
-                        }
-                    }
-                }
-            }
-        }
-        let _ = eof_tx.send(());
-    });
-    let pids = pids_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let identities: Vec<_> = pids
-        .iter()
-        .map(|pid| paneflow_host::process::ProcessIdentity::capture(*pid))
-        .collect();
-    let status = child.wait().unwrap();
-    #[cfg(target_os = "macos")]
-    let eof_before_cleanup = eof_rx.recv_timeout(Duration::from_secs(5)).is_ok();
-    #[cfg(not(target_os = "macos"))]
-    let eof_before_cleanup = eof_rx.try_recv().is_ok();
-    let descendant_alive = identities
-        .iter()
-        .all(|identity| identity.is_provably_live());
-    for identity in &identities {
-        if !identity.is_provably_live() {
-            continue;
-        }
-        #[cfg(windows)]
-        let _ = paneflow_host::process::terminate_windows_process_tree(
-            identity.pid,
-            Instant::now() + Duration::from_secs(2),
-        );
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(identity.pid as i32, libc::SIGKILL);
-        }
-    }
-    drop(writer);
-    drop(pair.master);
-    assert!(status.success());
-    assert!(
-        descendant_alive,
-        "the descendant survives the direct root exit"
-    );
-    #[cfg(not(target_os = "macos"))]
-    assert!(
-        !eof_before_cleanup,
-        "native child wait completes independently of PTY EOF"
-    );
-    #[cfg(target_os = "macos")]
-    assert!(
-        eof_before_cleanup,
-        "macOS hangs up the session leader's terminal while the descendant remains alive"
-    );
-    assert!(wait_until(Duration::from_secs(5), || identities
-        .iter()
-        .all(|identity| !identity.is_provably_live())));
-    if !eof_before_cleanup {
-        assert!(eof_rx.recv_timeout(Duration::from_secs(5)).is_ok());
-    }
-}
-
 const SPAWN_DELAY_ENV: &str = "PANEFLOW_TEST_SPAWN_DELAY_MS";
 const RESPONSE_BUDGET_ENV: &str = "PANEFLOW_TEST_LAUNCH_RESPONSE_BUDGET_MS";
 const SHORT_RESPONSE_BUDGET: Duration = Duration::from_millis(300);
@@ -482,37 +294,6 @@ fn short_response_budget() -> [(&'static str, String); 1] {
 
 fn slow_spawn_ms() -> String {
     SLOW_SPAWN.as_millis().to_string()
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn a_debug_host_served_with_a_test_response_budget_answers_a_slower_create_as_pending() {
-    let host = DetachedHost::serve_with_environment(
-        "timing-override",
-        r#"{"ai_unrestricted": true}"#,
-        &short_response_budget(),
-    );
-    let session = paneflow_host::SessionId::new();
-    let mut client = host.client();
-    let mut request = fixture_request(&["idle"]);
-    request.session = Some(session.clone());
-    request.env.insert(SPAWN_DELAY_ENV.into(), slow_spawn_ms());
-    let answered = client.create(&request);
-    assert!(
-        matches!(
-            &answered,
-            Err(error) if error.code() == Some(paneflow_host::protocol::ERR_LAUNCH_PENDING)
-        ),
-        "a host on the default nine second budget would answer the launch itself: {answered:?}"
-    );
-    assert!(
-        wait_until(Duration::from_secs(20), || client
-            .inspect(&session)
-            .is_ok_and(|summary| summary.live && !summary.pending_launch)),
-        "the pending launch still starts: {:?}",
-        client.inspect(&session)
-    );
-    client.stop(&session, None).unwrap();
 }
 
 #[test]

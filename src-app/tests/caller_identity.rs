@@ -8,8 +8,7 @@ use paneflow_host::protocol::ClientHello;
 use paneflow_host::{CreateSession, HostClient, SessionId};
 use serde_json::Value;
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::{InProcessServer, ServerProcess};
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {

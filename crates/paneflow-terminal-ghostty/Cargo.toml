@@ -6,10 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 build = "build.rs"
 publish = false
+autotests = false
 
 [features]
 default = []
 native = ["dep:paneflow-libghostty-sys", "paneflow-libghostty-sys/link"]
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 regex = "1"

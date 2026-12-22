@@ -6,10 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 description = "The conversation resume helper of a Paneflow pane: it runs the resume the host hands off and reports its outcome, and writes the OSC 7577 report an agent's hook sends on the agent's behalf"
 publish = false
+autotests = false
 
 [[bin]]
 name = "paneflow-resume"
 path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 paneflow-agent-config.workspace = true

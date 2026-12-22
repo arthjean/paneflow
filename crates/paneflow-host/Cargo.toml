@@ -12,32 +12,8 @@ autotests = false
 path = "src/lib.rs"
 
 [[test]]
-name = "conformance"
-path = "tests/conformance.rs"
-
-[[test]]
-name = "conpty"
-path = "tests/conpty.rs"
-
-[[test]]
-name = "ctrl_c"
-path = "tests/ctrl_c.rs"
-
-[[test]]
-name = "pty_descriptor_inheritance"
-path = "tests/pty_descriptor_inheritance.rs"
-
-[[test]]
-name = "pty_signals"
-path = "tests/pty_signals.rs"
-
-[[test]]
-name = "windows_layer_one"
-path = "tests/windows_layer_one.rs"
-
-[[test]]
-name = "work_counters"
-path = "tests/work_counters.rs"
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 base64 = "0.22"

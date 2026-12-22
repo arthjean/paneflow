@@ -1,0 +1,31 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "../../test_support/child.rs"]
+mod child;
+mod common;
+mod pane;
+mod support;
+
+mod agent_callers;
+mod events_conformance;
+mod layout_authority;
+mod legacy_mcp_upgrade;
+mod pane_authorization;
+mod pane_grants;
+mod prompt_conformance;
+mod prompt_tokens;
+mod sandboxed_pane_endpoint;
+mod worker_agent_actions;
+mod worker_agent_prompts;
+mod worker_agent_status;
+mod worker_config;
+mod worker_follow;
+mod worker_launch;
+mod worker_lifecycle;
+mod worker_push;
+mod worker_registry;
+mod worker_structural;
+mod worker_sweep;
+mod worker_usage;
+mod worker_usage_probe;
+mod worker_worktrees;

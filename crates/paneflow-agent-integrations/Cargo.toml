@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "GPU-free agent integration engine: per-agent hooks, status line and conductor skill install, idempotent config merge, backup and atomic-write primitives, and the purge of the MCP entries older Paneflow versions wrote."
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 serde_json = { workspace = true, features = ["preserve_order"] }

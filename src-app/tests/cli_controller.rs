@@ -9,8 +9,7 @@ use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{HostClient, SessionSummary};
 use serde_json::{Value, json};
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::ServerProcess;
 
 const LINE_WAIT: Duration = Duration::from_secs(10);
@@ -154,7 +153,7 @@ fn server_stop_reports_an_unreadable_layout_and_preserves_it() {
     let status = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "server_stop_reports_an_unreadable_layout_and_preserves_it",
+            crate::child::name(server_stop_reports_an_unreadable_layout_and_preserves_it),
         ])
         .env(CHILD_HOME, &home)
         .status()

@@ -8,10 +8,8 @@ use paneflow_host::{HostClient, protocol::ClientHello};
 use paneflow_serve::layout_authority::ConnectionId;
 use serde_json::json;
 
-#[path = "../../crates/test_support/child.rs"]
-mod child;
-#[path = "support/server.rs"]
-mod support;
+use crate::child;
+use crate::support;
 
 struct Server(std::process::Child);
 

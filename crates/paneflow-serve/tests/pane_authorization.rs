@@ -5,12 +5,11 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
+use crate::support;
 
-mod common;
+use crate::common;
 
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

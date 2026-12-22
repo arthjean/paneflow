@@ -10,8 +10,7 @@ use paneflow_host::{CreateSession, HostClient, SessionId};
 use paneflow_serve::pane_grants::NewGrant;
 use serde_json::Value;
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::InProcessServer;
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {

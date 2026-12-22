@@ -69,7 +69,7 @@ if [ "${#DISTROS[@]}" -eq 0 ]; then
     DISTROS=(ubuntu-22.04 ubuntu-24.04 debian-13 arch opensuse-leap-16)
   fi
 fi
-TESTS=(sandboxed_pane caller_identity linux_kernel_matrix)
+TESTS=(integration)
 
 image_url() {
   case "$1" in
@@ -162,7 +162,7 @@ build() {
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq >/dev/null
       apt-get install -y -qq gcc libc6-dev >/dev/null
-      cargo test --locked --offline -p paneflow-server --test sandboxed_pane --test caller_identity --test linux_kernel_matrix --no-run --message-format=json
+      cargo test --locked --offline -p paneflow-server --test integration --no-run --message-format=json
     ' | read_test_artifacts
 }
 
@@ -226,7 +226,7 @@ field xdg_runtime_dir "${XDG_RUNTIME_DIR:-unset}"
 raw="$(bwrap --unshare-all --die-with-parent --bind / / --proc /proc --dev /dev sh -c 'echo started as pid $$; grep NoNewPrivs /proc/self/status' 2>&1)"
 field bwrap_unshare_all_exit "$?"
 field bwrap_unshare_all "$raw"
-tests="$(PANEFLOW_SANDBOX_REQUIRED=1 "$1" --test-threads=1 2>&1)"
+tests="$(PANEFLOW_SANDBOX_REQUIRED=1 "$1" sandboxed_pane:: --test-threads=1 2>&1)"
 sandbox_exit="$?"
 field paneflow_sandbox_exit "$sandbox_exit"
 field paneflow_sandbox "$(printf '%s' "$tests" | grep -E '^test |test result|PANEFLOW_SANDBOX_REQUIRED|panicked' | tail -n 12)"
@@ -235,7 +235,7 @@ if [ "$sandbox_exit" != "0" ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivi
   raw="$(bwrap --unshare-all --die-with-parent --bind / / --proc /proc --dev /dev sh -c 'echo started as pid $$' 2>&1)"
   field restriction_off_bwrap_exit "$?"
   field restriction_off_bwrap "$raw"
-  tests="$(PANEFLOW_SANDBOX_REQUIRED=1 "$1" --test-threads=1 2>&1)"
+  tests="$(PANEFLOW_SANDBOX_REQUIRED=1 "$1" sandboxed_pane:: --test-threads=1 2>&1)"
   field restriction_off_paneflow_sandbox_exit "$?"
   field restriction_off_paneflow_sandbox "$(printf '%s' "$tests" | grep -E 'test result|panicked' | tail -n 4)"
   sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=1
@@ -247,18 +247,17 @@ cat >"$RUN/probe-identity.sh" <<'EOF'
 field() {
   printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
 }
-matrix="$1"
-identity="$2"
+tests="$1"
 . /etc/os-release
 field distribution "$PRETTY_NAME"
 field kernel "$(uname -r)"
 expected="$(uname -r | awk -F. '{ if ($1 > 6 || ($1 == 6 && $2 + 0 >= 5)) print "SO_PEERPIDFD"; else print "SO_PEERCRED" }')"
 field expected_peer_source "$expected"
 suite() {
-  out="$(PANEFLOW_EXPECT_PEER_SOURCE="$expected" "$matrix" --test-threads=1 --nocapture 2>&1)"
+  out="$(PANEFLOW_EXPECT_PEER_SOURCE="$expected" "$tests" linux_kernel_matrix:: --test-threads=1 --nocapture 2>&1)"
   field "${1}matrix_exit" "$?"
   field "${1}matrix" "$(printf '%s\n' "$out" | awk '/^kernel-matrix:|^test |test result/ { print } /panicked/ { print; getline; print }')"
-  out="$("$identity" --test-threads=1 2>&1)"
+  out="$("$tests" caller_identity:: --test-threads=1 2>&1)"
   field "${1}identity_exit" "$?"
   field "${1}identity" "$(printf '%s\n' "$out" | awk '/^test |test result/ { print } /panicked/ { print; getline; print }')"
 }
@@ -350,9 +349,9 @@ run_distro() {
   done
   scp -q "${SSH_OPTS[@]}" -P "$PORT" "$RUN/probe.sh" "$RUN/probe-identity.sh" "$GUEST_USER@127.0.0.1:$GUEST_ROOT/"
   if [ "$SUITE" = identity ]; then
-    guest sh "$GUEST_ROOT/probe-identity.sh" "$deps/linux_kernel_matrix" "$deps/caller_identity" >"$report" || true
+    guest sh "$GUEST_ROOT/probe-identity.sh" "$deps/integration" >"$report" || true
   else
-    guest sh "$GUEST_ROOT/probe.sh" "$deps/sandboxed_pane" >"$report" || true
+    guest sh "$GUEST_ROOT/probe.sh" "$deps/integration" >"$report" || true
   fi
   guest sudo poweroff >/dev/null 2>&1 || true
   local stop=$((SECONDS + 60))

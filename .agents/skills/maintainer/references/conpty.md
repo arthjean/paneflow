@@ -23,7 +23,7 @@ session startup error. No Windows Terminal installation or system update is need
 
 This avoids the older system ConPTY VT renderer, which can emit a DEC 2026 end
 marker before restoring the cursor. Modern OpenConsole preserves that ordering.
-The regression executable `cargo test -p paneflow-host --test conpty --locked`
+The regression executable `cargo test -p paneflow-host --test integration conpty --locked`
 runs a real child in the production PTY and checks the libghostty cursor at the
 exact end of the synchronized update, regardless of how pipe reads are split.
 It does not exercise GPU presentation.

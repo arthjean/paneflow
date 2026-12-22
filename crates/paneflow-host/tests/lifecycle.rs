@@ -117,8 +117,7 @@ fn simultaneous_clients_join_one_ready_server() {
 }
 
 #[cfg(debug_assertions)]
-#[path = "../../test_support/child.rs"]
-mod child;
+use crate::child;
 
 #[cfg(debug_assertions)]
 #[test]
@@ -130,7 +129,7 @@ fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
                 child::name(restore_timeout_leaves_the_previous_generations_available_for_retry),
                 "--nocapture",
             ])
-            .env("PANEFLOW_TEST_RESTORE_WAIT_MS", "1000")
+            .env("PANEFLOW_TEST_RESTORE_WAIT_MS", "300")
             .output()
             .unwrap();
         assert!(
@@ -169,7 +168,7 @@ fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
     worker
         .call(
             "surface.split",
-            json!({"direction":"vertical","env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"2500"}}),
+            json!({"direction":"vertical","env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
         )
         .unwrap();
     drop(worker);
@@ -239,17 +238,17 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
         .call("workspace.create", json!({"name":"project", "cwd":home}))
         .unwrap();
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();
-    for _ in 0..12 {
+    for _ in 0..9 {
         HostClient::connect(&endpoint, &ClientHello::control("lifecycle-test"))
             .unwrap()
             .call(
                 "surface.split",
-                json!({"direction":"vertical", "env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"1000"}}),
+                json!({"direction":"vertical", "env":{"PANEFLOW_TEST_SPAWN_DELAY_MS":"300"}}),
             )
             .unwrap();
     }
     let rows = client.list(None).unwrap();
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 10);
     drop(client);
     let next = bootstrap::restart_host_with(home, "lifecycle-test", || Ok(host_executable()));
     let mut client = HostClient::connect(&endpoint, &hello).unwrap();

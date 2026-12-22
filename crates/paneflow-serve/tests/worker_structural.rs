@@ -5,15 +5,13 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
-
 use std::path::Path;
 use std::time::Duration;
 
 use crate::support::Client as HostControl;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 
@@ -334,7 +332,7 @@ fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles()
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");
-    let worker = support::install(&core, Default::default()).expect("the worker opens");
+    let worker = crate::support::install(&core, Default::default()).expect("the worker opens");
     let mut cli = Client::connect(home.path());
 
     let opened = cli.ok(
@@ -401,7 +399,7 @@ fn a_command_of_a_layout_is_typed_into_its_terminal_by_create_and_restore_layout
     let core_server =
         paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&core), core_endpoint.clone())
             .expect("the host serves its endpoint");
-    let worker = support::install(&core, Default::default()).expect("the worker opens");
+    let worker = crate::support::install(&core, Default::default()).expect("the worker opens");
     let mut cli = Client::connect(home.path());
 
     cli.ok(

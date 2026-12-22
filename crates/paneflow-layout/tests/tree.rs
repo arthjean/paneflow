@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use common::Fixture;
 use paneflow_layout::{Direction, Op, OpError, PaneId, Preset};

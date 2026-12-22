@@ -8,8 +8,7 @@ use std::time::Duration;
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use serde_json::Value;
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::{InProcessServer, ServerProcess};
 
 const LINE_WAIT: Duration = Duration::from_secs(20);

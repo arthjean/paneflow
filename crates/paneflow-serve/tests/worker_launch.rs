@@ -5,7 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

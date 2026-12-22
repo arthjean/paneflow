@@ -5,7 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use paneflow_config::schema::{
 };
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 
 use common::open_starting_terminals;
 

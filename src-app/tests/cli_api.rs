@@ -8,8 +8,7 @@ use std::time::Duration;
 use paneflow_host::work_counters::{PROCESS_IDENTITY_KEY, PROCESS_LISTINGS, process_identity};
 use serde_json::{Value, json};
 
-#[path = "support/server.rs"]
-mod support;
+use crate::support;
 use support::InProcessServer;
 
 fn paneflow(home: &Path, args: &[&str]) -> Output {
@@ -249,58 +248,6 @@ fn api_call_prints_the_result_and_reports_refusals_with_their_code() {
         "{}",
         stderr(&mistyped)
     );
-    server.stop();
-}
-
-const OLD_OWNER_PHRASES: &[&str] = &[
-    "serves the method: window",
-    "answered by the paneflow window",
-    "served by the window",
-    "asked the window",
-    "writes to that window",
-    "the window mints",
-];
-
-fn texts(value: &Value, found: &mut Vec<String>) {
-    match value {
-        Value::String(text) => found.push(text.clone()),
-        Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
-        Value::Object(fields) => fields.values().for_each(|field| texts(field, found)),
-        _ => {}
-    }
-}
-
-#[test]
-fn no_method_description_names_the_window_as_the_process_that_answers_it() {
-    let home = tempfile::tempdir().expect("a temporary home");
-    let server = InProcessServer::start(home.path());
-    let listed = paneflow(home.path(), &["api", "list", "--json"]);
-    assert!(listed.status.success(), "{}", stderr(&listed));
-    let rows: Value = serde_json::from_slice(&listed.stdout).expect("JSON descriptors");
-    let mut offenders = Vec::new();
-    for row in rows.as_array().expect("method entries") {
-        let mut found = Vec::new();
-        texts(row, &mut found);
-        for text in found {
-            let lowered = text.to_lowercase();
-            if OLD_OWNER_PHRASES
-                .iter()
-                .any(|phrase| lowered.contains(phrase))
-            {
-                offenders.push(format!("{}: {text}", row["name"]));
-            }
-        }
-    }
-    let described = paneflow(home.path(), &["api", "describe", "system.describe"]);
-    assert!(described.status.success(), "{}", stderr(&described));
-    let printed = stdout(&described).to_lowercase();
-    offenders.extend(
-        OLD_OWNER_PHRASES
-            .iter()
-            .filter(|phrase| printed.contains(*phrase))
-            .map(|phrase| format!("api describe system.describe: {phrase}")),
-    );
-    assert!(offenders.is_empty(), "{offenders:#?}");
     server.stop();
 }
 

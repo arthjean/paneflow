@@ -5,7 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

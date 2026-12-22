@@ -5,7 +5,7 @@
     clippy::unwrap_in_result
 )]
 
-mod common;
+use crate::common;
 
 use common::{TIMEOUT, default_server};
 use paneflow_wire::client::{Control, Opened, call_once, hello, post_json};

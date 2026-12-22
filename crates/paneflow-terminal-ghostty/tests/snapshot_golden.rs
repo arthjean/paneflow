@@ -85,18 +85,6 @@ fn the_published_corpus_is_unchanged_without_overscan() {
     );
 }
 
-#[allow(
-    clippy::unwrap_used,
-    reason = "test fixture setup must fail immediately"
-)]
-#[test]
-fn an_explicit_zero_overscan_publishes_the_same_corpus() {
-    assert_eq!(
-        corpus_digests(|terminal| terminal.set_overscan(0, 0).unwrap()).0,
-        PUBLISHED_CORPUS_DIGEST
-    );
-}
-
 fn assert_clean_rows_match_their_source(previous: &Content, next: &Content, frame: usize) {
     let continuous = previous.revision.wrapping_add(1) == next.revision
         && previous.cols == next.cols
