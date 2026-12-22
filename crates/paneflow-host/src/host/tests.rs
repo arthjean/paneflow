@@ -3178,6 +3178,96 @@ fn manifest_changes_are_pushed_to_agent_followers_as_session_frames() {
     assert_eq!(removed["session"], session.to_string());
 }
 
+#[test]
+fn a_hook_revision_is_never_readable_before_its_event_is_on_the_stream() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("read-during-hook"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    let manifest = Arc::clone(&host.lock_sessions().get(&session).unwrap().manifest);
+    let subscription = Arc::new(Mutex::new(host.follow_agents()));
+    let (report, observed) = std::sync::mpsc::channel();
+    let reader_of = Arc::downgrade(&host);
+    let stream = Arc::clone(&subscription);
+    host.set_barrier(Arc::new(move |point| {
+        if point != Barrier::HookPublish {
+            return;
+        }
+        let revision_is_locked = manifest.try_lock().is_err();
+        let (done, finished) = std::sync::mpsc::channel();
+        let (host, stream, report) = (
+            reader_of.upgrade().unwrap(),
+            Arc::clone(&stream),
+            report.clone(),
+        );
+        std::thread::spawn(move || {
+            let shown = host.agent_snapshot()[0].last_hook.is_some();
+            let streamed = stream
+                .lock()
+                .unwrap()
+                .frames
+                .try_iter()
+                .any(|frame| frame["type"] == "event");
+            report.send((shown, streamed)).unwrap();
+            let _ = done.send(());
+        });
+        if revision_is_locked {
+            let _ = finished.recv_timeout(Duration::from_millis(500));
+        } else {
+            finished
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the revision is readable, so the reader must finish to prove anything");
+        }
+    }));
+
+    host.ingest_agent_event(&burst_event(&session, 0)).unwrap();
+
+    let (shown, streamed) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(shown, "the reader saw the accepted hook");
+    assert!(
+        streamed,
+        "a reader that sees the hook finds its event on the stream"
+    );
+    host.set_barrier(Arc::new(|_| {}));
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn no_row_of_a_pane_follows_the_removal_of_that_pane_on_the_stream() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("removal-during-scan"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    host.ingest_agent_event(&burst_event(&session, 0)).unwrap();
+    host.stop(&session, None).unwrap();
+    let subscription = host.follow_agents();
+    let remover = Arc::downgrade(&host);
+    let removed = session.clone();
+    let once = AtomicBool::new(false);
+    host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::RowPublish && !once.swap(true, Ordering::SeqCst) {
+            remover.upgrade().unwrap().remove(&removed).unwrap();
+        }
+    }));
+
+    host.announce_session_change(&session);
+
+    let order: Vec<String> = subscription
+        .frames
+        .try_iter()
+        .map(|frame| frame["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(order.last().map(String::as_str), Some("session_removed"));
+}
+
 #[cfg(unix)]
 fn process_named(name: &str, seconds: u32) -> String {
     format!("bash -c 'exec -a {name} bash -c \"sleep {seconds}; :\"'")

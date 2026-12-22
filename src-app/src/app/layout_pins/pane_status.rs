@@ -385,6 +385,67 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
 }
 
 #[gpui::test]
+fn pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_an_agent_that_failed_and_exited_during_a_link_cut_notifies_once,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    rig.cx.deactivate_window();
+    let session = rig.session_of("a").to_string();
+    let worker_home = tempfile::tempdir().expect("a worker home");
+    let mut worker = paneflow_serve::state::WorkerState::new(worker_home.path());
+    let running = json!({
+        "session": session,
+        "generation": 1,
+        "live": true,
+        "lifecycle": paneflow_host::manifest::SessionLifecycle::Running,
+        "observed_runtime": {
+            "id": "com.anthropic.claude-code",
+            "pid": 40,
+            "pid_started_at": 7,
+            "process_group": 40,
+            "process_name": "claude",
+        },
+    });
+    let exit = json!({
+        "type": "event",
+        "session": session,
+        "generation": 1,
+        "revision": 1,
+        "kind": "ai.exit",
+        "tool": "claude",
+        "pid": 40,
+        "exit_code": 1,
+        "hook_payload": {},
+    });
+    let mut failed = running.clone();
+    failed["declared_status"] =
+        json!({"state": "error", "app": "claude", "message": "", "errors": 1});
+    failed["last_hook"] = json!({"tool": "claude", "event": exit, "activity_event": exit});
+
+    worker.apply_core_snapshot(&[running]);
+    crate::agents::notifications::forget_active_windows();
+    crate::agents::notifications::take_offered_notifications();
+    let frames: Vec<Value> = worker
+        .apply_core_snapshot(&[failed])
+        .iter()
+        .map(paneflow_serve::state::Projection::to_frame)
+        .collect();
+    rig.act(|app, _, cx| {
+        for frame in &frames {
+            app.apply_host_agent_event(frame, cx);
+        }
+    });
+
+    let offered = crate::agents::notifications::take_offered_notifications();
+    assert_eq!(offered.len(), 1, "{offered:?} from {frames:#?}");
+    assert!(frames.iter().any(|frame| frame["kind"] == "ai.exit"));
+}
+
+#[gpui::test]
 fn pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back(
     cx: &mut TestAppContext,
 ) {

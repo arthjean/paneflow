@@ -256,6 +256,8 @@ pub(crate) enum Barrier {
     StopCommit,
     ShutdownSnapshot,
     ManifestPersist,
+    HookPublish,
+    RowPublish,
 }
 
 #[cfg(test)]
@@ -1123,7 +1125,21 @@ impl SessionHost {
     }
 
     pub(crate) fn announce_session_change(&self, session: &SessionId) {
-        if let Some(entry) = self.snapshot_entries(Some(session)).pop() {
+        let manifest_of = |sessions: &BTreeMap<SessionId, SessionRecord>| {
+            sessions
+                .get(session)
+                .map(|record| Arc::clone(&record.manifest))
+        };
+        let Some(announced) = manifest_of(&self.lock_sessions()) else {
+            return;
+        };
+        let Some(entry) = self.snapshot_entries(Some(session)).pop() else {
+            return;
+        };
+        #[cfg(test)]
+        self.barrier(Barrier::RowPublish);
+        let sessions = self.lock_sessions();
+        if manifest_of(&sessions).is_some_and(|held| Arc::ptr_eq(&held, &announced)) {
             self.agent_bus
                 .broadcast(&json!({"type": "session", "entry": entry}));
         }
@@ -1377,7 +1393,7 @@ impl SessionHost {
             .and_then(Value::as_str)
             .unwrap_or_else(|| event.kind.as_str())
             .to_string();
-        let (snapshot, record) = {
+        let revision = {
             let mut guard = manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1456,9 +1472,9 @@ impl SessionHost {
                 _ => Some(accepted_frame.clone()),
             };
             let record = crate::manifest::HookRecord {
-                event: Some(accepted_frame),
+                event: Some(accepted_frame.clone()),
                 activity_event,
-                hook_event_name: hook_event_name.clone(),
+                hook_event_name,
                 tool: event.tool.clone(),
                 tool_name: event.tool_name.clone(),
                 pid: event.pid,
@@ -1469,7 +1485,7 @@ impl SessionHost {
                 received_at_ms,
             };
             let mut snapshot = guard.clone();
-            snapshot.last_hook = Some(record.clone());
+            snapshot.last_hook = Some(record);
             snapshot.hook_revision = revision;
             snapshot.updated_at_ms = now_ms();
             let encoded = serde_json::to_vec_pretty(&snapshot)
@@ -1479,17 +1495,16 @@ impl SessionHost {
                     "the event exceeds the recoverable session manifest size limit".to_string(),
                 ));
             }
-            *guard = snapshot.clone();
-            (snapshot, record)
+            *guard = snapshot;
+            #[cfg(test)]
+            self.barrier(Barrier::HookPublish);
+            self.publish_agent_frame(&accepted_frame);
+            revision
         };
-        let revision = snapshot.hook_revision;
         if ledger.receipts.len() >= MAX_HOOK_RECEIPTS {
             ledger.receipts.pop_front();
         }
         ledger.receipts.push_back((key, revision));
-        if let Some(frame) = record.event.as_ref() {
-            self.publish_agent_frame(frame);
-        }
         drop(ledger);
         let persistence_error = self
             .await_critical_durability(&manifest, &durability, &critical, revision, false)

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use paneflow_host::SessionHost;
 use paneflow_host::bootstrap::{OwnerLock, OwnerLockError};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::core_link::{CoreFrame, CoreLink, CoreWaker};
 use crate::protocol::{
@@ -483,7 +483,7 @@ fn sweep(worker: &Arc<Worker>) {
         (settled, sessions)
     };
     for projection in settled {
-        broadcast_projection(worker, &projection, &json!({}));
+        worker.publish(&projection);
     }
     worker.absorb_state_events();
     worker.broadcast_snapshot_if_changed(sessions);
@@ -505,10 +505,10 @@ fn refresh_core_snapshot(worker: &Arc<Worker>) {
     match worker.core.call(METHOD_AGENT_SNAPSHOT, json!({})) {
         Ok(snapshot) => {
             let entries = snapshot["sessions"].as_array().cloned().unwrap_or_default();
-            let projections = worker.lock_state().apply_core_snapshot(&entries);
+            let projections = worker.lock_state().apply_core_poll(&entries);
             worker.core_connected.store(true, Ordering::Release);
             for projection in projections {
-                broadcast_projection(worker, &projection, &json!({}));
+                worker.publish(&projection);
             }
             worker.absorb_state_events();
         }
@@ -542,7 +542,7 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
             };
             worker.core_connected.store(true, Ordering::Release);
             for projection in projections {
-                broadcast_projection(worker, &projection, &json!({}));
+                worker.publish(&projection);
             }
             write_instance_record(worker);
             let sessions = worker.lock_state().snapshot();
@@ -553,7 +553,7 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
             let projections = worker.lock_state().apply_core_session(&entry);
             worker.core_connected.store(true, Ordering::Release);
             for projection in projections {
-                broadcast_projection(worker, &projection, &json!({}));
+                worker.publish(&projection);
             }
         }
         CoreFrame::SessionRemoved(session) => {
@@ -576,7 +576,7 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
             }
             let projected = worker.lock_state().apply_core_event(&value);
             if let Some(projection) = projected {
-                broadcast_projection(worker, &projection, &value);
+                worker.publish(&projection);
             }
         }
         CoreFrame::Disconnected(reason) => {
@@ -589,17 +589,10 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
     following
 }
 
-fn broadcast_projection(
-    worker: &Arc<Worker>,
-    projection: &crate::state::Projection,
-    source: &Value,
-) {
-    worker.publish(projection, source);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn one_sweep_counts_one_sweep_and_one_snapshot_broadcast_in_worker_status() {
@@ -894,6 +887,245 @@ mod tests {
         .unwrap();
         let logs = refresh_integrations_for(home.path(), Some(user.path()), true);
         assert!(file.is_file(), "{logs:?}");
+    }
+
+    struct Followers {
+        agents: std::sync::mpsc::Receiver<Value>,
+        events: std::sync::mpsc::Receiver<Value>,
+    }
+
+    impl Followers {
+        fn of(worker: &Arc<Worker>) -> Self {
+            let follow = |method: &str| {
+                let (send, frames) = std::sync::mpsc::channel();
+                crate::control_follow::follow(
+                    worker,
+                    method,
+                    &json!({}),
+                    &paneflow_api::Principal::External,
+                    Box::new(move |frame| send.send(frame).is_ok()),
+                )
+                .expect("the follow opens");
+                frames
+            };
+            Self {
+                agents: follow("agent.follow"),
+                events: follow("events.follow"),
+            }
+        }
+
+        fn announced(&self, worker: &Worker) -> Vec<Value> {
+            let closing = json!("the last frame of this test");
+            worker.publish(&crate::state::Projection {
+                session: json!({"title": closing}),
+                hook_event: None,
+                notification: None,
+                changed: true,
+            });
+            let until_closing = |frames: &std::sync::mpsc::Receiver<Value>, field: &str| {
+                let mut announced = Vec::new();
+                loop {
+                    let mut frame = frames
+                        .recv_timeout(Duration::from_secs(30))
+                        .expect("the closing frame arrives");
+                    let announcement = match field {
+                        "" => frame,
+                        field => frame[field].take(),
+                    };
+                    if announcement["title"] == closing {
+                        return announced;
+                    }
+                    if announcement["type"] == "event" {
+                        announced.push(announcement);
+                    }
+                }
+            };
+            let agents = until_closing(&self.agents, "");
+            let events = until_closing(&self.events, "data");
+            assert_eq!(agents, events, "both follows send the same announcements");
+            agents
+        }
+    }
+
+    fn hook_kinds(announced: &[Value]) -> Vec<(&str, &str)> {
+        announced
+            .iter()
+            .filter_map(|frame| {
+                Some((
+                    frame["kind"].as_str()?,
+                    frame["hook_payload"]["marker"].as_str()?,
+                ))
+            })
+            .collect()
+    }
+
+    fn accepted_hook(
+        session: &paneflow_config::schema::SessionId,
+        revision: u64,
+        kind: &str,
+        marker: &str,
+    ) -> Value {
+        json!({
+            "type": "event",
+            "session": session,
+            "generation": 1,
+            "revision": revision,
+            "received_at_ms": now_ms(),
+            "kind": kind,
+            "tool": "claude",
+            "pid": std::process::id(),
+            "hook_payload": {"marker": marker},
+        })
+    }
+
+    #[test]
+    fn a_row_that_overtakes_its_hook_event_announces_it_once_with_its_content() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(running_row(&session, "agent"))),
+            true,
+        );
+        let followers = Followers::of(worker);
+        let hook = accepted_hook(&session, 1, "ai.stop", "turn over");
+        let mut row = running_row(&session, "agent");
+        row["last_hook"] = json!({"tool": "claude", "event": hook, "activity_event": hook});
+        row["declared_status"] =
+            json!({"state": "done", "app": "claude", "message": "", "finished": 1});
+
+        apply(worker, CoreFrame::Session(Box::new(row.clone())), true);
+        apply(worker, CoreFrame::Event(Box::new(hook)), true);
+        apply(
+            worker,
+            CoreFrame::Disconnected("the core link dropped".into()),
+            true,
+        );
+        apply(worker, CoreFrame::Snapshot(vec![row]), false);
+
+        let announced = followers.announced(worker);
+        assert_eq!(
+            hook_kinds(&announced),
+            [("ai.stop", "turn over")],
+            "{announced:?}"
+        );
+        let notified: Vec<&Value> = announced
+            .iter()
+            .map(|frame| &frame["notify"]["kind"])
+            .filter(|kind| !kind.is_null())
+            .collect();
+        assert_eq!(notified, ["finished"], "{announced:?}");
+        assert_eq!(announced.last().unwrap()["agent"]["tool"], "claude");
+        running.stop();
+    }
+
+    #[test]
+    fn a_row_arriving_after_the_removal_of_its_pane_never_replays_its_hook_event() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(running_row(&session, "agent"))),
+            true,
+        );
+        let followers = Followers::of(worker);
+        let hook = accepted_hook(&session, 1, "ai.stop", "turn over");
+        let mut row = running_row(&session, "agent");
+        row["last_hook"] = json!({"tool": "claude", "event": hook, "activity_event": hook});
+
+        for frame in [
+            CoreFrame::Event(Box::new(hook)),
+            CoreFrame::Session(Box::new(row.clone())),
+            CoreFrame::SessionRemoved(session.to_string()),
+            CoreFrame::Session(Box::new(row)),
+        ] {
+            apply(worker, frame, true);
+        }
+
+        let announced = followers.announced(worker);
+        assert_eq!(
+            hook_kinds(&announced),
+            [("ai.stop", "turn over")],
+            "{announced:?}"
+        );
+        running.stop();
+    }
+
+    #[test]
+    fn a_snapshot_that_recovers_two_hook_events_announces_both_and_keeps_the_notification() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let session = paneflow_config::schema::SessionId::new();
+        apply(
+            worker,
+            CoreFrame::Session(Box::new(running_row(&session, "agent"))),
+            true,
+        );
+        let followers = Followers::of(worker);
+        let mut row = running_row(&session, "agent");
+        row["last_hook"] = json!({
+            "tool": "claude",
+            "activity_event": accepted_hook(&session, 1, "ai.stop", "turn over"),
+            "event": accepted_hook(&session, 2, "ai.session_end", "goodbye"),
+        });
+        row["declared_status"] =
+            json!({"state": "done", "app": "claude", "message": "", "finished": 1});
+
+        apply(worker, CoreFrame::Snapshot(vec![row]), false);
+
+        let announced = followers.announced(worker);
+        assert_eq!(
+            hook_kinds(&announced),
+            [("ai.stop", "turn over"), ("ai.session_end", "goodbye")],
+            "{announced:?}"
+        );
+        let notified: Vec<&Value> = announced
+            .iter()
+            .map(|frame| &frame["notify"]["kind"])
+            .filter(|kind| !kind.is_null())
+            .collect();
+        assert_eq!(notified, ["finished"], "{announced:?}");
+        running.stop();
+    }
+
+    #[test]
+    fn a_health_poll_ahead_of_the_queued_hook_events_drops_none_of_them() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let running = open_with_config(home.path(), "{}");
+        let worker = running.worker();
+        let host = worker.core.host();
+        let session = crate::test_host::live_shell(host, home.path());
+        refresh_core_snapshot(worker);
+        let followers = Followers::of(worker);
+        let queue = host.follow_agents();
+        for marker in ["first", "second", "third"] {
+            crate::test_host::report_hook(host, &session, "ai.tool_use", marker);
+        }
+
+        refresh_core_snapshot(worker);
+        for frame in queue.frames.try_iter() {
+            if frame["type"] == "event" {
+                apply(worker, CoreFrame::Event(Box::new(frame)), true);
+            }
+        }
+
+        let announced = followers.announced(worker);
+        assert_eq!(
+            hook_kinds(&announced),
+            [
+                ("ai.tool_use", "first"),
+                ("ai.tool_use", "second"),
+                ("ai.tool_use", "third"),
+            ],
+            "{announced:?}"
+        );
+        host.stop(&session, None).expect("the shell stops");
+        running.stop();
     }
 
     #[test]

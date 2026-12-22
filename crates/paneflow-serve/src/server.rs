@@ -591,36 +591,8 @@ impl Worker {
         counters_value(counters)
     }
 
-    pub fn publish(&self, projection: &crate::state::Projection, source: &Value) {
-        let session = &projection.session;
-        let frame = json!({
-            "type": "event",
-            "session": session["session"],
-            "title": session["title"],
-            "kind": source["kind"],
-            "tool": source["tool"],
-            "pid": source["pid"],
-            "tool_name": source["tool_name"],
-            "exit_code": source["exit_code"],
-            "emitted_at_ms": source["emitted_at_ms"],
-            "event_source": source["event_source"],
-            "hook_payload": source["hook_payload"],
-            "agent": session["activity"],
-            "activity_source": session["activity_source"],
-            "status": session["status"],
-            "outcome": session["outcome"],
-            "runtime_id": session["runtime_id"],
-            "foreground_runtime_id": session["foreground_runtime_id"],
-            "declared_status": session["declared_status"],
-            "program_status_capable": session["program_status_capable"],
-            "program_status_reported": session["program_status_reported"],
-            "facts": session["facts"],
-            "updated_at_ms": session["updated_at_ms"],
-            "notify": projection
-                .notification
-                .as_ref()
-                .map(crate::notifications::Notification::to_value),
-        });
+    pub fn publish(&self, projection: &crate::state::Projection) {
+        let frame = projection.to_frame();
         self.bus.broadcast(&frame);
         self.report(vec![SessionReport {
             kind: paneflow_api::methods::events::AGENT_PROJECTION.to_string(),

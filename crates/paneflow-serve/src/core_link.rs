@@ -153,12 +153,11 @@ fn follow_in_server(
         host.unsubscribe_agents(subscription.id);
         return "the worker stopped reading".to_string();
     }
-    let sessions = host
-        .agent_snapshot()
-        .into_iter()
-        .filter_map(|entry| serde_json::to_value(entry).ok())
-        .collect();
+    let (sessions, streamed) = snapshot_beside(host, &subscription.frames);
     let ended = send(tx, CoreFrame::Snapshot(sessions)).and_then(|()| {
+        for frame in streamed {
+            forward(tx, frame)?;
+        }
         loop {
             match subscription.frames.recv_timeout(STREAM_READ_TIMEOUT) {
                 Ok(frame) => forward(tx, frame)?,
@@ -174,6 +173,41 @@ fn follow_in_server(
     match ended {
         Ok(()) => "the server ended the agent stream".to_string(),
         Err(reason) => reason,
+    }
+}
+
+fn snapshot_beside(host: &SessionHost, stream: &Receiver<Value>) -> (Vec<Value>, Vec<Value>) {
+    let mut sessions: Vec<Value> = host
+        .agent_snapshot()
+        .into_iter()
+        .filter_map(|entry| serde_json::to_value(entry).ok())
+        .collect();
+    let streamed: Vec<Value> = stream.try_iter().collect();
+    for row in &mut sessions {
+        leave_streamed_events_to_the_stream(row, &streamed);
+    }
+    (sessions, streamed)
+}
+
+fn leave_streamed_events_to_the_stream(row: &mut Value, streamed: &[Value]) {
+    let Some(first_streamed) = streamed
+        .iter()
+        .filter(|frame| frame["type"] == "event" && frame["session"] == row["session"])
+        .find_map(|frame| frame["revision"].as_u64())
+    else {
+        return;
+    };
+    let Some(hook) = row["last_hook"].as_object_mut() else {
+        return;
+    };
+    for field in ["activity_event", "event"] {
+        if hook
+            .get(field)
+            .and_then(|event| event["revision"].as_u64())
+            .is_some_and(|revision| revision >= first_streamed)
+        {
+            hook.remove(field);
+        }
     }
 }
 
@@ -268,6 +302,36 @@ mod tests {
             1,
             "the follower thread still holds the host after its reader left"
         );
+    }
+
+    #[test]
+    fn hook_events_accepted_while_the_link_opens_are_left_to_the_stream_in_order() {
+        let home = tempfile::tempdir().unwrap();
+        let host = crate::test_host::host(home.path());
+        let session = crate::test_host::live_shell(&host, home.path());
+        crate::test_host::report_hook(&host, &session, "ai.prompt_submit", "before the link");
+        let subscription = host.follow_agents();
+        for marker in ["first", "second", "third"] {
+            crate::test_host::report_hook(&host, &session, "ai.notification", marker);
+        }
+
+        let (sessions, streamed) = snapshot_beside(&host, &subscription.frames);
+        let mut state = crate::state::WorkerState::new(home.path());
+        let mut announced = state.apply_core_snapshot(&sessions);
+        announced.extend(
+            streamed
+                .iter()
+                .filter_map(|frame| state.apply_core_event(frame)),
+        );
+
+        let markers: Vec<&str> = announced
+            .iter()
+            .filter_map(|projection| {
+                projection.hook_event.as_ref()?["hook_payload"]["marker"].as_str()
+            })
+            .collect();
+        assert_eq!(markers, ["first", "second", "third"]);
+        host.stop(&session, None).unwrap();
     }
 
     #[test]

@@ -632,8 +632,78 @@ fn notice_between(previous: Status, current: Status) -> Option<Notice> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
     pub session: Value,
+    pub hook_event: Option<Value>,
     pub notification: Option<Notification>,
     pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreRows {
+    StreamStart,
+    Streamed,
+    PolledBesideTheStream,
+}
+
+impl CoreRows {
+    fn lists_every_session(self) -> bool {
+        self != Self::Streamed
+    }
+
+    fn stands_in_for_missed_events(self) -> bool {
+        self == Self::StreamStart
+    }
+
+    fn may_overtake_streamed_events(self) -> bool {
+        self == Self::PolledBesideTheStream
+    }
+}
+
+impl Projection {
+    fn with_its_notification_ahead_of_its_hook_event(mut self) -> Vec<Self> {
+        let Some(notification) = self.notification.take_if(|_| self.hook_event.is_some()) else {
+            return vec![self];
+        };
+        let notifying = Self {
+            session: self.session.clone(),
+            hook_event: None,
+            notification: Some(notification),
+            changed: true,
+        };
+        vec![notifying, self]
+    }
+
+    pub fn to_frame(&self) -> Value {
+        let session = &self.session;
+        let source = self.hook_event.as_ref().unwrap_or(&Value::Null);
+        json!({
+            "type": "event",
+            "session": session["session"],
+            "title": session["title"],
+            "kind": source["kind"],
+            "tool": source["tool"],
+            "pid": source["pid"],
+            "tool_name": source["tool_name"],
+            "exit_code": source["exit_code"],
+            "emitted_at_ms": source["emitted_at_ms"],
+            "event_source": source["event_source"],
+            "hook_payload": source["hook_payload"],
+            "agent": session["activity"],
+            "activity_source": session["activity_source"],
+            "status": session["status"],
+            "outcome": session["outcome"],
+            "runtime_id": session["runtime_id"],
+            "foreground_runtime_id": session["foreground_runtime_id"],
+            "declared_status": session["declared_status"],
+            "program_status_capable": session["program_status_capable"],
+            "program_status_reported": session["program_status_reported"],
+            "facts": session["facts"],
+            "updated_at_ms": session["updated_at_ms"],
+            "notify": self
+                .notification
+                .as_ref()
+                .map(crate::notifications::Notification::to_value),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -840,11 +910,15 @@ impl WorkerState {
     }
 
     pub fn apply_core_snapshot(&mut self, entries: &[Value]) -> Vec<Projection> {
-        self.apply_core_rows(entries, true)
+        self.apply_core_rows(entries, CoreRows::StreamStart)
+    }
+
+    pub fn apply_core_poll(&mut self, entries: &[Value]) -> Vec<Projection> {
+        self.apply_core_rows(entries, CoreRows::PolledBesideTheStream)
     }
 
     pub fn apply_core_session(&mut self, entry: &Value) -> Vec<Projection> {
-        self.apply_core_rows(std::slice::from_ref(entry), false)
+        self.apply_core_rows(std::slice::from_ref(entry), CoreRows::Streamed)
     }
 
     pub fn forget_core_session(&mut self, session: &SessionId) -> bool {
@@ -852,10 +926,10 @@ impl WorkerState {
         self.sessions.remove(session).is_some()
     }
 
-    fn apply_core_rows(&mut self, entries: &[Value], prune: bool) -> Vec<Projection> {
+    fn apply_core_rows(&mut self, entries: &[Value], source: CoreRows) -> Vec<Projection> {
         let mut seen = BTreeSet::new();
         let mut discovered = BTreeSet::new();
-        let mut recovered = BTreeMap::new();
+        let mut recovered: BTreeMap<SessionId, Vec<Projection>> = BTreeMap::new();
         let mut foreground_moved = BTreeSet::new();
         let mut program_status_moved = BTreeSet::new();
         for raw in entries {
@@ -867,9 +941,11 @@ impl WorkerState {
             };
             seen.insert(session.clone());
             if let Some(held) = self.sessions.get(&session)
-                && raw["generation"]
-                    .as_u64()
-                    .is_some_and(|generation| generation < held.generation.get())
+                && raw["generation"].as_u64().is_some_and(|generation| {
+                    generation < held.generation.get()
+                        || (source.may_overtake_streamed_events()
+                            && generation > held.generation.get())
+                })
             {
                 continue;
             }
@@ -941,11 +1017,14 @@ impl WorkerState {
             if missed_turn {
                 self.count_missed_turn(&session);
             }
-            for field in ["activity_event", "event"] {
-                if let Some(frame) = raw["last_hook"][field].as_object()
-                    && let Some(projection) = self.apply_core_event(&Value::Object(frame.clone()))
-                {
-                    recovered.insert(session.clone(), projection);
+            if source.stands_in_for_missed_events() {
+                for field in ["activity_event", "event"] {
+                    if let Some(projection) = self.apply_core_event(&raw["last_hook"][field]) {
+                        recovered
+                            .entry(session.clone())
+                            .or_default()
+                            .push(projection);
+                    }
                 }
             }
             let foreground_after = self
@@ -956,27 +1035,38 @@ impl WorkerState {
                 foreground_moved.insert(session.clone());
             }
         }
-        if prune {
+        if source.lists_every_session() {
             self.sessions.retain(|session, _| seen.contains(session));
         }
         self.reconcile_adopted_activity();
         let now = now_ms();
-        seen.into_iter()
-            .filter_map(|session| {
-                let mut projection = self.derive(&session, now)?;
-                let recovered_event = recovered.contains_key(&session);
-                if let Some(recovery) = recovered.remove(&session) {
-                    projection.changed |= recovery.changed;
-                    projection.notification = projection.notification.or(recovery.notification);
-                }
-                let announce = (projection.changed
-                    && (recovered_event || !discovered.contains(&session)))
-                    || projection.notification.is_some()
-                    || foreground_moved.contains(&session)
-                    || program_status_moved.contains(&session);
-                announce.then_some(projection)
-            })
-            .collect()
+        let mut announced = Vec::new();
+        for session in seen {
+            let mut recoveries = recovered.remove(&session).unwrap_or_default();
+            let latest = recoveries.pop();
+            announced.extend(
+                recoveries
+                    .into_iter()
+                    .flat_map(Projection::with_its_notification_ahead_of_its_hook_event),
+            );
+            let Some(mut projection) = self.derive(&session, now) else {
+                continue;
+            };
+            if let Some(latest) = latest {
+                projection.changed = true;
+                projection.notification = projection.notification.or(latest.notification);
+                projection.hook_event = latest.hook_event;
+            }
+            if projection.hook_event.is_some()
+                || (projection.changed && !discovered.contains(&session))
+                || projection.notification.is_some()
+                || foreground_moved.contains(&session)
+                || program_status_moved.contains(&session)
+            {
+                announced.extend(projection.with_its_notification_ahead_of_its_hook_event());
+            }
+        }
+        announced
     }
 
     fn count_missed_turn(&mut self, session: &SessionId) {
@@ -1045,6 +1135,7 @@ impl WorkerState {
         }
         let mut projection = self.derive(&event.session, now_ms)?;
         projection.changed = true;
+        projection.hook_event = Some(frame.clone());
         Some(projection)
     }
 
@@ -1110,6 +1201,7 @@ impl WorkerState {
         }
         let projection = Projection {
             session: entry.to_value(),
+            hook_event: None,
             notification,
             changed: !settled,
         };
@@ -2121,6 +2213,31 @@ mod tests {
         state.apply_core_snapshot(&[
             json!({"session": session, "generation": 1, "lifecycle": "running"}),
         ]);
+        assert_eq!(
+            state.get(&session).unwrap().generation,
+            SessionGeneration::FIRST.next()
+        );
+    }
+
+    #[test]
+    fn a_poll_that_already_shows_the_restarted_pane_keeps_the_queued_event_of_the_previous_run() {
+        let home = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[core_row(&session)]);
+        let mut restarted = core_row(&session);
+        restarted["generation"] = json!(2);
+        let mut goodbye = frame(&session, "ai.session_end", "SessionEnd", json!({}));
+        goodbye["generation"] = json!(1);
+        goodbye["revision"] = json!(1);
+
+        state.apply_core_poll(&[restarted.clone()]);
+        let announced = state
+            .apply_core_event(&goodbye)
+            .expect("the queued event is announced");
+
+        assert_eq!(announced.hook_event, Some(goodbye));
+        state.apply_core_session(&restarted);
         assert_eq!(
             state.get(&session).unwrap().generation,
             SessionGeneration::FIRST.next()
