@@ -1531,6 +1531,28 @@ mod tests {
             id,
             "a caller outside every pane is not a competing agent"
         );
+        for kind in ["script", "action"] {
+            let id = pending(
+                worker
+                    .request_prompt(
+                        agent_question(Some("forged"), kind),
+                        &pane("a-shell"),
+                        crate::layout_authority::ConnectionId::INTERNAL,
+                    )
+                    .unwrap(),
+            );
+            let shown = window
+                .frames
+                .try_recv()
+                .expect("the window is shown the question");
+            assert_eq!(shown["origin"]["kind"], kind);
+            assert_eq!(shown["origin"]["session"], "a-shell", "{shown}");
+            assert!(worker.wait_prompt(id, None, &pane("forged")).is_err());
+            assert_eq!(
+                pending(worker.wait_prompt(id, None, &pane("a-shell")).unwrap()),
+                id
+            );
+        }
         let agent = paneflow_config::schema::SessionId::new();
         apply(
             worker,

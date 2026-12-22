@@ -1,7 +1,8 @@
 use serde_json::Value;
 
-use crate::descriptor::{Audience, Descriptor, Gate, ScopeRule};
+use crate::descriptor::{Audience, Descriptor, Gate, Method, ScopeRule};
 use crate::grants::{GrantView, pane_gates};
+use crate::methods::session::AgentEvent;
 use crate::policy::{Gates, Policy};
 use crate::principal::Principal;
 
@@ -16,6 +17,7 @@ pub const UNVERIFIED_ANSWERS: [&str; 3] =
 const SCOPE_SESSION: &str = "scope_session";
 pub const SCOPE_SESSION_ONLY: &str = "scope_session_only";
 const SOURCE_SESSION: &str = "source_session";
+const AGENT_EVENT: &str = <AgentEvent as Method>::SPEC.name;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
@@ -76,6 +78,14 @@ impl Decision {
 
 fn param_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str)
+}
+
+fn source_param(method: &str) -> &'static str {
+    if method == AGENT_EVENT {
+        "session"
+    } else {
+        SOURCE_SESSION
+    }
 }
 
 fn admits_audience(principal: &Principal, audience: Audience) -> bool {
@@ -191,7 +201,7 @@ fn decide(
     }
     let scope = match principal {
         Principal::Pane { session, workspace } => {
-            if param_str(params, SOURCE_SESSION).is_some_and(|source| source != session) {
+            if param_str(params, source_param(spec.name)).is_some_and(|source| source != session) {
                 return Decision::Refused {
                     reason: Refusal::SourceMismatch,
                 };
@@ -286,7 +296,8 @@ pub fn unverified_message(method: &str, principal: &Principal) -> String {
 }
 
 pub fn source_mismatch_message(method: &str) -> String {
-    format!("{method} refused: source_session must be the calling pane's own session")
+    let source = source_param(method);
+    format!("{method} refused: {source} must be the calling pane's own session")
 }
 
 #[cfg(test)]
@@ -427,6 +438,27 @@ mod tests {
             ),
             Decision::Allowed { .. }
         ));
+    }
+
+    #[test]
+    fn a_pane_announces_only_the_agent_events_of_its_own_session() {
+        let event = Descriptor::of::<session::AgentEvent>();
+        let open = Policy {
+            ai_unrestricted: true,
+            ..Policy::default()
+        };
+        let announced = |principal: &Principal, session: &str| {
+            authorize(
+                principal,
+                &event,
+                &json!({"session": session, "kind": "ai.stop"}),
+                &open,
+            )
+            .label()
+        };
+        assert_eq!(announced(&pane(), "s-2"), "refused:source_mismatch");
+        assert_eq!(announced(&pane(), "s-1"), "allowed:instance");
+        assert_eq!(announced(&Principal::External, "s-2"), "allowed:instance");
     }
 
     fn held(

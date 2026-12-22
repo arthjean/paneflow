@@ -966,7 +966,12 @@ pub(crate) fn authorize_request(
         Decision::Refused {
             reason: Refusal::GateClosed { .. },
         } => Ok(host.permissions_for(ungated)),
-        Decision::Refused { reason } => Err(refusal_envelope(id, method, principal, reason)),
+        Decision::Refused { reason } => {
+            if method == METHOD_AGENT_EVENT && reason == Refusal::SourceMismatch {
+                host.report_foreign_agent_event(principal, params);
+            }
+            Err(refusal_envelope(id, method, principal, reason))
+        }
         Decision::Allowed { scope, gates } => {
             if let Some(notice) = paneflow_api::policy::deprecation_notice(&policy, &gates) {
                 log::warn!("paneflow-host: {notice}");

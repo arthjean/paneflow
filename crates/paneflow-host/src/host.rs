@@ -76,6 +76,7 @@ struct SeedLedger {
     removed: bool,
     receipts: VecDeque<(u64, u64)>,
     refusal_reported_for: Option<SessionGeneration>,
+    foreign_event_reported: bool,
 }
 
 #[derive(Default)]
@@ -1428,6 +1429,43 @@ impl SessionHost {
                     .and_then(paneflow_agent_config::runtime_by_id)
             })
             .and_then(|runtime| runtime.detection.command_aliases.first().copied())
+    }
+
+    pub(crate) fn report_foreign_agent_event(
+        &self,
+        principal: &paneflow_api::Principal,
+        params: &Value,
+    ) {
+        let paneflow_api::Principal::Pane { session, .. } = principal else {
+            return;
+        };
+        let Some(ledger) = SessionId::parse(session)
+            .ok()
+            .and_then(|caller| Some(Arc::clone(&self.lock_sessions().get(&caller)?.seed)))
+        else {
+            return;
+        };
+        let reported = std::mem::replace(
+            &mut ledger
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .foreign_event_reported,
+            true,
+        );
+        if reported {
+            return;
+        }
+        let named = params
+            .get("session")
+            .and_then(Value::as_str)
+            .and_then(|raw| SessionId::parse(raw).ok())
+            .map_or_else(
+                || "an invalid session".to_string(),
+                |named| format!("session {named}"),
+            );
+        log::warn!(
+            "paneflow-host: agent event rejected from session {session}: it names {named}, and a pane announces only its own agent; further rejections from this session are not logged"
+        );
     }
 
     pub fn ingest_agent_event(&self, event: &AgentEvent) -> Result<Value, HostError> {

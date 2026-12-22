@@ -30,6 +30,7 @@ mod lifecycle;
 mod linux_kernel_matrix;
 mod msi_upgrade;
 mod one_server;
+mod own_agent_events;
 #[path = "../../paneflow-host/tests/ownership_probes.rs"]
 mod ownership_probes;
 #[path = "../../paneflow-host/tests/pane_authorization.rs"]

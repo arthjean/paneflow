@@ -377,7 +377,12 @@ impl crate::server::Worker {
             .filter(|session| recognized.is_some() || self.agent_runs_in(session))
             .map(str::to_string);
         if !claims_agent && pane_agent.is_none() {
-            return origin;
+            return origin.map(|mut origin| {
+                if origin.session.is_some() {
+                    origin.session = asker_session(&origin, principal);
+                }
+                origin
+            });
         }
         let origin = origin.unwrap_or(PromptOrigin {
             kind: OriginKind::Agent,
