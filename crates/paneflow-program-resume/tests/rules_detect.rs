@@ -40,7 +40,7 @@ fn argv(words: &[&str]) -> Vec<String> {
 fn context() -> EvaluationContext<'static> {
     EvaluationContext::new(PathStyle::Unix)
         .with_home("/home/u")
-        .with_cwd("/home/u/code/rex")
+        .with_cwd("/home/u/code/project")
 }
 
 fn detected(rules: &[Rule], words: &[&str]) -> Verdict {

@@ -1503,7 +1503,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_geometry_matches_rex_in_every_interface_style() {
+    fn menu_geometry_is_consistent_across_interface_styles() {
         with_surface_shape(|| {
             assert_eq!(
                 frame_corner(crate::app::constants::SETTINGS_CARD_RADIUS),

@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn rex_shells_are_the_nineteen_names() {
+    fn the_shell_list_has_nineteen_names() {
         for shell in [
             "sh",
             "bash",
@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn directories_are_written_as_rex_writes_them() {
+    fn directory_labels_shorten_only_the_home_prefix() {
         let windows = Some("C:\\Users\\a");
         let cases = [
             ("c:\\users\\A", windows, "~"),

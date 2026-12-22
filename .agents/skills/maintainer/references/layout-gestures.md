@@ -12,7 +12,7 @@ Each line gives the gesture and the result it must give. A difference from
 0.20.0 is a regression, unless the line says the behavior changed on purpose.
 
 A ticked line was observed by hand on Windows 11 on 2026-12-15, during the
-review of EP-005 of `tasks/prd-rex-client-server.md` (changelog 1.13), on a
+review of EP-005 (changelog 1.13), on a
 debug build in its own home. Linux and macOS have not been run by hand yet.
 
 ## Split

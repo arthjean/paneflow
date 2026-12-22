@@ -1092,7 +1092,7 @@ mod tests {
         assert_eq!(
             (slots[0].width, slots[0].height),
             (20., 16.),
-            "the front tile is the 20 by 16 tab icon card of Rex"
+            "the front tile uses the 20 by 16 tab icon card"
         );
         for pair in slots.windows(2) {
             let (front, back) = (pair[0], pair[1]);

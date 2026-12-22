@@ -3880,7 +3880,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rounded_pane_tab_hovers_to_the_text_color_at_eight_percent_as_rex_does() {
+    fn a_rounded_pane_tab_hovers_to_the_text_color_at_eight_percent() {
         use crate::ui_primitives::interface_style::{Shape, scoped};
         let channels = |color: gpui::Hsla| {
             let color = gpui::Rgba::from(color);

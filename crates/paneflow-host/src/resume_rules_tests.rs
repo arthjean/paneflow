@@ -361,7 +361,7 @@ fn except_lists_the_19_subcommands_and_their_aliases() {
 }
 
 #[test]
-fn the_codex_rule_is_rex_command_plus_the_catalog_update_check() {
+fn the_codex_rule_includes_the_catalog_update_check() {
     let config = ResumeConfig::from_text(None);
     let rule = config.rules.rule("codex").expect("the codex rule");
     assert_eq!(

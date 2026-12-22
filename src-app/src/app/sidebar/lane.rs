@@ -456,7 +456,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_working_dots_follow_rex_curve_on_the_animation_grid() {
+    fn the_working_dots_follow_the_opacity_curve_on_the_animation_grid() {
         let at = |ms: u64, dot: usize| working_dot_opacity(Duration::from_millis(ms), dot);
         let close = |value: f32, expected: f32| (value - expected).abs() < 1e-4;
         assert!(close(at(0, 0), 0.30), "the cycle starts at rest");

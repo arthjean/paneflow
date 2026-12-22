@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn default_light_carries_every_color_of_rex_default_light() {
+    fn default_light_matches_the_reference_palette() {
         let p = default_light();
         assert_eq!(p.name, "Default Light");
         assert_eq!(p.appearance, PaletteAppearance::Light);
@@ -424,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn default_dark_carries_rex_default_dark_with_four_reds_and_a_grey_made_legible() {
+    fn default_dark_adjusts_four_reds_and_a_gray_for_contrast() {
         let p = default_dark();
         assert_eq!(p.name, "Default Dark");
         assert_eq!(p.appearance, PaletteAppearance::Dark);
@@ -625,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_selection_reproduces_the_fill_rex_paints_from_the_same_accent() {
+    fn the_selection_fill_uses_the_theme_accent() {
         let theme = with_accent_selection(default_dark(), h(0x5c75a1));
         let painted = channels(theme.background.blend(theme.terminal_selection_background));
         for (channel, expected) in painted.iter().zip([0xa8, 0xb6, 0xcf]) {

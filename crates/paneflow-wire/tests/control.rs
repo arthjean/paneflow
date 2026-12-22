@@ -216,7 +216,7 @@ fn a_failing_request_answers_an_error_with_code_message_and_status() {
 }
 
 #[test]
-fn every_error_code_is_one_of_rex_codes_with_its_status() {
+fn every_error_code_has_its_protocol_status() {
     use paneflow_wire::ErrorCode;
     let pairs: Vec<(&str, u16)> = ErrorCode::ALL
         .iter()

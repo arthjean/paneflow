@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rex_prettifies_console_titles_and_shell_names() {
+    fn tab_labels_prettify_console_titles_and_shell_names() {
         assert_eq!(
             pretty("C:\\Program Files\\PowerShell\\7\\pwsh.exe"),
             "PowerShell"

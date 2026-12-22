@@ -351,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn rex_orders_idle_done_working_error_blocked() {
+    fn pane_state_orders_idle_done_working_error_blocked() {
         assert!(PaneState::Idle < PaneState::Done);
         assert!(PaneState::Done < PaneState::Working);
         assert!(PaneState::Working < PaneState::Error);
