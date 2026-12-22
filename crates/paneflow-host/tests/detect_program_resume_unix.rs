@@ -14,6 +14,7 @@ use paneflow_program_resume::{Record, RecordId, RecordSource};
 use crate::resumed::accepted_resume;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
+const WAITING_SCRIPT: &str = "waiting-script";
 
 fn built(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_paneflow-server"))
@@ -51,6 +52,7 @@ struct Bench {
     _outside: tempfile::TempDir,
     helpers: PathBuf,
     tools: PathBuf,
+    installed: PathBuf,
     work: PathBuf,
     host: Option<std::process::Child>,
 }
@@ -92,6 +94,7 @@ impl Bench {
         )
         .unwrap();
         std::fs::write(home.join("paneflow.json"), "{}").unwrap();
+        let installed = tools.join(program);
         let mut bench = Self {
             program,
             home,
@@ -99,11 +102,73 @@ impl Bench {
             _outside: outside,
             helpers,
             tools,
+            installed,
             work,
             host: None,
         };
         bench.start_host();
         bench
+    }
+
+    fn behind_a_wrapper_script(program: &'static str) -> Self {
+        let mut bench = Self::new(program);
+        let real = bench.move_the_program_aside();
+        bench.write_waiting_script(&format!("exec '{}' \"$@\"", real.display()));
+        bench.installed = real;
+        bench
+    }
+
+    fn behind_a_script_that_installs_over_itself(program: &'static str) -> Self {
+        let bench = Self::new(program);
+        let real = bench.move_the_program_aside();
+        bench.write_waiting_script(&format!(
+            "mv '{}' \"$0\"\nexec \"$0\" \"$@\"",
+            real.display()
+        ));
+        bench
+    }
+
+    fn move_the_program_aside(&self) -> PathBuf {
+        let real = self.tools.join("downloaded").join(self.program);
+        std::fs::create_dir(real.parent().unwrap()).unwrap();
+        std::fs::rename(self.tools.join(self.program), &real).unwrap();
+        real
+    }
+
+    fn write_waiting_script(&self, start_the_program: &str) {
+        let script = self.tools.join(self.program);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/bash\nif [ ! -e '{}' ]; then\nprintf '\\033]7501;state=idle:app={WAITING_SCRIPT}\\007'\nread -r _\nfi\n{start_the_program}\n",
+                self.script_release().display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+
+    fn release_the_script_after_a_scan_read_it(&self, session: &SessionId, folder: &Path) {
+        self.summary_until(
+            session,
+            "a scan reading the job of the waiting script",
+            |summary| {
+                summary
+                    .manifest
+                    .declared_status
+                    .as_ref()
+                    .is_some_and(|status| status.app == WAITING_SCRIPT)
+            },
+        );
+        std::fs::write(self.script_release(), "").unwrap();
+        self.type_line(session, "go");
+        self.started(folder);
+        self.type_line(session, "typed after the exec");
+    }
+
+    fn script_release(&self) -> PathBuf {
+        self.work.join("released")
     }
 
     fn start_host(&mut self) {
@@ -248,19 +313,33 @@ fn assert_a_shimmed_program_is_detected_and_restored(
 }
 
 fn assert_the_shim_of_the_bench_is_detected_and_restored(
-    mut bench: Bench,
+    bench: Bench,
     typed: &[&str],
     restored: &[&str],
 ) {
-    let program = bench.program;
     let folder = bench.work.join("shimmed");
-    std::fs::create_dir_all(&folder).unwrap();
-    let session = bench.create_bash(&folder);
-    bench.type_line(&session, &[&[program][..], typed].concat().join(" "));
-    let (argv, pid) = bench.started(&folder);
+    let session = type_the_program(&bench, &folder, typed);
+    assert_the_running_program_is_detected_and_restored(bench, &session, &folder, typed, restored);
+}
+
+fn type_the_program(bench: &Bench, folder: &Path, typed: &[&str]) -> SessionId {
+    std::fs::create_dir_all(folder).unwrap();
+    let session = bench.create_bash(folder);
+    bench.type_line(&session, &[&[bench.program][..], typed].concat().join(" "));
+    session
+}
+
+fn assert_the_running_program_is_recorded_once(
+    bench: &Bench,
+    session: &SessionId,
+    folder: &Path,
+    typed: &[&str],
+) -> (RecordId, u32) {
+    let program = bench.program;
+    let (argv, pid) = bench.started(folder);
     assert_eq!(argv[1..], *typed);
 
-    let records = bench.detected_on_disk(&session, pid);
+    let records = bench.detected_on_disk(session, pid);
     assert_eq!(
         records.len(),
         1,
@@ -269,10 +348,11 @@ fn assert_the_shim_of_the_bench_is_detected_and_restored(
     let record = &records[0];
     assert_eq!(record.source, RecordSource::Detected);
     assert_eq!(record.owner.pid, pid);
+    assert_eq!(record.argv[1..], *typed);
     match &record.facts.executable {
         Fact::Known(executable) => assert_eq!(
             std::fs::canonicalize(executable).unwrap(),
-            std::fs::canonicalize(bench.tools.join(bench.program)).unwrap()
+            std::fs::canonicalize(&bench.installed).unwrap()
         ),
         Fact::Unreadable => panic!("the detected {program}'s executable was not read"),
     }
@@ -280,11 +360,22 @@ fn assert_the_shim_of_the_bench_is_detected_and_restored(
         record.facts.parents,
         Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell])
     );
-    let id = record.id;
+    (record.id, pid)
+}
 
-    let (chosen, resumed) = lose_and_restore(&mut bench, &session, &folder, pid, restored);
+fn assert_the_running_program_is_detected_and_restored(
+    mut bench: Bench,
+    session: &SessionId,
+    folder: &Path,
+    typed: &[&str],
+    restored: &[&str],
+) {
+    let program = bench.program;
+    let (id, pid) = assert_the_running_program_is_recorded_once(&bench, session, folder, typed);
+
+    let (chosen, resumed) = lose_and_restore(&mut bench, session, folder, pid, restored);
     assert_eq!(chosen, id);
-    let records = bench.detected_on_disk(&session, resumed);
+    let records = bench.detected_on_disk(session, resumed);
     assert_eq!(
         records.len(),
         1,
@@ -294,13 +385,13 @@ fn assert_the_shim_of_the_bench_is_detected_and_restored(
     match &records[0].facts.executable {
         Fact::Known(executable) => assert_eq!(
             std::fs::canonicalize(executable).unwrap(),
-            std::fs::canonicalize(bench.tools.join(bench.program)).unwrap()
+            std::fs::canonicalize(&bench.installed).unwrap()
         ),
         Fact::Unreadable => panic!("the resumed {program}'s executable was not read"),
     }
 
-    bench.type_line(&session, "typed after the resume");
-    let manifest = manifest_path(&bench.home, &session);
+    bench.type_line(session, "typed after the resume");
+    let manifest = manifest_path(&bench.home, session);
     wait_for("the typed line settling the resume attempt", || {
         let records = read_manifest(&manifest)
             .ok()?
@@ -313,7 +404,7 @@ fn assert_the_shim_of_the_bench_is_detected_and_restored(
             .then_some(())
     });
 
-    let (_, again) = lose_and_restore(&mut bench, &session, &folder, resumed, restored);
+    let (_, again) = lose_and_restore(&mut bench, session, folder, resumed, restored);
     kill_process(again);
 }
 
@@ -431,6 +522,43 @@ fn an_opencode_that_sends_no_report_is_detected_through_the_shim_and_comes_back_
 fn a_grok_started_through_the_shim_of_a_symlinked_state_home_comes_back_with_continue() {
     assert_the_shim_of_the_bench_is_detected_and_restored(
         Bench::with_home_behind_a_symlink("grok"),
+        &["--model", "x"],
+        &["--continue"],
+    );
+}
+
+#[test]
+fn a_grok_that_a_wrapper_script_execs_after_a_scan_read_that_script_is_recorded_once() {
+    let bench = Bench::behind_a_wrapper_script("grok");
+    let folder = bench.work.join("shimmed");
+    let session = type_the_program(&bench, &folder, &["--model", "x"]);
+    bench.release_the_script_after_a_scan_read_it(&session, &folder);
+    let (_, pid) =
+        assert_the_running_program_is_recorded_once(&bench, &session, &folder, &["--model", "x"]);
+    kill_process(pid);
+}
+
+#[test]
+fn a_grok_that_its_installer_script_execs_after_a_scan_read_that_script_comes_back_with_continue() {
+    let bench = Bench::behind_a_script_that_installs_over_itself("grok");
+    let folder = bench.work.join("shimmed");
+    let session = type_the_program(&bench, &folder, &["--model", "x"]);
+    bench.release_the_script_after_a_scan_read_it(&session, &folder);
+    assert_the_running_program_is_detected_and_restored(
+        bench,
+        &session,
+        &folder,
+        &["--model", "x"],
+        &["--continue"],
+    );
+}
+
+#[test]
+fn a_grok_that_its_installer_script_execs_at_once_comes_back_with_continue() {
+    let bench = Bench::behind_a_script_that_installs_over_itself("grok");
+    std::fs::write(bench.script_release(), "").unwrap();
+    assert_the_shim_of_the_bench_is_detected_and_restored(
+        bench,
         &["--model", "x"],
         &["--continue"],
     );

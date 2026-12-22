@@ -93,27 +93,25 @@ pub fn observe_foreground_runtime(
     session_leader: ProcessIdentity,
     foreground_process_group: Option<i32>,
 ) -> ForegroundRuntime {
-    observe_foreground(session_leader, foreground_process_group).0
+    runtime_of(walk_foreground_job(session_leader, foreground_process_group).as_ref())
 }
 
-fn observe_foreground(
+fn walk_foreground_job(
     session_leader: ProcessIdentity,
     foreground_process_group: Option<i32>,
-) -> (ForegroundRuntime, Vec<ForegroundCommand>) {
+) -> Option<ForegroundJob> {
     if session_leader.pid <= 1 || !session_leader.is_provably_live() {
-        return (ForegroundRuntime::Unobservable, Vec::new());
+        return None;
     }
     crate::work_counters::FOREGROUND_OBSERVATIONS.increment();
-    let Some(job) = platform::foreground_job(session_leader.pid, foreground_process_group) else {
-        return (ForegroundRuntime::Unobservable, Vec::new());
-    };
-    if !session_leader.is_provably_live() {
-        return (ForegroundRuntime::Unobservable, Vec::new());
-    }
-    (
-        ForegroundRuntime::Observed(identify_runtime_in_job(&job)),
-        commands_of(&job),
-    )
+    platform::foreground_job(session_leader.pid, foreground_process_group)
+        .filter(|_| session_leader.is_provably_live())
+}
+
+fn runtime_of(job: Option<&ForegroundJob>) -> ForegroundRuntime {
+    job.map_or(ForegroundRuntime::Unobservable, |job| {
+        ForegroundRuntime::Observed(identify_runtime_in_job(job))
+    })
 }
 
 fn commands_of(job: &ForegroundJob) -> Vec<ForegroundCommand> {
@@ -135,6 +133,80 @@ pub(crate) fn process_stamp(pid: u32) -> Option<(u64, String)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessImage {
+    started_at: u64,
+    name: String,
+    argv: Option<Vec<String>>,
+}
+
+impl ProcessImage {
+    fn read(pid: u32) -> Option<Self> {
+        let (started_at, name) = platform::leader_stamp(pid)?;
+        Some(Self {
+            started_at,
+            name,
+            argv: crate::process::process_argv(pid),
+        })
+    }
+
+    fn walked(process: &ForegroundProcess) -> Option<Self> {
+        Some(Self {
+            started_at: process.started_at?,
+            name: process.name.clone(),
+            argv: process.argv.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LaunchPath {
+    below_the_leader: Vec<(u32, ProcessImage)>,
+    children_of_launchers: Vec<(u32, Vec<u32>)>,
+}
+
+impl LaunchPath {
+    fn of(
+        job: &ForegroundJob,
+        is_launcher: impl Fn(u32, &str) -> bool,
+        children_of: impl Fn(u32) -> Vec<u32>,
+        group_of: impl Fn(u32) -> Option<u32>,
+    ) -> Option<Self> {
+        let walked = |pid: u32| job.processes.iter().find(|process| process.pid == pid);
+        let mut path = Self::default();
+        let mut pending = vec![walked(job.process_group)?];
+        while let Some(process) = pending.pop() {
+            if process.pid != job.process_group {
+                path.below_the_leader
+                    .push((process.pid, ProcessImage::walked(process)?));
+            }
+            if !is_launcher(process.pid, &process.name) {
+                continue;
+            }
+            let children = children_of(process.pid);
+            for child in &children {
+                match walked(*child) {
+                    Some(child) => pending.push(child),
+                    None if group_of(*child) == Some(job.process_group) => return None,
+                    None => {}
+                }
+            }
+            path.children_of_launchers.push((process.pid, children));
+        }
+        Some(path)
+    }
+
+    fn is_unchanged(&self) -> bool {
+        self.children_of_launchers
+            .iter()
+            .all(|(launcher, children)| platform::process_children(*launcher) == *children)
+            && self
+                .below_the_leader
+                .iter()
+                .all(|(pid, image)| ProcessImage::read(*pid).as_ref() == Some(image))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundLeader {
     pub process_group: u32,
     pub started_at: u64,
@@ -147,20 +219,31 @@ impl ForegroundLeader {
         let process_group = u32::try_from(foreground_process_group?)
             .ok()
             .filter(|group| *group > 1)?;
-        let (started_at, name) = platform::leader_stamp(process_group)?;
+        let ProcessImage {
+            started_at,
+            name,
+            argv,
+        } = ProcessImage::read(process_group)?;
         Some(Self {
             process_group,
             started_at,
             name,
-            argv: crate::process::process_argv(process_group),
+            argv,
         })
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ForegroundCache {
-    held: Option<(ForegroundLeader, ForegroundRuntime)>,
+    held: Option<HeldObservation>,
     commands: Vec<ForegroundCommand>,
+}
+
+#[derive(Debug, Clone)]
+struct HeldObservation {
+    leader: ForegroundLeader,
+    runtime: ForegroundRuntime,
+    launch_path: Option<LaunchPath>,
 }
 
 impl ForegroundCache {
@@ -168,8 +251,10 @@ impl ForegroundCache {
         &mut self,
         session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
+        is_launcher: impl Fn(u32, &str) -> bool,
     ) -> ForegroundRuntime {
         let leader = ForegroundLeader::read(foreground_process_group);
+        let leader_pid = leader.as_ref().map(|leader| leader.process_group);
         let mut walked = None;
         let runtime = self.reuse_or_observe(
             leader,
@@ -182,10 +267,21 @@ impl ForegroundCache {
             },
             platform::leader_runs_alone,
             || {
-                let (runtime, commands) =
-                    observe_foreground(session_leader, foreground_process_group);
-                walked = Some(commands);
-                runtime
+                let job = walk_foreground_job(session_leader, foreground_process_group);
+                let runtime = runtime_of(job.as_ref());
+                let launch_path = job
+                    .as_ref()
+                    .filter(|_| leader_pid.is_some_and(|pid| decided_by_leader(pid, &runtime)))
+                    .and_then(|job| {
+                        LaunchPath::of(
+                            job,
+                            is_launcher,
+                            platform::process_children,
+                            platform::process_group_of,
+                        )
+                    });
+                walked = Some(job.as_ref().map(commands_of).unwrap_or_default());
+                (runtime, launch_path)
             },
         );
         self.keep_commands(&runtime, walked);
@@ -213,38 +309,47 @@ impl ForegroundCache {
         leader: Option<ForegroundLeader>,
         session_leader_gone: impl FnOnce() -> Option<ForegroundRuntime>,
         leader_runs_alone: impl Fn(u32) -> bool,
-        observe: impl FnOnce() -> ForegroundRuntime,
+        observe: impl FnOnce() -> (ForegroundRuntime, Option<LaunchPath>),
     ) -> ForegroundRuntime {
-        let reusable = |leader: &ForegroundLeader, runtime: &ForegroundRuntime| {
-            decided_by_leader(leader, runtime) || leader_runs_alone(leader.process_group)
+        let reusable = |held: &HeldObservation| {
+            if decided_by_leader(held.leader.process_group, &held.runtime) {
+                held.launch_path
+                    .as_ref()
+                    .is_some_and(LaunchPath::is_unchanged)
+            } else {
+                leader_runs_alone(held.leader.process_group)
+            }
         };
-        if let (Some(leader), Some((held_leader, held))) = (leader.as_ref(), self.held.as_ref())
-            && leader == held_leader
-            && reusable(leader, held)
+        if let Some(held) = self
+            .held
+            .as_ref()
+            .filter(|held| leader.as_ref() == Some(&held.leader) && reusable(held))
         {
             match session_leader_gone() {
-                None => return held.clone(),
+                None => return held.runtime.clone(),
                 Some(unobservable) => {
                     self.held = None;
                     return unobservable;
                 }
             }
         }
-        let observed = observe();
-        self.held = match (leader, &observed) {
-            (Some(leader), ForegroundRuntime::Observed(_)) if reusable(&leader, &observed) => {
-                Some((leader, observed.clone()))
-            }
-            _ => None,
-        };
+        let (observed, launch_path) = observe();
+        self.held = leader
+            .filter(|_| observed != ForegroundRuntime::Unobservable)
+            .map(|leader| HeldObservation {
+                leader,
+                runtime: observed.clone(),
+                launch_path,
+            })
+            .filter(reusable);
         observed
     }
 }
 
-fn decided_by_leader(leader: &ForegroundLeader, runtime: &ForegroundRuntime) -> bool {
+fn decided_by_leader(leader_pid: u32, runtime: &ForegroundRuntime) -> bool {
     matches!(
         runtime,
-        ForegroundRuntime::Observed(Some(observation)) if observation.pid == leader.process_group
+        ForegroundRuntime::Observed(Some(observation)) if observation.pid == leader_pid
     )
 }
 
@@ -577,6 +682,19 @@ mod platform {
                 .all(|task_id| process_task_children(pid, task_id).is_empty())
     }
 
+    pub(super) fn process_children(pid: u32) -> Vec<u32> {
+        let mut children: Vec<u32> = process_task_ids(pid)
+            .into_iter()
+            .flat_map(|task_id| process_task_children(pid, task_id))
+            .collect();
+        children.sort_unstable();
+        children
+    }
+
+    pub(super) fn process_group_of(pid: u32) -> Option<u32> {
+        process_stat(pid).map(|stat| stat.process_group)
+    }
+
     fn parse_leader_stamp(stat: &str) -> Option<(u64, String)> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
@@ -676,6 +794,7 @@ mod platform {
     use super::{ForegroundJob, ForegroundProcess};
 
     const PROC_PGRP_ONLY: u32 = 2;
+    const PROC_PPID_ONLY: u32 = 6;
 
     pub(super) fn foreground_job(
         session_leader_pid: u32,
@@ -721,14 +840,28 @@ mod platform {
     }
 
     fn process_group_pids(process_group: u32) -> Vec<u32> {
+        list_pids(PROC_PGRP_ONLY, process_group)
+    }
+
+    pub(super) fn process_children(pid: u32) -> Vec<u32> {
+        let mut children = list_pids(PROC_PPID_ONLY, pid);
+        children.sort_unstable();
+        children
+    }
+
+    pub(super) fn process_group_of(pid: u32) -> Option<u32> {
+        process_bsdinfo(pid).map(|info| info.pbi_pgid)
+    }
+
+    fn list_pids(selector: u32, selected: u32) -> Vec<u32> {
         let mut capacity = 16usize;
         for _ in 0..8 {
             let mut pids = vec![0 as libc::pid_t; capacity];
             let buffer_bytes = pids.len() * std::mem::size_of::<libc::pid_t>();
             let returned_bytes = unsafe {
                 libc::proc_listpids(
-                    PROC_PGRP_ONLY,
-                    process_group,
+                    selector,
+                    selected,
                     pids.as_mut_ptr().cast::<libc::c_void>(),
                     buffer_bytes as libc::c_int,
                 )
@@ -810,6 +943,14 @@ mod platform {
 
     pub(super) fn leader_runs_alone(_pid: u32) -> bool {
         false
+    }
+
+    pub(super) fn process_children(_pid: u32) -> Vec<u32> {
+        Vec::new()
+    }
+
+    pub(super) fn process_group_of(_pid: u32) -> Option<u32> {
+        None
     }
 
     pub(super) fn foreground_job(
@@ -1194,9 +1335,44 @@ mod tests {
             |_| true,
             || {
                 *walks += 1;
-                result
+                (result, Some(LaunchPath::default()))
             },
         )
+    }
+
+    #[test]
+    fn the_launch_path_stops_at_the_first_program_that_is_not_a_launcher() {
+        let shimmed = job(vec![
+            process(100, 1, "grok", &["grok"]),
+            process(110, 100, "grok", &["/bin/bash", "/tools/grok"]),
+            process(120, 110, "node", &["node", "agent.js"]),
+            process(130, 120, "server", &["server"]),
+        ]);
+        let children_of = |pid: u32| match pid {
+            100 => vec![110],
+            110 => vec![120, 999],
+            120 => vec![130],
+            _ => Vec::new(),
+        };
+        let path = LaunchPath::of(
+            &shimmed,
+            |pid, _| pid <= 110,
+            children_of,
+            |outside| (outside == 999).then_some(999),
+        )
+        .expect("every child in the group was walked");
+        let watched: Vec<u32> = path.below_the_leader.iter().map(|(pid, _)| *pid).collect();
+        assert_eq!(watched, [110, 120], "an agent's own tools are not watched");
+        assert_eq!(
+            path.children_of_launchers,
+            [(100, vec![110]), (110, vec![120, 999])]
+        );
+
+        let missed = LaunchPath::of(&shimmed, |pid, _| pid <= 110, children_of, |_| Some(100));
+        assert_eq!(
+            missed, None,
+            "a child forked into the group during the walk forbids holding that walk"
+        );
     }
 
     #[test]
@@ -1213,6 +1389,35 @@ mod tests {
             assert_eq!(runtime, observed(CLAUDE));
         }
         assert_eq!(walks, 1);
+    }
+
+    #[test]
+    fn a_change_below_a_leader_that_names_the_runtime_walks_the_job_again() {
+        const ENDED: u32 = 0x7fff_fff0;
+        let mut cache = ForegroundCache::default();
+        let mut walks = 0;
+        for _ in 0..2 {
+            let runtime = cache.reuse_or_observe(
+                leader(100, 7, "claude"),
+                || None,
+                |_| true,
+                || {
+                    walks += 1;
+                    let script = ProcessImage {
+                        started_at: 9,
+                        name: "bash".to_string(),
+                        argv: None,
+                    };
+                    let launch_path = LaunchPath {
+                        below_the_leader: vec![(ENDED, script)],
+                        children_of_launchers: Vec::new(),
+                    };
+                    (observed(CLAUDE), Some(launch_path))
+                },
+            );
+            assert_eq!(runtime, observed(CLAUDE));
+        }
+        assert_eq!(walks, 2);
     }
 
     #[test]
@@ -1324,7 +1529,7 @@ mod tests {
             |_| true,
             || {
                 walks_after_gone += 1;
-                observed(CLAUDE)
+                (observed(CLAUDE), Some(LaunchPath::default()))
             },
         );
         assert_eq!(gone, ForegroundRuntime::Unobservable);
@@ -1351,7 +1556,7 @@ mod tests {
                 |_| alone.get(),
                 || {
                     *walks += 1;
-                    result
+                    (result, None)
                 },
             )
         };

@@ -199,6 +199,14 @@ pub fn running_program_kind(
     }
 }
 
+pub(crate) fn kind_of_running_process(
+    pid: u32,
+    name: &str,
+    helper_dir: Option<&str>,
+) -> ParentKind {
+    running_program_kind(os::executable(pid).as_deref(), Some(name), helper_dir)
+}
+
 pub fn parents_of(chain: &[paneflow_peer::Ancestor], helper_dir: Option<&str>) -> Vec<ParentKind> {
     chain
         .iter()

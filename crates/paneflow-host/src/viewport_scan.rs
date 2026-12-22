@@ -104,10 +104,11 @@ impl ViewportTracker {
         session_leader: ProcessIdentity,
         foreground_process_group: Option<i32>,
         program_status_capable: bool,
+        is_launcher: impl Fn(u32, &str) -> bool,
     ) -> Option<RuntimeObservation> {
         let walked = self
             .foreground
-            .observe(session_leader, foreground_process_group);
+            .observe(session_leader, foreground_process_group, is_launcher);
         held_unless_disproved(
             self.observation.as_ref(),
             walked,
@@ -352,6 +353,7 @@ fn publish_scan(
         target.runtime.process(),
         scan.foreground_process_group,
         scan.program_status_capable,
+        |pid, name| target.is_launcher(pid, name),
     );
     let commands = tracker.commands_to_detect();
     if !commands.is_empty() {

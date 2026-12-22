@@ -7,6 +7,7 @@ mod child;
 mod conformance;
 mod conpty;
 mod ctrl_c;
+mod foreground_walks_unix;
 mod pty_descriptor_inheritance;
 mod pty_signals;
 mod windows_layer_one;

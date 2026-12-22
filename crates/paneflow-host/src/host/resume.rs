@@ -22,6 +22,21 @@ use crate::runtime_observer::ForegroundCommand;
 
 pub(super) type OwnerKey = (SessionId, ProcessStamp);
 
+impl super::ScanTarget {
+    pub(crate) fn is_launcher(&self, pid: u32, name: &str) -> bool {
+        let helper_dir = self
+            .manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .launch
+            .env
+            .get(program_resume::HELPER_DIR_ENV)
+            .cloned();
+        crate::owner_facts::kind_of_running_process(pid, name, helper_dir.as_deref())
+            != ParentKind::Other
+    }
+}
+
 impl SessionHost {
     pub(super) fn ingest_program_resume(
         &self,
