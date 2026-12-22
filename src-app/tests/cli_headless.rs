@@ -350,6 +350,42 @@ fn a_layout_verb_that_carries_a_command_is_refused_with_no_window_as_with_one() 
 }
 
 #[test]
+fn api_call_runs_the_command_of_a_layout_split_once_with_no_window() {
+    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "notes"]);
+    let view = ok(home.path(), &["api", "call", "layout.view"]);
+    let target = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["id"];
+    let (ran, probe) = if cfg!(windows) {
+        ("echo pf-^ran", "echo pf-^probe")
+    } else {
+        ("echo pf-\"\"ran", "echo pf-\"\"probe")
+    };
+    let placeholder = 1_u64 << 52;
+    let request = json!({"ops": [{"op": "split", "target": target, "direction": "horizontal",
+        "edge": "after", "focus": false, "pane": {"id": placeholder, "active": 0, "surfaces": [
+            {"id": placeholder + 1, "definition": {"surface_type": "terminal", "command": ran}}]}}]});
+    let applied = ok(
+        home.path(),
+        &[
+            "api",
+            "call",
+            "layout.apply",
+            "--args",
+            &request.to_string(),
+        ],
+    );
+    let surface = applied["ids"][(placeholder + 1).to_string()].to_string();
+    printed_line(home.path(), &surface, "pf-ran");
+    ok(home.path(), &["send", &surface, probe, "--submit"]);
+    printed_line(home.path(), &surface, "pf-probe");
+    let text = ok_text(home.path(), &["read", &surface, "--raw"]);
+    let runs = text.lines().filter(|line| line.trim() == "pf-ran").count();
+    assert_eq!(runs, 1, "{text}");
+    server.stop();
+}
+
+#[test]
 fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().join("repo");

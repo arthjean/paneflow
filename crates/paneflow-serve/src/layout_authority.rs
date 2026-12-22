@@ -20,6 +20,7 @@ use crate::launcher::{
     HeldLayout, LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter,
 };
 use crate::registry::ServeError;
+use crate::typing::Typed;
 
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 pub const MAX_LAYOUT_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -101,6 +102,7 @@ pub struct BatchOutcome {
     pub revisions: BTreeMap<String, u64>,
     pub ids: BTreeMap<String, u64>,
     pub events: Vec<PublishedEvent>,
+    pub to_type: Vec<Typed>,
     pub launch_error: Option<ServeError>,
 }
 
@@ -1598,20 +1600,27 @@ impl LayoutAuthority {
                 Some((surface, inputs))
             })
             .collect();
+        let mut to_type = Vec::new();
         let mut launch_error = None;
         if !launches.is_empty() {
             match self.starter.connect() {
                 Ok(mut link) => {
                     for (surface, inputs) in launches {
+                        let session = SessionId::new();
                         match self.start_session(
                             link.as_mut(),
                             &state,
                             surface,
-                            SessionId::default(),
+                            session.clone(),
                             inputs,
                             true,
                         ) {
-                            Ok(started) => events.extend(started.events),
+                            Ok(started) => {
+                                events.extend(started.events);
+                                to_type.extend(state.surface(surface).and_then(|known| {
+                                    Typed::from_definition(session, &known.definition)
+                                }));
+                            }
                             Err(error) => launch_error = Some(error),
                         }
                     }
@@ -1640,6 +1649,7 @@ impl LayoutAuthority {
                 .map(|(placeholder, id)| (placeholder.to_string(), id))
                 .collect(),
             events,
+            to_type,
             launch_error,
         })
     }

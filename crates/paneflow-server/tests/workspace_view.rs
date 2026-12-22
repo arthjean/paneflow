@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "workspace_view/launch_input.rs"]
+mod launch_input;
 #[path = "workspace_view/round_trip.rs"]
 mod round_trip;
 
@@ -1067,9 +1069,25 @@ fn surface_session(link: &Link, workspace: u64, surface: u64) -> String {
     }
 }
 
-fn split_running(link: &Link, target: u64, placeholder: u64, command: String) -> (u64, u64) {
-    let definition = json!({"surface_type": "terminal", "command": command});
-    split_defined(link, target, placeholder, definition)
+fn split_running_idle(link: &Link, workspace: u64, target: u64, placeholder: u64) -> (u64, u64) {
+    let definition = json!({"surface_type": "terminal", "command": format!("{} idle", fixture())});
+    let (pane, surface) = split_defined(link, target, placeholder, definition);
+    let session = surface_session(link, workspace, surface);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let read = call(link, "surface.read", json!({"session": session}));
+        if read["text"]
+            .as_str()
+            .is_some_and(|text| text.lines().any(|line| line.trim_end() == "fixture idle"))
+        {
+            return (pane, surface);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the idle program never started: {read}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn split_shell(link: &Link, target: u64, placeholder: u64) -> (u64, u64) {
@@ -1305,7 +1323,7 @@ fn surface_event_targets_a_live_layout_surface_and_rejects_malformed_input() {
         "{screen}"
     );
     assert_eq!(refused["sent"], false);
-    split_running(&link, pane, PLACEHOLDER + 20, format!("{} idle", fixture()));
+    split_running_idle(&link, workspace, pane, PLACEHOLDER + 20);
     call(
         &link,
         "layout.apply",
@@ -1321,18 +1339,8 @@ fn undo_skips_a_close_whose_program_ended_and_a_held_session_shows_nowhere_else(
     let (link, _events) = open_link(&server, "app");
     let workspace = create_workspace(&link, "undo", Some(format!("{} idle", fixture())));
     let anchor = first_pane(&view(&link, workspace));
-    let (kept, kept_surface) = split_running(
-        &link,
-        anchor,
-        PLACEHOLDER + 20,
-        format!("{} idle", fixture()),
-    );
-    let (ending, ending_surface) = split_running(
-        &link,
-        anchor,
-        PLACEHOLDER + 30,
-        format!("{} idle", fixture()),
-    );
+    let (kept, kept_surface) = split_running_idle(&link, workspace, anchor, PLACEHOLDER + 20);
+    let (ending, ending_surface) = split_running_idle(&link, workspace, anchor, PLACEHOLDER + 30);
     let kept_session = surface_session(&link, workspace, kept_surface);
     let ending_session = surface_session(&link, workspace, ending_surface);
     for pane in [kept, ending] {

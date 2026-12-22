@@ -718,6 +718,9 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     call.authority.may_spawn(),
                 )?;
                 worker.append_layout_events(outcome.events.clone());
+                for typed in outcome.to_type {
+                    crate::typing::type_when_settled(worker.core.clone(), typed);
+                }
                 if let Some(error) = outcome.launch_error {
                     return Err(error);
                 }

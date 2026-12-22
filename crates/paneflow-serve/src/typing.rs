@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use paneflow_config::schema::SessionId;
+use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_host::HostClient;
 use paneflow_host::protocol::ClientHello;
 
@@ -32,6 +32,14 @@ impl Typed {
             command,
             prompt,
         })
+    }
+
+    pub fn from_definition(session: SessionId, definition: &SurfaceDefinition) -> Option<Self> {
+        Self::new(
+            session,
+            definition.command.clone(),
+            definition.prompt.clone(),
+        )
     }
 }
 

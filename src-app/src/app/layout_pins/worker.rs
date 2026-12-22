@@ -1173,6 +1173,55 @@ fn pin_an_op_from_another_client_is_drawn_by_the_window(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn pin_the_window_types_no_command_another_client_gives_to_layout_apply(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_the_window_types_no_command_another_client_gives_to_layout_apply,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    std::fs::write(
+        paneflow_home::config_path_in(&home),
+        json!({"ipc": {"orchestration": true}}).to_string(),
+    )
+    .expect("the config opens the orchestration right");
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    let target = model_pane(&mut rig, "a");
+    call(
+        &home,
+        "layout.apply",
+        json!({"ops": [{"op": "split", "target": target, "direction": "vertical",
+            "edge": "after", "focus": false, "pane": {"id": PLACEHOLDER_FLOOR, "active": 0,
+                "surfaces": [{"id": PLACEHOLDER_FLOOR + 1, "definition": {
+                    "surface_type": "terminal", "command": "make test", "prompt": "fix it"}}]}}]}),
+    );
+    pump(&mut rig, "the window drawing the split", |app| {
+        shown_panes(app) == 2 && settled(app)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(
+        server.created().len(),
+        2,
+        "the server alone starts the terminal"
+    );
+    let app = rig.app.clone();
+    let typed: Vec<String> = rig.cx.update(|_, cx| {
+        crate::workspace::panes_across(&app.read(cx).workspaces)
+            .iter()
+            .flat_map(|pane| pane.read(cx).terminals().cloned().collect::<Vec<_>>())
+            .map(|terminal| terminal.read(cx).terminal.queued_input_text())
+            .collect()
+    });
+    assert_eq!(
+        typed,
+        ["", ""],
+        "the server types the command, not the window"
+    );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
 fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
     cx: &mut TestAppContext,
 ) {
