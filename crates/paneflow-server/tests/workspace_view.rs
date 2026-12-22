@@ -1068,11 +1068,21 @@ fn surface_session(link: &Link, workspace: u64, surface: u64) -> String {
 }
 
 fn split_running(link: &Link, target: u64, placeholder: u64, command: String) -> (u64, u64) {
+    let definition = json!({"surface_type": "terminal", "command": command});
+    split_defined(link, target, placeholder, definition)
+}
+
+fn split_shell(link: &Link, target: u64, placeholder: u64) -> (u64, u64) {
+    let definition = json!({"surface_type": "terminal"});
+    split_defined(link, target, placeholder, definition)
+}
+
+fn split_defined(link: &Link, target: u64, placeholder: u64, definition: Value) -> (u64, u64) {
     let applied = call(
         link,
         "layout.apply",
         json!({"ops": [{"op": "split", "target": target, "direction": "horizontal", "edge": "after",
-            "pane": {"id": placeholder, "surfaces": [{"id": placeholder + 1, "definition": {"surface_type": "terminal", "command": command}}], "active": 0},
+            "pane": {"id": placeholder, "surfaces": [{"id": placeholder + 1, "definition": definition}], "active": 0},
             "focus": false}]}),
     );
     let pane = applied["ids"][placeholder.to_string()].as_u64().unwrap();
@@ -1594,12 +1604,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     assert_eq!(described["ordered"], true, "{described}");
     let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
     let anchor = first_pane(&view(&link, workspace));
-    let (pane, surface) = split_running(
-        &link,
-        anchor,
-        PLACEHOLDER + 10,
-        format!("{} echo", fixture()),
-    );
+    let (pane, surface) = split_shell(&link, anchor, PLACEHOLDER + 10);
     let key = |code: &str, text: &str| {
         json!({
             "workspace_id": workspace, "surface_id": surface,
@@ -1611,6 +1616,32 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
     assert_eq!(call(&link, "client.key", key("key_q", "q")), handled);
     assert_eq!(call(&link, "client.key", key("enter", "")), handled);
     let session = surface_session(&link, workspace, surface);
+    let wait_for = |marker: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = call(&link, "session.text", json!({"session":session,"from":0}));
+            let text = frame["text"].as_str().unwrap();
+            if text.contains(marker) {
+                return text.to_string();
+            }
+            assert!(Instant::now() < deadline, "missing {marker}: {frame}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let fixture_started = "fixture echo";
+    let echoed_with = |marker: &str| {
+        let text = wait_for(marker);
+        let (_, echoed) = text.rsplit_once(fixture_started).unwrap();
+        echoed.to_string()
+    };
+    let start_fixture = format!("{} \"echo\"", fixture());
+    assert!(!start_fixture.contains(fixture_started));
+    assert_eq!(
+        call(&link, "client.key", key("key_v", &start_fixture)),
+        handled
+    );
+    assert_eq!(call(&link, "client.key", key("enter", "")), handled);
+    wait_for(fixture_started);
     let generation = session_row(&link, &session).unwrap()["generation"]
         .as_u64()
         .unwrap();
@@ -1635,20 +1666,8 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
         handled
     );
     assert_eq!(call(&link, "client.key", key("enter", "")), handled);
-    let wait_for = |marker: &str| {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let frame = call(&link, "session.text", json!({"session":session,"from":0}));
-            let text = frame["text"].as_str().unwrap();
-            if text.contains(marker) {
-                return text.to_string();
-            }
-            assert!(Instant::now() < deadline, "missing {marker}: {frame}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
     assert!(!wait_for("q").contains("xq"));
-    let output = wait_for("vvv");
+    let output = echoed_with("vvv");
     assert!(!output.contains('z'), "{output}");
     for result in stale {
         assert_eq!(result.unwrap_err().code, "not_found");
@@ -1670,7 +1689,7 @@ fn client_key_reaches_a_new_surface_and_cannot_write_after_close() {
         "session.input",
         json!({"session":session,"data":"ZG9uZQ0="}),
     );
-    let text = wait_for("done");
+    let text = echoed_with("done");
     assert!(!text.contains('z'), "{text}");
     link.close();
 }
