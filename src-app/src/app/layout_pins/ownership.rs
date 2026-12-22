@@ -110,6 +110,17 @@ paneflow.bind('ctrl-alt-shift-n', 'move_left')\n";
 
 const MOVE_LEFT: &str = "ctrl-alt-shift-n";
 
+const NEXT_TAB_LUA: &str = "paneflow.bind('cmd-]', 'next_tab')\n";
+
+const NEXT_TAB_KEYS: [&str; 2] = [
+    if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "ctrl-]"
+    },
+    "cmd-]",
+];
+
 fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<Pane>, what: &str) {
     let deadline = Instant::now() + MOTION * 50;
     loop {
@@ -468,6 +479,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
 ) {
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
+    std::fs::write(paneflow_home::init_lua_path_in(&home), NEXT_TAB_LUA).expect("init.lua");
     let mut shared = SharedTerminal::start_in(&home);
     let (other_tab, other_session) = shared.open_tab();
     let (shared_surface, shared_session) = shared.surface();
@@ -493,29 +505,35 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     SharedTerminal::wait_attached(&typing, rig.cx);
     rig.act(|app, _, _| app.start_lua_config_stream());
     pump_until(&mut rig, "the server keymap reaching the window", |app| {
-        app.lua_config_reachable() && app.shortcut_for_action("next_tab").is_some()
+        app.lua_config_reachable()
+            && NEXT_TAB_KEYS.iter().all(|key| {
+                paneflow_host::client_key::Chord::parse(key)
+                    .and_then(|chord| app.lua_config.shortcuts.binding(chord, &[]))
+                    .is_some_and(|row| row.binding.action == "next_tab")
+            })
     });
     play(rig.cx);
     focus_reaches(&mut rig, &typing_pane, "the pane of the other tab");
 
-    shared.take();
-    rig.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-]"
-    } else {
-        "ctrl-]"
-    });
-    let deadline = Instant::now() + MOTION * 50;
-    loop {
-        rig.act(|app, _, cx| app.process_lua_config_frames(cx));
-        rig.cx.run_until_parked();
-        if shared.viewer_owns_now() {
-            break;
+    for (round, key) in NEXT_TAB_KEYS.into_iter().enumerate() {
+        if round > 0 {
+            shared.act("next_tab");
         }
-        assert!(
-            Instant::now() < deadline,
-            "the next_tab key typed in a terminal takes the terminal the server brings into view"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+        shared.take();
+        rig.cx.simulate_keystrokes(key);
+        let deadline = Instant::now() + MOTION * 50;
+        loop {
+            rig.act(|app, _, cx| app.process_lua_config_frames(cx));
+            rig.cx.run_until_parked();
+            if shared.viewer_owns_now() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the next_tab key {key} typed in a terminal takes the terminal the server brings into view"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     let shared_pane = pane.clone();
@@ -544,6 +562,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
     drop((terminal, typing, typing_beside));
     rig.cx.run_until_parked();
     shared.stop();
+    std::fs::remove_file(paneflow_home::init_lua_path_in(&home)).expect("init.lua");
     let _ = std::fs::remove_file(home.join("paneflow.json"));
 }
 

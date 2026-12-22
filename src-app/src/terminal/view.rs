@@ -2658,15 +2658,19 @@ mod tests {
             (self.surface, self.session.clone())
         }
 
-        pub(crate) fn open_tab(&self) -> (u64, paneflow_config::schema::SessionId) {
-            use serde_json::json;
+        pub(crate) fn act(&self, action: &str) {
             self.owner_link
                 .call(
                     "client.action",
-                    json!({"action":"new_tab","workspace_id":self.workspace,"surface_id":self.surface}),
+                    serde_json::json!({"action":action,"workspace_id":self.workspace,"surface_id":self.surface}),
                     Self::PATIENCE,
                 )
                 .unwrap();
+        }
+
+        pub(crate) fn open_tab(&self) -> (u64, paneflow_config::schema::SessionId) {
+            use serde_json::json;
+            self.act("new_tab");
             let deadline = std::time::Instant::now() + Self::PATIENCE;
             loop {
                 let view = self
@@ -3507,6 +3511,37 @@ mod tests {
             "the composed character must not follow the Meta key: {keys:?}"
         );
         assert_eq!(encoded_presses(&keys, true), vec![b"\x1bb".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn a_command_shortcut_typed_in_a_terminal_reaches_the_server(cx: &mut gpui::TestAppContext) {
+        use paneflow_host::client_key::Chord;
+
+        for shortcut in ["cmd-]", "cmd-1", "cmd-t", "cmd-shift-z", "cmd-alt-t"] {
+            let keystroke = gpui::Keystroke::parse(shortcut).expect("a shortcut");
+            let keys = type_with_option(false, keystroke, cx);
+            let chords: Vec<_> = keys.iter().filter_map(Chord::from_input).collect();
+            assert_eq!(
+                chords,
+                vec![Chord::parse(shortcut).expect("a chord")],
+                "{shortcut} typed in a terminal reaches the server: {keys:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_command_shortcut_the_server_does_not_bind_types_nothing_in_a_shell(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for shortcut in ["cmd-]", "cmd-1", "cmd-t", "cmd-shift-z"] {
+            let keystroke = gpui::Keystroke::parse(shortcut).expect("a shortcut");
+            let keys = type_with_option(false, keystroke, cx);
+            assert_eq!(
+                encoded_presses(&keys, false),
+                vec![b"".to_vec()],
+                "{shortcut}"
+            );
+        }
     }
 
     #[gpui::test]

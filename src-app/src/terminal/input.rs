@@ -100,7 +100,9 @@ fn direct_key(
     }
     let input = ghostty_key_input(keystroke, action)?;
     if matches!(input.key, ghostty::Key::Character(_))
-        && !(keystroke.modifiers.control || (keystroke.modifiers.alt && option_as_meta))
+        && !(keystroke.modifiers.control
+            || keystroke.modifiers.platform
+            || (keystroke.modifiers.alt && option_as_meta))
     {
         return None;
     }
