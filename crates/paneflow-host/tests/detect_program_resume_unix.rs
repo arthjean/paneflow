@@ -44,7 +44,8 @@ fn kill_process(pid: u32) {
 
 struct Bench {
     program: &'static str,
-    home: tempfile::TempDir,
+    home: PathBuf,
+    _state: tempfile::TempDir,
     _outside: tempfile::TempDir,
     helpers: PathBuf,
     tools: PathBuf,
@@ -54,9 +55,22 @@ struct Bench {
 
 impl Bench {
     fn new(program: &'static str) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let home = state.path().to_path_buf();
+        Self::with_home(program, state, home)
+    }
+
+    fn with_home_behind_a_symlink(program: &'static str) -> Self {
+        let state = tempfile::tempdir().unwrap();
+        let real = state.path().join("real");
+        let home = state.path().join("home");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        Self::with_home(program, state, home)
+    }
+
+    fn with_home(program: &'static str, state: tempfile::TempDir, home: PathBuf) -> Self {
         let helpers = home
-            .path()
             .join("cache")
             .join("bin")
             .join(paneflow_host::helpers::HELPER_VERSION);
@@ -75,10 +89,11 @@ impl Bench {
             tools.join(program),
         )
         .unwrap();
-        std::fs::write(home.path().join("paneflow.json"), "{}").unwrap();
+        std::fs::write(home.join("paneflow.json"), "{}").unwrap();
         let mut bench = Self {
             program,
             home,
+            _state: state,
             _outside: outside,
             helpers,
             tools,
@@ -92,9 +107,9 @@ impl Bench {
     fn start_host(&mut self) {
         let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
-            .arg(self.home.path())
+            .arg(&self.home)
             .arg("serve")
-            .env("HOME", self.home.path())
+            .env("HOME", &self.home)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -110,7 +125,7 @@ impl Bench {
     }
 
     fn client(&self) -> HostClient {
-        let endpoint = paneflow_host::endpoint::host_endpoint_path(self.home.path());
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(&self.home);
         let hello = ClientHello::local("detect-program-resume-unix-test");
         wait_for("the host answering", || {
             HostClient::connect(&endpoint, &hello).ok()
@@ -120,12 +135,12 @@ impl Bench {
     fn create_bash(&self, cwd: &Path) -> SessionId {
         let mut env = HashMap::new();
         let args = paneflow_launch::shell::setup_shell_integration(
-            Some(&self.home.path().join("shell")),
+            Some(&self.home.join("shell")),
             "bash",
             &mut env,
         );
         let mut env: std::collections::BTreeMap<String, String> = env.into_iter().collect();
-        env.insert("HOME".into(), self.home.path().display().to_string());
+        env.insert("HOME".into(), self.home.display().to_string());
         env.insert(
             "PATH".into(),
             format!(
@@ -198,7 +213,7 @@ impl Bench {
     }
 
     fn detected_on_disk(&self, session: &SessionId, pid: u32) -> Vec<Record> {
-        let manifest = manifest_path(self.home.path(), session);
+        let manifest = manifest_path(&self.home, session);
         wait_for("the detected program reaching the manifest on disk", || {
             let records = read_manifest(&manifest)
                 .ok()?
@@ -227,7 +242,15 @@ fn assert_a_shimmed_program_is_detected_and_restored(
     typed: &[&str],
     restored: &[&str],
 ) {
-    let mut bench = Bench::new(program);
+    assert_the_shim_of_the_bench_is_detected_and_restored(Bench::new(program), typed, restored);
+}
+
+fn assert_the_shim_of_the_bench_is_detected_and_restored(
+    mut bench: Bench,
+    typed: &[&str],
+    restored: &[&str],
+) {
+    let program = bench.program;
     let folder = bench.work.join("shimmed");
     std::fs::create_dir_all(&folder).unwrap();
     let session = bench.create_bash(&folder);
@@ -275,7 +298,7 @@ fn assert_a_shimmed_program_is_detected_and_restored(
     }
 
     bench.type_line(&session, "typed after the resume");
-    let manifest = manifest_path(bench.home.path(), &session);
+    let manifest = manifest_path(&bench.home, &session);
     wait_for("the typed line settling the resume attempt", || {
         let records = read_manifest(&manifest)
             .ok()?
@@ -401,6 +424,15 @@ fn an_opencode_that_sends_no_report_is_detected_through_the_shim_and_comes_back_
     assert_a_shimmed_program_is_detected_and_restored(
         "opencode",
         &["--standalone"],
+        &["--continue"],
+    );
+}
+
+#[test]
+fn a_grok_started_through_the_shim_of_a_symlinked_state_home_comes_back_with_continue() {
+    assert_the_shim_of_the_bench_is_detected_and_restored(
+        Bench::with_home_behind_a_symlink("grok"),
+        &["--model", "x"],
         &["--continue"],
     );
 }

@@ -175,6 +175,30 @@ pub fn parent_kind(
     }
 }
 
+pub fn running_program_kind(
+    executable: Option<&str>,
+    name: Option<&str>,
+    helper_dir: Option<&str>,
+) -> ParentKind {
+    let style = PathStyle::host();
+    let kind = parent_kind(executable, name, helper_dir, style);
+    let in_the_real_helper_dir = || {
+        executable.zip(helper_dir).is_some_and(|(executable, dir)| {
+            style.is_absolute(executable)
+                && style.is_absolute(dir)
+                && crate::resume_rules::is_directly_in(
+                    std::path::Path::new(executable),
+                    std::path::Path::new(dir),
+                )
+        })
+    };
+    if kind != ParentKind::Paneflow && in_the_real_helper_dir() {
+        ParentKind::Paneflow
+    } else {
+        kind
+    }
+}
+
 pub fn parents_of(chain: &[paneflow_peer::Ancestor], helper_dir: Option<&str>) -> Vec<ParentKind> {
     chain
         .iter()
@@ -183,12 +207,7 @@ pub fn parents_of(chain: &[paneflow_peer::Ancestor], helper_dir: Option<&str>) -
                 .executable
                 .as_deref()
                 .and_then(std::path::Path::to_str);
-            parent_kind(
-                executable,
-                ancestor.name.as_deref(),
-                helper_dir,
-                PathStyle::host(),
-            )
+            running_program_kind(executable, ancestor.name.as_deref(), helper_dir)
         })
         .collect()
 }
@@ -926,6 +945,45 @@ mod tests {
             ..ancestor(std::process::id(), "")
         };
         assert_eq!(parent_programs_of(&[unnamed]), vec![Fact::Unreadable]);
+    }
+
+    fn link_directory(target: &std::path::Path, link: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let junction = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(junction.status.success(), "{junction:?}");
+        }
+    }
+
+    #[test]
+    fn a_shim_is_a_paneflow_parent_when_its_helper_directory_is_named_through_a_link() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = scratch.path().join("real");
+        let linked = scratch.path().join("linked");
+        let elsewhere = scratch.path().join("elsewhere");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        link_directory(&real, &linked);
+        let kind = |directory: &std::path::Path, helper_dir: &std::path::Path| {
+            let program = directory.join(crate::helpers::file_name("grok"));
+            std::fs::write(&program, b"program").unwrap();
+            parents_of(
+                &[ancestor(1, program.to_str().unwrap())],
+                helper_dir.to_str(),
+            )
+        };
+        assert_eq!(kind(&real, &real), [ParentKind::Paneflow]);
+        assert_eq!(kind(&real, &linked), [ParentKind::Paneflow]);
+        assert_eq!(kind(&linked, &real), [ParentKind::Paneflow]);
+        assert_eq!(kind(&elsewhere, &linked), [ParentKind::Other]);
+        assert_eq!(kind(&real, std::path::Path::new(".")), [ParentKind::Other]);
     }
 
     #[test]

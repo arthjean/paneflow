@@ -297,12 +297,13 @@ impl<'a> HostFiles<'a> {
     }
 
     fn in_helper_dir(&self, path: &Path) -> bool {
-        let Some(helper_dir) = self.helper_dir else {
-            return false;
-        };
-        path.parent()
-            .is_some_and(|parent| same_path(parent, helper_dir))
+        self.helper_dir
+            .is_some_and(|helper_dir| is_directly_in(path, helper_dir))
     }
+}
+
+pub(crate) fn is_directly_in(path: &Path, dir: &Path) -> bool {
+    path.parent().is_some_and(|parent| same_path(parent, dir))
 }
 
 fn canonical(path: &Path) -> Option<PathBuf> {

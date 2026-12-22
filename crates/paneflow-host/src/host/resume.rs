@@ -467,7 +467,7 @@ fn sandbox_now(manifest: &SessionManifest, live: bool) -> Option<SandboxStamp> {
 
 fn is_paneflow_helper(executable: &Fact<String>, helper_dir: Option<&str>) -> bool {
     executable.known().is_some_and(|executable| {
-        crate::owner_facts::parent_kind(Some(executable), None, helper_dir, PathStyle::host())
+        crate::owner_facts::running_program_kind(Some(executable), None, helper_dir)
             == ParentKind::Paneflow
     })
 }
