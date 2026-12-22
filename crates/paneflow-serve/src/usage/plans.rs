@@ -76,6 +76,23 @@ impl AccountPlan {
         }
     }
 
+    fn drop_superseded_window(&mut self) {
+        let (Some(primary), Some(secondary)) = (self.primary, self.secondary) else {
+            return;
+        };
+        if primary.window().label() != secondary.window().label() {
+            return;
+        }
+        let primary_is_current = primary.resets_at > secondary.resets_at
+            || (primary.resets_at == secondary.resets_at
+                && primary.used_percent >= secondary.used_percent);
+        if primary_is_current {
+            self.secondary = None;
+        } else {
+            self.primary = None;
+        }
+    }
+
     fn usage_agent(&self) -> Option<UsageAgent> {
         UsageAgent::for_runtime_slug(&self.agent)
     }
@@ -126,6 +143,10 @@ impl PlanStore {
                     .accounts
                     .into_iter()
                     .filter(|account| account.usage_agent().is_some())
+                    .map(|mut account| {
+                        account.drop_superseded_window();
+                        account
+                    })
                     .collect(),
                 Err(error) => {
                     log::warn!(
@@ -215,6 +236,7 @@ impl PlanStore {
                 }
                 account.primary = merge(account.primary, limits.primary);
                 account.secondary = merge(account.secondary, limits.secondary);
+                account.drop_superseded_window();
                 account.received_at_ms = Some(observed_at_ms);
                 account.state = PlanState::Reported;
                 account.observe(agent_version, identity);
@@ -410,6 +432,52 @@ mod tests {
             "a new reset replaces the window"
         );
         assert_eq!(store.accounts().len(), 1);
+    }
+
+    #[test]
+    fn a_week_that_changes_slot_replaces_the_one_held_in_the_other_slot() {
+        let home = tempfile::tempdir().unwrap();
+        let mut store = PlanStore::load(&home.path().join("plans.json"));
+        let dir = home.path().join(".codex");
+        let week = |used, resets_at| Some(LimitWindow::new(used, 7 * 86_400, resets_at));
+        let update = |primary, secondary, observed_at_ms| PlanUpdate::Limits {
+            limits: PlanLimits { primary, secondary },
+            observed_at_ms,
+            agent_version: None,
+            identity: None,
+        };
+        let session = Some(LimitWindow::new(5.0, 5 * 3600, NOW + 3600));
+        store.update(
+            UsageAgent::Codex,
+            &dir,
+            update(session, week(10.0, NOW + 86_400), 1),
+            1,
+        );
+        store.update(
+            UsageAgent::Codex,
+            &dir,
+            update(week(59.0, NOW + 5 * 86_400), None, 2),
+            2,
+        );
+        let account = &store.accounts()[0];
+        assert_eq!(
+            account.primary.map(|window| window.used_percent),
+            Some(59.0)
+        );
+        assert_eq!(account.secondary, None);
+
+        store.update(
+            UsageAgent::Codex,
+            &dir,
+            update(None, week(60.0, NOW + 5 * 86_400), 3),
+            3,
+        );
+        let account = &store.accounts()[0];
+        assert_eq!(account.primary, None, "the same week moved mid-window");
+        assert_eq!(
+            account.secondary.map(|window| window.used_percent),
+            Some(60.0)
+        );
     }
 
     #[test]
