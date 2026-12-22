@@ -11,6 +11,11 @@ use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 pub(super) const PINS: usize = 9;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
+const ROOMY_SIDEBAR_WIDTH: f32 = 360.;
+
+fn open_a_sidebar_wide_enough_for_every_title_action() {
+    crate::window_state::record_sidebar(Some(ROOMY_SIDEBAR_WIDTH), false);
+}
 
 #[gpui::test]
 #[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
@@ -75,6 +80,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
     cx: &mut TestAppContext,
 ) {
     forget_the_previous_pin();
+    open_a_sidebar_wide_enough_for_every_title_action();
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(DisplayOnlyTerminals);
@@ -234,6 +240,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     cx: &mut TestAppContext,
 ) {
     forget_the_previous_pin();
+    open_a_sidebar_wide_enough_for_every_title_action();
     let controls = draw_the_window_controls_in_the_app();
     cx.executor().allow_parking();
     cx.update(|cx| {
