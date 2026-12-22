@@ -1312,9 +1312,6 @@ typedef enum GHOSTTY_ENUM_TYPED {
  * the work finishes or needs them. The protocol only describes state. How
  * to show it, if at all, is up to your application.
  *
- * The full specification is at
- * https://www.superlogical.com/rex/docs/build/program-status
- *
  * For example, a program waiting for the user to approve a change sends
  * this, where ST is the string terminator (ESC \ or BEL):
  *

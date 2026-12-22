@@ -1,6 +1,6 @@
 source_sha=108cacb17ed8990840cd14abfce43d8ed8503ca1
 source_date_epoch=1794425765
-headers_normalization=utf8-lf+trim-trailing-space+em-dash-to-hyphen
+headers_normalization=utf8-lf+trim-trailing-space+em-dash-to-hyphen+omit-program-status-link
 zig_version=0.17.0
 zig_archive_url=https://ziglang.org/download/0.17.0/zig-x86_64-windows-0.17.0.zip
 zig_archive_sha256=b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428
@@ -10,7 +10,7 @@ zig_source_archive_sha256=b6c7f1728f043700d6529bac980800792f824256a9d2f1839b3d62
 zig_image_base=0x0000000140000000
 zig_dll_characteristics=0x8160
 header_sha256=46d95f98dcd73a883fdd7846a627ab1bbed405507a7867b6028728c6290d910b
-headers_sha256=5e6e3344c0f998bc6c35c6640d07ad4537963c9ca204f517b0b29efa44428ea5
+headers_sha256=52b2e58cae23052a8926ea20edf9957c927bf9988363b319018182f5c8fe9a4b
 bindings_sha256=ad53488e3e1177d1386d8ea5df43e09a0f4a0e1c56fab58309f79ee50fc27a75
 rust_target=x86_64-pc-windows-msvc
 zig_target=x86_64-windows-msvc

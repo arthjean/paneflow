@@ -141,6 +141,7 @@ function Normalize-InstalledHeaders {
         $text = [IO.File]::ReadAllText($header.FullName).Replace("`r`n", "`n").Replace("`r", "`n")
         $text = $text.Replace([char]0x2014, [char]0x002d)
         $text = [regex]::Replace($text, '(?m)[\t ]+$', '')
+        $text = [regex]::Replace($text, '(?m)^ \* The full specification is at\n \* https://[^\n]+/program-status\n \*\n', '')
         [IO.File]::WriteAllText($header.FullName, $text, $encoding)
     }
 }
@@ -422,7 +423,7 @@ if ((Get-Sha256 $ZigSourceArchive) -ne $ZigSourceArchiveSha) {
     throw "Zig $ZigVersion source archive checksum mismatch: $ZigSourceArchive"
 }
 
-if ($HeadersNormalization -ne "utf8-lf+trim-trailing-space+em-dash-to-hyphen") {
+if ($HeadersNormalization -ne "utf8-lf+trim-trailing-space+em-dash-to-hyphen+omit-program-status-link") {
     throw "unsupported Windows header normalization: $HeadersNormalization"
 }
 

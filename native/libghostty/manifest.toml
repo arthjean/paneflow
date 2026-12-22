@@ -12,7 +12,7 @@ windows_zig_source_archive_url = "https://ziglang.org/download/0.17.0/zig-0.17.0
 windows_zig_source_archive_sha256 = "b6c7f1728f043700d6529bac980800792f824256a9d2f1839b3d62beed0b8abd"
 windows_zig_image_base = "0x0000000140000000"
 windows_zig_dll_characteristics = "0x8160"
-windows_headers_normalization = "utf8-lf+trim-trailing-space+em-dash-to-hyphen"
+windows_headers_normalization = "utf8-lf+trim-trailing-space+em-dash-to-hyphen+omit-program-status-link"
 header_path = "include/ghostty/vt.h"
 header_sha256 = "46d95f98dcd73a883fdd7846a627ab1bbed405507a7867b6028728c6290d910b"
 bindings_path = "native/libghostty/bindings.rs"
@@ -82,8 +82,8 @@ zig_target = "x86_64-windows-msvc"
 link_name = "ghostty-vt-static"
 system_libraries = ["ntdll", "kernel32"]
 simd = true
-build_info_sha256 = "71c5f0748141af2a65de1d76cbb7a4a576818e6d48b85b7ccddcab3bc23373bd"
-headers_index_sha256 = "5e6e3344c0f998bc6c35c6640d07ad4537963c9ca204f517b0b29efa44428ea5"
+build_info_sha256 = "6a5a70540df1075ce509878a9a9f5cd9fd0166e3ebb33bdf009ab19586214eb1"
+headers_index_sha256 = "52b2e58cae23052a8926ea20edf9957c927bf9988363b319018182f5c8fe9a4b"
 symbols_sha256 = "0f61e79702aadaa4d3b120cf71fc18bee0e91aa0002c38a9b2914f866db7ef45"
 
 [[licenses]]
