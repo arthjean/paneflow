@@ -12,8 +12,6 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 4;
-
 const PATIENCE: Duration = Duration::from_secs(60);
 
 const INIT_LUA: &str = "local last = {}\n\
@@ -158,8 +156,12 @@ fn type_into_prompt(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext, text:
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text,
+    ) {
+        return;
+    }
     let (app, cx, home, worker) = start(cx);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
@@ -267,10 +269,14 @@ fn pin_a_key_bound_action_asks_in_the_window_and_runs_with_the_typed_text(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_choice_prompt_filters_off_the_render_thread_and_sends_the_ticked_ids(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_choice_prompt_filters_off_the_render_thread_and_sends_the_ticked_ids,
+    ) {
+        return;
+    }
     let (app, cx, home, worker) = start(cx);
     let asking = invoke_later(&home, "choose", json!({"origin": "palette"}));
     pump_until(&app, cx, "the choice prompt", |app, _| {
@@ -296,10 +302,14 @@ fn pin_a_choice_prompt_filters_off_the_render_thread_and_sends_the_ticked_ids(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_activating_a_prompt_from_the_attention_queue_shows_it_before_an_older_one(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_activating_a_prompt_from_the_attention_queue_shows_it_before_an_older_one,
+    ) {
+        return;
+    }
     let (app, cx, home, worker) = start(cx);
     let surface = cx
         .update(|window, cx| {
@@ -362,10 +372,14 @@ fn agent_asks_later(home: &Path, title: &str) -> std::thread::JoinHandle<Value> 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_an_agent_question_is_named_plain_and_waits_behind_the_users_own_prompt(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_an_agent_question_is_named_plain_and_waits_behind_the_users_own_prompt,
+    ) {
+        return;
+    }
     let (app, cx, home, worker) = start(cx);
     let first = agent_asks_later(&home, "Deploy\u{202e}gnp.exe\u{7} to\nproduction?");
     pump_until(&app, cx, "the agent's question", |app, _| {

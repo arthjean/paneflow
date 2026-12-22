@@ -8,8 +8,6 @@ use super::Rig;
 use crate::PaneFlowApp;
 use crate::workspace::worktree::{ManagedWorktree, TeardownPolicy};
 
-pub(super) const PINS: usize = 9;
-
 const BUSY_CHECKOUT_REFUSAL: &str =
     "An agent is working in this checkout; create a worktree instead";
 const OUTCOME_WAIT: Duration = Duration::from_secs(60);
@@ -133,10 +131,14 @@ fn wait_for(rig: &mut Rig<'_>, what: &str, done: impl Fn(&PaneFlowApp) -> bool) 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_keep_limit_trims_the_oldest_worktrees_while_the_window_is_inactive(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_keep_limit_trims_the_oldest_worktrees_while_the_window_is_inactive,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let oldest = managed(&repo, "lim/a", Duration::from_secs(300));
@@ -170,10 +172,14 @@ fn pin_the_keep_limit_trims_the_oldest_worktrees_while_the_window_is_inactive(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_worktree_kept_when_the_last_workspace_closes_stays_listed_and_removable(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_worktree_kept_when_the_last_workspace_closes_stays_listed_and_removable,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut kept = managed(&repo, "kept/one", Duration::from_secs(10));
@@ -203,10 +209,14 @@ fn pin_a_worktree_kept_when_the_last_workspace_closes_stays_listed_and_removable
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_split_palette_new_branch_binds_the_tab_and_opens_the_pane_in_its_worktree(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_split_palette_new_branch_binds_the_tab_and_opens_the_pane_in_its_worktree,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
@@ -234,10 +244,14 @@ fn pin_a_split_palette_new_branch_binds_the_tab_and_opens_the_pane_in_its_worktr
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_tab_menu_new_branch_binds_the_clicked_tab_and_adds_its_pane_there(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_tab_menu_new_branch_binds_the_clicked_tab_and_adds_its_pane_there,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
@@ -279,8 +293,10 @@ fn pin_the_tab_menu_new_branch_binds_the_clicked_tab_and_adds_its_pane_there(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_new_branch_leaves_its_tab_unnamed_and_keeps_a_user_name(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_new_branch_leaves_its_tab_unnamed_and_keeps_a_user_name) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
@@ -308,10 +324,14 @@ fn pin_a_new_branch_leaves_its_tab_unnamed_and_keeps_a_user_name(cx: &mut TestAp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let mut rig = Rig::mount(cx);
@@ -340,10 +360,14 @@ fn pin_the_tab_menu_offers_new_branch_in_a_repository_with_a_single_branch(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_changes_dock_branch_picker_refuses_to_switch_a_checkout_an_agent_is_working_in(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_changes_dock_branch_picker_refuses_to_switch_a_checkout_an_agent_is_working_in,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let start = current_branch(&repo);
@@ -398,10 +422,12 @@ fn pin_the_changes_dock_branch_picker_refuses_to_switch_a_checkout_an_agent_is_w
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_new_branch_form_refuses_a_switch_under_an_agent_of_another_workspace_on_the_checkout(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(pin_the_new_branch_form_refuses_a_switch_under_an_agent_of_another_workspace_on_the_checkout) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let start = current_branch(&repo);
@@ -438,10 +464,14 @@ fn pin_the_new_branch_form_refuses_a_switch_under_an_agent_of_another_workspace_
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_binding_a_tab_to_a_branch_under_a_working_agent_checks_it_out_in_a_worktree(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_binding_a_tab_to_a_branch_under_a_working_agent_checks_it_out_in_a_worktree,
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().expect("a repository root");
     let repo = committed_repo(root.path());
     let start = current_branch(&repo);

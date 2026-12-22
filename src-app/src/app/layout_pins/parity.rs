@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 
 use super::Rig;
 
-pub(super) const PINS: usize = 1;
-
 fn pane(name: &str) -> Value {
     json!({"type": "pane", "surfaces": [{"surface_type": "terminal", "custom_name": name}]})
 }
@@ -93,8 +91,10 @@ fn outline(state: &SessionState) -> Vec<String> {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_session_saved_by_the_previous_release_restores_unchanged(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_session_saved_by_the_previous_release_restores_unchanged) {
+        return;
+    }
     let original = previous_release_session();
     let panes: usize = original
         .workspaces

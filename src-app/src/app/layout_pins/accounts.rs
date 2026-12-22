@@ -12,8 +12,6 @@ use crate::app::bootstrap::Startup;
 use crate::app::fake_host::FakeHost;
 use crate::terminal::view::DisplayOnlyTerminals;
 
-pub(super) const PINS: usize = 1;
-
 const ACCOUNT_WAIT: Duration = Duration::from_secs(20);
 
 fn mount(cx: &mut TestAppContext) -> (Entity<PaneFlowApp>, &mut VisualTestContext) {
@@ -63,8 +61,10 @@ fn wait_for_account(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_space_folder_its_agent_setup_creates_gets_its_account_row(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_space_folder_its_agent_setup_creates_gets_its_account_row) {
+        return;
+    }
     let (app, cx) = mount(cx);
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let claude = scratch.path().join("claude-work");

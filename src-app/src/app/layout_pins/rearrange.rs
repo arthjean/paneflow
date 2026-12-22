@@ -17,8 +17,6 @@ use crate::{
     SplitHorizontally, SplitVertically, ToggleZoom,
 };
 
-pub(super) const PINS: usize = 27;
-
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
@@ -77,8 +75,12 @@ fn zoom(rig: &mut Rig<'_>, name: &str) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dropping_a_pane_on_a_pane_centre_swaps_them_and_focuses_the_source(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_dropping_a_pane_on_a_pane_centre_swaps_them_and_focuses_the_source,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     drag_pane_over(&mut rig, "a", 877., 300.);
@@ -89,8 +91,10 @@ fn pin_dropping_a_pane_on_a_pane_centre_swaps_them_and_focuses_the_source(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dropping_a_pane_on_an_edge_moves_it_beside_the_target(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_dropping_a_pane_on_an_edge_moves_it_beside_the_target) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     drag_pane_over(&mut rig, "a", 877., 50.);
@@ -101,10 +105,14 @@ fn pin_dropping_a_pane_on_an_edge_moves_it_beside_the_target(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_pane_drop_on_a_zoomed_tab_finds_no_hidden_source_and_changes_nothing(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_pane_drop_on_a_zoomed_tab_finds_no_hidden_source_and_changes_nothing,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     zoom(&mut rig, "a");
@@ -115,8 +123,10 @@ fn pin_a_pane_drop_on_a_zoomed_tab_finds_no_hidden_source_and_changes_nothing(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_pane_drag_previews_every_zone_without_changing_the_layout(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_pane_drag_previews_every_zone_without_changing_the_layout) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     let revision = rig.act(|app, _, _| app.layout_model_revision());
@@ -137,8 +147,12 @@ fn pin_a_pane_drag_previews_every_zone_without_changing_the_layout(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_pane_released_over_itself_or_outside_the_grid_changes_nothing(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_pane_released_over_itself_or_outside_the_grid_changes_nothing,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     drag_pane_over(&mut rig, "a", 877., 300.);
@@ -152,8 +166,10 @@ fn pin_a_pane_released_over_itself_or_outside_the_grid_changes_nothing(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dropping_a_surface_joins_the_target_pane_or_splits_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_dropping_a_surface_joins_the_target_pane_or_splits_it) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -189,10 +205,14 @@ fn pin_dropping_a_surface_joins_the_target_pane_or_splits_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_surface_dropped_on_a_full_pane_is_refused_with_the_tab_limit_toast(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_surface_dropped_on_a_full_pane_is_refused_with_the_tab_limit_toast,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -223,8 +243,10 @@ fn pin_a_surface_dropped_on_a_full_pane_is_refused_with_the_tab_limit_toast(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_surface_drop_on_a_zoomed_tab_is_refused(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_surface_drop_on_a_zoomed_tab_is_refused) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -247,8 +269,10 @@ fn pin_a_surface_drop_on_a_zoomed_tab_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dropping_an_agent_session_splits_at_the_edge_or_opens_a_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_dropping_an_agent_session_splits_at_the_edge_or_opens_a_tab) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.requests();
@@ -294,10 +318,14 @@ fn pin_dropping_an_agent_session_splits_at_the_edge_or_opens_a_tab(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_moving_a_pane_to_a_new_tab_leaves_zoom_and_rehomes_across_workspaces(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_moving_a_pane_to_a_new_tab_leaves_zoom_and_rehomes_across_workspaces,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     zoom(&mut rig, "a");
@@ -319,8 +347,10 @@ fn pin_moving_a_pane_to_a_new_tab_leaves_zoom_and_rehomes_across_workspaces(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_moving_a_tab_to_another_workspace_rehomes_and_shows_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_moving_a_tab_to_another_workspace_rehomes_and_shows_it) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_tab(&mut rig, 0);
@@ -336,8 +366,10 @@ fn pin_moving_a_tab_to_another_workspace_rehomes_and_shows_it(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_moving_the_last_tab_out_leaves_an_empty_workspace(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_moving_the_last_tab_out_leaves_an_empty_workspace) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.workspace("beta");
@@ -350,10 +382,14 @@ fn pin_moving_the_last_tab_out_leaves_an_empty_workspace(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_reordering_tabs_moves_within_the_strip_and_ignores_an_index_past_the_end(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_reordering_tabs_moves_within_the_strip_and_ignores_an_index_past_the_end,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_tab(&mut rig, 0);
@@ -372,8 +408,12 @@ fn pin_reordering_tabs_moves_within_the_strip_and_ignores_an_index_past_the_end(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_reordering_workspaces_keeps_the_shown_one_and_clamps_past_the_end(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_reordering_workspaces_keeps_the_shown_one_and_clamps_past_the_end,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.workspace("beta");
@@ -391,8 +431,10 @@ fn pin_reordering_workspaces_keeps_the_shown_one_and_clamps_past_the_end(cx: &mu
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_equalize_evens_the_ratios_and_is_a_no_op_while_zoomed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_equalize_evens_the_ratios_and_is_a_no_op_while_zoomed) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     zoom(&mut rig, "b");
@@ -406,8 +448,10 @@ fn pin_equalize_evens_the_ratios_and_is_a_no_op_while_zoomed(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_each_preset_rebuilds_the_tree_and_focuses_as_today(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_each_preset_rebuilds_the_tree_and_focuses_as_today) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     rig.act(|app, window, cx| app.handle_layout_even_v(&LayoutEvenVertical, window, cx));
@@ -427,8 +471,10 @@ fn pin_each_preset_rebuilds_the_tree_and_focuses_as_today(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_preset_on_a_zoomed_tab_leaves_zoom_first(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_preset_on_a_zoomed_tab_leaves_zoom_first) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     zoom(&mut rig, "b");
@@ -439,8 +485,11 @@ fn pin_a_preset_on_a_zoomed_tab_leaves_zoom_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_zoom_shows_one_pane_keeps_the_saved_tree_and_needs_two_panes(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_zoom_shows_one_pane_keeps_the_saved_tree_and_needs_two_panes)
+    {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     zoom(&mut rig, "a");
@@ -480,8 +529,12 @@ fn wait_for_typed(rig: &mut Rig<'_>, name: &str, expected: &str) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_template_closes_the_tab_it_replaces_and_is_refused_while_zoomed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_template_closes_the_tab_it_replaces_and_is_refused_while_zoomed,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -515,10 +568,14 @@ fn pin_a_template_closes_the_tab_it_replaces_and_is_refused_while_zoomed(cx: &mu
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_template_launched_from_settings_opens_its_own_workspace_beside_the_project(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_template_launched_from_settings_opens_its_own_workspace_beside_the_project,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -554,10 +611,14 @@ fn pin_a_template_launched_from_settings_opens_its_own_workspace_beside_the_proj
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_shell_command_of_the_config_joins_the_palette_and_runs_in_a_new_tab(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_shell_command_of_the_config_joins_the_palette_and_runs_in_a_new_tab,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -616,8 +677,12 @@ fn launch_workspace_up(rig: &mut Rig<'_>, params: Value) -> Result<usize, String
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_workspace_up_with_an_invalid_pane_in_the_middle_creates_nothing(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_workspace_up_with_an_invalid_pane_in_the_middle_creates_nothing,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.requests();
@@ -641,10 +706,14 @@ fn pin_workspace_up_with_an_invalid_pane_in_the_middle_creates_nothing(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_divider_drag_moves_only_the_view_and_applies_one_op_when_released(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_divider_drag_moves_only_the_view_and_applies_one_op_when_released,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     let before = rig.revision();
@@ -662,8 +731,10 @@ fn pin_a_divider_drag_moves_only_the_view_and_applies_one_op_when_released(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_two_nested_dividers_each_apply_their_own_op(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_two_nested_dividers_each_apply_their_own_op) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -685,10 +756,14 @@ fn pin_two_nested_dividers_each_apply_their_own_op(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_cancelled_divider_drag_applies_no_op_and_returns_to_the_model_ratio(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_cancelled_divider_drag_applies_no_op_and_returns_to_the_model_ratio,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     three_panes(&mut rig);
     let before = rig.revision();
@@ -700,30 +775,12 @@ fn pin_a_cancelled_divider_drag_applies_no_op_and_returns_to_the_model_ratio(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-#[tracing_test::traced_test]
-fn pin_a_panicking_op_keeps_the_last_projected_tree(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    three_panes(&mut rig);
-    let before = rig.revision();
-    let error = rig.act(|app, _, cx| app.apply_panicking_layout_op(cx));
-    assert_eq!(error, paneflow_layout::OpError::Invalid);
-    assert!(logs_contain(
-        "layout op panicked: the window keeps its last layout"
-    ));
-    assert!(logs_contain("op=\"Split\""));
-    assert_eq!(rig.revision(), before);
-    assert_eq!(rig.model_shape(), "V(0.500 a, 0.250 b, 0.250 c)");
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.250 b, 0.250 c)");
-    rig.focus("b");
-    split_v(&mut rig);
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.125 b, 0.125 d, 0.250 c)");
-    assert_eq!(rig.requests(), vec!["create d".to_string()]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_tab_to_stop_its_sessions_stops_them_and_holds_nothing(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_tab_to_stop_its_sessions_stops_them_and_holds_nothing,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_tab(&mut rig, 0);

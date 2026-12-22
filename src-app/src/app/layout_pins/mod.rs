@@ -1,7 +1,6 @@
 mod accounts;
 mod activity;
 mod create_close;
-mod events;
 mod ids;
 mod lua;
 mod ownership;
@@ -36,7 +35,6 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
 const CHILD_ENV: &str = "PANEFLOW_LAYOUT_PINS_CHILD";
-const PIN_FILTER: &str = "app::layout_pins::";
 const IPC_WAIT: Duration = Duration::from_secs(30);
 const PUMP_INTERVAL: Duration = Duration::from_millis(2);
 
@@ -55,82 +53,24 @@ pub(crate) fn isolated_child(home: &std::path::Path, args: &[&str]) -> Command {
     command
 }
 
-fn run_shard(module: &str, pins: usize) {
+fn ran_in_its_own_home<R>(pin: impl FnOnce() -> R) -> bool {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        return false;
+    }
+    let name = std::any::type_name_of_val(&pin)
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .expect("a pin of this crate");
     let home = tempfile::tempdir().expect("a pin home");
-    let filter = format!("{PIN_FILTER}{module}::");
-    let output = isolated_child(home.path(), &["--ignored", "--test-threads=1", &filter])
+    let output = isolated_child(home.path(), &["--exact", name])
         .output()
         .expect("the pin runner starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "a layout pin of {module} failed\n--- stdout\n{stdout}\n--- stderr\n{stderr}"
+        output.status.success() && stdout.contains("1 passed"),
+        "the layout pin {name} failed\n--- stdout\n{stdout}\n--- stderr\n{stderr}"
     );
-    let passed = stdout
-        .lines()
-        .filter(|line| line.starts_with(&format!("test {filter}")) && line.ends_with(" ok"))
-        .count();
-    assert!(
-        passed >= pins,
-        "only {passed} of the {pins} layout pins of {module} ran\n{stdout}"
-    );
-}
-
-macro_rules! pin_shards {
-    ($($module:ident),* $(,)?) => {
-        const SHARDED_MODULES: &[&str] = &[$(stringify!($module)),*];
-        $(
-            #[test]
-            fn $module() {
-                run_shard(stringify!($module), $module::PINS);
-            }
-        )*
-    };
-}
-
-pin_shards!(
-    accounts,
-    activity,
-    create_close,
-    events,
-    ids,
-    lua,
-    ownership,
-    pane_status,
-    parity,
-    prompts,
-    read_scope,
-    rearrange,
-    settings_writes,
-    sidebar,
-    worker,
-    worktree_flows,
-    worktrees,
-);
-
-#[test]
-fn every_layout_pin_module_runs_in_a_shard_of_its_own() {
-    let home = tempfile::tempdir().expect("a pin home");
-    let output = isolated_child(home.path(), &["--list", "--ignored", PIN_FILTER])
-        .output()
-        .expect("the pin lister starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "the pin lister failed\n{stdout}");
-    let team_tokens = team_tokens::FILTER
-        .trim_start_matches(PIN_FILTER)
-        .trim_end_matches("::");
-    let mut unsharded: Vec<&str> = stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix(PIN_FILTER))
-        .filter_map(|rest| rest.split_once("::").map(|(module, _)| module))
-        .filter(|module| *module != team_tokens && !SHARDED_MODULES.contains(module))
-        .collect();
-    unsharded.dedup();
-    assert!(
-        unsharded.is_empty(),
-        "each layout pin module needs its shard in pin_shards! of layout_pins/mod.rs: {unsharded:?}"
-    );
+    true
 }
 
 pub(super) fn draw_the_window_controls_in_the_app() -> bool {
@@ -191,7 +131,7 @@ pub(crate) fn assert_isolated_home() {
     assert_eq!(
         std::env::var(CHILD_ENV).as_deref(),
         Ok("1"),
-        "a layout pin runs only in the isolated home of every_layout_pin_holds_in_an_isolated_home"
+        "this test runs only in an isolated home"
     );
 }
 

@@ -13,8 +13,6 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 9;
-
 fn record(id: &str, state: &str, updated_at_ms: u64, msg: &str) -> Value {
     json!({"id": id, "state": state, "updated_at_ms": updated_at_ms, "msg": msg})
 }
@@ -156,10 +154,14 @@ fn states(rows: &[ActivityRow]) -> Vec<PaneState> {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_activity_view_lists_blocked_failed_working_done_across_two_workspaces(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_activity_view_lists_blocked_failed_working_done_across_two_workspaces,
+    ) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 2), ("beta", 2)]);
     let now = now_ms();
     let blocked = desk.report(0, 0, vec![record("", "blocked", now - 4_000, "")]);
@@ -247,8 +249,10 @@ fn pin_the_activity_view_lists_blocked_failed_working_done_across_two_workspaces
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_later_of_two_working_panes_comes_first_with_its_msg) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 2)]);
     let now = now_ms();
     let earlier = desk.report(0, 0, vec![record("", "working", now - 9_000, "Reading")]);
@@ -262,8 +266,12 @@ fn pin_the_later_of_two_working_panes_comes_first_with_its_msg(cx: &mut TestAppC
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows,
+    ) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 3)]);
     let now = now_ms();
     let idle = desk.report(0, 2, vec![record("", "idle", now, "")]);
@@ -310,10 +318,14 @@ fn pin_a_seen_result_has_no_row_until_kept_and_clear_drops_kept_seen_rows(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_tree(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_tree,
+    ) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
     let tab_id = desk
         .cx
@@ -338,10 +350,14 @@ fn pin_an_empty_activity_view_says_nothing_needs_you_and_the_button_returns_the_
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_retired_group_by_status_config_loads_and_shows_the_workspace_tree(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_retired_group_by_status_config_loads_and_shows_the_workspace_tree,
+    ) {
+        return;
+    }
     let path = paneflow_config::loader::config_path().expect("a config path");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).expect("the config directory");
@@ -367,10 +383,14 @@ fn pin_a_retired_group_by_status_config_loads_and_shows_the_workspace_tree(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_palette_lists_activity_with_state_words_and_marks_the_current_pane(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_palette_lists_activity_with_state_words_and_marks_the_current_pane,
+    ) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 2)]);
     desk.select(0, 0);
     let now = now_ms();
@@ -422,8 +442,10 @@ fn pin_the_palette_lists_activity_with_state_words_and_marks_the_current_pane(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_palette_activity_page_says_nothing_needs_you_when_empty(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_palette_activity_page_says_nothing_needs_you_when_empty) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
     let app = desk.app.clone();
     desk.cx.update(|window, cx| {
@@ -451,8 +473,10 @@ fn pin_the_palette_activity_page_says_nothing_needs_you_when_empty(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_pane_with_only_idle_records_has_no_activity_row(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_pane_with_only_idle_records_has_no_activity_row) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
     let surface = desk.surface(0, 0);
     desk.report(0, 0, vec![record("a", "idle", now_ms(), "")]);
@@ -462,8 +486,12 @@ fn pin_a_pane_with_only_idle_records_has_no_activity_row(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_open_view_keeps_only_the_receipts_of_records_still_reported(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_the_open_view_keeps_only_the_receipts_of_records_still_reported,
+    ) {
+        return;
+    }
     let mut desk = Desk::mount(cx, &[("alpha", 1)]);
     desk.open_activity();
     let now = now_ms();

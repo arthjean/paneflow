@@ -18,9 +18,8 @@ use crate::terminal::view::{
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{ClosePane, SplitVertically};
 
-pub(super) const PINS: usize = 5;
-
-const MOTION: Duration = Duration::from_millis(600);
+const MOTION: Duration = Duration::from_millis(250);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 fn mount(cx: &mut TestAppContext) -> (Rig<'_>, SharedTerminal, Entity<TerminalView>, Entity<Pane>) {
     let mut rig = Rig::mount_rendered(cx);
@@ -122,7 +121,7 @@ const NEXT_TAB_KEYS: [&str; 2] = [
 ];
 
 fn focus_reaches(rig: &mut Rig<'_>, target: &Entity<Pane>, what: &str) {
-    let deadline = Instant::now() + MOTION * 50;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
         rig.cx.run_until_parked();
@@ -157,10 +156,10 @@ fn act_from_outside(rig: &mut Rig<'_>, home: &std::path::Path, window: u64) {
             |_, _| {},
         )
         .expect("another client connects");
-        let _ = outside.call("client.action", params, MOTION * 50);
+        let _ = outside.call("client.action", params, PATIENCE);
         outside.close();
     });
-    let deadline = Instant::now() + MOTION * 50;
+    let deadline = Instant::now() + PATIENCE;
     while !acted.is_finished() {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
         rig.cx.run_until_parked();
@@ -175,7 +174,7 @@ fn act_from_outside(rig: &mut Rig<'_>, home: &std::path::Path, window: u64) {
 }
 
 fn pump_until(rig: &mut Rig<'_>, what: &str, done: impl Fn(&crate::PaneFlowApp) -> bool) {
-    let deadline = Instant::now() + MOTION * 50;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         rig.act(|app, _, cx| app.process_lua_config_frames(cx));
         if rig.act(|app, _, _| done(app)) {
@@ -197,8 +196,12 @@ fn finish(mut rig: Rig<'_>, shared: SharedTerminal, terminal: Entity<TerminalVie
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_split_and_an_animated_close_leave_a_terminal_another_client_owns(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_split_and_an_animated_close_leave_a_terminal_another_client_owns,
+    ) {
+        return;
+    }
     let (mut rig, mut shared, terminal, _pane) = mount(cx);
     shared.take_at(77, 19);
     let whole = requested_grid(&terminal, rig.cx);
@@ -241,10 +244,14 @@ fn pin_a_split_and_an_animated_close_leave_a_terminal_another_client_owns(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_owns(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_owns,
+    ) {
+        return;
+    }
     let (mut rig, mut shared, terminal, pane) = mount(cx);
     watch_window_bounds(&mut rig);
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
@@ -361,10 +368,14 @@ fn pin_a_scripted_focus_or_a_remote_layout_op_leaves_a_terminal_another_client_o
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_terminal(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_terminal,
+    ) {
+        return;
+    }
     let (mut rig, mut shared, terminal, pane) = mount(cx);
     watch_window_bounds(&mut rig);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
@@ -473,10 +484,14 @@ fn pin_a_key_a_click_a_pane_switch_a_divider_drag_and_a_window_resize_take_the_t
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_into_view(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_into_view,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     std::fs::write(paneflow_home::init_lua_path_in(&home), NEXT_TAB_LUA).expect("init.lua");
@@ -521,7 +536,7 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
         }
         shared.take();
         rig.cx.simulate_keystrokes(key);
-        let deadline = Instant::now() + MOTION * 50;
+        let deadline = Instant::now() + PATIENCE;
         loop {
             rig.act(|app, _, cx| app.process_lua_config_frames(cx));
             rig.cx.run_until_parked();
@@ -567,10 +582,14 @@ fn pin_keys_typed_in_a_terminal_take_the_terminal_their_server_action_brings_int
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_held_page_key_takes_the_terminal_on_its_press_and_never_on_its_repeats(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_held_page_key_takes_the_terminal_on_its_press_and_never_on_its_repeats,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let mut shared = SharedTerminal::start_in(&home);

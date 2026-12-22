@@ -6,8 +6,6 @@ use paneflow_config::schema::PaneFlowConfig;
 
 use super::Rig;
 
-pub(super) const PINS: usize = 3;
-
 const PATIENCE: Duration = Duration::from_secs(60);
 
 fn write_config(text: &str) -> PathBuf {
@@ -44,10 +42,14 @@ fn shown_semantic_tokens(rig: &mut Rig<'_>) -> bool {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_semantic_tokens_switch_writes_the_editor_setting_and_keeps_its_siblings(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_semantic_tokens_switch_writes_the_editor_setting_and_keeps_its_siblings,
+    ) {
+        return;
+    }
     let path = write_config("{\"editor\": {\"minimap\": true}}");
     let mut rig = Rig::mount(cx);
     assert!(!shown_semantic_tokens(&mut rig));
@@ -63,10 +65,14 @@ fn pin_the_semantic_tokens_switch_writes_the_editor_setting_and_keeps_its_siblin
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_semantic_tokens_click_on_an_unwritable_config_shows_the_value_actually_stored(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_semantic_tokens_click_on_an_unwritable_config_shows_the_value_actually_stored,
+    ) {
+        return;
+    }
     let original = "{\"editor\": {\"semantic_tokens\": false}}";
     let path = write_config(original);
     let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
@@ -89,8 +95,11 @@ fn pin_a_semantic_tokens_click_on_an_unwritable_config_shows_the_value_actually_
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_forgetting_language_server_permissions_empties_the_trust_file(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_forgetting_language_server_permissions_empties_the_trust_file)
+    {
+        return;
+    }
     let trust = paneflow_home::language_server_trust_path().expect("a trust path");
     if let Some(dir) = trust.parent() {
         std::fs::create_dir_all(dir).expect("the trust directory");

@@ -8,8 +8,6 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 11;
-
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 const ROOMY_SIDEBAR_WIDTH: f32 = 360.;
 
@@ -18,8 +16,11 @@ fn open_a_sidebar_wide_enough_for_every_title_action() {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title)
+    {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -75,10 +76,14 @@ fn pin_the_tab_rename_field_spans_its_row_and_takes_the_typed_title(cx: &mut Tes
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_sidebar_edge(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_sidebar_edge,
+    ) {
+        return;
+    }
     forget_the_previous_pin();
     open_a_sidebar_wide_enough_for_every_title_action();
     cx.executor().allow_parking();
@@ -235,10 +240,14 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card,
+    ) {
+        return;
+    }
     forget_the_previous_pin();
     open_a_sidebar_wide_enough_for_every_title_action();
     let controls = draw_the_window_controls_in_the_app();
@@ -464,10 +473,14 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_in_place,
+    ) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -515,8 +528,10 @@ fn pin_the_rounded_settings_page_rises_into_the_title_row_and_keeps_its_content_
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_sidebar_footer_ends_on_the_panes_bottom_edge) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -577,8 +592,10 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -669,10 +686,14 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab,
+    ) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -810,8 +831,10 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_classic_tabs_are_compact_and_nest_their_card_badge) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -870,8 +893,10 @@ fn pin_classic_tabs_are_compact_and_nest_their_card_badge(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_app_icon_opens_the_about_dialog_in_the_window_center) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -940,8 +965,10 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_dock_tabs_wear_their_surface_badge(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_dock_tabs_wear_their_surface_badge) {
+        return;
+    }
     forget_the_previous_pin();
     let controls = draw_the_window_controls_in_the_app();
     cx.executor().allow_parking();
@@ -1182,10 +1209,14 @@ fn open_menus(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_shift_f10_opens_the_menu_of_the_row_under_the_keyboard_cursor_at_that_row,
+    ) {
+        return;
+    }
     forget_the_previous_pin();
     cx.executor().allow_parking();
     cx.update(|cx| {

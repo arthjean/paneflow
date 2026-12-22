@@ -5,8 +5,6 @@ use super::Rig;
 use crate::SplitVertically;
 use crate::pane::PaneEvent;
 
-pub(super) const PINS: usize = 4;
-
 fn split_v(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| app.handle_split_v(&SplitVertically, window, cx));
 }
@@ -41,8 +39,10 @@ fn model_pane_id(rig: &mut Rig<'_>, name: &str) -> u64 {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_wire_ids_are_the_model_ids_and_survive_a_restart) {
+        return;
+    }
     let (state, before, names) = {
         let mut rig = Rig::mount(cx);
         two_panes_and_a_stacked_surface(&mut rig);
@@ -103,8 +103,11 @@ fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_session_without_ids_takes_the_surface_id_its_host_recorded(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_session_without_ids_takes_the_surface_id_its_host_recorded)
+    {
+        return;
+    }
     let (mut state, names, a, b) = {
         let mut rig = Rig::mount(cx);
         rig.workspace("alpha");
@@ -146,8 +149,12 @@ fn pin_a_session_without_ids_takes_the_surface_id_its_host_recorded(cx: &mut Tes
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline,
+    ) {
+        return;
+    }
     let (state, names, pane, tab) = {
         let mut rig = Rig::mount(cx);
         two_panes_and_a_stacked_surface(&mut rig);
@@ -196,8 +203,10 @@ fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut T
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_detach_without_a_server_keeps_the_pane_placed(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_detach_without_a_server_keeps_the_pane_placed) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let ws = rig.workspace("alpha");
     rig.focus("a");

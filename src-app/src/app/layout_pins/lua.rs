@@ -12,8 +12,6 @@ use crate::terminal::TerminalView;
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 
-pub(super) const PINS: usize = 7;
-
 const PATIENCE: Duration = Duration::from_secs(60);
 
 const INIT_LUA: &str = "local seen = { calls = 0 }\n\
@@ -111,8 +109,10 @@ fn close_palette(app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_init_lua_actions_join_the_palette_and_run_from_it) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let (app, cx) = mount(cx);
 
@@ -284,8 +284,10 @@ fn pin_init_lua_actions_join_the_palette_and_run_from_it(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_broken_init_lua_shows_one_toast_with_its_line) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     std::fs::write(
         paneflow_home::init_lua_path_in(&home),
@@ -338,8 +340,10 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_window_lists_and_dispatches_its_built_in_actions) {
+        return;
+    }
     let (app, cx) = mount(cx);
     let tabs = |app: &Entity<PaneFlowApp>, cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -384,10 +388,14 @@ fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the_terminal(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the_terminal,
+    ) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().unwrap();
     let path = paneflow_home::config_path_in(&home);
     let original = std::fs::read(&path).ok();
@@ -445,8 +453,12 @@ fn pin_server_shortcuts_refresh_the_palette_and_a_failed_read_leaves_keys_to_the
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once,
+    ) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
     let (app, cx) = mount(cx);
@@ -533,8 +545,10 @@ fn pin_a_field_keeps_text_and_returns_font_and_settings_shortcuts_once(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_placed_terminal_search_routes_font_and_settings_shortcuts) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().unwrap();
     cx.update(crate::keybindings::register_editing_keys);
     let (app, cx) = mount(cx);
@@ -568,10 +582,14 @@ fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconnect(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconnect,
+    ) {
+        return;
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 

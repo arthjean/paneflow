@@ -57,8 +57,6 @@ pub(crate) struct LayoutBridge {
     pub(crate) sync: sync::LayoutSync,
     focus_sent: Option<PaneId>,
     pub(crate) closing_worktrees: Vec<ClosingWorktrees>,
-    #[cfg(test)]
-    published: std::cell::RefCell<Vec<paneflow_api::methods::events::PublishedEvent>>,
 }
 
 impl Default for LayoutBridge {
@@ -90,54 +88,14 @@ impl LayoutBridge {
             sync: sync::LayoutSync::default(),
             focus_sent: None,
             closing_worktrees: Vec::new(),
-            #[cfg(test)]
-            published: std::cell::RefCell::new(Vec::new()),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn publish_applied(&self, applied: &Applied) {
-        self.published
-            .borrow_mut()
-            .extend(paneflow_serve::layout_authority::published_events(
-                &applied.events,
-                &applied.scopes,
-                applied.revision,
-            ));
-    }
-
-    #[cfg(not(test))]
-    pub(crate) fn publish_applied(&self, _: &Applied) {}
-
-    #[cfg(test)]
-    pub(crate) fn publish_resync(
-        &self,
-        events: &[paneflow_layout::Event],
-        before: &paneflow_layout::State,
-    ) {
-        let scopes: Vec<paneflow_layout::EventScope> = events
-            .iter()
-            .map(|event| event.scope(before, self.model.state()))
-            .collect();
-        self.published
-            .borrow_mut()
-            .extend(paneflow_serve::layout_authority::published_events(
-                events,
-                &scopes,
-                self.model.revision(),
-            ));
-    }
-
-    #[cfg(not(test))]
-    pub(crate) fn publish_resync(&self, _: &[paneflow_layout::Event], _: &paneflow_layout::State) {}
 
     pub(crate) fn apply_recorded(&mut self, op: Op, now_ms: u64) -> Result<Applied, OpError> {
         if self.sync.is_live() {
             return Ok(self.submit(&op));
         }
-        let applied = self.model.apply(op, now_ms)?;
-        self.publish_applied(&applied);
-        Ok(applied)
+        self.model.apply(op, now_ms)
     }
 
     pub(crate) fn submit(&mut self, op: &Op) -> Applied {
@@ -172,10 +130,7 @@ impl LayoutBridge {
             }
             return Some(Vec::new());
         }
-        let previous = self.model.state().clone();
-        let events = self.model.resync(state)?;
-        self.publish_resync(&events, &previous);
-        Some(events)
+        self.model.resync(state)
     }
 
     fn workspace_updates(&self, wanted: &paneflow_layout::State) -> Vec<Op> {
@@ -588,17 +543,6 @@ impl PaneFlowApp {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn apply_panicking_layout_op(&mut self, cx: &mut Context<Self>) -> OpError {
-        let outcome = self.apply_layout_with(
-            "Split",
-            |_, _| -> Result<Applied, OpError> { panic!("a layout op panicked in a test build") },
-            None,
-            cx,
-        );
-        outcome.err().unwrap_or(OpError::NotFound)
-    }
-
     fn apply_layout_with(
         &mut self,
         label: &str,
@@ -625,10 +569,7 @@ impl PaneFlowApp {
         let model = &mut self.layout.model;
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| apply(model, now_ms)));
         let applied = match outcome {
-            Ok(Ok(applied)) => {
-                self.layout.publish_applied(&applied);
-                applied
-            }
+            Ok(Ok(applied)) => applied,
             Ok(Err(error)) => {
                 self.layout.prune();
                 return Err(error);
@@ -672,13 +613,6 @@ impl PaneFlowApp {
         for surface in staged {
             self.spawn_layout_surface(surface, cx);
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_layout_events(
-        &self,
-    ) -> Vec<paneflow_api::methods::events::PublishedEvent> {
-        self.layout.published.borrow().clone()
     }
 
     #[cfg(test)]

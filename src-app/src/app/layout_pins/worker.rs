@@ -12,8 +12,6 @@ use crate::PaneFlowApp;
 use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::{ClosePane, CloseTab, NewTab, NextTab, SplitVertically, ToggleZoom, UndoClosePane};
 
-pub(super) const PINS: usize = 27;
-
 const PATIENCE: Duration = Duration::from_secs(60);
 
 fn mount(cx: &mut TestAppContext) -> (PathBuf, Rig<'_>) {
@@ -322,10 +320,14 @@ fn gesture<R>(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_server(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_server,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     rig.act(|app, _, cx| app.start_layout_client(cx));
@@ -400,8 +402,11 @@ fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_s
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_restored_pane_the_server_lays_out_attaches_its_session_once(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_restored_pane_the_server_lays_out_attaches_its_session_once)
+    {
+        return;
+    }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let session = paneflow_config::schema::SessionId::new();
     let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
@@ -450,10 +455,14 @@ fn pin_a_restored_pane_the_server_lays_out_attaches_its_session_once(cx: &mut Te
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_refused_resume_of_a_pane_the_server_lays_out_is_named_in_the_resume_toast,
+    ) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let session = paneflow_config::schema::SessionId::new();
     let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
@@ -507,10 +516,14 @@ fn sessions_of(snapshot: &Snapshot) -> Vec<Option<paneflow_config::schema::Sessi
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_layout_saved_by_a_stopping_quit_opens_with_one_new_terminal_per_pane(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_layout_saved_by_a_stopping_quit_opens_with_one_new_terminal_per_pane,
+    ) {
+        return;
+    }
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let folder = tempfile::tempdir().expect("a pane folder");
     let stopped = |name: &str| {
@@ -590,10 +603,14 @@ fn pin_a_layout_saved_by_a_stopping_quit_opens_with_one_new_terminal_per_pane(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offered(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offered,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -646,8 +663,12 @@ fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offer
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_terminal_the_server_cannot_start_leaves_the_other_panes_shown(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_terminal_the_server_cannot_start_leaves_the_other_panes_shown,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -684,8 +705,12 @@ fn pin_a_terminal_the_server_cannot_start_leaves_the_other_panes_shown(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     let first = server_view(&home)
@@ -745,8 +770,10 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_navigation_waits_for_the_server_and_asks_for_no_ids(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_navigation_waits_for_the_server_and_asks_for_no_ids) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -822,10 +849,14 @@ fn pin_navigation_waits_for_the_server_and_asks_for_no_ids(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_closed_tab_hides_at_once_and_comes_back_when_the_close_never_lands(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_closed_tab_hides_at_once_and_comes_back_when_the_close_never_lands,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -864,10 +895,14 @@ fn pin_a_closed_tab_hides_at_once_and_comes_back_when_the_close_never_lands(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_divider_drag_sends_one_request_and_the_released_ratio_reaches_the_server(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_divider_drag_sends_one_request_and_the_released_ratio_reaches_the_server,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -917,10 +952,14 @@ fn shown_surfaces(app: &PaneFlowApp) -> usize {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -998,8 +1037,10 @@ fn pin_a_surface_drop_sends_one_request_and_a_refused_one_keeps_the_server_view(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_workspace_the_server_no_longer_holds_leaves_the_window(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_workspace_the_server_no_longer_holds_leaves_the_window) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     call(&home, "workspace.create", json!({"name": "beta"}));
@@ -1027,10 +1068,14 @@ fn pin_a_workspace_the_server_no_longer_holds_leaves_the_window(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1057,10 +1102,14 @@ fn pin_a_focus_another_client_sends_moves_the_keyboard_focus_of_the_window(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_workspace_opened_with_no_window_is_drawn_with_the_server_sessions(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_workspace_opened_with_no_window_is_drawn_with_the_server_sessions,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = Running::open(&home);
     let cwd = tempfile::tempdir().expect("a pane directory");
@@ -1090,8 +1139,10 @@ fn pin_a_workspace_opened_with_no_window_is_drawn_with_the_server_sessions(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_an_op_from_another_client_is_drawn_by_the_window(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_an_op_from_another_client_is_drawn_by_the_window) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1114,13 +1165,18 @@ fn pin_an_op_from_another_client_is_drawn_by_the_window(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_workspace_another_client_opens_is_drawn_with_its_terminal(cx: &mut TestAppContext) {
+fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
-    let opened = call(&home, "workspace.create", json!({"name": "remote"}));
-    assert_eq!(opened["panes"], 1, "{opened}");
+    call(&home, "workspace.create", json!({"name": "remote"}));
     pump(&mut rig, "the window drawing the remote workspace", |app| {
         app.workspaces.iter().any(|ws| ws.title == "remote")
     });
@@ -1138,22 +1194,6 @@ fn pin_a_workspace_another_client_opens_is_drawn_with_its_terminal(cx: &mut Test
             .collect()
     });
     assert_eq!(terminals, [1], "the remote pane shows its terminal");
-    assert_converged(&mut rig, &home);
-    finish(&mut rig, server);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
-    cx: &mut TestAppContext,
-) {
-    let (home, mut rig) = mount(cx);
-    let server = open_alpha(&home);
-    attach(&mut rig);
-    call(&home, "workspace.create", json!({"name": "remote"}));
-    pump(&mut rig, "the window drawing the remote workspace", |app| {
-        app.workspaces.iter().any(|ws| ws.title == "remote")
-    });
     assert_converged(&mut rig, &home);
     let remote = |snapshot: &Snapshot| {
         snapshot
@@ -1213,10 +1253,14 @@ fn pin_every_pane_of_a_workspace_another_client_opens_shares_its_durable_id(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let repo = tempfile::tempdir().expect("a repository root");
     crate::git_fixture::committed_repo(repo.path(), &[("README.md", "one\n")]);
@@ -1262,10 +1306,14 @@ fn pin_a_workspace_another_client_opens_in_a_repository_gets_its_git_location(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it_closes(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it_closes,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let repo_dir = tempfile::tempdir().expect("a repository directory");
     let repo = repo_dir.path().join("repo");
@@ -1330,10 +1378,14 @@ fn shown_name(rig: &mut Rig<'_>, surface: u64) -> Option<String> {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_surface_another_client_renames_shows_its_name_and_keeps_it_through_a_gesture(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_surface_another_client_renames_shows_its_name_and_keeps_it_through_a_gesture,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1369,10 +1421,14 @@ fn pin_a_surface_another_client_renames_shows_its_name_and_keeps_it_through_a_ge
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_restarted_server_is_drawn_again_and_every_surface_state_is_read_once(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_restarted_server_is_drawn_again_and_every_surface_state_is_read_once,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1421,8 +1477,12 @@ fn written_panes(path: &Path) -> Option<usize> {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_only_the_server_writes_the_session_file_even_from_another_home,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let elsewhere = tempfile::tempdir().expect("the server's own home");
     let server = Running::open_at(elsewhere.path(), &home);
@@ -1448,8 +1508,12 @@ fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut T
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1493,10 +1557,14 @@ fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     let host = Arc::clone(server.host.as_ref().expect("the host part"));
@@ -1542,10 +1610,14 @@ fn pin_an_ended_session_no_surface_holds_is_forgotten_once_the_window_attaches(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold,
+    ) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1605,8 +1677,10 @@ fn pin_undo_close_pane_asks_the_server_whose_history_the_window_does_not_hold(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_moved_tab_keeps_its_pane_when_the_source_view_lands_first(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_moved_tab_keeps_its_pane_when_the_source_view_lands_first) {
+        return;
+    }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
     attach(&mut rig);
@@ -1787,10 +1861,14 @@ fn pin_an_update_restarts_only_the_window_even_when_quit_stops_everything(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved,
+    ) {
+        return;
+    }
     use crate::app::close_policy::CloseTarget;
     use crate::app::diff_dock::DiffDockTab;
     use gpui::EntityInputHandler as _;
@@ -1944,8 +2022,11 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_confirmed_detach_clears_zoom_and_focuses_the_remaining_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_confirmed_detach_clears_zoom_and_focuses_the_remaining_pane)
+    {
+        return;
+    }
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let server = open_alpha(&home);

@@ -11,8 +11,6 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{PaneFlowApp, SplitVertically};
 
-pub(super) const PINS: usize = 12;
-
 fn record(id: &str, state: &str, updated_at_ms: u64) -> Value {
     json!({"id": id, "state": state, "updated_at_ms": updated_at_ms})
 }
@@ -78,10 +76,14 @@ fn split_v(rig: &mut Rig<'_>) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_pane_reports_its_most_urgent_record_and_progress_counts_as_working(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_pane_reports_its_most_urgent_record_and_progress_counts_as_working,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.cx.deactivate_window();
@@ -131,8 +133,10 @@ fn pin_a_pane_reports_its_most_urgent_record_and_progress_counts_as_working(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_tab_takes_the_most_urgent_state_of_its_panes(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_tab_takes_the_most_urgent_state_of_its_panes) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.cx.deactivate_window();
@@ -156,10 +160,14 @@ fn pin_a_tab_takes_the_most_urgent_state_of_its_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_done_record_turns_seen_only_in_the_selected_tab_of_the_active_window(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_done_record_turns_seen_only_in_the_selected_tab_of_the_active_window,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_second_tab(&mut rig);
@@ -202,10 +210,14 @@ fn pin_a_done_record_turns_seen_only_in_the_selected_tab_of_the_active_window(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_seen_record_stays_seen_across_a_restart_and_a_retired_one_is_not_saved(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_seen_record_stays_seen_across_a_restart_and_a_retired_one_is_not_saved,
+    ) {
+        return;
+    }
     let (state_before, names, seen) = {
         let mut rig = Rig::mount(cx);
         rig.workspace("alpha");
@@ -249,8 +261,10 @@ fn pin_a_seen_record_stays_seen_across_a_restart_and_a_retired_one_is_not_saved(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_legacy_unread_tab_loads_without_forcing_its_panes_unseen(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_legacy_unread_tab_loads_without_forcing_its_panes_unseen) {
+        return;
+    }
     let (state_before, names) = {
         let mut rig = Rig::mount(cx);
         rig.workspace("alpha");
@@ -272,10 +286,14 @@ fn pin_a_legacy_unread_tab_loads_without_forcing_its_panes_unseen(cx: &mut TestA
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_agents_section_ranks_an_unseen_done_pane_done_and_a_seen_one_idle(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_agents_section_ranks_an_unseen_done_pane_done_and_a_seen_one_idle,
+    ) {
+        return;
+    }
     use crate::app::sidebar::agents::{AgentRank, agent_candidates};
 
     let mut rig = Rig::mount(cx);
@@ -315,8 +333,12 @@ fn pin_the_agents_section_ranks_an_unseen_done_pane_done_and_a_seen_one_idle(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     let window_id = rig
@@ -363,10 +385,14 @@ fn pin_a_finished_turn_notifies_unless_its_pane_is_under_the_user_eye(cx: &mut T
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back,
+    ) {
+        return;
+    }
     use crate::app::sidebar::context_menu::TabMenuAction;
     use crate::ui_primitives::action_menu::MenuEntry;
 
@@ -429,8 +455,10 @@ fn pin_mark_as_unread_holds_a_seen_result_until_the_user_leaves_and_comes_back(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_palette_marks_the_active_tab_unread(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_palette_marks_the_active_tab_unread) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     activate(&mut rig);
@@ -549,8 +577,11 @@ impl<'a> Shown<'a> {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot)
+    {
+        return;
+    }
     let mut shown = Shown::mount(cx);
     shown.open_tab();
     shown.select(1);
@@ -604,10 +635,14 @@ fn pin_a_working_row_shows_three_dots_and_an_idle_row_an_empty_slot(cx: &mut Tes
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_row_badges_done_blocked_and_error_and_a_muted_idle_row_shows_volume_x(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_row_badges_done_blocked_and_error_and_a_muted_idle_row_shows_volume_x,
+    ) {
+        return;
+    }
     let mut shown = Shown::mount(cx);
     shown.open_tab();
     shown.select(1);
@@ -693,8 +728,10 @@ fn pin_a_row_badges_done_blocked_and_error_and_a_muted_idle_row_shows_volume_x(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_row_shows_one_icon_the_program_of_its_focused_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_row_shows_one_icon_the_program_of_its_focused_pane) {
+        return;
+    }
     let mut shown = Shown::mount(cx);
     shown.split();
     shown.split();

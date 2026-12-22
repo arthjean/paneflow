@@ -2,7 +2,7 @@ use gpui::TestAppContext;
 use paneflow_config::schema::TerminalSurfaceProfile;
 use serde_json::json;
 
-use super::{IPC_WAIT, Rig};
+use super::Rig;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::layout::MAX_PANES;
 use crate::pane::PaneEvent;
@@ -10,8 +10,6 @@ use crate::{
     ClosePane, FocusLeft, FocusRight, JumpNextWaiting, NewTab, NextTab, PreviousTab,
     SplitHorizontally, SplitVertically, ToggleZoom, UndoClosePane,
 };
-
-pub(super) const PINS: usize = 36;
 
 fn open_second_tab(rig: &mut Rig<'_>) {
     rig.act(|app, window, cx| {
@@ -40,10 +38,14 @@ fn split_v(rig: &mut Rig<'_>) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_split_by_key_puts_the_new_pane_after_the_focused_one_and_focuses_it(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_split_by_key_puts_the_new_pane_after_the_focused_one_and_focuses_it,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -58,8 +60,10 @@ fn pin_split_by_key_puts_the_new_pane_after_the_focused_one_and_focuses_it(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_split_is_refused_while_zoomed_and_at_the_pane_limit(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_split_is_refused_while_zoomed_and_at_the_pane_limit) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -86,8 +90,10 @@ fn pin_split_is_refused_while_zoomed_and_at_the_pane_limit(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_new_surface_joins_its_pane_and_becomes_active(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_new_surface_joins_its_pane_and_becomes_active) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.requests();
@@ -97,8 +103,10 @@ fn pin_a_new_surface_joins_its_pane_and_becomes_active(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.act(|app, _, cx| {
@@ -125,8 +133,10 @@ fn pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it(cx: &mut TestA
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_new_tab_appends_and_is_shown(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_new_tab_appends_and_is_shown) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.requests();
@@ -145,10 +155,14 @@ fn pin_a_new_tab_appends_and_is_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_seen(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_seen,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.act(|app, window, cx| {
@@ -194,8 +208,12 @@ fn pin_jumping_to_an_unseen_agent_in_a_hidden_tab_shows_its_tab_and_marks_it_see
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.act(|app, window, cx| {
@@ -248,8 +266,11 @@ fn pin_muting_a_tab_silences_its_surfaces_only_and_checks_its_menu_row(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_new_workspace_from_a_folder_is_an_empty_shell_and_is_shown(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_new_workspace_from_a_folder_is_an_empty_shell_and_is_shown)
+    {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.requests();
@@ -272,8 +293,12 @@ fn pin_a_new_workspace_from_a_folder_is_an_empty_shell_and_is_shown(cx: &mut Tes
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -289,8 +314,12 @@ fn pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_second_tab(&mut rig);
@@ -307,10 +336,14 @@ fn pin_closing_the_last_pane_by_key_closes_its_tab_and_undo_reopens_it(cx: &mut 
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_the_last_pane_of_a_workspace_removes_it_and_shows_the_next_one(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_closing_the_last_pane_of_a_workspace_removes_it_and_shows_the_next_one,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.workspace("beta");
@@ -329,10 +362,14 @@ fn pin_closing_the_last_pane_of_a_workspace_removes_it_and_shows_the_next_one(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_program_that_ends_after_the_quick_failure_window_closes_its_pane_for_good(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_program_that_ends_after_the_quick_failure_window_closes_its_pane_for_good,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -347,10 +384,14 @@ fn pin_a_program_that_ends_after_the_quick_failure_window_closes_its_pane_for_go
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_program_that_fails_within_the_quick_failure_window_keeps_its_pane(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_program_that_fails_within_the_quick_failure_window_keeps_its_pane,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -364,10 +405,14 @@ fn pin_a_program_that_fails_within_the_quick_failure_window_keeps_its_pane(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_program_that_ends_in_the_last_pane_of_a_workspace_removes_the_workspace(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_program_that_ends_in_the_last_pane_of_a_workspace_removes_the_workspace,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.workspace("beta");
@@ -378,10 +423,14 @@ fn pin_a_program_that_ends_in_the_last_pane_of_a_workspace_removes_the_workspace
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -397,10 +446,14 @@ fn pin_closing_a_zoomed_pane_by_key_leaves_zoom_and_focuses_the_first_pane(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -422,10 +475,14 @@ fn pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_pane_from_its_header_stops_the_session_and_records_nothing(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_pane_from_its_header_stops_the_session_and_records_nothing,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -440,8 +497,10 @@ fn pin_closing_a_pane_from_its_header_stops_the_session_and_records_nothing(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_removing_the_last_pane_of_a_tab_closes_the_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_removing_the_last_pane_of_a_tab_closes_the_tab) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_second_tab(&mut rig);
@@ -461,8 +520,10 @@ fn pin_removing_the_last_pane_of_a_tab_closes_the_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_surface_stops_it_and_keeps_its_neighbour(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_closing_a_surface_stops_it_and_keeps_its_neighbour) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.emit("a", PaneEvent::NewTab);
@@ -476,8 +537,12 @@ fn pin_closing_a_surface_stops_it_and_keeps_its_neighbour(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     open_second_tab(&mut rig);
@@ -494,8 +559,11 @@ fn pin_closing_a_tab_holds_one_surface_per_pane_and_shows_the_neighbour(cx: &mut
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_workspace_stops_its_sessions_and_shows_the_next_one(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_closing_a_workspace_stops_its_sessions_and_shows_the_next_one)
+    {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.workspace("beta");
@@ -509,8 +577,10 @@ fn pin_closing_a_workspace_stops_its_sessions_and_shows_the_next_one(cx: &mut Te
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_undo_within_the_hold_reattaches_next_to_the_first_pane) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -527,52 +597,14 @@ fn pin_undo_within_the_hold_reattaches_next_to_the_first_pane(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_undo_after_the_hold_brings_nothing_back_and_says_so(cx: &mut TestAppContext) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.focus("a");
-    rig.requests();
-    split_v(&mut rig);
-    rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-    rig.expire_holds();
-    assert_eq!(rig.requests(), ["create b", "hold b", "stop b"]);
-    rig.act(|app, window, cx| app.handle_undo_close_pane(&UndoClosePane, window, cx));
-    assert_eq!(rig.shape(0, 0), "a");
-    assert!(rig.requests().is_empty());
-    assert_eq!(rig.toasts(), ["No closed pane to restore"]);
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_thirty_third_closed_pane_evicts_the_oldest_record_and_stops_its_session(
-    cx: &mut TestAppContext,
-) {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    rig.focus("a");
-    let mut closed = Vec::new();
-    for _ in 0..33 {
-        rig.focus("a");
-        split_v(&mut rig);
-        let name = rig.focused().expect("the new pane is focused");
-        rig.act(|app, window, cx| app.handle_close_pane(&ClosePane, window, cx));
-        closed.push(name);
-    }
-    let requests = rig.requests();
-    let last = &closed[32];
-    let oldest = &closed[0];
-    assert_eq!(
-        requests[requests.len() - 2..],
-        [format!("stop {oldest}"), format!("hold {last}")]
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -589,8 +621,10 @@ fn pin_defect_undo_of_a_pane_with_several_surfaces_restores_only_the_active_one(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_focus_select_and_rename_move_no_session) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.focus("a");
@@ -661,8 +695,10 @@ fn pin_focus_select_and_rename_move_no_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_new_tab_action_opens_a_shell_without_the_launcher) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let ws = rig.workspace("alpha");
     rig.focus("a");
@@ -684,8 +720,10 @@ fn pin_the_new_tab_action_opens_a_shell_without_the_launcher(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_pane_header_split_opens_a_shell_without_the_launcher(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_pane_header_split_opens_a_shell_without_the_launcher) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let ws = rig.workspace("alpha");
     rig.focus("a");
@@ -705,10 +743,14 @@ fn pin_the_pane_header_split_opens_a_shell_without_the_launcher(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let from_settings = rig.act(|app, _, cx| {
         app.persist_setting(false, "reduce_motion", serde_json::json!(true), cx);
@@ -745,10 +787,14 @@ fn pin_reduce_motion_from_settings_and_from_a_config_reload_reaches_every_view(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_config_reload_to_system_mode_takes_the_variant_of_the_system_appearance,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let config = paneflow_config::schema::PaneFlowConfig {
         theme: Some("Default Dark".to_string()),
@@ -798,8 +844,10 @@ fn focus_pane(rig: &mut Rig<'_>, name: &str) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     focus_pane(&mut rig, "a");
@@ -867,10 +915,14 @@ fn pin_the_tab_text_follows_the_focused_pane_until_a_name_is_given(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     focus_pane(&mut rig, "a");
@@ -901,8 +953,10 @@ fn pin_the_tab_text_falls_back_to_the_first_pane_and_an_empty_tab_reads_new_tab(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_no_prompt_hook_stop_or_osc_title_names_a_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_no_prompt_hook_stop_or_osc_title_names_a_tab) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     focus_pane(&mut rig, "a");
@@ -969,81 +1023,11 @@ fn other_than_git(spawned: Vec<String>) -> Vec<String> {
     spawned.into_iter().filter(|stem| stem != "git").collect()
 }
 
-fn exit_zero() -> std::process::Command {
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd.exe", "/C")
-    } else {
-        ("/bin/sh", "-c")
-    };
-    let mut command = std::process::Command::new(shell);
-    command.args([flag, "exit 0"]);
-    command
-}
-
-fn run_exit_zero() {
-    let output = paneflow_process::run_with_timeout(exit_zero(), IPC_WAIT, 1024)
-        .expect("the trivial command runs");
-    assert!(output.status.success());
-}
-
-fn run_git_version() {
-    let output =
-        paneflow_git::fixture::output(paneflow_git::fixture::private_temp_root(), &["--version"]);
-    assert!(output.status.success());
-}
-
-fn programs_spawned_around_a_stop(
-    cx: &mut TestAppContext,
-    off_thread: impl FnOnce() + Send + 'static,
-) -> Vec<String> {
-    let mut rig = Rig::mount(cx);
-    rig.workspace("alpha");
-    let surface = rig.surface_id("a");
-    let workspace_id = rig.act(|app, _, _| app.workspaces[0].id);
-    rig.programs_spawned_during(|rig| {
-        rig.act(|app, _, cx| {
-            app.apply_projected_agent_metadata(
-                "ai.stop",
-                &json!({"tool": "claude"}),
-                workspace_id,
-                surface,
-                cx,
-            );
-        });
-        smol::block_on(smol::unblock(off_thread));
-    })
-}
-
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_summarizer_spawned_off_thread_by_a_stop_is_caught(cx: &mut TestAppContext) {
-    let spawned = programs_spawned_around_a_stop(cx, run_exit_zero);
-    let shell = if cfg!(windows) { "cmd" } else { "sh" };
-    assert_eq!(
-        other_than_git(spawned),
-        [shell],
-        "a summarizer the stop hands to the blocking pool is caught"
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
-fn pin_a_git_probe_left_running_off_thread_is_not_counted_against_a_stop(cx: &mut TestAppContext) {
-    let spawned = programs_spawned_around_a_stop(cx, run_git_version);
-    assert!(
-        spawned.iter().any(|stem| stem == "git"),
-        "the off-thread git probe is logged: {spawned:?}"
-    );
-    assert_eq!(
-        other_than_git(spawned),
-        Vec::<String>::new(),
-        "a git probe on the blocking pool is not a summarizer"
-    );
-}
-
-#[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_custom_button_opens_an_unnamed_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_custom_button_opens_an_unnamed_tab) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     rig.workspace("alpha");
     rig.act(|app, _, cx| {

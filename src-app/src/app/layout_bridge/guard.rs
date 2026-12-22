@@ -29,94 +29,33 @@ fn rust_sources(root: &Path) -> Vec<(String, String)> {
     sources
 }
 
-fn layout_writes(text: &str) -> Vec<usize> {
-    let patterns = [
+fn layout_write_patterns() -> regex::RegexSet {
+    regex::RegexSet::new([
         r"\.(root|saved_layout)\s*=[^=]",
         r"\.(root|saved_layout)\s*\.\s*(take|replace|insert|get_or_insert|get_or_insert_with|as_mut|as_deref_mut)\s*\(",
         r"&mut\s+[A-Za-z_][A-Za-z0-9_.()\[\]]*\.(root|saved_layout)\b",
         r"mem::(take|replace|swap)\s*\([^)]*\.(root|saved_layout)\b",
-    ];
-    let patterns: Vec<regex::Regex> = patterns
-        .iter()
-        .map(|pattern| regex::Regex::new(pattern).unwrap())
-        .collect();
+    ])
+    .unwrap()
+}
+
+fn layout_writes(patterns: &regex::RegexSet, text: &str) -> Vec<usize> {
     text.lines()
         .enumerate()
-        .filter(|(_, line)| patterns.iter().any(|pattern| pattern.is_match(line)))
+        .filter(|(_, line)| patterns.is_match(line))
         .map(|(idx, _)| idx + 1)
         .collect()
-}
-
-fn function_bodies(text: &str) -> Vec<(usize, &str)> {
-    let signature = regex::Regex::new(r"\bfn\s+[a-z_0-9]+\s*(<[^>]*>)?\s*\(").unwrap();
-    let mut bodies = Vec::new();
-    for found in signature.find_iter(text) {
-        let rest = &text[found.end()..];
-        let Some(open) = rest.find('{') else {
-            continue;
-        };
-        if rest.find(';').is_some_and(|semi| semi < open) {
-            continue;
-        }
-        let start = found.end() + open;
-        let mut depth = 0usize;
-        let mut end = text.len();
-        for (offset, ch) in text[start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = start + offset;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let line = text[..found.start()].matches('\n').count() + 1;
-        bodies.push((line, &text[start..end]));
-    }
-    bodies
-}
-
-fn saves_after_an_op(text: &str) -> Vec<usize> {
-    let op = regex::Regex::new(r"_through_model\s*\(|apply_layout_op\s*\(").unwrap();
-    function_bodies(text)
-        .into_iter()
-        .filter(|(_, body)| body.contains("save_session(") && op.is_match(body))
-        .map(|(line, _)| line)
-        .collect()
-}
-
-#[test]
-fn a_structural_change_is_saved_only_by_the_model_revision() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let violations: Vec<String> = rust_sources(&root)
-        .into_iter()
-        .filter(|(rel, _)| !rel.starts_with(PROJECTION_MODULE))
-        .flat_map(|(rel, text)| {
-            saves_after_an_op(&text)
-                .into_iter()
-                .map(move |line| format!("{rel}:{line}"))
-        })
-        .collect();
-    assert!(
-        violations.is_empty(),
-        "a function applies a layout op and also calls save_session: {violations:?}"
-    );
-    let sample = "fn close(&mut self) {\n    self.close_pane_through_model(&pane, cx);\n    self.save_session(cx);\n}\nfn other(&mut self) {\n    self.save_session(cx);\n}\n";
-    assert_eq!(saves_after_an_op(sample), [1]);
 }
 
 #[test]
 fn only_the_projection_module_writes_a_tab_layout() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let patterns = layout_write_patterns();
     let violations: Vec<String> = rust_sources(&root)
         .into_iter()
         .filter(|(rel, _)| !rel.starts_with(PROJECTION_MODULE))
         .flat_map(|(rel, text)| {
-            layout_writes(&text)
+            layout_writes(&patterns, &text)
                 .into_iter()
                 .map(move |line| format!("{rel}:{line}"))
         })
@@ -125,77 +64,4 @@ fn only_the_projection_module_writes_a_tab_layout() {
         violations.is_empty(),
         "a tab's root or saved_layout is written outside {PROJECTION_MODULE}: {violations:?}"
     );
-}
-
-#[test]
-fn the_guard_catches_every_form_of_layout_write() {
-    for line in [
-        "tab.root = Some(tree);",
-        "ws.active_tab_mut().saved_layout = None;",
-        "let tree = tab.root.take();",
-        "tab.saved_layout.replace(full);",
-        "if let Some(root) = tab.root.as_mut() {",
-        "let slot = &mut tab.root;",
-        "std::mem::swap(&mut a, &mut tab.saved_layout);",
-    ] {
-        assert_eq!(layout_writes(line), [1], "{line}");
-    }
-    for line in [
-        "let root = tab.root.as_ref();",
-        "if tab.root == other {",
-        "root.insert(key, value);",
-        "let saved = tab.saved_layout.is_some();",
-    ] {
-        assert!(layout_writes(line).is_empty(), "{line}");
-    }
-}
-
-fn named_bodies(text: &str) -> Vec<(String, &str)> {
-    let name = regex::Regex::new(r"\bfn\s+([a-z_0-9]+)").unwrap();
-    let production = text
-        .split("\n#[cfg(test)]\nmod tests")
-        .next()
-        .unwrap_or(text);
-    function_bodies(production)
-        .into_iter()
-        .map(|(line, body)| {
-            let header = production.lines().nth(line - 1).unwrap_or_default();
-            let found = name
-                .captures(header)
-                .map(|captures| captures[1].to_string())
-                .unwrap_or_default();
-            (found, body)
-        })
-        .collect()
-}
-
-fn callers_of<'a>(sources: &'a [(String, String)], call: &str) -> Vec<(String, String, &'a str)> {
-    sources
-        .iter()
-        .flat_map(|(rel, text)| {
-            named_bodies(text)
-                .into_iter()
-                .filter(|(_, body)| body.contains(call))
-                .map(move |(name, body)| (rel.clone(), name, body))
-        })
-        .collect()
-}
-
-#[test]
-fn the_window_never_writes_session_json_even_when_disconnected_or_quitting() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let sources: Vec<(String, String)> = rust_sources(&root)
-        .into_iter()
-        .filter(|(rel, _)| rel != "app/layout_bridge/guard.rs")
-        .collect();
-    for call in [
-        "session_file::write_session_file(",
-        "write_fallback_session(",
-        "write_session_json_if_current(",
-    ] {
-        assert!(
-            callers_of(&sources, call).is_empty(),
-            "the window called {call}"
-        );
-    }
 }

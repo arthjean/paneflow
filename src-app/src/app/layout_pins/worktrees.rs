@@ -7,8 +7,6 @@ use super::Rig;
 use crate::PaneFlowApp;
 use crate::workspace::worktree::{ManagedWorktree, TeardownPolicy};
 
-pub(super) const PINS: usize = 5;
-
 const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Repo {
@@ -79,10 +77,14 @@ fn close(rig: &mut Rig<'_>, title: &str) {
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_workspace_keeps_the_worktree_a_tab_of_another_workspace_uses(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_workspace_keeps_the_worktree_a_tab_of_another_workspace_uses,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let repo = Repo::new();
     let shared = repo.checkout("feat/shared");
@@ -112,8 +114,12 @@ fn pin_closing_a_workspace_keeps_the_worktree_a_tab_of_another_workspace_uses(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_opening_the_worktrees_settings_lists_the_snapshots_already_on_disk(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_opening_the_worktrees_settings_lists_the_snapshots_already_on_disk,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let repo = Repo::new();
     let dirty = repo.checkout("feat/dirty");
@@ -144,10 +150,14 @@ fn pin_opening_the_worktrees_settings_lists_the_snapshots_already_on_disk(cx: &m
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_closing_a_workspace_lets_its_sessions_end_before_removing_its_worktree(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_closing_a_workspace_lets_its_sessions_end_before_removing_its_worktree,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let repo = Repo::new();
     let owned = repo.checkout("feat/owned");
@@ -177,10 +187,14 @@ fn pin_closing_a_workspace_lets_its_sessions_end_before_removing_its_worktree(
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_worktree_another_process_holds_while_its_workspace_closes_is_removed_once_released(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_worktree_another_process_holds_while_its_workspace_closes_is_removed_once_released,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let repo = Repo::new();
     let held = repo.checkout("feat/held");
@@ -210,10 +224,14 @@ fn pin_a_worktree_another_process_holds_while_its_workspace_closes_is_removed_on
 }
 
 #[gpui::test]
-#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
 fn pin_a_listed_worktree_another_process_holds_is_removed_by_hand_once_released(
     cx: &mut TestAppContext,
 ) {
+    if super::ran_in_its_own_home(
+        pin_a_listed_worktree_another_process_holds_is_removed_by_hand_once_released,
+    ) {
+        return;
+    }
     let mut rig = Rig::mount(cx);
     let repo = Repo::new();
     let kept = repo.checkout("feat/held-kept");
