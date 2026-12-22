@@ -106,16 +106,17 @@ closed, whoever wrote it.
 
 ## Test your change
 
-Run the gates CI runs before you push:
+Before you push, check the crates you changed:
 
 ```bash
 cargo fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo nextest run --workspace --locked --profile ci
+cargo clippy --locked -p <crate> --all-targets -- -D warnings
+cargo nextest run --locked -p <crate>
 ```
 
-Install nextest with `cargo install cargo-nextest --locked`: it is the only
-full-suite command, and the one CI runs. Some changes need more: a dependency
+Install nextest with `cargo install cargo-nextest --locked`. CI runs clippy and
+the full test suite on the whole workspace, so you do not need to run them
+locally. Some changes need more: a dependency
 change needs `cargo deny check`, a workflow change needs
 `scripts/check-workflows.sh`, and the sandbox has its own suites. The
 [gates section of AGENTS.md](AGENTS.md#gates-you-must-not-skip) lists each one
@@ -153,7 +154,7 @@ commit it ran on. These checks must pass before a pull request merges:
 
 | Check | What it covers |
 |---|---|
-| `tests_pass` | Style (fmt and clippy), the Linux x86_64 tests, the perf gates, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
+| `tests_pass` | Style (fmt and clippy), the Linux x86_64 tests, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
 | `libghostty validation` | The Linux terminal engine when its inputs change: reproducible rebuild, bindings and ABI, fuzzing, and package smoke tests |
 | `libghostty macOS validation` | The same for macOS |
 | `libghostty Windows validation` | The same for Windows |

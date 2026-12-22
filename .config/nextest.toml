@@ -1,4 +1,16 @@
+[profile.default]
+default-filter = """
+not (
+  test(a_truncating_agent_write_never_fails)
+  | test(agent_commits_never_hit_index_lock_while_probes_run)
+  | test(random_worktree_and_index_operations_keep_parity_with_git_status)
+  | test(embedded_helpers_never_link_the_textdiff_crate)
+  | test(a_restore_burst_against_a_real_host_is_never_refused_for_capacity)
+)
+"""
+
 [profile.ci]
+default-filter = "all()"
 retries = 1
 flaky-result = "fail"
 fail-fast = false

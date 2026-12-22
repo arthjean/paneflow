@@ -6,35 +6,41 @@ request a change to the rules (R0.1, R0.2).
 
 ## Gates you must not skip
 
-Run from the repository root with the toolchain in [rust-toolchain.toml](rust-toolchain.toml).
-Run long builds and test suites in the background.
+Keep the local loop short. Check only the crates you touched, from the
+repository root, with the toolchain in [rust-toolchain.toml](rust-toolchain.toml):
 
 ```bash
 cargo fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo nextest run --workspace --locked --profile ci
+cargo clippy --locked -p <crate> --all-targets -- -D warnings
+cargo nextest run --locked -p <crate> <test name or module>
 ```
 
-Use nextest for the full suite. Some tests depend on process isolation.
-Install it with `cargo install cargo-nextest --locked` if needed.
-For a focused check, use a command like `cargo test --locked -p paneflow-config`.
-Run `cargo fmt --check` before each commit and push that touches Rust, and on
-the exact release commit before tagging. If formatting changes, re-stage the files.
+- Run the tests that cover your change. One pass is enough: rerun a test only
+  after changing the code it covers, or when the change is about a flaky test.
+- CI runs clippy and the full suite on the whole workspace. Run them locally
+  only for a release or when the user asks. Do not wait for CI unless the user
+  asks.
+- The default nextest profile skips a few slow stress tests. Add
+  `--ignore-default-filter` to run one when you change the code it covers.
+- Do not add a benchmark, a duration limit, or a size limit, and do not measure
+  performance unless the user asks (R2.3).
+
+Install nextest with `cargo install cargo-nextest --locked` if needed. Some
+tests depend on its process isolation. If `cargo fmt` changes files, re-stage
+them.
 
 | When | Additional check |
 |---|---|
 | Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.3, R6.4) |
 | Dependencies change | `cargo deny check advisories licenses sources` (R5.2) |
 | `vendor/` changes | `cargo fmt --all --check` |
-| Tests change | `bash scripts/check-test-wallclock.sh` (R2.3) |
 | CI scripts change | `bash scripts/test-ci-scripts.sh` |
 | Build inputs or CI path filters change | `bash scripts/check-ci-filter-coverage.sh` |
 | `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (R4.5, set `GH_TOKEN` for online audits) |
 | `crates/paneflow-host/src/sandbox.rs` or its `sandbox/` directory changes | `bash scripts/sandbox-matrix.sh` |
 | `crates/paneflow-peer/` or `crates/paneflow-host/src/peer.rs` changes | `bash scripts/sandbox-matrix.sh --suite identity` |
 
-Both sandbox runs need Linux, `/dev/kvm`, and Podman. On Linux x86_64, run
-`bash scripts/check-helper-sizes.sh` after nextest to check embedded binaries.
+Both sandbox runs need Linux, `/dev/kvm`, and Podman.
 Commit any required `Cargo.lock` update. CI commands that resolve the lockfile
 use `--locked` or `--frozen` (R5.2).
 
@@ -45,14 +51,18 @@ targets (R3.1, R3.2). Clippy sees only active target branches, even with
 `--all-targets`. Report what you ran on each platform and what remains
 unverified (R3.3). Check Wayland manually and Windows behavior on real hardware.
 
+On the Windows machine, do not build or test in WSL to cover Linux: it is slow
+and wears the SSD. Validate on Windows, list the Linux checks that remain, and
+leave them for the Fedora machine or the final CI pass. Testing Paneflow's own
+WSL panes from the Windows app is the exception.
+
 - Keep self-contained tests beside the module and broader UI checks in
   `src-app/tests/`. Place every item before the inline test module, even
   behind another target's `cfg` (R6.3).
 - For a fix, prove the regression before and after at the point where the
   user sees the result (R7.1). Check UI changes manually as well.
-- Test outcomes under generous deadlines. Put latency budgets in the
-  [performance gates](.agents/skills/maintainer/references/performance-gates.md)
-  (R2.3, R7.2). Treat flaky results as failures (R7.3).
+- Test outcomes under generous deadlines, never a duration (R7.2). Treat flaky
+  results as failures (R7.3).
 
 ## Development and live sessions
 
@@ -125,11 +135,8 @@ Read the reference that matches the task.
 | Issues, commits, PRs, review replies, or repository prose | [Technical writer](.agents/skills/technical-writer/SKILL.md) |
 | UI design, controls, or GPUI upgrades | [Design](DESIGN.md) and [GPUI pitfalls](.agents/skills/maintainer/references/gpui.md) |
 | Terminal probes, updates, or debug overrides | [Debugging](.agents/skills/maintainer/references/debugging.md) |
-| Isolated Linux UI checks or desktop measurements | [Desktop tests under Xvfb](.agents/skills/maintainer/references/desktop-testing.md) |
-| Performance claims, suites, or baselines | [Benchmarks](.agents/skills/maintainer/references/benchmarks.md) |
-| Allocation budgets or A/B comparisons | [Performance gates](.agents/skills/maintainer/references/performance-gates.md) |
+| Isolated Linux UI checks | [Desktop tests under Xvfb](.agents/skills/maintainer/references/desktop-testing.md) |
 | Rust, libghostty, ConPTY, agent runtimes, fixtures, or packaging | [Maintainer](.agents/skills/maintainer/SKILL.md) |
 | Release, signing, or recovery (R8.3) | [Release](.claude/skills/release/SKILL.md) |
 | Persistent session qualification | [Qualification protocol](.claude/skills/release/references/persistent-qualification.md) |
-| Physical GPU or frame timing | [Hardware protocol](.claude/skills/release/references/runbook.md#real-hardware-protocol) |
 | Pane scripting or public user help | [Scripting](https://paneflow.dev/docs/scripting) and [user docs](https://paneflow.dev/docs) in the private site repository |
