@@ -46,6 +46,7 @@ const HELD_TINT: f32 = 0.14;
 const HELD_EDGE: f32 = 0.5;
 const UNDO_ICON: &str = "icons/settings/undo.svg";
 const LABEL_MIN_WIDTH: Pixels = px(96.);
+const LUA_SOURCE_MAX_WIDTH: Pixels = px(200.);
 const REVEAL_MARGIN: Pixels = px(8.);
 const EMPTY_STATE_TOP: Pixels = px(48.);
 const EMPTY_ICON: &str = "icons/settings/keyboard.svg";
@@ -86,8 +87,15 @@ pub(crate) enum PageNote<'a> {
     Resting,
     Listening,
     FindingKeys,
-    Filtered { shown: usize, total: usize },
-    Taken { keys: &'a str, owner: &'a str },
+    Filtered {
+        shown: usize,
+        total: usize,
+        editable: bool,
+    },
+    Taken {
+        keys: &'a str,
+        owner: &'a str,
+    },
 }
 
 impl PageNote<'_> {
@@ -96,9 +104,16 @@ impl PageNote<'_> {
             PageNote::Resting => RESTING_NOTE.to_string(),
             PageNote::Listening => LISTENING_NOTE.to_string(),
             PageNote::FindingKeys => FINDING_NOTE.to_string(),
-            PageNote::Filtered { shown, total } => format!(
+            PageNote::Filtered {
+                shown,
+                total,
+                editable: true,
+            } => format!(
                 "Showing {shown} of {total} shortcuts. Press Enter to change the selected one."
             ),
+            PageNote::Filtered { shown, total, .. } => {
+                format!("Showing {shown} of {total} shortcuts.")
+            }
             PageNote::Taken { keys, owner } => {
                 format!("{keys} is already assigned to {owner}. Press it again to reassign.")
             }
@@ -220,7 +235,7 @@ impl PaneFlowApp {
             let mut motion = self.shortcut_motion.borrow_mut();
             motion.retarget(
                 &self.shortcut_rows,
-                |index| entries.get(index).map_or("", |entry| entry.action_name),
+                |index| entries[index].action_name,
                 std::time::Instant::now(),
                 animate && !crate::ui_primitives::reduce_motion(),
             );
@@ -424,7 +439,9 @@ impl PaneFlowApp {
                     .iter()
                     .enumerate()
                     .filter(|(_, row)| row.is_target())
-                    .map(move |(position, row)| (group_ix, position, row.key))
+                    .filter_map(move |(position, row)| {
+                        Some((group_ix, position, row.key.builtin()?))
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -529,6 +546,7 @@ impl PaneFlowApp {
                 PageNote::Filtered {
                     shown: self.shown_shortcut_count(),
                     total: self.effective_shortcuts.len(),
+                    editable: !self.visible_shortcut_order().is_empty(),
                 }
             }
             (None, _) => PageNote::Resting,
@@ -845,7 +863,9 @@ impl PaneFlowApp {
         let Some(entry) = self.effective_shortcuts.get(idx) else {
             return gpui::Empty.into_any_element();
         };
-        let action_name = entry.action_name;
+        let Some(action_name) = entry.action_name.builtin() else {
+            return lua_shortcut_row(entry, hit, ink).into_any_element();
+        };
         let recording = self.recording_shortcut == Some(action_name);
         let face = match (recording, self.shortcut_conflict.as_ref()) {
             (true, Some(conflict)) => RecorderFace::Held(conflict.label.clone()),
@@ -1023,6 +1043,45 @@ fn recorder(
     }
 }
 
+fn lua_shortcut_row(entry: &ShortcutEntry, hit: &filter::ShortcutHit, ink: Ink) -> Div {
+    let source = entry.lua.as_ref().map(|lua| lua.source.clone());
+    let matched = if hit.chords.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::once(0..entry.key.len()).collect()
+    };
+    let keys = div()
+        .h(CONTROL_HEIGHT)
+        .min_w(RECORDER_MIN_WIDTH)
+        .px(RECORDER_PADDING_X)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(CONTROL_TEXT)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink.primary)
+        .child(highlight_ranges(entry.key.clone(), matched));
+    shortcut_row(
+        hit.index,
+        entry.description.clone(),
+        &hit.label,
+        ink,
+        div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(CONTROL_GAP)
+            .debug_selector(|| "lua-shortcut".into())
+            .children(source.map(|source| {
+                kit::line(ink, source)
+                    .max_w(LUA_SOURCE_MAX_WIDTH)
+                    .truncate()
+            }))
+            .child(keys),
+    )
+}
+
 fn shortcut_row(
     idx: usize,
     label: String,
@@ -1165,7 +1224,8 @@ mod tests {
             typed_as: Vec::new(),
             customized: false,
             description: description.to_string(),
-            action_name: "probe",
+            action_name: crate::keybindings::ShortcutOwner::Builtin("probe"),
+            lua: None,
             group,
             search_key: key.to_lowercase(),
         }
@@ -1179,10 +1239,20 @@ mod tests {
         assert_eq!(
             PageNote::Filtered {
                 shown: 3,
-                total: 85
+                total: 85,
+                editable: true,
             }
             .text(),
             "Showing 3 of 85 shortcuts. Press Enter to change the selected one."
+        );
+        assert_eq!(
+            PageNote::Filtered {
+                shown: 1,
+                total: 86,
+                editable: false,
+            }
+            .text(),
+            "Showing 1 of 86 shortcuts."
         );
         assert_eq!(
             PageNote::Taken {

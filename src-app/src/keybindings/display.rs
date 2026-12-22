@@ -4,7 +4,35 @@ use gpui::Keystroke;
 
 use super::defaults::{DEFAULTS, PLATFORM_DEFAULTS};
 use super::registry::{ACTIONS, action_description};
-use paneflow_api::methods::config::{BindingTarget, ClientKeymap};
+use paneflow_api::methods::config::{BindingTarget, ClientKeymap, KeyBindingRow};
+use paneflow_host::client_key::Chord;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutOwner {
+    Builtin(&'static str),
+    Lua(Chord),
+}
+
+impl ShortcutOwner {
+    pub fn builtin(self) -> Option<&'static str> {
+        match self {
+            Self::Builtin(name) => Some(name),
+            Self::Lua(_) => None,
+        }
+    }
+}
+
+impl PartialEq<&str> for ShortcutOwner {
+    fn eq(&self, name: &&str) -> bool {
+        self.builtin() == Some(*name)
+    }
+}
+
+#[derive(Clone)]
+pub struct LuaBinding {
+    pub action: String,
+    pub source: String,
+}
 
 #[derive(Clone)]
 pub struct ShortcutEntry {
@@ -15,7 +43,8 @@ pub struct ShortcutEntry {
     pub typed_as: Vec<(usize, Keystroke)>,
     pub customized: bool,
     pub description: String,
-    pub action_name: &'static str,
+    pub action_name: ShortcutOwner,
+    pub lua: Option<LuaBinding>,
     pub group: super::registry::ShortcutGroup,
     pub search_key: String,
 }
@@ -29,7 +58,7 @@ pub fn default_keys(action_name: &str) -> Vec<&'static str> {
         .collect()
 }
 
-fn split_keystroke(raw_key: &str) -> (&str, &str) {
+pub(super) fn split_keystroke(raw_key: &str) -> (&str, &str) {
     match raw_key.strip_suffix("--") {
         Some(modifiers) => (modifiers, "-"),
         None => match raw_key.rsplit_once('-') {
@@ -197,14 +226,42 @@ pub fn effective_shortcuts(keymap: &ClientKeymap) -> Vec<ShortcutEntry> {
                 typed_as: Vec::new(),
                 customized: !default_keys(meta.name).is_empty(),
                 description: action_description(meta.name).to_string(),
-                action_name: meta.name,
+                action_name: ShortcutOwner::Builtin(meta.name),
+                lua: None,
                 group: meta.group,
                 search_key: String::new(),
             });
         }
     }
 
+    let lua = keymap.bindings.iter().map(|row| &row.binding);
+    entries.extend(
+        lua.filter(|binding| binding.target == BindingTarget::Lua)
+            .filter_map(lua_entry),
+    );
     entries
+}
+
+fn lua_entry(binding: &KeyBindingRow) -> Option<ShortcutEntry> {
+    Some(ShortcutEntry {
+        key: format_keystroke(&binding.key),
+        raw_key: Some(binding.key.clone()),
+        extra_raw_keys: Vec::new(),
+        extra_keys: Vec::new(),
+        typed_as: as_written(&binding.key)
+            .into_iter()
+            .map(|keystroke| (0, keystroke))
+            .collect(),
+        customized: false,
+        description: binding.action.clone(),
+        action_name: ShortcutOwner::Lua(Chord::parse(&binding.key)?),
+        lua: Some(LuaBinding {
+            action: binding.action.clone(),
+            source: binding.source.clone(),
+        }),
+        group: super::registry::ShortcutGroup::Lua,
+        search_key: ascii_key_forms(&binding.key),
+    })
 }
 
 fn bound_entry(
@@ -229,7 +286,8 @@ fn bound_entry(
             .collect(),
         customized,
         description: meta.description.to_string(),
-        action_name: meta.name,
+        action_name: ShortcutOwner::Builtin(meta.name),
+        lua: None,
         group: meta.group,
         search_key: std::iter::once(primary)
             .chain(extras.iter().copied())
@@ -456,7 +514,7 @@ mod tests {
         for e in &entries {
             assert_eq!(
                 e.description,
-                action_description(e.action_name),
+                e.action_name.builtin().map(action_description).unwrap(),
                 "row description must match its action_name"
             );
         }
@@ -554,13 +612,14 @@ mod tests {
     #[test]
     fn the_page_lists_each_action_exactly_once() {
         let entries = server_shortcuts(&HashMap::new());
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen = Vec::new();
         for entry in &entries {
             assert!(
-                seen.insert(entry.action_name),
-                "{} is listed more than once",
+                !seen.contains(&entry.action_name),
+                "{:?} is listed more than once",
                 entry.action_name
             );
+            seen.push(entry.action_name);
         }
         assert_eq!(
             entries.len(),
@@ -586,18 +645,19 @@ mod tests {
         for entry in &entries {
             let meta = ACTIONS
                 .iter()
-                .find(|a| a.name == entry.action_name)
+                .find(|a| entry.action_name == a.name)
                 .expect("every entry comes from the registry");
             assert_eq!(
                 entry.group, meta.group,
-                "{} landed in the wrong section",
+                "{:?} landed in the wrong section",
                 entry.action_name
             );
         }
         for group in super::super::registry::ShortcutGroup::ALL {
-            assert!(
+            assert_eq!(
                 entries.iter().any(|e| e.group == *group),
-                "{group:?} has no rows, so its header would render empty"
+                *group != super::super::registry::ShortcutGroup::Lua,
+                "{group:?} has a header, so it needs rows, and only init.lua adds the Lua ones"
             );
         }
     }
@@ -608,7 +668,7 @@ mod tests {
         for entry in entries.iter().filter(|e| e.key != "Unassigned") {
             assert!(
                 !entry.search_key.is_empty(),
-                "{} is bound but not findable by key",
+                "{:?} is bound but not findable by key",
                 entry.action_name
             );
         }

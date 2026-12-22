@@ -941,7 +941,8 @@ mod tests {
             typed_as: Vec::new(),
             customized: false,
             description: description.to_string(),
-            action_name: "probe",
+            action_name: crate::keybindings::ShortcutOwner::Builtin("probe"),
+            lua: None,
             group: ShortcutGroup::Panes,
             search_key: key.to_lowercase(),
         }

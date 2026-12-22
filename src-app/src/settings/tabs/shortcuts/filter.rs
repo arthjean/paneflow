@@ -43,11 +43,14 @@ fn key_text(entry: &ShortcutEntry) -> String {
 }
 
 fn keywords(entry: &ShortcutEntry) -> String {
+    let (name, source) = match &entry.lua {
+        Some(lua) => (lua.action.as_str(), lua.source.as_str()),
+        None => (entry.action_name.builtin().unwrap_or_default(), ""),
+    };
     format!(
-        "{} {} {}",
+        "{} {name} {} {source}",
         entry.group.label(),
-        entry.action_name,
-        entry.action_name.replace('_', " ")
+        name.replace('_', " ")
     )
 }
 
@@ -190,12 +193,13 @@ mod tests {
                 .collect(),
             customized: false,
             description: description.to_string(),
-            action_name: Box::leak(
+            action_name: crate::keybindings::ShortcutOwner::Builtin(Box::leak(
                 description
                     .to_lowercase()
                     .replace(' ', "_")
                     .into_boxed_str(),
-            ),
+            )),
+            lua: None,
             group,
             search_key: raw.unwrap_or_default().replace('-', "+"),
         }

@@ -181,7 +181,7 @@ fn restore_default_binding(
     });
 }
 
-pub fn unassign_shortcut(action_name: &str) -> bool {
+pub fn unassign_shortcut(action_name: &str, held_by_init_lua: &[String]) -> bool {
     let Some(path) = paneflow_config::loader::config_path() else {
         return false;
     };
@@ -201,18 +201,20 @@ pub fn unassign_shortcut(action_name: &str) -> bool {
     let Some(shortcuts_obj) = shortcuts.as_object_mut() else {
         return false;
     };
-    unbind_action(shortcuts_obj, action_name);
+    unbind_action(shortcuts_obj, action_name, held_by_init_lua);
     write_config_checked(&path, &json)
 }
 
 fn unbind_action(
     shortcuts_obj: &mut serde_json::Map<String, serde_json::Value>,
     action_name: &str,
+    held_by_init_lua: &[String],
 ) {
     shortcuts_obj.retain(|_, value| value.as_str() != Some(action_name));
     for default in crate::keybindings::default_keys(action_name) {
         let taken = shortcuts_obj
             .keys()
+            .chain(held_by_init_lua)
             .any(|key| crate::keybindings::keystrokes_conflict(key, default));
         if !taken {
             shortcuts_obj.insert(
@@ -916,7 +918,7 @@ mod tests {
     #[test]
     fn unbind_action_drops_its_key_and_masks_its_default() {
         let mut m = shortcuts(&[("ctrl-alt-h", "split_horizontally")]);
-        unbind_action(&mut m, "split_horizontally");
+        unbind_action(&mut m, "split_horizontally", &[]);
         assert_eq!(m.get("ctrl-alt-h"), None);
         assert_eq!(
             m.get("secondary-shift-d").and_then(Value::as_str),
@@ -927,7 +929,7 @@ mod tests {
     #[test]
     fn unbind_action_keeps_a_default_another_action_took() {
         let mut m = shortcuts(&[("secondary-shift-d", "close_pane")]);
-        unbind_action(&mut m, "split_horizontally");
+        unbind_action(&mut m, "split_horizontally", &[]);
         assert_eq!(
             m.get("secondary-shift-d").and_then(Value::as_str),
             Some("close_pane")

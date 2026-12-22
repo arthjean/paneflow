@@ -1,12 +1,12 @@
 use std::time::Instant;
 
 use super::filter::{ShortcutHit, ShortcutSection};
-use crate::keybindings::ShortcutGroup;
+use crate::keybindings::{ShortcutGroup, ShortcutOwner};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MotionRow {
     pub(crate) hit: ShortcutHit,
-    pub(crate) key: &'static str,
+    pub(crate) key: ShortcutOwner,
     pub(crate) amount: f32,
     from: f32,
     target: bool,
@@ -76,7 +76,7 @@ impl ShortcutMotion {
     pub(crate) fn retarget(
         &mut self,
         target: &[ShortcutSection],
-        key_of: impl Fn(usize) -> &'static str,
+        key_of: impl Fn(usize) -> ShortcutOwner,
         now: Instant,
         animate: bool,
     ) {
@@ -133,7 +133,7 @@ impl ShortcutMotion {
                     .collect();
                 let (rows, amount) = match before {
                     Some(old) => {
-                        let previous_keys: Vec<&'static str> =
+                        let previous_keys: Vec<ShortcutOwner> =
                             old.rows.iter().map(|row| row.key).collect();
                         let leaving = old
                             .rows
@@ -214,11 +214,15 @@ impl ShortcutMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keybindings::{ShortcutEntry, ShortcutGroup};
+    use crate::keybindings::ShortcutEntry;
     use crate::settings::tabs::shortcuts::ShortcutFilter;
     use std::time::Duration;
 
     const KEYS: [&str; 4] = ["split", "zoom", "tab", "settings"];
+
+    fn key(index: usize) -> ShortcutOwner {
+        ShortcutOwner::Builtin(KEYS[index])
+    }
 
     fn entries() -> Vec<ShortcutEntry> {
         [
@@ -237,7 +241,8 @@ mod tests {
             typed_as: Vec::new(),
             customized: false,
             description: description.to_string(),
-            action_name,
+            action_name: ShortcutOwner::Builtin(action_name),
+            lua: None,
             group,
             search_key: String::new(),
         })
@@ -252,7 +257,12 @@ mod tests {
         motion
             .sections()
             .iter()
-            .flat_map(|section| section.rows.iter().map(|row| (row.key, row.amount)))
+            .flat_map(|section| {
+                section
+                    .rows
+                    .iter()
+                    .map(|row| (row.key.builtin().unwrap(), row.amount))
+            })
             .collect()
     }
 
@@ -263,7 +273,7 @@ mod tests {
     #[test]
     fn without_animation_the_target_shows_at_once() {
         let mut motion = ShortcutMotion::default();
-        motion.retarget(&target("zoom"), |i| KEYS[i], Instant::now(), false);
+        motion.retarget(&target("zoom"), key, Instant::now(), false);
         assert_eq!(shown(&motion), [("zoom", 1.)]);
         assert!(!motion.is_animating());
     }
@@ -272,8 +282,8 @@ mod tests {
     fn leaving_rows_fold_in_place_and_go_at_the_end() {
         let start = Instant::now();
         let mut motion = ShortcutMotion::default();
-        motion.retarget(&target(""), |i| KEYS[i], start, false);
-        motion.retarget(&target("zoom"), |i| KEYS[i], start, true);
+        motion.retarget(&target(""), key, start, false);
+        motion.retarget(&target("zoom"), key, start, true);
         assert_eq!(
             motion
                 .sections()
@@ -299,8 +309,8 @@ mod tests {
     fn entering_rows_grow_from_nothing() {
         let start = Instant::now();
         let mut motion = ShortcutMotion::default();
-        motion.retarget(&target("zoom"), |i| KEYS[i], start, false);
-        motion.retarget(&target(""), |i| KEYS[i], start, true);
+        motion.retarget(&target("zoom"), key, start, false);
+        motion.retarget(&target(""), key, start, true);
         assert_eq!(
             shown(&motion),
             [("split", 0.), ("zoom", 1.), ("tab", 0.), ("settings", 0.)]
@@ -317,11 +327,11 @@ mod tests {
     fn a_new_query_reverses_from_where_the_rows_are() {
         let start = Instant::now();
         let mut motion = ShortcutMotion::default();
-        motion.retarget(&target(""), |i| KEYS[i], start, false);
-        motion.retarget(&target("zoom"), |i| KEYS[i], start, true);
+        motion.retarget(&target(""), key, start, false);
+        motion.retarget(&target("zoom"), key, start, true);
         motion.sample(at(start, 60));
         let folding = shown(&motion)[0].1;
-        motion.retarget(&target(""), |i| KEYS[i], at(start, 60), true);
+        motion.retarget(&target(""), key, at(start, 60), true);
         assert_eq!(shown(&motion)[0], ("split", folding));
         motion.sample(at(start, 61));
         assert!(shown(&motion)[0].1 >= folding);

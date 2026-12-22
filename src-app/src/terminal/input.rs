@@ -128,7 +128,7 @@ fn shifted_symbol(key: &str) -> Option<(char, char)> {
     let symbol = chars.next().filter(|_| chars.next().is_none())?;
     Some((
         symbol,
-        paneflow_host::client_key::us_key_of_shifted_symbol(symbol)?,
+        paneflow_api::client_key::us_key_of_shifted_symbol(symbol)?,
     ))
 }
 

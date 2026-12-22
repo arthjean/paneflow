@@ -634,7 +634,7 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
                 app.shortcut_search_changed(cx);
                 let hits = app.shortcut_rows.iter().flat_map(|section| &section.hits);
                 let found: Vec<_> = hits
-                    .map(|hit| app.effective_shortcuts[hit.index].action_name)
+                    .filter_map(|hit| app.effective_shortcuts[hit.index].action_name.builtin())
                     .collect();
                 (found, app.shortcut_empty_note(cx).1)
             })
@@ -833,6 +833,284 @@ fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut 
         Some(bytes) => std::fs::write(path, bytes).unwrap(),
         None => std::fs::remove_file(path).unwrap(),
     }
+}
+
+fn shortcuts_found(
+    app: &Entity<PaneFlowApp>,
+    query: &str,
+    cx: &mut VisualTestContext,
+) -> (Vec<String>, Option<&'static str>) {
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.shortcut_search_input
+                .update(cx, |input, cx| input.set_value(query, cx));
+            app.shortcut_search_changed(cx);
+            let hits = app.shortcut_rows.iter().flat_map(|section| &section.hits);
+            let found = hits
+                .map(|hit| app.effective_shortcuts[hit.index].description.clone())
+                .collect();
+            (found, app.shortcut_empty_note(cx).1)
+        })
+    })
+}
+
+fn press_in_the_recorder(
+    app: &Entity<PaneFlowApp>,
+    key: &str,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    let pressed = crate::keybindings::parse_keystroke(key).expect(key);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_shortcut_recording(&pressed, window, cx);
+            let conflict = app.shortcut_conflict.as_ref();
+            conflict.map(|conflict| conflict.owner.clone())
+        })
+    })
+}
+
+fn record(app: &Entity<PaneFlowApp>, action: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_shortcut_recording(action)));
+}
+
+#[gpui::test]
+fn pin_settings_warn_before_taking_a_shortcut_of_init_lua(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_settings_warn_before_taking_a_shortcut_of_init_lua) {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let init_lua = paneflow_home::init_lua_path_in(&home);
+    let script = "paneflow.action{ name = 'dev_layout', title = 'Dev layout', run = function() end }\n\
+         paneflow.action{ name = 'untitled', title = ' ', run = function() end }\n\
+         paneflow.bind('Control+Alt+Shift+K', 'dev_layout')\n\
+         paneflow.bind('ctrl-alt-shift-page_up', 'untitled')\n\
+         paneflow.bind('ctrl-alt--', 'dev_layout')\n\
+         paneflow.bind('ctrl-alt-+', 'untitled')\n\
+         paneflow.bind('ctrl-alt-shift-m', 'new_tab')\n";
+    std::fs::write(&init_lua, script).expect("init.lua");
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the actions of init.lua", |app, _| {
+        !app.lua_config.actions.is_empty()
+    });
+
+    for (query, owner) in [
+        ("ctrl+alt+shift+k", "Dev layout"),
+        ("ctrl+alt+shift+pageup", "untitled"),
+        ("ctrl+alt+-", "Dev layout"),
+        ("ctrl+alt++", "untitled"),
+    ] {
+        assert_eq!(
+            shortcuts_found(&app, query, cx).0,
+            [owner],
+            "searching {query}"
+        );
+    }
+    assert_eq!(
+        shortcuts_found(&app, "dev layout", cx).0,
+        ["Dev layout", "Dev layout"]
+    );
+    assert_eq!(
+        shortcuts_found(&app, "ctrl+alt+shift+j", cx),
+        (Vec::new(), Some("It is free to assign."))
+    );
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_settings_at(crate::SettingsSection::Shortcuts, window, cx);
+        })
+    });
+    shortcuts_found(&app, "ctrl+alt+shift+k", cx);
+    let deadline = Instant::now() + PATIENCE;
+    while cx.debug_bounds("lua-shortcut").is_none() {
+        assert!(Instant::now() < deadline, "the page never shows the row");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    record(&app, "toggle_zoom", cx);
+    for (key, owner) in [
+        ("ctrl-alt-shift-pageup", "untitled (init.lua:4)"),
+        ("ctrl-alt--", "Dev layout (init.lua:5)"),
+        ("ctrl-alt-+", "untitled (init.lua:6)"),
+        ("ctrl-alt-shift-m", "New tab (init.lua:7)"),
+        ("ctrl-alt-shift-k", "Dev layout (init.lua:3)"),
+    ] {
+        assert_eq!(
+            press_in_the_recorder(&app, key, cx).as_deref(),
+            Some(owner),
+            "{key}"
+        );
+    }
+
+    std::fs::write(&init_lua, "local x = = 1\n").expect("init.lua");
+    call(&home, "config.reload", json!({}));
+    pump_until(&app, cx, "the load error", |app, _| {
+        let toasts = app.toast_messages();
+        toasts.iter().any(|toast| toast.starts_with("init.lua:1: "))
+    });
+    assert_eq!(
+        shortcuts_found(&app, "ctrl+alt+shift+k", cx).0,
+        ["Dev layout"],
+        "a file that does not load leaves its last shortcuts in place"
+    );
+
+    let replaced = "paneflow.action{ name = 'notes', title = 'Notes', run = function() end }\n\
+         paneflow.bind('ctrl-alt-shift-k', 'notes')\n";
+    std::fs::write(&init_lua, replaced).expect("init.lua");
+    call(&home, "config.reload", json!({}));
+    pump_until(&app, cx, "the reloaded actions", |app, _| {
+        app.lua_config.actions.len() == 1 && app.lua_config.title_of("notes") == "Notes"
+    });
+    let shown = cx.update(|_, cx| {
+        let conflict = app.read(cx).shortcut_conflict.as_ref();
+        conflict.map(|conflict| conflict.owner.clone())
+    });
+    assert_eq!(shown, None, "the warning about a replaced shortcut is gone");
+    let warned = press_in_the_recorder(&app, "ctrl-alt-shift-k", cx);
+    assert_eq!(warned.as_deref(), Some("Notes (init.lua:2)"));
+    assert_eq!(shortcuts_found(&app, "ctrl+alt+shift+k", cx).0, ["Notes"]);
+
+    assert_eq!(press_in_the_recorder(&app, "ctrl-alt-shift-k", cx), None);
+    let taken = crate::keybindings::format_keystroke("ctrl-alt-shift-k");
+    pump_until(&app, cx, "the confirmed shortcut", |app, _| {
+        app.shortcut_for_action("toggle_zoom") == Some(taken.as_str())
+    });
+    assert_eq!(
+        shortcuts_found(&app, "ctrl+alt+shift+k", cx).0,
+        ["Toggle zoom"]
+    );
+    assert_eq!(std::fs::read_to_string(&init_lua).unwrap(), replaced);
+    worker.stop();
+}
+
+#[gpui::test]
+fn pin_settings_know_the_shortcuts_of_init_lua_on_azerty(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_settings_know_the_shortcuts_of_init_lua_on_azerty) {
+        return;
+    }
+    use crate::keybindings::keyboards::AZERTY;
+
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    std::fs::write(
+        paneflow_home::init_lua_path_in(&home),
+        "paneflow.action{ name = 'digit', title = 'On the digit', run = function() end }\n\
+         paneflow.action{ name = 'letter', title = 'On the letter', run = function() end }\n\
+         paneflow.bind('secondary-1', 'digit')\n\
+         paneflow.bind('secondary-é', 'letter')\n",
+    )
+    .expect("init.lua");
+    let secondary = cx.read(gpui::Modifiers::secondary_key);
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the actions of init.lua", |app, _| {
+        !app.lua_config.actions.is_empty()
+    });
+    for keyboard in AZERTY {
+        cx.set_global(keyboard);
+        cx.update(|_, cx| app.update(cx, |app, cx| app.relabel_shortcuts(cx)));
+        for (digit, title, line) in [(1, "On the digit", 3), (2, "On the letter", 4)] {
+            let what = format!("key {digit} on {}", keyboard.name);
+            let typed = keyboard.press(digit, secondary).keystroke;
+            let (shown, owner) = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.settings_focus.focus(window, cx);
+                    app.shortcut_key_search = true;
+                    assert!(app.handle_shortcut_page_key(&typed, window, cx));
+                    let shown = app.shortcut_search_input.read(cx).value();
+                    app.start_shortcut_recording("toggle_zoom");
+                    app.handle_shortcut_recording(&typed, window, cx);
+                    let conflict = app.shortcut_conflict.as_ref();
+                    let owner = conflict.map(|conflict| conflict.owner.clone());
+                    app.cancel_shortcut_recording();
+                    (shown, owner)
+                })
+            });
+            let found = shortcuts_found(&app, &shown, cx).0;
+            assert_eq!(found.first().map(String::as_str), Some(title), "{what}");
+            assert_eq!(owner, Some(format!("{title} (init.lua:{line})")), "{what}");
+        }
+    }
+    worker.stop();
+}
+
+#[gpui::test]
+fn pin_unassigning_an_action_keeps_the_shortcut_init_lua_gave_away(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_unassigning_an_action_keeps_the_shortcut_init_lua_gave_away) {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    std::fs::write(
+        paneflow_home::init_lua_path_in(&home),
+        "paneflow.action{ name = 'dev_layout', title = 'Dev layout', run = function() end }\n\
+         paneflow.bind('secondary-shift-d', 'dev_layout')\n",
+    )
+    .expect("init.lua");
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the actions of init.lua", |app, _| {
+        !app.lua_config.actions.is_empty()
+    });
+    let lua_label = |app: &PaneFlowApp| app.lua_config.shortcuts.lua_label("dev_layout");
+    let bound = cx.update(|_, cx| lua_label(app.read(cx)));
+    assert!(bound.is_some());
+
+    record(&app, "split_horizontally", cx);
+    assert_eq!(press_in_the_recorder(&app, "ctrl-alt-shift-h", cx), None);
+    pump_until(&app, cx, "the shortcut of the split", |app, _| {
+        app.shortcut_for_action("split_horizontally").is_some()
+    });
+    record(&app, "split_horizontally", cx);
+    assert_eq!(press_in_the_recorder(&app, "backspace", cx), None);
+    pump_until(&app, cx, "the split left without a shortcut", |app, _| {
+        app.shortcut_for_action("split_horizontally").is_none()
+    });
+    assert_eq!(cx.update(|_, cx| lua_label(app.read(cx))), bound);
+
+    let take = |action: &'static str, cx: &mut VisualTestContext| {
+        record(&app, action, cx);
+        assert!(press_in_the_recorder(&app, "secondary-shift-d", cx).is_some());
+        assert_eq!(press_in_the_recorder(&app, "secondary-shift-d", cx), None);
+        pump_until(&app, cx, "the shortcut taken over", |app, _| {
+            app.shortcut_for_action(action) == bound.as_deref() && lua_label(app).is_none()
+        });
+    };
+    let given_back = |how: &str, cx: &mut VisualTestContext| {
+        pump_until(&app, cx, how, |app, _| {
+            app.shortcut_for_action("split_horizontally") != bound.as_deref()
+                && app.shortcut_for_action("toggle_zoom") != bound.as_deref()
+        });
+        let left = cx.update(|_, cx| lua_label(app.read(cx)));
+        assert_eq!(left, bound, "init.lua has its shortcut back after {how}");
+    };
+    take("split_horizontally", cx);
+    record(&app, "split_horizontally", cx);
+    assert_eq!(press_in_the_recorder(&app, "backspace", cx), None);
+    given_back("unassigning the action that took it", cx);
+
+    take("split_horizontally", cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.persist_shortcut_change(
+                || crate::config_writer::reset_shortcut("split_horizontally"),
+                cx,
+            );
+        })
+    });
+    given_back("resetting the action that took it", cx);
+
+    take("split_horizontally", cx);
+    take("toggle_zoom", cx);
+    record(&app, "split_horizontally", cx);
+    assert_eq!(press_in_the_recorder(&app, "backspace", cx), None);
+    record(&app, "toggle_zoom", cx);
+    assert_eq!(press_in_the_recorder(&app, "ctrl-alt-shift-y", cx), None);
+    given_back("moving the last action that took it", cx);
+    worker.stop();
 }
 
 #[gpui::test]

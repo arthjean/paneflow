@@ -10,6 +10,7 @@ use std::time::Duration;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value as LuaValue};
 use serde_json::{Map, Value, json};
 
+use paneflow_api::client_key::WrittenChord;
 pub use paneflow_api::methods::config::{
     ActionSummary, BindingTarget, ConfigProblem, InvokeContext, KeyBindingRow, Keymap, Severity,
     UnboundKey,
@@ -653,9 +654,8 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
             ));
         }
     };
-    let normalized = normalize_key(&key);
     let mut bindings = shared.config.bindings.borrow_mut();
-    bindings.retain(|binding| normalize_key(&binding.row.key) != normalized);
+    bindings.retain(|binding| !same_key(&binding.row.key, &key));
     bindings.push(BindingDef {
         row: KeyBindingRow {
             key,
@@ -668,8 +668,11 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
     Ok(LuaValue::Boolean(true))
 }
 
-pub fn normalize_key(key: &str) -> String {
-    key.trim().replace('+', "-").to_lowercase()
+fn same_key(one: &str, other: &str) -> bool {
+    match (WrittenChord::parse(one), WrittenChord::parse(other)) {
+        (Some(one), Some(other)) => one == other,
+        _ => one.eq_ignore_ascii_case(other),
+    }
 }
 
 fn unbind(lua: &Lua, key: String) -> mlua::Result<bool> {
@@ -678,18 +681,15 @@ fn unbind(lua: &Lua, key: String) -> mlua::Result<bool> {
         return Err(loaded_error(lua, "paneflow.unbind"));
     }
     let source = source_of(lua);
-    let normalized = normalize_key(&key);
+    let key = key.trim().to_string();
     shared
         .config
         .bindings
         .borrow_mut()
-        .retain(|binding| normalize_key(&binding.row.key) != normalized);
+        .retain(|binding| !same_key(&binding.row.key, &key));
     let mut unbound = shared.config.unbound.borrow_mut();
-    unbound.retain(|held| normalize_key(&held.key) != normalized);
-    unbound.push(UnboundKey {
-        key: key.trim().to_string(),
-        source,
-    });
+    unbound.retain(|held| !same_key(&held.key, &key));
+    unbound.push(UnboundKey { key, source });
     Ok(true)
 }
 
@@ -1221,6 +1221,8 @@ mod tests {
 
     #[test]
     fn keys_compare_with_either_separator_and_any_case() {
-        assert_eq!(normalize_key("Ctrl+Alt+D"), normalize_key("ctrl-alt-d"));
+        assert!(same_key("Ctrl+Alt+D", "ctrl-alt-d"));
+        assert!(same_key("Ctrl+Nope", "ctrl+nope"));
+        assert!(!same_key("ctrl-alt-d", "ctrl-d"));
     }
 }

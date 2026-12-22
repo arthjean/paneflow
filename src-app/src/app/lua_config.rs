@@ -3,9 +3,11 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
 use gpui::{Context, Window};
+use paneflow_api::default_bindings::context_for;
 use paneflow_api::methods::config::{
-    ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, CONFIG_RELOADED, ClientKeymap,
-    ConfigProblem, ConfigStatus, InvokeContext, KEYMAP_CHANGED, Severity,
+    ACTION_INVOKE, ACTION_REPLY_DEADLINE, ActionList, ActionSummary, BindingTarget,
+    CONFIG_RELOADED, ClientKeymap, ConfigProblem, ConfigStatus, InvokeContext, KEYMAP_CHANGED,
+    Keymap, Severity,
 };
 use serde_json::{Map, Value, json};
 
@@ -63,7 +65,7 @@ impl LuaConfigView {
     pub(crate) fn title_of(&self, name: &str) -> String {
         self.actions
             .iter()
-            .find(|action| action.name == name)
+            .find(|action| action.name == name && !action.title.trim().is_empty())
             .map_or_else(|| name.to_string(), |action| action.title.clone())
     }
 }
@@ -99,6 +101,21 @@ pub(super) fn fetch_keymap(request: impl FnOnce(&str) -> Result<Value, String>) 
             ClientKeymap::default()
         });
     ConfigFrame::Keymap(keymap)
+}
+
+pub(super) fn keys_init_lua_gives_to_others(
+    endpoint: Option<&Path>,
+    action: &str,
+) -> Result<Vec<String>, String> {
+    let endpoint = endpoint.ok_or(SCRIPTING_UNAVAILABLE)?;
+    let answer =
+        crate::control_link::request(endpoint, "keymap.list", json!({}), REQUEST_DEADLINE)?;
+    let keymap: Keymap = serde_json::from_value(answer).map_err(|error| error.to_string())?;
+    let held = keymap.bindings.into_iter().filter(|binding| {
+        binding.target == BindingTarget::Lua
+            || (binding.action != action && context_for(&binding.action).is_some())
+    });
+    Ok(held.map(|binding| binding.key).collect())
 }
 
 struct Sink {
@@ -406,6 +423,7 @@ impl PaneFlowApp {
                 self.lua_config.reachable = true;
                 self.lua_config.outage_noticed = false;
                 self.lua_config.actions = actions;
+                self.relabel_shortcuts(cx);
                 self.notify_config_status(&status, reloaded, cx);
                 self.lua_config.status = Some(status);
                 cx.notify();
@@ -670,7 +688,12 @@ impl PaneFlowApp {
     pub(crate) fn relabel_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.remote_hosts.relabel_shortcuts(cx);
         self.lua_config.shortcuts.relabel(cx);
-        let entries = self.lua_config.shortcuts.entries().to_vec();
+        let mut entries = self.lua_config.shortcuts.entries().to_vec();
+        for entry in &mut entries {
+            if let Some(lua) = &entry.lua {
+                entry.description = self.lua_config.title_of(&lua.action);
+            }
+        }
         self.update_shortcut_labels(entries, cx);
     }
 
@@ -680,6 +703,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         self.effective_shortcuts = entries;
+        self.drop_outdated_shortcut_conflict();
         self.rebuild_shortcut_rows(cx);
         cx.notify();
     }

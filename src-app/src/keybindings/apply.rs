@@ -5,9 +5,29 @@ use super::registry::{action_from_name, context_for_action};
 #[cfg(test)]
 use gpui::{Action, KeyBinding, KeyBindingContextPredicate};
 use gpui::{App, Keystroke, Modifiers, OperatingSystem};
+use paneflow_api::client_key::plain_key_name;
 use paneflow_host::client_key::Chord;
 
 pub(super) fn normalize_keystroke(keystrokes: &str) -> String {
+    let dashed = with_dashes(keystrokes).to_ascii_lowercase();
+    let (modifiers, key) = super::display::split_keystroke(&dashed);
+    if key.is_empty() {
+        return dashed;
+    }
+    modifiers
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part {
+            "control" => "ctrl",
+            "option" => "alt",
+            part => part,
+        })
+        .chain([plain_key_name(key)])
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn with_dashes(keystrokes: &str) -> String {
     match keystrokes.strip_suffix('+') {
         Some(modifiers) if modifiers.is_empty() || modifiers.ends_with(['+', '-']) => {
             modifiers.replace('+', "-") + "+"
@@ -219,6 +239,17 @@ mod tests {
             }
             let shown = shown[usize::from(cfg!(target_os = "macos"))];
             assert_eq!(super::super::format_keystroke(written), shown, "{written}");
+        }
+        for (written, read) in [
+            ("Ctrl-Alt-D", "ctrl-alt-d"),
+            ("Control+Option+key_d", "ctrl-alt-d"),
+            ("ctrl-page_up", "ctrl-pageup"),
+            ("ctrl-minus", "ctrl--"),
+            ("ctrl-digit_1", "ctrl-1"),
+        ] {
+            let app = written_keystroke(written).expect(written);
+            assert_eq!(app.unparse(host_os()), read, "{written}");
+            assert_eq!(Chord::parse(written), Chord::parse(read), "{written}");
         }
         for unfinished in ["ctrl+", "ctrl-"] {
             assert_eq!(written_keystroke(unfinished), None, "{unfinished}");

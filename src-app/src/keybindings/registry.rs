@@ -31,6 +31,7 @@ pub enum ShortcutGroup {
     Markdown,
     Agents,
     Application,
+    Lua,
 }
 
 impl ShortcutGroup {
@@ -44,6 +45,7 @@ impl ShortcutGroup {
         ShortcutGroup::Markdown,
         ShortcutGroup::Agents,
         ShortcutGroup::Application,
+        ShortcutGroup::Lua,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +59,7 @@ impl ShortcutGroup {
             ShortcutGroup::Markdown => "Markdown",
             ShortcutGroup::Agents => "Agents & cockpit",
             ShortcutGroup::Application => "Application",
+            ShortcutGroup::Lua => "init.lua",
         }
     }
 
@@ -65,6 +68,7 @@ impl ShortcutGroup {
             ShortcutGroup::Terminal => Some("while a pane has focus"),
             ShortcutGroup::Search => Some("while the search bar is open"),
             ShortcutGroup::Markdown => Some("while a Markdown view has focus"),
+            ShortcutGroup::Lua => Some("set in your Lua files, where you can change them"),
             _ => None,
         }
     }

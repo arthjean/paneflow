@@ -16,7 +16,8 @@ pub use digit_key::{digit_shortcut_lost_to_text, types_a_character};
 #[cfg(test)]
 pub use display::as_written;
 pub use display::{
-    ShortcutEntry, default_keys, effective_shortcuts, format_keystroke, is_bare_modifier,
+    ShortcutEntry, ShortcutOwner, default_keys, effective_shortcuts, format_keystroke,
+    is_bare_modifier,
 };
 pub use registry::ShortcutGroup;
 pub use table::{ShortcutTable, TypedShortcut, label_in};

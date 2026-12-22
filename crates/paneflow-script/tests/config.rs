@@ -421,6 +421,33 @@ fn bindings_are_recorded_with_their_source_and_unbind_removes_them() {
 }
 
 #[test]
+fn minus_and_plus_are_two_keys_to_bind_and_to_unbind() {
+    let keys = |script: &str| {
+        let (harness, _root) = config_harness(FakeBackend::new());
+        let keymap = load(&harness, script).keymap;
+        let bound: Vec<_> = keymap.bindings.into_iter().map(|row| row.key).collect();
+        let unbound: Vec<_> = keymap.unbound.into_iter().map(|row| row.key).collect();
+        (bound, unbound)
+    };
+    let both = "paneflow.bind('ctrl--', 'font_size_decrease')\n\
+         paneflow.bind('ctrl-+', 'font_size_increase')\n";
+    assert_eq!(keys(both).0, ["ctrl--", "ctrl-+"]);
+    for (unbound, left) in [
+        ("ctrl--", "ctrl-+"),
+        ("ctrl+-", "ctrl-+"),
+        ("ctrl-minus", "ctrl-+"),
+        ("ctrl-+", "ctrl--"),
+        ("ctrl++", "ctrl--"),
+        ("Control+Shift+=", "ctrl--"),
+    ] {
+        let script = format!("{both}paneflow.unbind('{unbound}')");
+        assert_eq!(keys(&script).0, [left], "unbinding {unbound}");
+    }
+    let unbinds = "paneflow.unbind('ctrl--') paneflow.unbind('ctrl-+') paneflow.unbind('ctrl++')";
+    assert_eq!(keys(unbinds).1, ["ctrl--", "ctrl++"]);
+}
+
+#[test]
 fn queued_built_in_actions_dispatch_in_order_after_run_and_are_dropped_when_it_fails() {
     let (harness, _root) = config_harness(FakeBackend::new());
     load(

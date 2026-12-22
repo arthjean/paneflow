@@ -1,4 +1,4 @@
-use paneflow_api::client_key::{ClientKey, KeyAction as Action};
+use paneflow_api::client_key::{ClientKey, KeyAction as Action, WrittenChord};
 use paneflow_terminal_ghostty::{Key, KeyAction, KeyInput, Modifiers};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -6,47 +6,28 @@ pub struct Chord(Key, Modifiers);
 
 impl Chord {
     pub fn parse(raw: &str) -> Option<Self> {
-        let lower = raw.to_ascii_lowercase();
-        let mut rest = lower.as_str();
-        let mut mods = Modifiers::empty();
-        while rest.len() > 1
-            && let Some((part, tail)) = rest.split_once(['-', '+'])
-        {
-            let flag = match part {
-                "ctrl" | "control" => Modifiers::CONTROL,
-                "alt" | "option" => Modifiers::ALT,
-                "shift" => Modifiers::SHIFT,
-                "cmd" | "super" | "win" => Modifiers::SUPER,
-                "secondary" if cfg!(target_os = "macos") => Modifiers::SUPER,
-                "secondary" => Modifiers::CONTROL,
-                _ => return None,
-            };
-            if mods.contains(flag) {
-                return None;
-            }
-            mods = mods | flag;
-            rest = tail;
-        }
-        let key = match rest {
-            "up" => Key::Up,
-            "down" => Key::Down,
-            "left" => Key::Left,
-            "right" => Key::Right,
-            "pageup" => Key::PageUp,
-            "pagedown" => Key::PageDown,
-            "unidentified" => return None,
-            _ if rest.len() == 1 && rest.as_bytes()[0].is_ascii_graphic() => {
-                let c = rest.chars().next()?;
-                if let Some(unshifted) = us_key_of_shifted_symbol(c) {
-                    mods = mods | Modifiers::SHIFT;
-                    Key::Character(unshifted)
-                } else {
-                    Key::Character(c)
-                }
-            }
-            _ => match only_char(rest).filter(|c| !c.is_ascii() && !c.is_control()) {
-                Some(c) => Key::Character(lowercase(c)),
-                None => parse_code(rest).ok()?,
+        let written = WrittenChord::parse(raw)?;
+        let mods = [
+            (written.control, Modifiers::CONTROL),
+            (written.alt, Modifiers::ALT),
+            (written.shift, Modifiers::SHIFT),
+            (written.command, Modifiers::SUPER),
+        ]
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .fold(Modifiers::empty(), |mods, (_, flag)| mods | flag);
+        let mut chars = written.key.chars();
+        let key = match (chars.next()?, chars.next()) {
+            (c, None) => Key::Character(c),
+            _ => match written.key.as_str() {
+                "up" => Key::Up,
+                "down" => Key::Down,
+                "left" => Key::Left,
+                "right" => Key::Right,
+                "pageup" => Key::PageUp,
+                "pagedown" => Key::PageDown,
+                "unidentified" => return None,
+                name => parse_code(name).ok()?,
             },
         };
         Some(Self(key, mods))
@@ -70,21 +51,6 @@ impl Chord {
         );
         Some(Self(input.key, mods))
     }
-}
-
-fn only_char(text: &str) -> Option<char> {
-    let mut chars = text.chars();
-    chars.next().filter(|_| chars.next().is_none())
-}
-
-fn lowercase(c: char) -> char {
-    let mut lower = c.to_lowercase();
-    lower.next().filter(|_| lower.next().is_none()).unwrap_or(c)
-}
-
-pub fn us_key_of_shifted_symbol(symbol: char) -> Option<char> {
-    let index = r#"~!@#$%^&*()_+{}|:"<>?"#.find(symbol)?;
-    br#"`1234567890-=[]\;',./"#.get(index).copied().map(char::from)
 }
 
 const MODIFIERS: &[(&str, Modifiers)] = &[

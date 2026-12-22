@@ -101,6 +101,35 @@ impl PaneFlowApp {
         self.shortcut_conflict = None;
     }
 
+    fn shortcut_owner(&self, key: &str, asking: &str) -> Option<String> {
+        self.effective_shortcuts
+            .iter()
+            .filter(|entry| entry.action_name != asking)
+            .find(|entry| {
+                entry
+                    .raw_key
+                    .iter()
+                    .chain(entry.extra_raw_keys.iter())
+                    .any(|raw| keybindings::keystrokes_conflict(raw, key))
+            })
+            .map(
+                |entry| match self.lua_config.shortcuts.init_lua_source(key) {
+                    Some(source) => format!("{} ({source})", entry.description),
+                    None => entry.description.clone(),
+                },
+            )
+    }
+
+    pub(crate) fn drop_outdated_shortcut_conflict(&mut self) {
+        let (Some(action), Some(conflict)) = (self.recording_shortcut, &self.shortcut_conflict)
+        else {
+            return;
+        };
+        if self.shortcut_owner(&conflict.key, action).as_ref() != Some(&conflict.owner) {
+            self.shortcut_conflict = None;
+        }
+    }
+
     pub(crate) fn persist_shortcut_change(
         &mut self,
         write: impl FnOnce() -> bool + Send + 'static,
@@ -568,7 +597,20 @@ impl PaneFlowApp {
         let unassigns = matches!(keystroke.key.as_str(), "backspace" | "delete")
             && !keystroke.modifiers.modified();
         if unassigns {
-            self.persist_shortcut_change(move || config_writer::unassign_shortcut(action_name), cx);
+            let endpoint = crate::control_link::current_endpoint();
+            self.persist_shortcut_change(
+                move || match super::lua_config::keys_init_lua_gives_to_others(
+                    endpoint.as_deref(),
+                    action_name,
+                ) {
+                    Ok(held) => config_writer::unassign_shortcut(action_name, &held),
+                    Err(error) => {
+                        log::warn!("paneflow: cannot read the shortcuts of init.lua: {error}");
+                        false
+                    }
+                },
+                cx,
+            );
             return;
         }
 
@@ -590,27 +632,14 @@ impl PaneFlowApp {
             .shortcut_conflict
             .as_ref()
             .is_some_and(|conflict| keybindings::keystrokes_conflict(&conflict.key, &new_key));
-        if !confirmed {
-            let owner = self
-                .effective_shortcuts
-                .iter()
-                .filter(|entry| entry.action_name != action_name)
-                .find(|entry| {
-                    entry
-                        .raw_key
-                        .iter()
-                        .chain(entry.extra_raw_keys.iter())
-                        .any(|raw| keybindings::keystrokes_conflict(raw, &new_key))
-                });
-            if let Some(owner) = owner {
-                self.shortcut_conflict = Some(crate::settings::tabs::shortcuts::ShortcutConflict {
-                    label: self.lua_config.shortcuts.shown(&new_key, cx),
-                    key: new_key,
-                    owner: owner.description.clone(),
-                });
-                cx.notify();
-                return;
-            }
+        if !confirmed && let Some(owner) = self.shortcut_owner(&new_key, action_name) {
+            self.shortcut_conflict = Some(crate::settings::tabs::shortcuts::ShortcutConflict {
+                label: self.lua_config.shortcuts.shown(&new_key, cx),
+                key: new_key,
+                owner,
+            });
+            cx.notify();
+            return;
         }
 
         self.persist_shortcut_change(

@@ -254,6 +254,14 @@ impl ShortcutTable {
             .unparse(super::host_os())
     }
 
+    pub fn init_lua_source(&self, key: &str) -> Option<&str> {
+        let bindings = self.keymap.bindings.iter().map(|row| &row.binding);
+        bindings
+            .filter(|binding| !matches!(binding.source.as_str(), "" | "default" | "paneflow.json"))
+            .find(|binding| super::keystrokes_conflict(&binding.key, key))
+            .map(|binding| binding.source.as_str())
+    }
+
     pub fn lua_label(&self, action: &str) -> Option<String> {
         self.keymap
             .bindings
@@ -561,7 +569,10 @@ mod tests {
                         }
                         match action(&table, &pressed, cx) {
                             Some(run) => {
-                                assert!(found.contains(&run.as_str()), "{name}: {found:?}")
+                                assert!(
+                                    found.iter().any(|name| *name == run.as_str()),
+                                    "{name}: {found:?}"
+                                )
                             }
                             None => assert!(found.is_empty(), "{name}: {found:?}"),
                         }
