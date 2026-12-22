@@ -412,9 +412,7 @@ fn sibling_name(account: &UsageAccount, dir: &str) -> Option<String> {
     if public.is_empty() {
         return (!is_private(dir)).then(|| dir.to_string());
     }
-    Some(paneflow_agent_config::usage::accounts::origin_list(
-        public.into_iter(),
-    ))
+    Some(paneflow_agent_config::usage::accounts::origin_list(public))
 }
 
 fn ordered_rows<'a>(inputs: &UsageInputs<'a>) -> Vec<Row<'a>> {
