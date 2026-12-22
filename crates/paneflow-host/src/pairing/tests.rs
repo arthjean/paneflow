@@ -199,3 +199,46 @@ fn a_tls_send_cut_short_by_its_deadline_breaks_the_link() {
         "the peer received bytes after the cut"
     );
 }
+
+#[test]
+fn a_tls_link_keeps_reading_while_its_own_send_waits_for_the_peer() {
+    const PAYLOAD: usize = 16 * 1024 * 1024;
+    let wait = Duration::from_secs(20);
+    let server_key = Device::generate().unwrap();
+    let (pin, config) = tls::server(&server_key.0).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(wait)).unwrap();
+        socket.set_write_timeout(Some(wait)).unwrap();
+        let conn = rustls::ServerConnection::new(config).unwrap();
+        let mut stream = rustls::StreamOwned::new(conn, socket);
+        stream.write_all(&vec![1u8; PAYLOAD])?;
+        stream.flush()?;
+        let mut received = vec![0u8; PAYLOAD];
+        stream.read_exact(&mut received)?;
+        std::io::Result::Ok(received.iter().all(|&byte| byte == 7))
+    });
+    let device = Device::generate().unwrap();
+    let channel = transport::api(&address, pin, &device.0, wait).unwrap();
+    let (mut recv, mut send) = paneflow_wire::Duplex::remote(channel).split();
+    let reader = std::thread::spawn(move || {
+        let mut chunk = vec![0u8; 64 * 1024];
+        let mut read = 0;
+        while read < PAYLOAD {
+            match recv.recv(&mut chunk, Instant::now() + wait) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => read += count,
+            }
+        }
+        read
+    });
+    let sent = send.send_all(&vec![7u8; PAYLOAD], wait);
+    assert!(
+        sent.is_ok(),
+        "both sides waited for each other to read: {sent:?}"
+    );
+    assert_eq!(reader.join().unwrap(), PAYLOAD);
+    assert!(server.join().unwrap().unwrap());
+}

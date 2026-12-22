@@ -15,6 +15,7 @@ pub mod headless;
 pub mod hook_log;
 pub mod host_control;
 pub mod line_wire;
+pub mod nonblocking;
 pub mod scrollback;
 pub mod send_text;
 
@@ -150,6 +151,12 @@ pub mod windows_pipe {
         mut payload: &[u8],
         timeout: Duration,
     ) -> io::Result<()> {
+        if timeout.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "paneflow named-pipe I/O timed out",
+            ));
+        }
         let deadline = std::time::Instant::now() + timeout;
         let handle = pipe_handle(stream);
 

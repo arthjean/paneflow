@@ -14,7 +14,7 @@ use paneflow_wire::data::{
     DATA_PATH, DataStream, Handshake, TERMINAL_SUBPROTOCOL, Ticket, Welcome,
 };
 use paneflow_wire::link::{DISCONNECTED, Link, LinkEvent, LinkHello};
-use paneflow_wire::transport::RemoteStream;
+use paneflow_wire::transport::{RemoteStream, TcpLink};
 use paneflow_wire::ws::{Message, MessageRead};
 use paneflow_wire::{
     CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Duplex, Endpoint, FrontDoor, FrontDoorLimits,
@@ -419,6 +419,7 @@ fn remote_calls_control_reconnect_and_data_share_the_selected_authority() {
 }
 
 const CUT_PAYLOAD: usize = 4 * 1024 * 1024;
+const CUT_TCP_PAYLOAD: usize = 32 * 1024 * 1024;
 const CUT_BYTE: u8 = 7;
 const AFTER_THE_CUT: &[u8] = b"after the cut";
 
@@ -475,7 +476,25 @@ fn drain_after(
     })
 }
 
+fn drain_slowly(
+    released: Receiver<()>,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let _ = released.recv_timeout(Duration::from_millis(25));
+            match read(&mut chunk) {
+                Ok(0) | Err(_) => return received,
+                Ok(read) => received.extend_from_slice(&chunk[..read]),
+            }
+        }
+    })
+}
+
 fn assert_a_cut_send_breaks_the_link(
+    payload: usize,
     mut send: paneflow_wire::transport::SendHalf,
     recv: paneflow_wire::transport::RecvHalf,
     release: Sender<()>,
@@ -483,7 +502,7 @@ fn assert_a_cut_send_breaks_the_link(
 ) {
     let peer = send.peer();
     let cut = send
-        .send_all(&vec![CUT_BYTE; CUT_PAYLOAD], Duration::from_millis(200))
+        .send_all(&vec![CUT_BYTE; payload], Duration::from_millis(200))
         .expect_err("a payload the peer does not read in time is cut short");
     assert_eq!(cut.kind(), io::ErrorKind::TimedOut, "{cut}");
     assert!(peer.is_broken(), "a message cut short left the link open");
@@ -494,7 +513,7 @@ fn assert_a_cut_send_breaks_the_link(
     assert_eq!(after.kind(), io::ErrorKind::BrokenPipe, "{after}");
     drop((send, recv, peer));
     let received = drained.join().unwrap();
-    assert!(received.len() < CUT_PAYLOAD, "{} bytes", received.len());
+    assert!(received.len() < payload, "{} bytes", received.len());
     assert!(
         received.iter().all(|&byte| byte == CUT_BYTE),
         "the peer received bytes after the cut"
@@ -510,7 +529,7 @@ fn a_local_send_cut_short_by_its_deadline_breaks_the_link() {
     let drained = drain_after(released, move |chunk| {
         server.recv(chunk, Instant::now() + TIMEOUT)
     });
-    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+    assert_a_cut_send_breaks_the_link(CUT_PAYLOAD, send, recv, release, drained);
 }
 
 #[test]
@@ -519,48 +538,91 @@ fn a_local_send_stops_at_its_deadline_while_the_peer_keeps_reading_slowly() {
     let (recv, send) = client.split();
     let (mut server, _) = server.split();
     let (release, released) = channel();
-    let drained = std::thread::spawn(move || {
-        let mut received = Vec::new();
-        let mut chunk = vec![0u8; 64 * 1024];
-        loop {
-            let _ = released.recv_timeout(Duration::from_millis(25));
-            match server.recv(&mut chunk, Instant::now() + TIMEOUT) {
-                Ok(0) | Err(_) => return received,
-                Ok(read) => received.extend_from_slice(&chunk[..read]),
-            }
-        }
+    let drained = drain_slowly(released, move |chunk| {
+        server.recv(chunk, Instant::now() + TIMEOUT)
     });
-    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+    assert_a_cut_send_breaks_the_link(CUT_PAYLOAD, send, recv, release, drained);
 }
 
-#[cfg(unix)]
-#[test]
-fn a_tcp_send_cut_short_by_its_deadline_breaks_the_link() {
-    use std::os::fd::AsRawFd;
-
+fn tcp_pair() -> (TcpLink, std::net::TcpStream) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (mut server, _) = listener.accept().unwrap();
-    let send_buffer: libc::c_int = 16 * 1024;
-    assert_eq!(
-        unsafe {
-            libc::setsockopt(
-                client.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                std::ptr::from_ref(&send_buffer).cast(),
-                std::mem::size_of_val(&send_buffer) as libc::socklen_t,
-            )
-        },
-        0,
-        "{}",
-        io::Error::last_os_error()
-    );
+    let (server, _) = listener.accept().unwrap();
     server.set_read_timeout(Some(TIMEOUT)).unwrap();
+    (TcpLink::new(client).unwrap(), server)
+}
+
+#[test]
+fn a_tcp_send_cut_short_by_its_deadline_breaks_the_link() {
+    let (client, mut server) = tcp_pair();
     let (recv, send) = Duplex::remote(client).split();
     let (release, released) = channel();
     let drained = drain_after(released, move |chunk| io::Read::read(&mut server, chunk));
-    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+    assert_a_cut_send_breaks_the_link(CUT_TCP_PAYLOAD, send, recv, release, drained);
+}
+
+#[test]
+fn a_tcp_send_stops_at_its_deadline_while_the_peer_keeps_reading_slowly() {
+    let (client, mut server) = tcp_pair();
+    let (recv, send) = Duplex::remote(client).split();
+    let (release, released) = channel();
+    let drained = drain_slowly(released, move |chunk| io::Read::read(&mut server, chunk));
+    assert_a_cut_send_breaks_the_link(CUT_TCP_PAYLOAD, send, recv, release, drained);
+}
+
+#[test]
+fn a_tcp_link_without_time_left_moves_no_byte() {
+    let (client, mut server) = tcp_pair();
+    let unsent = client.send_all(b"late", Duration::ZERO).unwrap_err();
+    assert_eq!(unsent.kind(), io::ErrorKind::TimedOut, "{unsent}");
+    client.send_all(b"sent", TIMEOUT).unwrap();
+    let mut arrived = [0u8; 4];
+    io::Read::read_exact(&mut server, &mut arrived).unwrap();
+    assert_eq!(&arrived, b"sent");
+
+    let unread = client.recv(&mut arrived, Duration::ZERO).unwrap_err();
+    assert_eq!(unread.kind(), io::ErrorKind::TimedOut, "{unread}");
+    let unread = client
+        .recv(&mut arrived, Duration::from_millis(50))
+        .unwrap_err();
+    assert_eq!(unread.kind(), io::ErrorKind::TimedOut, "{unread}");
+    io::Write::write_all(&mut server, b"next").unwrap();
+    let mut read = 0;
+    while read < arrived.len() {
+        read += client.recv(&mut arrived[read..], TIMEOUT).unwrap();
+    }
+    assert_eq!(&arrived, b"next");
+}
+
+#[test]
+fn a_tcp_client_that_pauses_while_reading_gets_its_whole_reply() {
+    const BODY: usize = 16 * 1024 * 1024;
+    const PAUSE: Duration = Duration::from_secs(6);
+    let (link, mut client) = tcp_pair();
+    let door = FrontDoor::new(FrontDoorLimits::default()).get(
+        "/api/large",
+        Arc::new(|_, _| paneflow_wire::http::Page {
+            status: 200,
+            content_type: "text/plain",
+            body: vec![CUT_BYTE; BODY],
+        }),
+    );
+    let server = std::thread::spawn(move || door.serve(Duplex::remote(link)));
+    io::Write::write_all(
+        &mut client,
+        b"GET /api/large HTTP/1.1\r\nHost: paneflow\r\n\r\n",
+    )
+    .unwrap();
+    std::thread::sleep(PAUSE);
+    let mut reply = Vec::new();
+    let ended = io::Read::read_to_end(&mut client, &mut reply);
+    let head = reply
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the reply has a head");
+    assert_eq!(reply.len() - head - 4, BODY, "{ended:?}");
+    drop(client);
+    server.join().unwrap();
 }
 
 #[cfg(unix)]

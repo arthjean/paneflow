@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::Stream;
 #[cfg(windows)]
 use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
+use paneflow_ipc_client::nonblocking;
 
 const READ_CHUNK: usize = 64 * 1024;
 const SHORTEST_WAIT: Duration = Duration::from_millis(1);
@@ -33,19 +34,71 @@ pub trait RemoteStream: Send + Sync {
     fn break_off(&self);
 }
 
-impl RemoteStream for std::net::TcpStream {
+#[derive(Clone, Copy)]
+enum Awaited {
+    Readable,
+    Writable,
+}
+
+pub struct TcpLink(std::net::TcpStream);
+
+impl TcpLink {
+    pub fn new(stream: std::net::TcpStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self(stream))
+    }
+
+    #[cfg(unix)]
+    fn wait(&self, awaited: Awaited, timeout: Duration) -> io::Result<()> {
+        use std::os::fd::AsFd;
+        let events = match awaited {
+            Awaited::Readable => libc::POLLIN,
+            Awaited::Writable => libc::POLLOUT,
+        };
+        nonblocking::wait_until_ready(self.0.as_fd(), events, timeout)
+    }
+
+    #[cfg(windows)]
+    fn wait(&self, awaited: Awaited, timeout: Duration) -> io::Result<()> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{FD_SET, SOCKET, TIMEVAL, select};
+        let mut sockets = FD_SET {
+            fd_count: 1,
+            fd_array: [0; 64],
+        };
+        sockets.fd_array[0] = self.0.as_raw_socket() as SOCKET;
+        let (readable, writable) = match awaited {
+            Awaited::Readable => (&raw mut sockets, std::ptr::null_mut()),
+            Awaited::Writable => (std::ptr::null_mut(), &raw mut sockets),
+        };
+        let whole_micros = timeout.as_nanos().div_ceil(1_000);
+        let timeout = TIMEVAL {
+            tv_sec: i32::try_from(whole_micros / 1_000_000).unwrap_or(i32::MAX),
+            tv_usec: (whole_micros % 1_000_000) as i32,
+        };
+        if unsafe { select(0, readable, writable, std::ptr::null_mut(), &timeout) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl RemoteStream for TcpLink {
     fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        self.set_read_timeout(Some(timeout))?;
-        io::Read::read(&mut &*self, buffer)
+        nonblocking::read_some(&self.0, buffer, timeout, |left| {
+            self.wait(Awaited::Readable, left)
+        })
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        self.set_write_timeout(Some(timeout))?;
-        io::Write::write_all(&mut &*self, payload)
+        nonblocking::write_all(&self.0, payload, timeout, |left| {
+            self.wait(Awaited::Writable, left)
+        })
+        .map_err(|cut| cut.error)
     }
 
     fn break_off(&self) {
-        let _ = self.shutdown(std::net::Shutdown::Both);
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -182,27 +235,10 @@ fn broken_off() -> io::Error {
 }
 
 #[cfg(not(windows))]
-fn wait_until_ready(stream: &Stream, events: libc::c_short, deadline: Instant) -> io::Result<()> {
-    use std::os::fd::{AsFd, AsRawFd};
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    let whole_millis = remaining.as_nanos().div_ceil(1_000_000);
+fn wait_until_ready(stream: &Stream, events: libc::c_short, timeout: Duration) -> io::Result<()> {
+    use std::os::fd::AsFd;
     let Stream::UdSocket(socket) = stream;
-    let mut readiness = libc::pollfd {
-        fd: socket.as_fd().as_raw_fd(),
-        events,
-        revents: 0,
-    };
-    let timeout = libc::c_int::try_from(whole_millis).unwrap_or(libc::c_int::MAX);
-    if unsafe { libc::poll(&mut readiness, 1, timeout) } < 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-    Ok(())
+    nonblocking::wait_until_ready(socket.as_fd(), events, timeout)
 }
 
 pub fn is_timeout(error: &io::Error) -> bool {
@@ -356,17 +392,9 @@ impl RecvHalf {
             }
             #[cfg(not(windows))]
             Transport::Local { recv, .. } => {
-                use std::io::Read;
-                let deadline = Instant::now() + timeout;
-                let mut reader = recv;
-                loop {
-                    match reader.read(buffer) {
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            wait_until_ready(recv, libc::POLLIN, deadline)?;
-                        }
-                        outcome => return outcome,
-                    }
-                }
+                nonblocking::read_some(recv, buffer, timeout, |left| {
+                    wait_until_ready(recv, libc::POLLIN, left)
+                })
             }
         }
     }
@@ -417,31 +445,13 @@ impl SendHalf {
             }
             #[cfg(not(windows))]
             Transport::Local { send, .. } => {
-                use std::io::Write;
-                let deadline = Instant::now() + timeout;
-                let mut writer = send;
-                let mut written = 0;
-                while written < payload.len() {
-                    if written > 0 && Instant::now() >= deadline {
-                        return Err(SendFailure::after(written, unread_in_time()));
-                    }
-                    match writer.write(&payload[written..]) {
-                        Ok(0) => {
-                            return Err(SendFailure::after(
-                                written,
-                                io::ErrorKind::WriteZero.into(),
-                            ));
-                        }
-                        Ok(count) => written += count,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            wait_until_ready(send, libc::POLLOUT, deadline)
-                                .map_err(|error| SendFailure::after(written, error))?;
-                        }
-                        Err(error) => return Err(SendFailure::after(written, error)),
-                    }
-                }
-                Ok(())
+                nonblocking::write_all(send, payload, timeout, |left| {
+                    wait_until_ready(send, libc::POLLOUT, left)
+                })
+                .map_err(|cut| SendFailure {
+                    error: cut.error,
+                    nothing_sent: cut.written == 0,
+                })
             }
         }
     }
@@ -459,12 +469,60 @@ impl SendFailure {
             nothing_sent: false,
         }
     }
+}
 
-    #[cfg(not(windows))]
-    fn after(written: usize, error: io::Error) -> Self {
-        Self {
-            error,
-            nothing_sent: written == 0,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
+    const OUTCOME_DEADLINE: Duration = Duration::from_secs(20);
+
+    fn fill(link: &TcpLink) {
+        let bytes = vec![0u8; 64 * 1024];
+        let mut refusals = 0;
+        while refusals < 20 {
+            match (&link.0).write(&bytes) {
+                Ok(count) => {
+                    assert_ne!(count, 0);
+                    refusals = 0;
+                }
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+                    refusals += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_full_link_waits_for_space_after_its_peer_stops_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let link = TcpLink::new(client).unwrap();
+        fill(&link);
+        peer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(link.recv(&mut [0u8; 1], OUTCOME_DEADLINE).unwrap(), 0);
+
+        let (woke, woken) = channel();
+        let sender = std::thread::spawn(move || {
+            link.wait(Awaited::Writable, OUTCOME_DEADLINE).unwrap();
+            woke.send(()).unwrap();
+            link.send_all(b"the end", OUTCOME_DEADLINE)
+        });
+        assert_eq!(
+            woken.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Timeout),
+            "the wait ended while the link was still full"
+        );
+        peer.set_read_timeout(Some(OUTCOME_DEADLINE)).unwrap();
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).unwrap();
+        sender.join().unwrap().unwrap();
+        assert!(received.ends_with(b"the end"));
     }
 }

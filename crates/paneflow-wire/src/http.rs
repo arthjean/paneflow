@@ -30,7 +30,7 @@ impl Default for FrontDoorLimits {
             head_deadline: Duration::from_secs(5),
             body_bytes: 1024 * 1024,
             body_deadline: Duration::from_secs(5),
-            write_deadline: Duration::from_secs(5),
+            write_deadline: Duration::from_secs(60),
             linger: Duration::from_secs(2),
             linger_bytes: 4 * 1024 * 1024,
         }

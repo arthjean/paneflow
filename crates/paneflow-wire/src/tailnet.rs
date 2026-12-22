@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{Endpoint, client::exchange};
+use crate::{Endpoint, client::exchange, transport::TcpLink};
 
 #[cfg(windows)]
 pub const SOCKET: &str = r"\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled";
@@ -172,7 +172,7 @@ pub fn endpoint(authority: &str) -> io::Result<Endpoint> {
         let ip = status.resolve(&name)?;
         let stream = TcpStream::connect_timeout(&SocketAddr::new(ip, port.get()), timeout)?;
         stream.set_nodelay(true)?;
-        Ok(stream)
+        TcpLink::new(stream)
     })
 }
 

@@ -280,6 +280,21 @@ fn run_reporter(
     hook_env: &HookEnv<'_>,
     stdin_bytes: &[u8],
 ) -> (std::process::ExitStatus, Duration, Vec<u8>) {
+    let (status, elapsed, stdout) =
+        run_reporter_to_its_exit(executable, args, hook_env, stdin_bytes);
+    assert!(
+        elapsed < EXIT_TIMEOUT,
+        "reporter took {elapsed:?}, past {EXIT_TIMEOUT:?}"
+    );
+    (status, elapsed, stdout)
+}
+
+fn run_reporter_to_its_exit(
+    executable: &Path,
+    args: &[&str],
+    hook_env: &HookEnv<'_>,
+    stdin_bytes: &[u8],
+) -> (std::process::ExitStatus, Duration, Vec<u8>) {
     let mut command = Command::new(executable);
     command
         .args(args)
@@ -324,12 +339,7 @@ fn run_reporter(
                     .expect("stdout")
                     .read_to_end(&mut stdout)
                     .expect("read stdout");
-                let elapsed = started.elapsed();
-                assert!(
-                    elapsed < EXIT_TIMEOUT,
-                    "reporter took {elapsed:?}, past {EXIT_TIMEOUT:?}"
-                );
-                return (status, elapsed, stdout);
+                return (status, started.elapsed(), stdout);
             }
             Ok(None) if started.elapsed() < WATCHDOG_TIMEOUT => {
                 std::thread::sleep(Duration::from_millis(1));
@@ -961,6 +971,48 @@ fn a_hook_event_exits_zero_when_the_server_accepts_but_never_answers() {
         held.join().expect("silent server"),
         "the hook reached the server"
     );
+}
+
+#[test]
+fn a_hook_event_exits_zero_when_the_server_answers_byte_by_byte() {
+    let (slow, _keepalive) = unique_ipc_path();
+    let name = slow
+        .as_path()
+        .to_fs_name::<GenericFilePath>()
+        .expect("IPC name");
+    let listener = ListenerOptions::new()
+        .name(name)
+        .create_sync()
+        .expect("IPC listener");
+    let (release, released) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let mut stream = listener.accept().expect("the hook reached the server");
+        while released.recv_timeout(Duration::from_millis(20))
+            == Err(mpsc::RecvTimeoutError::Timeout)
+        {
+            if stream.write_all(b"H").is_err() {
+                break;
+            }
+        }
+    });
+    let directory = tempfile::tempdir().expect("session directory");
+    let (status, _, stdout) = run_reporter_to_its_exit(
+        Path::new(HOOK_BIN),
+        &["Stop"],
+        &HookEnv {
+            endpoint: Some(&slow),
+            session: Some(SESSION_ID),
+            session_dir: Some(directory.path()),
+            tool: "claude",
+            generation: Some(1),
+            hook_log: None,
+        },
+        b"{}",
+    );
+    assert!(status.success());
+    assert!(stdout.is_empty());
+    drop(release);
+    server.join().expect("slow server");
 }
 
 fn answering_env<'a>(endpoint: &'a Path) -> HookEnv<'a> {

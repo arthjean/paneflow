@@ -45,12 +45,9 @@ pub struct Wire {
     max_write: usize,
     #[cfg(windows)]
     stream: WindowsWireStream,
-    #[cfg(windows)]
+    #[cfg(not(windows))]
+    stream: Stream,
     pending: Vec<u8>,
-    #[cfg(not(windows))]
-    reader: io::BufReader<Stream>,
-    #[cfg(not(windows))]
-    writer: Stream,
 }
 
 impl Wire {
@@ -86,7 +83,7 @@ impl Wire {
     #[cfg(not(windows))]
     pub fn socket_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         use std::os::fd::AsFd;
-        match &self.writer {
+        match &self.stream {
             Stream::UdSocket(stream) => stream.as_fd(),
         }
     }
@@ -138,58 +135,29 @@ impl Wire {
         }
         #[cfg(not(windows))]
         {
-            use interprocess::TryClone;
-            let writer = stream.try_clone()?;
+            stream.set_nonblocking(true)?;
             Ok(Self {
                 max_frame,
                 max_write: max_frame,
-                reader: io::BufReader::new(stream),
-                writer,
+                stream,
+                pending: Vec::new(),
             })
         }
     }
 
-    #[cfg(not(windows))]
-    pub fn read_line(&mut self, timeout: Duration) -> io::Result<LineRead> {
-        use std::io::{BufRead, Read};
-        let _ = self.reader.get_ref().set_recv_timeout(Some(timeout));
-        let mut buf = Vec::new();
-        loop {
-            let remaining = (self.max_frame + 1).saturating_sub(buf.len());
-            if remaining == 0 {
-                return Ok(LineRead::TooLong);
-            }
-            let read = match (&mut self.reader)
-                .take(remaining as u64)
-                .read_until(b'\n', &mut buf)
-            {
-                Ok(read) => read,
-                Err(error) if is_timeout(&error) && buf.is_empty() => {
-                    return Ok(LineRead::Idle);
-                }
-                Err(error) => return Err(error),
-            };
-            if read == 0 {
-                return Ok(if buf.is_empty() {
-                    LineRead::Eof
-                } else {
-                    LineRead::Line(String::from_utf8_lossy(&buf).into_owned())
-                });
-            }
-            if buf.last() == Some(&b'\n') {
-                if buf.len() > self.max_frame + 1 {
-                    return Ok(LineRead::TooLong);
-                }
-                return Ok(LineRead::Line(
-                    String::from_utf8_lossy(&buf).trim_end().to_string(),
-                ));
-            }
-        }
+    #[cfg(windows)]
+    fn read_some(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        crate::windows_pipe::read_some(self.stream.pipe(), buffer, timeout)
     }
 
-    #[cfg(windows)]
+    #[cfg(not(windows))]
+    fn read_some(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        crate::nonblocking::read_some(&self.stream, buffer, timeout, |left| {
+            crate::nonblocking::wait_until_ready(self.socket_fd(), libc::POLLIN, left)
+        })
+    }
+
     pub fn read_line(&mut self, timeout: Duration) -> io::Result<LineRead> {
-        use crate::windows_pipe::read_some;
         let deadline = std::time::Instant::now() + timeout;
         let mut scratch = [0u8; 4096];
         loop {
@@ -206,7 +174,7 @@ impl Wire {
                 return Ok(LineRead::TooLong);
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let read = match read_some(self.stream.pipe(), &mut scratch, remaining) {
+            let read = match self.read_some(&mut scratch, remaining) {
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if is_timeout(&error) && self.pending.is_empty() => {
@@ -226,31 +194,16 @@ impl Wire {
         }
     }
 
-    #[cfg(not(windows))]
     pub fn read_exact_with_timeout(
         &mut self,
         len: usize,
         timeout: Duration,
     ) -> io::Result<Vec<u8>> {
-        use std::io::Read;
-        let _ = self.reader.get_ref().set_recv_timeout(Some(timeout));
-        let mut buf = vec![0u8; len];
-        self.reader.read_exact(&mut buf)?;
-        Ok(buf)
-    }
-
-    #[cfg(windows)]
-    pub fn read_exact_with_timeout(
-        &mut self,
-        len: usize,
-        timeout: Duration,
-    ) -> io::Result<Vec<u8>> {
-        use crate::windows_pipe::read_some;
         let deadline = std::time::Instant::now() + timeout;
         let mut scratch = [0u8; 4096];
         while self.pending.len() < len {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let read = match read_some(self.stream.pipe(), &mut scratch, remaining) {
+            let read = match self.read_some(&mut scratch, remaining) {
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
@@ -283,10 +236,10 @@ impl Wire {
         }
         #[cfg(not(windows))]
         {
-            use std::io::Write;
-            let _ = self.writer.set_send_timeout(Some(timeout));
-            self.writer.write_all(payload)?;
-            self.writer.flush()
+            crate::nonblocking::write_all(&self.stream, payload, timeout, |left| {
+                crate::nonblocking::wait_until_ready(self.socket_fd(), libc::POLLOUT, left)
+            })
+            .map_err(|cut| cut.error)
         }
     }
 

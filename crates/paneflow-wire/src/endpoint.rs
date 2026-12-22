@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::transport::{Duplex, RemoteStream};
+use crate::transport::{Duplex, RemoteStream, TcpLink};
 
 #[derive(Clone)]
 pub struct Endpoint(Arc<Target>);
@@ -22,7 +22,7 @@ impl Endpoint {
         Self::remote(authority, move |timeout| {
             let stream = std::net::TcpStream::connect_timeout(&address, timeout)?;
             stream.set_nodelay(true)?;
-            Ok(stream)
+            TcpLink::new(stream)
         })
     }
 

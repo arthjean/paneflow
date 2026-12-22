@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use paneflow_wire::{Duplex, FrontDoor, http::Head, tailnet};
+use paneflow_wire::{Duplex, FrontDoor, http::Head, tailnet, transport::TcpLink};
 use serde::Deserialize;
 
 use super::{ConnectionGuard, MAX_CONNECTIONS, RemoteAccess, SessionHost, remote_front_door};
@@ -239,9 +239,9 @@ fn listen(
                         .name("paneflow-tcp".into())
                         .spawn(move || {
                             let _guard = guard;
-                            if stream.set_nonblocking(false).is_ok() {
-                                let _ = stream.set_nodelay(true);
-                                policy.serve(addr, peer, Duplex::remote(stream));
+                            let _ = stream.set_nodelay(true);
+                            if let Ok(link) = TcpLink::new(stream) {
+                                policy.serve(addr, peer, Duplex::remote(link));
                             }
                         })
                 {
@@ -386,7 +386,7 @@ mod tests {
                 policy.serve(
                     SocketAddr::from(([100, 70, 1, 1], port)),
                     "100.70.1.2:5179".parse().unwrap(),
-                    Duplex::remote(stream),
+                    Duplex::remote(TcpLink::new(stream).unwrap()),
                 );
             });
             addr

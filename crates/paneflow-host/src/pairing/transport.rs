@@ -1,5 +1,5 @@
 use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
-use paneflow_wire::transport::RemoteStream;
+use paneflow_wire::transport::{RemoteStream, TcpLink};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -111,10 +111,12 @@ impl Listener {
                                                 .unwrap_or_else(PoisonError::into_inner)
                                                 .door(key)
                                         });
-                                        let duplex = paneflow_wire::Duplex::remote(Channel::new(
-                                            stream.conn.into(),
-                                            stream.sock.0,
-                                        ));
+                                        let Ok(channel) =
+                                            Channel::new(stream.conn.into(), stream.sock.0)
+                                        else {
+                                            return;
+                                        };
+                                        let duplex = paneflow_wire::Duplex::remote(channel);
                                         match door {
                                             Some((door, grant)) => {
                                                 let _registered = grant.register(&duplex.peer());
@@ -187,20 +189,20 @@ pub(super) fn api(
 ) -> io::Result<Channel> {
     let mut stream = connect(addresses, pin, key, false, timeout)?;
     stream.conn.complete_io(&mut stream.sock)?;
-    Ok(Channel::new(stream.conn.into(), stream.sock.0))
+    Channel::new(stream.conn.into(), stream.sock.0)
 }
 
 pub(super) struct Channel {
     tls: Mutex<rustls::Connection>,
-    socket: TcpStream,
+    socket: TcpLink,
 }
 
 impl Channel {
-    fn new(conn: rustls::Connection, socket: TcpStream) -> Self {
-        Self {
+    fn new(conn: rustls::Connection, socket: TcpStream) -> io::Result<Self> {
+        Ok(Self {
             tls: Mutex::new(conn),
-            socket,
-        }
+            socket: TcpLink::new(socket)?,
+        })
     }
 }
 
@@ -241,19 +243,17 @@ impl RemoteStream for Channel {
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        let mut conn = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
         for chunk in payload.chunks(16384) {
-            conn.writer().write_all(chunk)?;
-            while conn.wants_write() {
-                self.socket.set_write_timeout(Some(
-                    deadline
-                        .checked_duration_since(Instant::now())
-                        .ok_or(io::ErrorKind::TimedOut)?,
-                ))?;
-                if conn.write_tls(&mut &self.socket)? == 0 {
-                    return Err(io::ErrorKind::WriteZero.into());
+            let mut records = Vec::new();
+            {
+                let mut conn = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
+                conn.writer().write_all(chunk)?;
+                while conn.wants_write() {
+                    conn.write_tls(&mut records)?;
                 }
             }
+            self.socket
+                .send_all(&records, deadline.saturating_duration_since(Instant::now()))?;
         }
         Ok(())
     }
