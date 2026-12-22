@@ -83,31 +83,18 @@ impl TerminalAgent {
         self.runtime().label
     }
 
-    pub fn icon_path(self) -> &'static str {
-        self.runtime().display.icon_asset_path
-    }
-
     pub fn accent(self) -> Option<u32> {
         self.runtime().display.tint
     }
 
-    pub fn icon_multicolor(self) -> bool {
-        self.runtime().display.icon_multicolor
+    pub fn badge_icon(self, light: bool) -> &'static str {
+        let tile = self.runtime().display.icon.tile;
+        if light { tile.light } else { tile.dark }
     }
 
-    pub fn badge_tile(self) -> Option<u32> {
-        self.runtime().display.badge_tile.or(self.accent())
-    }
-
-    pub fn badge_logo(self) -> Option<u32> {
-        self.runtime().display.badge_logo
-    }
-
-    pub fn badge_icon(self, light: bool) -> Option<&'static str> {
-        self.runtime()
-            .display
-            .badge_icon
-            .map(|icon| if light { icon.light } else { icon.dark })
+    pub fn round_icon(self, light: bool) -> &'static str {
+        let round = self.runtime().display.icon.round;
+        if light { round.light } else { round.dark }
     }
 
     pub fn tag(self) -> &'static str {
@@ -838,7 +825,7 @@ mod tests {
             );
         }
         let goose = TerminalAgent::from_runtime_id("org.aaif.goose").expect("goose");
-        assert_eq!(goose.icon_path(), "agents/goose.svg");
+        assert_eq!(goose.round_icon(true), "icons/tiles/round/goose.svg");
     }
 
     #[test]
@@ -860,7 +847,6 @@ mod tests {
 
     #[test]
     fn tab_badges_follow_the_agent_tile_set() {
-        assert_eq!(TerminalAgent::Pi.badge_icon(true), None);
         assert_eq!(TerminalAgent::Codex.accent(), None);
         for (agent, tile) in [
             (TerminalAgent::ClaudeCode, "claude-code"),
@@ -874,45 +860,34 @@ mod tests {
             (TerminalAgent::GithubCopilot, "copilot"),
             (TerminalAgent::Factory, "droid"),
             (TerminalAgent::Hermes, "hermes"),
+            (TerminalAgent::Goose, "goose"),
+            (TerminalAgent::Vibe, "mistral"),
+            (TerminalAgent::MuseCode, "meta"),
+            (TerminalAgent::Openclaw, "openclaw"),
+            (TerminalAgent::Pi, "pi"),
         ] {
-            assert_eq!(
-                agent.badge_icon(true),
-                Some(format!("icons/tiles/{tile}.svg").as_str())
-            );
+            assert_eq!(agent.badge_icon(true), format!("icons/tiles/{tile}.svg"));
             assert_eq!(
                 agent.badge_icon(false),
-                Some(format!("icons/tiles/{tile}-dark.svg").as_str())
+                format!("icons/tiles/{tile}-dark.svg")
             );
         }
     }
 
     #[test]
-    fn every_icon_and_badge_icon_is_an_embedded_svg() {
+    fn every_agent_wears_an_embedded_catalog_tile_and_round_badge() {
         for agent in TerminalAgent::all() {
-            let icon = agent.icon_path();
-            let asset = crate::assets::Assets::get(icon).unwrap_or_else(|| {
-                panic!("{} icon `{icon}` is not embedded", agent.display_name())
-            });
-            assert!(
-                asset.data.starts_with(b"<svg"),
-                "{} icon `{icon}` is not an SVG",
-                agent.display_name()
-            );
             for light in [true, false] {
-                let Some(path) = agent.badge_icon(light) else {
-                    continue;
-                };
-                let asset = crate::assets::Assets::get(path).unwrap_or_else(|| {
-                    panic!(
-                        "{} badge icon `{path}` is not embedded",
+                for path in [agent.badge_icon(light), agent.round_icon(light)] {
+                    let asset = crate::assets::Assets::get(path).unwrap_or_else(|| {
+                        panic!("{} icon `{path}` is not embedded", agent.display_name())
+                    });
+                    assert!(
+                        asset.data.starts_with(b"<svg"),
+                        "{} icon `{path}` is not an SVG",
                         agent.display_name()
-                    )
-                });
-                assert!(
-                    asset.data.starts_with(b"<svg"),
-                    "{} badge icon `{path}` is not an SVG",
-                    agent.display_name()
-                );
+                    );
+                }
             }
         }
     }

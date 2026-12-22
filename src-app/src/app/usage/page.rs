@@ -728,7 +728,7 @@ impl PaneFlowApp {
             let lead = crate::settings::tabs::space_accounts::ACCOUNT_AGENTS
                 .iter()
                 .find(|(usage, _)| *usage == agent)
-                .map(|(_, terminal)| kit::mark_tile(*terminal, kit::LEAD, ink));
+                .map(|(_, terminal)| kit::agent_mark(*terminal, kit::LEAD, ink));
             card = card.row(
                 copy,
                 kit::row(

@@ -12,9 +12,8 @@ use gpui::{
 
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::ui_primitives::squircle::{
-    layer_clearance, squircle_band_path, squircle_border, squircle_corners_border,
-    squircle_corners_fill, squircle_corners_fill_beneath_border, squircle_fill,
-    squircle_fill_beneath_border, squircle_path, squircle_stroke_path,
+    squircle_border, squircle_corners_border, squircle_corners_fill,
+    squircle_corners_fill_beneath_border, squircle_fill, squircle_fill_beneath_border,
 };
 use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 
@@ -302,93 +301,6 @@ const ROUND_BADGES: &[(&str, &str)] = &[
         "icons/tiles/shell-dark.svg",
         "icons/tiles/round/shell-dark.svg",
     ),
-    (
-        "icons/tiles/claude-code.svg",
-        "icons/tiles/round/claude-code.svg",
-    ),
-    (
-        "icons/tiles/claude-code-dark.svg",
-        "icons/tiles/round/claude-code-dark.svg",
-    ),
-    ("icons/tiles/codex.svg", "icons/tiles/round/codex.svg"),
-    (
-        "icons/tiles/codex-dark.svg",
-        "icons/tiles/round/codex-dark.svg",
-    ),
-    ("icons/tiles/opencode.svg", "icons/tiles/round/opencode.svg"),
-    (
-        "icons/tiles/opencode-dark.svg",
-        "icons/tiles/round/opencode-dark.svg",
-    ),
-    ("icons/tiles/amp.svg", "icons/tiles/round/amp.svg"),
-    ("icons/tiles/amp-dark.svg", "icons/tiles/round/amp-dark.svg"),
-    (
-        "icons/tiles/antigravity.svg",
-        "icons/tiles/round/antigravity.svg",
-    ),
-    (
-        "icons/tiles/antigravity-dark.svg",
-        "icons/tiles/round/antigravity-dark.svg",
-    ),
-    ("icons/tiles/droid.svg", "icons/tiles/round/droid.svg"),
-    (
-        "icons/tiles/droid-dark.svg",
-        "icons/tiles/round/droid-dark.svg",
-    ),
-    ("icons/tiles/fx.svg", "icons/tiles/round/fx.svg"),
-    ("icons/tiles/fx-dark.svg", "icons/tiles/round/fx-dark.svg"),
-    ("icons/tiles/gemini.svg", "icons/tiles/round/gemini.svg"),
-    (
-        "icons/tiles/gemini-dark.svg",
-        "icons/tiles/round/gemini-dark.svg",
-    ),
-    ("icons/tiles/copilot.svg", "icons/tiles/round/copilot.svg"),
-    (
-        "icons/tiles/copilot-dark.svg",
-        "icons/tiles/round/copilot-dark.svg",
-    ),
-    ("icons/tiles/grok.svg", "icons/tiles/round/grok.svg"),
-    (
-        "icons/tiles/grok-dark.svg",
-        "icons/tiles/round/grok-dark.svg",
-    ),
-    ("icons/tiles/hermes.svg", "icons/tiles/round/hermes.svg"),
-    (
-        "icons/tiles/hermes-dark.svg",
-        "icons/tiles/round/hermes-dark.svg",
-    ),
-    ("icons/tiles/goose.svg", "icons/tiles/round/goose.svg"),
-    (
-        "icons/tiles/goose-dark.svg",
-        "icons/tiles/round/goose-dark.svg",
-    ),
-    ("icons/tiles/vibe.svg", "icons/tiles/round/vibe.svg"),
-    (
-        "icons/tiles/vibe-dark.svg",
-        "icons/tiles/round/vibe-dark.svg",
-    ),
-];
-const ROUND_DRAWN_BADGES: &[(&str, &str, &str)] = &[
-    (
-        "com.muse.code",
-        "icons/tiles/round/muse-code.svg",
-        "icons/tiles/round/muse-code-dark.svg",
-    ),
-    (
-        "ai.openclaw.cli",
-        "icons/tiles/round/openclaw.svg",
-        "icons/tiles/round/openclaw-dark.svg",
-    ),
-    (
-        "ai.opencode.cli",
-        "icons/tiles/round/opencode.svg",
-        "icons/tiles/round/opencode-dark.svg",
-    ),
-    (
-        "dev.mariozechner.pi",
-        "icons/tiles/round/pi.svg",
-        "icons/tiles/round/pi-dark.svg",
-    ),
 ];
 const UNIFIED_TAB_WIDTH: f32 = 208.0;
 const UNIFIED_TAB_MIN_WIDTH: f32 = 96.0;
@@ -421,58 +333,23 @@ pub(crate) const TAB_FADE_WIDTH: f32 = 28.0;
 pub(crate) const TAB_BADGE_WIDTH: f32 = 24.0;
 pub(crate) const TAB_BADGE_HEIGHT: f32 = 20.0;
 const TAB_BADGE_RADIUS: f32 = 6.0;
-const TAB_BADGE_LOGO_SIZE: f32 = 13.0;
-const TAB_BADGE_GRAPHITE_TOP: u32 = 0x3a3c3e;
-const TAB_BADGE_GRAPHITE_BOTTOM: u32 = 0x1d2021;
-const TAB_BADGE_GRAPHITE_BOTTOM_STOP: f32 = 0.6;
-const TAB_BADGE_GRAPHITE_RING: u32 = 0x080b0c;
-const TAB_BADGE_GRAPHITE_LOGO: u32 = 0xe8eaeb;
-const TAB_BADGE_TINT_SHEEN: f32 = 0.1;
-const TAB_BADGE_TINT_SHADE: f32 = 0.95;
-const TAB_BADGE_RING_SHADE: f32 = 0.2;
-const TAB_BADGE_LIGHT_RING_SHADE: f32 = 0.78;
 const TAB_BADGE_FRAME_WIDTH: f32 = 1.0;
-const TAB_BADGE_LIGHT_FRAME_ALPHA: f32 = 0.14;
-const TAB_BADGE_LIGHT_EDGE_ALPHA: f32 = 0.1;
-const TAB_BADGE_RIM_ALPHA: f32 = 0.05;
-const TAB_BADGE_HIGHLIGHT_ALPHA: f32 = 0.22;
-const TAB_BADGE_DARK_GLYPH_LUMA: f32 = 0.6;
-
-fn scale_rgb(color: gpui::Rgba, factor: f32) -> gpui::Rgba {
-    gpui::Rgba {
-        r: color.r * factor,
-        g: color.g * factor,
-        b: color.b * factor,
-        a: color.a,
-    }
-}
-
-fn lift_rgb(color: gpui::Rgba, amount: f32) -> gpui::Rgba {
-    gpui::Rgba {
-        r: color.r + (1. - color.r) * amount,
-        g: color.g + (1. - color.g) * amount,
-        b: color.b + (1. - color.b) * amount,
-        a: color.a,
-    }
-}
-
 const SHELL_BADGE_LIGHT: &str = "icons/tiles/shell.svg";
 const SHELL_BADGE_DARK: &str = "icons/tiles/shell-dark.svg";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BadgeArt {
-    Tile(&'static str),
-    Drawn(crate::agent_launcher::TerminalAgent),
+fn badge_tile(agent: Option<crate::agent_launcher::TerminalAgent>, light: bool) -> &'static str {
+    match agent {
+        Some(agent) => agent.badge_icon(light),
+        None if light => SHELL_BADGE_LIGHT,
+        None => SHELL_BADGE_DARK,
+    }
 }
 
-fn badge_art(agent: Option<crate::agent_launcher::TerminalAgent>, light: bool) -> BadgeArt {
-    match agent {
-        None if light => BadgeArt::Tile(SHELL_BADGE_LIGHT),
-        None => BadgeArt::Tile(SHELL_BADGE_DARK),
-        Some(agent) => agent
-            .badge_icon(light)
-            .map_or(BadgeArt::Drawn(agent), BadgeArt::Tile),
-    }
+fn round_of(tile: &'static str) -> Option<&'static str> {
+    ROUND_BADGES
+        .iter()
+        .find(|(square, _)| *square == tile)
+        .map(|(_, round)| *round)
 }
 
 pub(crate) fn tab_badge(agent: Option<crate::agent_launcher::TerminalAgent>) -> AnyElement {
@@ -487,12 +364,7 @@ pub(crate) fn tile_tab_badge(light_tile: &'static str, dark_tile: &'static str) 
     let light = pane_colors().background.l > 0.5;
     let tile = if light { light_tile } else { dark_tile };
     let round = (!crate::ui_primitives::interface_style::classic())
-        .then(|| {
-            ROUND_BADGES
-                .iter()
-                .find(|(square, _)| *square == tile)
-                .map(|(_, round)| *round)
-        })
+        .then(|| round_of(tile))
         .flatten();
     match round {
         Some(path) => round_badge(path),
@@ -501,14 +373,26 @@ pub(crate) fn tile_tab_badge(light_tile: &'static str, dark_tile: &'static str) 
 }
 
 fn round_badge(path: &'static str) -> AnyElement {
+    round_icon(path, px(ROUND_TAB_BADGE_SIZE))
+}
+
+fn round_icon(path: &'static str, size: Pixels) -> AnyElement {
     div()
         .flex_none()
-        .size(px(ROUND_TAB_BADGE_SIZE))
+        .size(size)
         .child(crate::device_svg::stretched_device_svg(
             path,
             gpui::size(1., 1.),
         ))
         .into_any_element()
+}
+
+pub(crate) fn agent_round_icon(
+    agent: crate::agent_launcher::TerminalAgent,
+    size: Pixels,
+    light: bool,
+) -> AnyElement {
+    round_icon(agent.round_icon(light), size)
 }
 
 pub(crate) fn round_tab_badge(
@@ -518,15 +402,9 @@ pub(crate) fn round_tab_badge(
     if crate::ui_primitives::interface_style::classic() {
         return None;
     }
-    match badge_art(agent, light) {
-        BadgeArt::Tile(tile) => ROUND_BADGES
-            .iter()
-            .find(|(square, _)| *square == tile)
-            .map(|(_, round)| *round),
-        BadgeArt::Drawn(agent) => ROUND_DRAWN_BADGES
-            .iter()
-            .find(|(id, _, _)| *id == agent.runtime().id)
-            .map(|(_, light_art, dark_art)| if light { *light_art } else { *dark_art }),
+    match agent {
+        Some(agent) => Some(agent.round_icon(light)),
+        None => round_of(badge_tile(None, light)),
     }
 }
 
@@ -551,64 +429,7 @@ pub(crate) fn stretched_badge(
     badge: gpui::Size<Pixels>,
     stretch: gpui::Size<f32>,
 ) -> AnyElement {
-    match badge_art(agent, light) {
-        BadgeArt::Tile(path) => icon_badge(path, light, badge, stretch),
-        BadgeArt::Drawn(agent) => drawn_badge(agent, light, badge),
-    }
-}
-
-fn drawn_badge(
-    agent: crate::agent_launcher::TerminalAgent,
-    light: bool,
-    badge: gpui::Size<Pixels>,
-) -> AnyElement {
-    let logo_size = px(TAB_BADGE_LOGO_SIZE) * (badge.height / px(TAB_BADGE_HEIGHT));
-    let graphite = gpui::linear_gradient(
-        180.,
-        gpui::linear_color_stop(rgb(TAB_BADGE_GRAPHITE_TOP), 0.),
-        gpui::linear_color_stop(
-            rgb(TAB_BADGE_GRAPHITE_BOTTOM),
-            TAB_BADGE_GRAPHITE_BOTTOM_STOP,
-        ),
-    );
-    let graphite_ring: Hsla = rgb(TAB_BADGE_GRAPHITE_RING).into();
-    let (background, ring, glyph) = match agent.badge_tile() {
-        Some(tint) if !agent.icon_multicolor() => {
-            let tint = rgb(tint);
-            let logo_color = agent
-                .badge_logo()
-                .map(|logo| rgb(logo).into())
-                .unwrap_or_else(|| {
-                    if is_light_tile(tint) {
-                        gpui::black()
-                    } else {
-                        gpui::white()
-                    }
-                });
-            let (background, ring) = tinted_badge_colors(tint);
-            (
-                background,
-                ring,
-                crate::settings::components::render_logo(
-                    agent.icon_path(),
-                    false,
-                    logo_size,
-                    logo_color,
-                ),
-            )
-        }
-        _ => (
-            graphite,
-            graphite_ring,
-            crate::settings::components::render_logo(
-                agent.icon_path(),
-                agent.icon_multicolor(),
-                logo_size,
-                rgb(TAB_BADGE_GRAPHITE_LOGO).into(),
-            ),
-        ),
-    };
-    sized_badge_tile(background, ring, glyph, light, badge)
+    icon_badge(badge_tile(agent, light), light, badge, stretch)
 }
 
 pub(crate) fn pane_tab_fills_active() -> bool {
@@ -959,102 +780,6 @@ pub(crate) fn tab_strip_fades(scroll: gpui::ScrollHandle, fade_color: Hsla) -> A
     .into_any_element()
 }
 
-fn is_light_tile(tint: gpui::Rgba) -> bool {
-    0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b > TAB_BADGE_DARK_GLYPH_LUMA
-}
-
-pub(crate) fn tinted_badge_colors(tint: gpui::Rgba) -> (gpui::Background, Hsla) {
-    let ring_shade = if is_light_tile(tint) {
-        TAB_BADGE_LIGHT_RING_SHADE
-    } else {
-        TAB_BADGE_RING_SHADE
-    };
-    (
-        gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(lift_rgb(tint, TAB_BADGE_TINT_SHEEN), 0.),
-            gpui::linear_color_stop(scale_rgb(tint, TAB_BADGE_TINT_SHADE), 1.),
-        ),
-        scale_rgb(tint, ring_shade).into(),
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BadgeGeometry {
-    frame: (gpui::Bounds<Pixels>, Pixels),
-    ring: (gpui::Bounds<Pixels>, Pixels),
-    body: (gpui::Bounds<Pixels>, Pixels),
-    highlight: (gpui::Bounds<Pixels>, gpui::Bounds<Pixels>, Pixels),
-    rim: (gpui::Bounds<Pixels>, Pixels),
-}
-
-fn badge_geometry(bounds: gpui::Bounds<Pixels>, scale_factor: f32) -> BadgeGeometry {
-    let radius = px(TAB_BADGE_RADIUS);
-    let clearance = layer_clearance(scale_factor);
-    let rim = bounds.inset(clearance);
-    let highlight_outer = bounds.inset(clearance * 2.);
-    let highlight_inner = gpui::Bounds {
-        origin: highlight_outer.origin + gpui::point(px(0.), px(1.)),
-        size: gpui::size(
-            highlight_outer.size.width,
-            highlight_outer.size.height - px(1.),
-        ),
-    };
-    BadgeGeometry {
-        frame: (
-            bounds.dilate(px(1.) + px(TAB_BADGE_FRAME_WIDTH)),
-            radius + px(1.) + px(TAB_BADGE_FRAME_WIDTH),
-        ),
-        ring: (bounds.dilate(px(1.)), radius + px(1.)),
-        body: (bounds, radius),
-        highlight: (highlight_outer, highlight_inner, radius - clearance * 2.),
-        rim: (rim, radius - clearance),
-    }
-}
-
-pub(crate) fn paint_badge_tile(
-    bounds: gpui::Bounds<Pixels>,
-    background: gpui::Background,
-    ring: Hsla,
-    light: bool,
-    window: &mut Window,
-) {
-    let geometry = badge_geometry(bounds, window.scale_factor());
-    let highlight = gpui::white().opacity(TAB_BADGE_HIGHLIGHT_ALPHA);
-    let rim = if light {
-        gpui::black().opacity(TAB_BADGE_LIGHT_EDGE_ALPHA)
-    } else {
-        gpui::white().opacity(TAB_BADGE_RIM_ALPHA)
-    };
-    let (outer, inner, highlight_radius) = geometry.highlight;
-    let frame = light
-        .then(|| squircle_path(geometry.frame.0, geometry.frame.1))
-        .flatten();
-    if let Some(frame) = frame {
-        window.paint_path(frame, gpui::black().opacity(TAB_BADGE_LIGHT_FRAME_ALPHA));
-    }
-    let layers = [
-        (
-            squircle_path(geometry.ring.0, geometry.ring.1),
-            gpui::Background::from(if light { gpui::white() } else { ring }),
-        ),
-        (squircle_path(geometry.body.0, geometry.body.1), background),
-        (
-            squircle_band_path(outer, inner, highlight_radius),
-            highlight.into(),
-        ),
-        (
-            squircle_stroke_path(geometry.rim.0, geometry.rim.1, px(1.)),
-            rim.into(),
-        ),
-    ];
-    for (path, fill) in layers {
-        if let Some(path) = path {
-            window.paint_path(path, fill);
-        }
-    }
-}
-
 fn icon_badge(
     path: &'static str,
     light: bool,
@@ -1080,31 +805,6 @@ fn icon_badge(
                 .h(badge.height + bleed * 2.)
                 .child(crate::device_svg::stretched_device_svg(path, stretch)),
         )
-        .into_any_element()
-}
-
-fn sized_badge_tile(
-    background: gpui::Background,
-    ring: Hsla,
-    glyph: AnyElement,
-    light: bool,
-    badge: gpui::Size<Pixels>,
-) -> AnyElement {
-    let tile = gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| paint_badge_tile(bounds, background, ring, light, window),
-    )
-    .size_full();
-    div()
-        .relative()
-        .w(badge.width)
-        .h(badge.height)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().absolute().inset_0().child(tile))
-        .child(glyph)
         .into_any_element()
 }
 
@@ -2268,7 +1968,7 @@ impl Pane {
                     |drag, _, _, cx| {
                         cx.new(|_| DragPreview {
                             title: drag.title.clone(),
-                            icon: drag.icon.clone(),
+                            icon: crate::pane_drag::DragIcon::Path(drag.icon.clone()),
                         })
                     },
                 )
@@ -2877,7 +2577,7 @@ fn new_tab_menu_item(
 ) -> MenuItem<crate::app::pane_palette::Preset> {
     let item = MenuItem::new(preset.label.clone(), preset.clone())
         .id(format!("pane-{pane_id}-new-tab-{index}"))
-        .icon(preset.icon_path());
+        .glyph(Some(preset.menu_glyph()));
     if preset.ensure_launchable().is_ok() {
         item
     } else {
@@ -2956,47 +2656,13 @@ mod tests {
     use gpui::{AppContext, Entity, TestAppContext};
 
     use super::{
-        ChipTone, MAX_SURFACE_TITLE_LEN, Pane, PaneEvent, PaneSurface, badge_geometry,
-        card_paints_quads, header_hover_animates, pane_card_background, pane_status_label,
-        progress_chip_label, progress_chip_tone, search_hits_label, tab_badge,
-        truncate_surface_title,
+        ChipTone, MAX_SURFACE_TITLE_LEN, Pane, PaneEvent, PaneSurface, card_paints_quads,
+        header_hover_animates, pane_card_background, pane_status_label, progress_chip_label,
+        progress_chip_tone, search_hits_label, tab_badge, truncate_surface_title,
     };
     use crate::agent_launcher::TerminalAgent;
     use crate::terminal::TerminalView;
     use crate::ui_primitives::squircle::{squircle_builds, squircle_builds_since};
-
-    struct BadgeStrip {
-        tabs: usize,
-        inset: gpui::Pixels,
-        light: bool,
-    }
-
-    impl gpui::Render for BadgeStrip {
-        fn render(
-            &mut self,
-            _window: &mut gpui::Window,
-            _cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement, Styled};
-            gpui::div()
-                .flex()
-                .pl(self.inset)
-                .children((0..self.tabs).map(|tab| {
-                    super::sized_badge(
-                        match tab % 3 {
-                            0 => Some(TerminalAgent::Pi),
-                            1 => Some(TerminalAgent::Openclaw),
-                            _ => Some(TerminalAgent::MuseCode),
-                        },
-                        self.light,
-                        gpui::size(
-                            gpui::px(super::TAB_BADGE_WIDTH),
-                            gpui::px(super::TAB_BADGE_HEIGHT),
-                        ),
-                    )
-                }))
-        }
-    }
 
     struct IconBadgeStrip;
 
@@ -3007,28 +2673,18 @@ mod tests {
             _cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
             use gpui::{ParentElement, Styled};
-            gpui::div().flex().children(
-                [
-                    None,
-                    Some(TerminalAgent::ClaudeCode),
-                    Some(TerminalAgent::Antigravity),
-                    Some(TerminalAgent::Grok),
-                    Some(TerminalAgent::Fx),
-                ]
-                .into_iter()
-                .map(tab_badge),
-            )
+            gpui::div()
+                .flex()
+                .children(TerminalAgent::all().map(Some).chain([None]).map(tab_badge))
         }
     }
 
     #[gpui::test]
-    fn shell_and_icon_set_tab_badges_draw_their_tile_and_paint_no_shape(cx: &mut TestAppContext) {
+    fn every_tab_badge_draws_its_library_tile_and_paints_no_shape(cx: &mut TestAppContext) {
         let (_view, cx) = cx.add_window_view(|_, _| IconBadgeStrip);
-        cx.simulate_resize(gpui::size(gpui::px(300.), gpui::px(80.)));
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(80.)));
         assert_eq!(draw_badge_frame(cx), Vec::new());
     }
-
-    const BADGE_CONTOURS: usize = 6;
 
     struct CardFill {
         border: Option<gpui::Hsla>,
@@ -3073,172 +2729,6 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         squircle_builds_since(start)
-    }
-
-    #[gpui::test]
-    fn twelve_tab_badges_build_one_path_per_painted_shape_on_every_frame(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
-            tabs: 12,
-            inset: gpui::px(0.),
-            light: true,
-        });
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(80.)));
-        let first = draw_badge_frame(cx);
-        assert_eq!(
-            first.len(),
-            12 * BADGE_CONTOURS,
-            "the light frame, the ring, the body, the two contours of the highlight band and the rim, once per badge"
-        );
-        view.update(cx, |_, cx| cx.notify());
-        let second = draw_badge_frame(cx);
-        assert_eq!(second, first, "every frame builds the same shapes again");
-        view.update(cx, |strip, cx| {
-            strip.light = false;
-            cx.notify();
-        });
-        assert_eq!(
-            draw_badge_frame(cx).len(),
-            12 * (BADGE_CONTOURS - 1),
-            "a dark theme draws no light frame"
-        );
-    }
-
-    #[gpui::test]
-    fn a_badge_strip_that_moves_builds_its_shapes_at_the_new_origin(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
-            tabs: 12,
-            inset: gpui::px(0.),
-            light: true,
-        });
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(80.)));
-        let before = draw_badge_frame(cx);
-        let shift = gpui::px(40.);
-        view.update(cx, |strip, cx| {
-            strip.inset = shift;
-            cx.notify();
-        });
-        let after = draw_badge_frame(cx);
-        assert_eq!(after.len(), before.len());
-        for (moved, held) in after.iter().zip(&before) {
-            assert_eq!(moved.size, held.size);
-            assert_eq!(moved.origin, held.origin + gpui::point(shift, gpui::px(0.)));
-        }
-    }
-
-    fn expected_badge_contours(
-        body: gpui::Bounds<gpui::Pixels>,
-        scale: f32,
-    ) -> Vec<gpui::Bounds<gpui::Pixels>> {
-        let layers = badge_geometry(body, scale);
-        vec![
-            layers.frame.0,
-            layers.ring.0,
-            layers.body.0,
-            layers.highlight.0,
-            layers.highlight.1,
-            layers.rim.0,
-        ]
-    }
-
-    #[gpui::test]
-    fn a_scale_change_rebuilds_every_badge_shape_for_the_new_scale(cx: &mut TestAppContext) {
-        let (_view, cx) = cx.add_window_view(|_, _| BadgeStrip {
-            tabs: 1,
-            inset: gpui::px(0.),
-            light: true,
-        });
-        cx.simulate_resize(gpui::size(gpui::px(200.), gpui::px(80.)));
-        for scale in [2., 1., 1.5] {
-            cx.simulate_scale_factor_change(scale);
-            let built = draw_badge_frame(cx);
-            assert_eq!(built.len(), BADGE_CONTOURS);
-            assert_eq!(
-                built,
-                expected_badge_contours(built[2], scale),
-                "every contour follows the scale {scale}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn moving_origins_build_each_badge_where_it_paints_and_retain_nothing(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| BadgeStrip {
-            tabs: 1,
-            inset: gpui::px(0.),
-            light: true,
-        });
-        cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(80.)));
-        let origin = draw_badge_frame(cx)[2].origin;
-        for step in 1..=64 {
-            let inset = gpui::px((step * 15) as f32);
-            view.update(cx, |strip, cx| {
-                strip.inset = inset;
-                cx.notify();
-            });
-            let built = draw_badge_frame(cx);
-            assert_eq!(built.len(), BADGE_CONTOURS, "frame {step}");
-            assert_eq!(built[2].origin, origin + gpui::point(inset, gpui::px(0.)));
-        }
-    }
-
-    fn device_gap(
-        outer: gpui::Bounds<gpui::Pixels>,
-        inner: gpui::Bounds<gpui::Pixels>,
-        scale: f32,
-    ) -> f32 {
-        [
-            inner.left() - outer.left(),
-            outer.right() - inner.right(),
-            inner.top() - outer.top(),
-            outer.bottom() - inner.bottom(),
-        ]
-        .into_iter()
-        .map(|gap| f32::from(gap) * scale)
-        .fold(f32::INFINITY, f32::min)
-    }
-
-    #[test]
-    fn every_badge_layer_clears_the_contours_beneath_it_by_half_a_device_pixel() {
-        let bounds = gpui::Bounds::new(
-            gpui::point(gpui::px(40.), gpui::px(7.)),
-            gpui::size(gpui::px(22.), gpui::px(18.)),
-        );
-        for scale in [1., 1.25, 1.5, 2., 3.] {
-            let layers = badge_geometry(bounds, scale);
-            let (ring, body, rim) = (layers.ring.0, layers.body.0, layers.rim.0);
-            let (outer, inner, _) = layers.highlight;
-            let clear = |gap: f32| gap >= 0.5 - 1e-4;
-            assert!(
-                clear(device_gap(layers.frame.0, ring, scale)),
-                "light frame spaced outside the ring at {scale}"
-            );
-            assert!(
-                clear(device_gap(ring, body, scale)),
-                "body inside the ring at {scale}"
-            );
-            assert!(
-                clear(device_gap(body, rim, scale)),
-                "rim inside the body at {scale}"
-            );
-            assert!(
-                clear(device_gap(rim, outer, scale)),
-                "highlight inside the rim edge at {scale}"
-            );
-            let rim_inner_top = f32::from(rim.top() + gpui::px(1.));
-            let highlight_inner_top = f32::from(inner.top());
-            assert!(
-                clear((highlight_inner_top - rim_inner_top) * scale),
-                "the highlight band ends below the rim's inner edge at {scale}"
-            );
-            let near =
-                |a: gpui::Pixels, b: gpui::Pixels| (f32::from(a) - f32::from(b)).abs() < 1e-4;
-            assert!(
-                near(inner.top() - outer.top(), gpui::px(1.)),
-                "the highlight band stays 1 px thick"
-            );
-            assert!(near(inner.bottom(), outer.bottom()));
-            assert!(near(inner.left(), outer.left()) && near(inner.right(), outer.right()));
-        }
     }
 
     #[test]

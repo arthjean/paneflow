@@ -401,7 +401,7 @@ impl PaneFlowApp {
 
         kit::row(
             ink,
-            Some(kit::mark_tile(agent, kit::LEAD, ink)),
+            Some(kit::agent_mark(agent, kit::LEAD, ink)),
             Text::new(name).maybe_line(status).maybe_line(sessions_note),
             Some(controls.into_any_element()),
         )
@@ -1121,7 +1121,7 @@ fn is_account_profile(entry: &AgentProfileConfig, agent: Option<UsageAgent>) -> 
 fn install_row(agent: TerminalAgent, ink: Ink) -> AnyElement {
     kit::row(
         ink,
-        Some(kit::mark_tile(agent, kit::LEAD, ink)),
+        Some(kit::agent_mark(agent, kit::LEAD, ink)),
         Text::new(agent.display_name()).line(kit::line(
             ink,
             format!(

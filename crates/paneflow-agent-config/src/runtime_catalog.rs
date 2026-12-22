@@ -16,11 +16,7 @@ pub enum RuntimeHookAdapter {
 pub struct RuntimeDisplay {
     pub order: u16,
     pub tint: Option<u32>,
-    pub icon_asset_path: &'static str,
-    pub icon_multicolor: bool,
-    pub badge_tile: Option<u32>,
-    pub badge_logo: Option<u32>,
-    pub badge_icon: Option<RuntimeBadgeIcon>,
+    pub icon: RuntimeIcon,
     pub visibility_config_key: &'static str,
     pub status_since: RuntimeStatusSince,
 }
@@ -76,7 +72,14 @@ impl RuntimePlatform {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeBadgeIcon {
+pub struct RuntimeIcon {
+    pub slug: &'static str,
+    pub tile: RuntimeIconPair,
+    pub round: RuntimeIconPair,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeIconPair {
     pub light: &'static str,
     pub dark: &'static str,
 }
@@ -615,13 +618,13 @@ mod tests {
         assert_eq!(vibe.id, "ai.mistral.vibe");
         assert_eq!(vibe.label, "Mistral Vibe");
         assert_eq!(vibe.display.order, 7);
-        assert_eq!(vibe.display.icon_asset_path, "agents/vibe.svg");
+        assert_eq!(vibe.display.icon.slug, "mistral");
         assert_eq!(
-            vibe.display.badge_icon,
-            Some(RuntimeBadgeIcon {
-                light: "icons/tiles/vibe.svg",
-                dark: "icons/tiles/vibe-dark.svg",
-            })
+            vibe.display.icon.tile,
+            RuntimeIconPair {
+                light: "icons/tiles/mistral.svg",
+                dark: "icons/tiles/mistral-dark.svg",
+            }
         );
         assert_eq!(vibe.display.visibility_config_key, "vibe_button_visible");
         assert_eq!(vibe.update.pypi_package, Some("mistral-vibe"));
@@ -711,13 +714,12 @@ mod tests {
             goose.integration.summary,
             "Paneflow shows goose's turn status from the OSC 7501 reports goose sends in its interactive sessions, and resumes its exact session from goose's OSC 7577 report."
         );
-        assert_eq!(goose.display.icon_asset_path, "agents/goose.svg");
         assert_eq!(
-            goose.display.badge_icon,
-            Some(RuntimeBadgeIcon {
-                light: "icons/tiles/goose.svg",
-                dark: "icons/tiles/goose-dark.svg",
-            })
+            goose.display.icon.round,
+            RuntimeIconPair {
+                light: "icons/tiles/round/goose.svg",
+                dark: "icons/tiles/round/goose-dark.svg",
+            }
         );
         assert_eq!(goose.display.visibility_config_key, "goose_button_visible");
         let resume = runtime_resume(goose.id).expect("goose resume");

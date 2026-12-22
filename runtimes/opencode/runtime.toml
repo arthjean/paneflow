@@ -6,10 +6,7 @@ platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 2
-icon_asset_path = "icons/opencode-color.svg"
-icon_multicolor = false
-badge_icon_light = "icons/tiles/opencode.svg"
-badge_icon_dark = "icons/tiles/opencode-dark.svg"
+icon = "opencode"
 visibility_config_key = "opencode_button_visible"
 status_since = "2.1.0"
 

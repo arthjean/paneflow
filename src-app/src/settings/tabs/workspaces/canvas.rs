@@ -1,13 +1,11 @@
-use gpui::{
-    AnyElement, Div, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, px, rgb, svg,
-};
+use gpui::{AnyElement, Div, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, px, svg};
 use paneflow_config::schema::{LayoutNode, SurfaceDefinition, WorkspaceDefinition};
 
 use crate::agent_launcher::TerminalAgent;
 use crate::app::workspace_ops::templates::{
     PaneKind, build_layout_from_surfaces, pane_kind, template_surfaces, workspace_layout_preset,
 };
-use crate::settings::components::{render_logo, with_alpha};
+use crate::settings::components::with_alpha;
 
 pub(super) const AGENT_GLYPH: &str = "icons/settings/ai-magic.svg";
 pub(super) const COMMAND_GLYPH: &str = "icons/settings/command-line.svg";
@@ -123,15 +121,7 @@ pub(super) fn agent_logo(
     size: f32,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    render_logo(
-        agent.icon_path(),
-        agent.icon_multicolor(),
-        px(size),
-        agent
-            .accent()
-            .map(|c| rgb(c).into())
-            .unwrap_or(ui.text_color),
-    )
+    crate::pane::agent_round_icon(agent, px(size), ui.background.l > 0.5)
 }
 
 pub(super) fn glyph(path: &'static str, size: f32, color: Hsla) -> AnyElement {

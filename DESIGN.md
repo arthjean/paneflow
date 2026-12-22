@@ -424,7 +424,7 @@ Squircle means `squircle_fill` and `squircle_border` from
 or `menu_surface`. Plain `rounded()` is for
 small circular controls and the explicitly round surfaces in the table.
 
-A squircle is built where it paints. Each fill, border, band and stroke is
+A squircle is built where it paints. Each fill, border and stroke is
 traced at its final bounds inside its element's paint and handed to
 `paint_path` on every frame; nothing keeps or moves a built shape, because
 GPUI `703b5ac3` makes `Path` opaque and bins it into tiles on every paint
@@ -432,12 +432,6 @@ GPUI `703b5ac3` makes `Path` opaque and bins it into tiles on every paint
 border width inside the outer edge, so no fill edge coincides with a border
 edge; under a translucent border it reaches the outer edge, so the border
 composites over the fill across its whole width (`fill_depth_under_border`).
-Stacked badge layers overlap the layer below by 0.5 device pixel
-(`LAYER_CLEARANCE_DEVICE_PX`). The budget is 0.4 ms per frame for a strip of
-12 tab badges, 48 shapes: `paths_tab_strip_12_badges` in the terminal suite
-measures it (0.16 ms at the median on GPUI `703b5ac3`, WSL2 on the baseline
-CPU), and the performance gates hold its allocations
-(`benchmarks/terminal-alloc.linux-x86_64.json`).
 
 This table is the Rounded interface style, and its radii are the design
 radii every call site passes. The surface shape and the Classic style of 4.9
@@ -514,10 +508,12 @@ at 64.
 ### 4.7 Iconography
 
 Interface icons are Lucide (https://lucide.dev) single-color stroke SVGs in
-`src-app/assets/icons/`, painted with `text_color` so they follow `text_muted_color` at rest and `text_color` on hover. Agent marks
-live in `src-app/assets/agents/` and in the icons folder for Claude, Codex,
-OpenCode, and Pi; a mark ships monochrome when the brand allows it and as a
-multicolor image otherwise (`render_logo` decides per logo).
+`src-app/assets/icons/`, painted with `text_color` so they follow `text_muted_color` at rest and `text_color` on hover. Agents wear
+only the icons of the Paneflow icon library (https://icons.paneflow.dev),
+copied byte for byte into `src-app/assets/icons/tiles/`: the square tile in
+the Classic pane tab, the sidebar's Agents section and the pane fan, and the
+round badge everywhere else, each in a light and a dark variant that follows
+the theme. A runtime names its library slug in `[display] icon`.
 
 Lucide draws on a 24-unit grid with 2-unit strokes, so a 14 px icon has
 1.17 px strokes. Icons are painted as drawn, through `svg()`, never fitted to

@@ -363,20 +363,6 @@
       "note": "corpus streams fed one per batch with a publish after each: parse plus snapshot plus conversion throughput"
     },
     {
-      "metric": "paths_tab_strip_12_badges",
-      "unit": "ns",
-      "direction": "lower_is_better",
-      "available": true,
-      "value": 165770.0,
-      "p95": 171300.0,
-      "p99": 180240.0,
-      "mean": 166840.90666666668,
-      "alloc_bytes_per_iter": 403558.4,
-      "allocs_per_iter": 1174.0133333333333,
-      "iters": 300,
-      "note": "paint of 12 tab badges at scale 2, each building its ring, body, two-contour highlight band and rim (48 shapes) at their final bounds and binning those 4 paths"
-    },
-    {
       "metric": "paths_curly_underline_200x50",
       "unit": "ns",
       "direction": "lower_is_better",

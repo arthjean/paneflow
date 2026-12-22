@@ -70,10 +70,8 @@ the GPUI asset loader expects. Each file keeps the name the code refers to it
 by, so a file name can differ from the Lucide icon it holds. They are every
 SVG file directly under `icons/` and under `caption/`, `dock/`, `menu/`,
 `palette/`, `prompt/` and `settings/`, and the two chevrons under
-`workspace/`, except the brand and agent marks (`brand-*.svg`,
-`claude-color.svg`, `codex.svg`, `editor-*.svg`, `hermesagent.svg`,
-`opencode-color.svg`, `pi-coding-agent.svg`, `menu/vscode.svg`,
-`menu/webstorm.svg`), the app icons `paneflow-app-icon.svg` and
+`workspace/`, except the brand marks (`brand-*.svg`, `editor-*.svg`,
+`menu/vscode.svg`, `menu/webstorm.svg`), the app icons `paneflow-app-icon.svg` and
 `paneflow-app-icon-large.svg`, the spinner
 `comet.svg`, and `filter-circle.svg` and `filter-circle-outline.svg`, which
 are Paneflow's own drawings in the Lucide style. Lucide derives some of its
@@ -102,6 +100,45 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 The MIT License (MIT)
 
 Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Agent tiles from the Paneflow icon library
+
+The tiles and round badges under `src-app/assets/icons/tiles/` come byte for
+byte from the Paneflow icon library (https://icons.paneflow.dev). Eleven of
+their glyphs reuse the path data of LobeHub Icons
+(https://github.com/lobehub/lobe-icons), package `@lobehub/icons-static-svg`
+1.107.0, under the MIT license below: Amp (`amp-text.svg`), Antigravity
+(`antigravity-color.svg`), Claude Code (`claude.svg`), Codex (`openai.svg`),
+Copilot (`githubcopilot.svg`), Gemini (`gemini.svg`), goose (`goose.svg`),
+Grok (`grok.svg`), Hermes (`hermesagent.svg`), Meta for Muse Code
+(`meta-color.svg`) and Mistral for Mistral Vibe (`mistral-color.svg`). The fx
+glyph reuses the path data of fx's own icon (https://fx.sh/icon.svg). Each
+agent mark is a trademark of its owner, shown only to name the tool that runs
+in a pane.
+
+```
+MIT License
+
+Copyright (c) 2023 LobeHub
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

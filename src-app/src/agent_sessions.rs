@@ -34,10 +34,6 @@ impl SessionAgent {
         self.agent
     }
 
-    pub(crate) fn icon_path(self) -> &'static str {
-        self.agent.icon_path()
-    }
-
     pub(crate) fn label(self) -> &'static str {
         self.agent.display_name()
     }

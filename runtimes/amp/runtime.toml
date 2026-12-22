@@ -7,10 +7,7 @@ platforms = ["linux", "macos", "windows"]
 [display]
 order = 6
 tint = "#F34E3F"
-icon_asset_path = "agents/amp-color.svg"
-icon_multicolor = false
-badge_icon_light = "icons/tiles/amp.svg"
-badge_icon_dark = "icons/tiles/amp-dark.svg"
+icon = "amp"
 visibility_config_key = "amp_button_visible"
 
 [detection]

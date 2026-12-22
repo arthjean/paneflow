@@ -437,7 +437,7 @@ impl PaneFlowApp {
         ));
         let row = kit::wide_row(
             ink,
-            Some(kit::mark_tile(agent, kit::LEAD, ink)),
+            Some(kit::agent_mark(agent, kit::LEAD, ink)),
             text,
             Some(controls.into_any_element()),
         );

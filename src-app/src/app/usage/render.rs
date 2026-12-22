@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseUpEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, canvas, deferred, div, prelude::FluentBuilder, px, relative, rgb, svg,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseUpEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, deferred, div, prelude::FluentBuilder, px, relative, svg,
 };
 use paneflow_agent_config::runtime_catalog::runtime_by_slug;
 use paneflow_agent_config::usage::model::UsageLevel;
@@ -497,15 +497,7 @@ pub(super) fn runtime_logo(slug: &str, size: f32, ui: ColorPalette) -> AnyElemen
     else {
         return div().size(px(size)).flex_none().into_any_element();
     };
-    let tint: Hsla = terminal
-        .accent()
-        .map_or(ui.text_color, |accent| rgb(accent).into());
-    crate::settings::components::render_logo(
-        terminal.icon_path(),
-        terminal.icon_multicolor(),
-        px(size),
-        tint,
-    )
+    crate::pane::agent_round_icon(terminal, px(size), ui.background.l > 0.5)
 }
 
 pub(crate) fn focus_ring(radius: gpui::Pixels, ui: ColorPalette) -> AnyElement {

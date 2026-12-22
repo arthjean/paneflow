@@ -6,10 +6,7 @@ platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 5
-icon_asset_path = "agents/grok.svg"
-icon_multicolor = false
-badge_icon_light = "icons/tiles/grok.svg"
-badge_icon_dark = "icons/tiles/grok-dark.svg"
+icon = "grok"
 visibility_config_key = "grok_button_visible"
 
 [detection]

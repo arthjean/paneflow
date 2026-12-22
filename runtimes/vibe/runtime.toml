@@ -6,10 +6,7 @@ platforms = ["linux", "macos", "windows"]
 
 [display]
 order = 7
-icon_asset_path = "agents/vibe.svg"
-icon_multicolor = false
-badge_icon_light = "icons/tiles/vibe.svg"
-badge_icon_dark = "icons/tiles/vibe-dark.svg"
+icon = "mistral"
 visibility_config_key = "vibe_button_visible"
 status_since = { linux = "3.0.0", macos = "3.0.0" }
 

@@ -14,6 +14,7 @@ use crate::pane::Pane;
 use crate::settings::components::{
     menu_divider_color, menu_row, select_item, select_menu, with_alpha,
 };
+use crate::ui_primitives::action_menu::MenuGlyph;
 use crate::ui_primitives::squircle::squircle_fill;
 use crate::ui_primitives::{AccessibleControlExt, squircle_skin};
 use crate::widgets::text_input::TextInput;
@@ -56,6 +57,13 @@ pub(crate) enum PresetSource {
     Custom(ButtonCommand),
 }
 
+pub(crate) enum PresetIcon {
+    Path(SharedString),
+    Agent(crate::agent_launcher::TerminalAgent),
+}
+
+const PRESET_ICON_SIZE: f32 = 14.;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Preset {
     pub(crate) label: String,
@@ -63,28 +71,25 @@ pub(crate) struct Preset {
 }
 
 impl Preset {
-    pub(crate) fn icon_path(&self) -> SharedString {
+    pub(crate) fn icon(&self) -> PresetIcon {
         match &self.source {
-            PresetSource::Shell => "icons/terminal.svg".into(),
-            PresetSource::Agent(launch) => launch.agent().icon_path().into(),
-            PresetSource::Custom(button) => {
-                if button.icon.is_empty() {
-                    "icons/terminal.svg".into()
-                } else {
-                    SharedString::from(button.icon.clone())
-                }
-            }
+            PresetSource::Shell => PresetIcon::Path("icons/terminal.svg".into()),
+            PresetSource::Agent(launch) => PresetIcon::Agent(launch.agent()),
+            PresetSource::Custom(button) => PresetIcon::Path(if button.icon.is_empty() {
+                "icons/terminal.svg".into()
+            } else {
+                SharedString::from(button.icon.clone())
+            }),
         }
     }
 
-    pub(crate) fn icon_multicolor(&self) -> bool {
-        matches!(&self.source, PresetSource::Agent(launch) if launch.agent().icon_multicolor())
-    }
-
-    pub(crate) fn accent(&self) -> Option<u32> {
-        match &self.source {
-            PresetSource::Agent(launch) => launch.agent().accent(),
-            _ => None,
+    pub(crate) fn menu_glyph(&self) -> MenuGlyph {
+        match self.icon() {
+            PresetIcon::Path(path) => MenuGlyph::Icon(path),
+            PresetIcon::Agent(agent) => MenuGlyph::Element(std::rc::Rc::new(move || {
+                let light = crate::theme::active_palette().background.l > 0.5;
+                crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), light)
+            })),
         }
     }
 
@@ -1335,14 +1340,17 @@ fn palette_preset_row(
     ui: crate::theme::ColorPalette,
 ) -> Stateful<Div> {
     let launchable = preset.ensure_launchable().is_ok();
-    let icon = crate::settings::components::render_logo(
-        preset.icon_path(),
-        preset.icon_multicolor(),
-        px(14.),
-        preset
-            .accent()
-            .map_or(ui.text_color, |c| gpui::rgb(c).into()),
-    );
+    let icon = match preset.icon() {
+        PresetIcon::Path(path) => crate::settings::components::render_logo(
+            path,
+            false,
+            px(PRESET_ICON_SIZE),
+            ui.text_color,
+        ),
+        PresetIcon::Agent(agent) => {
+            crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), ui.background.l > 0.5)
+        }
+    };
     select_item(
         SharedString::from(format!("pane-palette-row-{idx}")),
         selected,

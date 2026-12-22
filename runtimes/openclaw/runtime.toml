@@ -6,8 +6,7 @@ platforms = ["linux", "macos"]
 
 [display]
 order = 15
-icon_asset_path = "agents/openclaw-color.svg"
-icon_multicolor = true
+icon = "openclaw"
 visibility_config_key = "openclaw_button_visible"
 
 [detection]

@@ -710,8 +710,6 @@ const PATH_BENCH_COLS: usize = 200;
 const PATH_BENCH_ROWS: usize = 50;
 const PATH_BENCH_FONT_SIZE: f32 = 14.0;
 const PATH_BENCH_SCALE_FACTOR: f32 = 2.0;
-const TAB_STRIP_BADGES: usize = 12;
-const TAB_STRIP_PITCH: f32 = 140.0;
 const BOX_DRAWING_ROW: &str = "╭╮╰╯╱╲╳";
 
 type PathPaint = Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
@@ -806,43 +804,10 @@ fn box_drawing_screen() -> Vec<u8> {
     })
 }
 
-fn tab_strip_badges() -> Vec<gpui::Bounds<gpui::Pixels>> {
-    (0..TAB_STRIP_BADGES)
-        .map(|index| {
-            gpui::Bounds::new(
-                gpui::point(px(12.0 + TAB_STRIP_PITCH * index as f32), px(7.0)),
-                gpui::size(
-                    px(crate::pane::TAB_BADGE_WIDTH),
-                    px(crate::pane::TAB_BADGE_HEIGHT),
-                ),
-            )
-        })
-        .collect()
-}
-
 fn path_scenarios(metrics: &mut Vec<Metric>) {
     let cell_metrics =
         embedded_mono_cell_metrics(px(PATH_BENCH_FONT_SIZE), PATH_BENCH_SCALE_FACTOR);
     let mut cx = gpui::TestAppContext::single();
-
-    let badges = tab_strip_badges();
-    let (background, ring) = crate::pane::tinted_badge_colors(gpui::rgba(0x4f7cffff));
-    metrics.push(measure_path_paint(
-        &mut cx,
-        "paths_tab_strip_12_badges",
-        "paint of 12 tab badges at scale 2, each building its light frame, ring, body, two-contour highlight band and rim (60 shapes) at their final bounds and binning those 5 paths",
-        Rc::new(move |window, _| {
-            for &bounds in &badges {
-                crate::pane::paint_badge_tile(
-                    bounds,
-                    background,
-                    ring,
-                    crate::theme::active_palette().background.l > 0.5,
-                    window,
-                );
-            }
-        }),
-    ));
 
     let curly = Rc::new(path_layout(&curly_underline_screen()));
     assert_eq!(

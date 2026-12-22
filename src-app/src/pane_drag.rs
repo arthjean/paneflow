@@ -5,12 +5,13 @@ use gpui::{
 
 use crate::agent_sessions::SessionAgent;
 
+const DRAG_ICON_SIZE: f32 = 12.;
+
 pub struct SessionDrag {
     pub agent: SessionAgent,
     pub session_id: String,
     pub cwd: String,
     pub title: SharedString,
-    pub icon: SharedString,
 }
 
 #[derive(Clone)]
@@ -34,14 +35,30 @@ pub struct SurfaceDrag {
     pub icon: SharedString,
 }
 
+pub enum DragIcon {
+    Path(SharedString),
+    Agent(crate::agent_launcher::TerminalAgent),
+}
+
 pub struct DragPreview {
     pub title: SharedString,
-    pub icon: SharedString,
+    pub icon: DragIcon,
 }
 
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let ui = crate::theme::active_palette();
+        let icon = match &self.icon {
+            DragIcon::Path(path) => svg()
+                .size(px(DRAG_ICON_SIZE))
+                .flex_none()
+                .path(path.clone())
+                .text_color(ui.text_muted_color)
+                .into_any_element(),
+            DragIcon::Agent(agent) => {
+                crate::pane::agent_round_icon(*agent, px(DRAG_ICON_SIZE), ui.background.l > 0.5)
+            }
+        };
         div()
             .flex()
             .flex_row()
@@ -57,13 +74,7 @@ impl Render for DragPreview {
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(ui.text_color)
-            .child(
-                svg()
-                    .size(px(12.))
-                    .flex_none()
-                    .path(self.icon.clone())
-                    .text_color(ui.text_muted_color),
-            )
+            .child(icon)
             .child(self.title.clone())
     }
 }

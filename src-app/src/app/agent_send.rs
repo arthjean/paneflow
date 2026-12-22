@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, IntoElement, Pixels, Point, SharedString,
-    WeakEntity, Window, px, rgb,
+    AnyElement, App, Context, Entity, Focusable, Pixels, Point, SharedString, WeakEntity, Window,
+    px,
 };
 
 use crate::PaneFlowApp;
@@ -159,17 +159,8 @@ pub(crate) fn workspace_agent_targets(
 
 fn agent_logo(tool: TerminalAgent) -> MenuGlyph {
     MenuGlyph::Element(Rc::new(move || {
-        let ui = crate::theme::active_palette();
-        let tint = tool
-            .accent()
-            .map_or(ui.text_color, |tint| gpui::Hsla::from(rgb(tint)));
-        crate::settings::components::render_logo(
-            tool.icon_path(),
-            tool.icon_multicolor(),
-            px(LOGO_SIZE),
-            tint,
-        )
-        .into_any_element()
+        let light = crate::theme::active_palette().background.l > 0.5;
+        crate::pane::agent_round_icon(tool, px(LOGO_SIZE), light)
     }))
 }
 

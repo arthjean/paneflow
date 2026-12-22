@@ -7,7 +7,6 @@ use rust_embed::RustEmbed;
 #[derive(RustEmbed)]
 #[folder = "assets"]
 #[include = "icons/**/*"]
-#[include = "agents/**/*"]
 #[include = "fonts/**/*"]
 #[cfg_attr(
     not(any(target_os = "macos", test)),

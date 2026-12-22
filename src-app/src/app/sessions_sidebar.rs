@@ -1,13 +1,12 @@
 use crate::ui_primitives::TooltipDelayExt;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, SharedString, Styled, Window, div, prelude::*, px, rgb,
-    svg,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, SharedString, Styled, Window, div, prelude::*, px, svg,
 };
 
 use crate::PaneFlowApp;
 use crate::agent_sessions::{SessionAgent, SessionMeta, format_relative_time};
-use crate::pane_drag::{DragPreview, SessionDrag};
+use crate::pane_drag::{DragIcon, DragPreview, SessionDrag};
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{AnimatedHoverExt, lerp_color};
 
@@ -498,7 +497,6 @@ impl PaneFlowApp {
             session_id: session_id.clone(),
             cwd: session.cwd.clone(),
             title: title.clone(),
-            icon: SharedString::from(agent_icon_path(agent)),
         };
 
         div()
@@ -515,7 +513,7 @@ impl PaneFlowApp {
             .on_drag(drag_payload, |drag, _offset, _window, cx| {
                 cx.new(|_| DragPreview {
                     title: drag.title.clone(),
-                    icon: drag.icon.clone(),
+                    icon: DragIcon::Agent(drag.agent.terminal_agent()),
                 })
             })
             .bg(resting_background)
@@ -942,29 +940,12 @@ fn agent_label(agent: SessionAgent) -> &'static str {
     agent.label()
 }
 
-fn agent_icon_path(agent: SessionAgent) -> &'static str {
-    agent.icon_path()
-}
-
-fn agent_brand_color(agent: SessionAgent, ui: crate::theme::ColorPalette) -> Hsla {
-    agent
-        .terminal_agent()
-        .accent()
-        .map(|accent| rgb(accent).into())
-        .unwrap_or(ui.text_color)
-}
-
 fn agent_icon_element(
     agent: SessionAgent,
     size: Pixels,
     ui: crate::theme::ColorPalette,
 ) -> AnyElement {
-    crate::settings::components::render_logo(
-        agent_icon_path(agent),
-        agent.terminal_agent().icon_multicolor(),
-        size,
-        agent_brand_color(agent, ui),
-    )
+    crate::pane::agent_round_icon(agent.terminal_agent(), size, ui.background.l > 0.5)
 }
 
 pub(crate) fn resume_command(

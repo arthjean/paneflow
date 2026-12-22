@@ -7,7 +7,7 @@ use paneflow_agent_config::usage::model::UsageLevel;
 
 use crate::agent_launcher::TerminalAgent;
 use crate::settings::components::{
-    keyboard_focus_inset, render_logo, select_menu_surface, switch_blue, with_alpha,
+    keyboard_focus_inset, select_menu_surface, switch_blue, with_alpha,
 };
 use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt, highlight_matches, lerp_color};
 
@@ -31,8 +31,6 @@ pub(crate) const CARD_BORDER: f32 = 1.;
 const CHEVRON: f32 = 14.;
 pub(crate) const SECTION_HEAD_GAP: f32 = 8.;
 const DISC_GLYPH: f32 = 16.;
-const MARK_RADIUS_SHARE: f32 = 0.25;
-const MARK_GLYPH_SHARE: f32 = 0.56;
 const MARK_INK: u32 = 0x0b0b0c;
 pub(crate) const ICON_BUTTON: f32 = 24.;
 const ICON_GLYPH: f32 = 16.;
@@ -109,8 +107,7 @@ pub(crate) struct Ink {
     track: Hsla,
     track_on: Hsla,
     knob_shadow: Hsla,
-    mark_edge: Hsla,
-    mark_shadow: Hsla,
+    light: bool,
     dialog: Hsla,
     dialog_edge: Hsla,
     dialog_shadow: Hsla,
@@ -150,12 +147,7 @@ impl Ink {
             track: pick(0.14, 0.09),
             track_on: with_alpha(switch_blue(), if light { 0.82 } else { 0.78 }),
             knob_shadow: gpui::black().opacity(if light { 0.14 } else { 0.35 }),
-            mark_edge: if light {
-                gpui::black().opacity(0.11)
-            } else {
-                gpui::white().opacity(0.8)
-            },
-            mark_shadow: gpui::black().opacity(if light { 0.06 } else { 0.35 }),
+            light,
             dialog: select_menu_surface(ui),
             dialog_edge: pick(0.07, 0.14),
             dialog_shadow: gpui::black().opacity(if light { 0.12 } else { 0.5 }),
@@ -652,32 +644,8 @@ pub(crate) fn disc_holding(fill: Hsla, inside: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn mark_tile(agent: TerminalAgent, size: f32, ink: Ink) -> AnyElement {
-    let glyph = (size * MARK_GLYPH_SHARE).round();
-    let tint = agent
-        .accent()
-        .map(|color| Hsla::from(rgb(color)))
-        .unwrap_or_else(|| Hsla::from(rgb(MARK_INK)));
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded(px(size * MARK_RADIUS_SHARE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(gpui::white())
-        .border_1()
-        .border_color(ink.mark_edge)
-        .shadow(vec![
-            gpui::BoxShadow::new(px(0.), px(1.), ink.mark_shadow).blur_radius(px(2.)),
-        ])
-        .child(render_logo(
-            agent.icon_path(),
-            agent.icon_multicolor(),
-            px(glyph),
-            tint,
-        ))
-        .into_any_element()
+pub(crate) fn agent_mark(agent: TerminalAgent, size: f32, ink: Ink) -> AnyElement {
+    crate::pane::agent_round_icon(agent, px(size), ink.light)
 }
 
 fn seed_of(text: &str) -> u32 {

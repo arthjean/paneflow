@@ -735,7 +735,7 @@ impl PaneFlowApp {
                 .gap(px(8.))
                 .flex_1()
                 .min_w_0()
-                .child(kit::mark_tile(current, 18., ink))
+                .child(kit::agent_mark(current, 18., ink))
                 .child(
                     div()
                         .min_w_0()
@@ -762,7 +762,7 @@ impl PaneFlowApp {
                     ui,
                 )
                 .cursor(CursorStyle::Arrow)
-                .child(kit::mark_tile(agent, 18., ink))
+                .child(kit::agent_mark(agent, 18., ink))
                 .child(
                     div()
                         .flex_1()
