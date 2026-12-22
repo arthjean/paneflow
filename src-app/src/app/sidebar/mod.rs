@@ -167,6 +167,7 @@ pub(crate) struct SidebarRowMotion {
     topology: Vec<(u64, Vec<u64>)>,
     query: String,
     initialized: bool,
+    compact: bool,
     rows: Vec<(SidebarRow, f32)>,
     from: Vec<(SidebarRow, f32)>,
     target: Vec<SidebarRow>,
@@ -220,6 +221,14 @@ impl SidebarRowMotion {
 
     fn folds_animating(&self, now: std::time::Instant) -> bool {
         self.folds.values().any(|fold| fold.is_animating(now))
+    }
+
+    fn lay_out(&mut self, compact: bool) {
+        if self.compact != compact {
+            self.compact = compact;
+            self.initialized = false;
+            self.heights.clear();
+        }
     }
 
     fn sample(&mut self, now: std::time::Instant) {
@@ -549,6 +558,7 @@ impl PaneFlowApp {
         pane_fan::begin_sidebar_frame(window.is_window_active());
         let _render_canary = SidebarRenderTimeCanary::new(self.workspaces.len());
         let ui = crate::theme::active_palette();
+        let compact = sidebar_is_compact(self.sidebar_width());
         let mut sidebar = div()
             .font_family("Geist")
             .text_size(px(13.))
@@ -580,6 +590,9 @@ impl PaneFlowApp {
             .track_scroll(&self.sidebar_scroll)
             .flex()
             .flex_col()
+            .when(compact, |list| {
+                list.pt(px(SIDEBAR_COMPACT_LIST_PADDING_TOP))
+            })
             .pb(px(4.))
             .child(pane_fan::fan_stage());
 
@@ -588,12 +601,19 @@ impl PaneFlowApp {
             .iter()
             .any(|ws| crate::app::spaces::in_space(ws, self.active_space.as_ref()))
         {
-            list = list.child(self.render_sidebar_empty_state(ui, cx));
+            list = list.child(if compact {
+                self.render_compact_empty_state(ui, cx)
+            } else {
+                self.render_sidebar_empty_state(ui, cx).into_any_element()
+            });
         }
 
         let edge_fade = EdgeFadeLine::default();
         list = self.render_workspace_rows(list, &edge_fade, ui, window, cx);
         list = list.children(self.remote_hosts.iter().map(|item| {
+            if compact {
+                return self.render_compact_remote_host(item, ui, cx);
+            }
             let id = item.host.id.clone();
             let action = item.action();
             let label = &item.host.label;
@@ -697,7 +717,7 @@ impl PaneFlowApp {
             self.sidebar_edge_fade_surface(window),
             edge_fade,
         );
-        let agents_shown = self.agents_section_shown() && !sidebar_is_compact(self.sidebar_width());
+        let agents_shown = self.agents_section_shown() && !compact;
         let bubble_top = self.usage.bubble_top();
         sidebar = sidebar.child(crate::ui_primitives::clip_below_line(
             self.sidebar_list_wrapper(list, fade, cx)
@@ -724,6 +744,19 @@ impl PaneFlowApp {
     ) -> Option<AnyElement> {
         let message = crate::worker_bootstrap::banner(&crate::worker_bootstrap::state())?;
         let label = SharedString::from(message.clone());
+        if sidebar_is_compact(self.sidebar_width()) {
+            let retry = sidebar_compact_tile(
+                "worker-retry",
+                ("icons/triangle-alert.svg", ui.danger_color),
+                SharedString::from(format!("{message}. Retry")),
+                false,
+                cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                    crate::worker_bootstrap::retry();
+                    cx.notify();
+                }),
+            );
+            return Some(retry.into_any_element());
+        }
         let mut banner = div()
             .flex_none()
             .mx(px(SIDEBAR_ROW_MARGIN_X))
@@ -771,6 +804,69 @@ impl PaneFlowApp {
             ),
         );
         Some(banner.into_any_element())
+    }
+
+    fn render_compact_empty_state(
+        &self,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        sidebar_compact_tile(
+            "sidebar-empty-open-folder",
+            ("icons/folder-plus.svg", ui.text_muted_color),
+            SIDEBAR_EMPTY_OPEN_FOLDER.into(),
+            false,
+            cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.create_workspace_with_picker(window, cx);
+            }),
+        )
+        .into_any_element()
+    }
+
+    fn render_compact_remote_host(
+        &self,
+        item: &crate::app::layout_bridge::sync::RemoteHost,
+        ui: crate::theme::ColorPalette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let label = &item.host.label;
+        let name = SharedString::from(match &item.error {
+            Some(message) => format!("{label}: {message}"),
+            None if item.reconnecting() => format!("{label}: Reconnecting"),
+            None => label.clone(),
+        });
+        let divider = sidebar_compact_divider(ui, false)
+            .id(SharedString::from(format!(
+                "remote-divider-{}",
+                item.host.id
+            )))
+            .mx(px(sidebar_row_margin_x(self.sidebar_width())))
+            .aria_label(name.clone())
+            .delayed_tooltip(crate::ui_primitives::text_tooltip(name));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(SIDEBAR_ROW_SPACING))
+            .child(divider)
+            .children(item.rows().iter().map(|row| {
+                let server = item.host.id.clone();
+                let workspace = row.workspace_id;
+                let selected = self.remote_hosts.selected(&server, workspace);
+                sidebar_compact_tile(
+                    format!("remote-{server}-{workspace}"),
+                    ("icons/terminal.svg", ui.text_muted_color),
+                    SharedString::from(format!("{label}: {}", row.title)),
+                    selected,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.remote_hosts.select(&server, workspace);
+                        cx.notify();
+                    }),
+                )
+                .role(Role::TreeItem)
+                .aria_level(1)
+                .aria_selected(selected)
+            }))
     }
 
     fn render_sidebar_empty_state(
@@ -874,9 +970,10 @@ impl PaneFlowApp {
     }
 
     fn sidebar_rows(&self, query: &str, cx: &gpui::App) -> Vec<SidebarRow> {
-        if self.activity_view_open() {
+        if self.activity_rows_shown() {
             return Vec::new();
         }
+        let compact = sidebar_is_compact(self.sidebar_width());
         let order = self.sidebar_display_order();
         let mut rows = Vec::with_capacity(order.len());
         for i in order {
@@ -889,7 +986,8 @@ impl PaneFlowApp {
                 continue;
             }
             rows.push(SidebarRow::Folder(i));
-            if (ws.sidebar_expanded || !query.is_empty()) && !ws.is_empty_shell() {
+            let unfolded = ws.sidebar_expanded || !query.is_empty();
+            if compact || unfolded && !ws.is_empty_shell() {
                 for tab_idx in tabs {
                     let row = SidebarRow::Tab(i, tab_idx);
                     if !self.sidebar_row_leaving(row) {
@@ -930,9 +1028,10 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let query = self.sidebar_filter_query(cx);
-        if self.activity_view_open() {
+        if self.activity_rows_shown() {
             return self.render_activity_rows(list, edge_fade, ui, cx);
         }
+        let compact = sidebar_is_compact(self.sidebar_width());
         let rows = self.sidebar_rows(&query, cx);
         let keyboard_focused = self.sidebar_focus.is_focused(window);
         let shown_order = Self::compute_display_order(&self.workspaces, self.active_space.as_ref());
@@ -947,6 +1046,7 @@ impl PaneFlowApp {
             .collect();
         let (animated_rows, animating) = {
             let mut motion = self.sidebar_row_motion.borrow_mut();
+            motion.lay_out(compact);
             motion.update(topology, &query, &rows, &order, std::time::Instant::now());
             (motion.rows.clone(), motion.started.is_some())
         };
@@ -961,7 +1061,7 @@ impl PaneFlowApp {
             self.cached_config.resolved_workspace_icon(),
             window.scale_factor(),
         );
-        let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled();
+        let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled() && !compact;
         let seams: Vec<_> = (0..animated_rows.len())
             .map(|k| {
                 let (above, _) = *animated_rows.get(k.checked_sub(1)?)?;
@@ -978,8 +1078,8 @@ impl PaneFlowApp {
         let dragging = cx.has_active_drag();
         for (k, (row, amount)) in animated_rows.iter().enumerate() {
             let spacing = match row {
-                SidebarRow::Folder(_) => 0.,
-                SidebarRow::Tab(..) => SIDEBAR_ROW_SPACING,
+                SidebarRow::Folder(_) if !compact || k == 0 => 0.,
+                SidebarRow::Folder(_) | SidebarRow::Tab(..) => SIDEBAR_ROW_SPACING,
             };
             let bridge = self.render_sidebar_seam(seams[k], ui);
             if query.is_empty() && !animating {

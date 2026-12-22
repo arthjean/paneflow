@@ -1,6 +1,6 @@
 mod detached;
 mod remote;
-pub(crate) use remote::RemoteHosts;
+pub(crate) use remote::{RemoteHost, RemoteHosts};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};

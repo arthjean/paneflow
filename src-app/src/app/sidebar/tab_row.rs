@@ -135,6 +135,7 @@ impl PaneFlowApp {
             .into_iter()
             .collect();
         let light = ui.background.l > 0.5;
+        let compact = sidebar_is_compact(self.sidebar_width());
         let tab_logo = (self.cached_config.sidebar_show.agent_icons_enabled()
             && !fan_panes.is_empty())
         .then(|| {
@@ -146,6 +147,8 @@ impl PaneFlowApp {
                     needs_input: crate::app::constants::status_blocked_color(),
                     errored: ui.danger_color,
                     finished: crate::app::constants::status_done_color(),
+                    working: (compact && tab_state == crate::pane_state::PaneState::Working)
+                        .then(crate::app::constants::status_working_color),
                     dot_ring: if light { gpui::white() } else { ui.background },
                     on_screen: is_active_tab && is_active_workspace,
                     flagged: self.cached_config.sidebar_show.status_cards_enabled(),
@@ -191,7 +194,6 @@ impl PaneFlowApp {
                 .child(self.sidebar_filter_label(title.clone(), cx))
         };
 
-        let compact = sidebar_is_compact(self.sidebar_width());
         let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled() && !compact;
         let title_indent = SIDEBAR_FOLDER_SLOT_WIDTH + SIDEBAR_TITLE_ROW_GAP;
         let row_inset = if indent_guide { title_indent } else { 0. };
@@ -204,7 +206,12 @@ impl PaneFlowApp {
             .then(|| self.render_tab_branch_label(ws, tab, cx))
             .flatten();
         let titled = title_el;
-        let row_name = title.clone();
+        let stands_for_workspace = compact && ws.is_empty_shell();
+        let row_name = if stands_for_workspace {
+            ws.title.clone()
+        } else {
+            title.clone()
+        };
         let close_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             if let Some((at_ws, at_tab)) = this
@@ -247,7 +254,7 @@ impl PaneFlowApp {
             })
             .children(diffstat.map(|chip| div().flex_none().ml_auto().child(chip)));
 
-        let prettified = tab_text.raw != tab_text.shown;
+        let prettified = tab_text.raw != tab_text.shown && !stands_for_workspace;
         let title_tooltip = (!is_renaming
             && (compact
                 || prettified
@@ -315,12 +322,12 @@ impl PaneFlowApp {
                     && let Some(position) = e.mouse_position()
                 {
                     cx.stop_propagation();
-                    this.open_sidebar_row_menu(
-                        SidebarRow::Tab(ws_idx, tab_idx),
-                        position,
-                        window,
-                        cx,
-                    );
+                    let row = if stands_for_workspace {
+                        SidebarRow::Folder(ws_idx)
+                    } else {
+                        SidebarRow::Tab(ws_idx, tab_idx)
+                    };
+                    this.open_sidebar_row_menu(row, position, window, cx);
                 }
             }))
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _window, cx| {
@@ -420,7 +427,7 @@ impl PaneFlowApp {
 
         div()
             .id(SharedString::from(format!("tab-drop-{tab_id}")))
-            .mx(px(SIDEBAR_ROW_MARGIN_X))
+            .mx(px(sidebar_row_margin_x(self.sidebar_width())))
             .flex_none()
             .flex()
             .flex_col()

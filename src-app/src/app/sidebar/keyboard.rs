@@ -9,7 +9,7 @@ use gpui::{
 use crate::app::drag::TabDrag;
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, ToggleWorkspacesSidebar};
 
-use super::SidebarRow;
+use super::{SidebarRow, sidebar_is_compact};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarCursor {
@@ -65,6 +65,21 @@ fn moved_cursor_index(current: Option<usize>, len: usize, step: CursorMove) -> O
     })
 }
 
+fn stepped_cursor_index(
+    rows: &[SidebarNavRow],
+    current: Option<usize>,
+    step: CursorMove,
+    compact: bool,
+) -> Option<usize> {
+    let stops: Vec<usize> = (0..rows.len())
+        .filter(|&index| {
+            !compact || !matches!(rows[index], SidebarNavRow::Tree(SidebarRow::Folder(_)))
+        })
+        .collect();
+    let at = current.and_then(|current| stops.iter().position(|&stop| stop >= current));
+    moved_cursor_index(at, stops.len(), step).map(|stop| stops[stop])
+}
+
 fn sidebar_nav_order(tree: Vec<SidebarRow>, agents: &[u64]) -> Vec<SidebarNavRow> {
     tree.into_iter()
         .map(SidebarNavRow::Tree)
@@ -110,9 +125,10 @@ impl PaneFlowApp {
             self.toggle_primary_sidebar(cx);
         }
         if self.sidebar_cursor_row(cx).is_none() {
+            let compact = sidebar_is_compact(self.sidebar_width());
             self.sidebar_cursor = self.active_workspace().map(|ws| SidebarCursor::Tree {
                 workspace_id: ws.id,
-                tab_id: None,
+                tab_id: compact.then(|| ws.active_tab().id),
             });
         }
         self.sidebar_focus.focus(window, cx);
@@ -212,7 +228,8 @@ impl PaneFlowApp {
     fn move_sidebar_cursor(&mut self, step: CursorMove, cx: &mut Context<Self>) {
         let rows = self.sidebar_nav_rows(cx);
         let current = self.sidebar_cursor_position(&rows);
-        if let Some(index) = moved_cursor_index(current, rows.len(), step) {
+        let compact = sidebar_is_compact(self.sidebar_width());
+        if let Some(index) = stepped_cursor_index(&rows, current, step, compact) {
             self.sidebar_cursor = self.sidebar_nav_cursor_for(rows[index]);
             self.scroll_sidebar_to(&rows, index, cx);
         }
@@ -226,7 +243,8 @@ impl PaneFlowApp {
             SidebarNavRow::Tree(row) => Some(row),
             SidebarNavRow::Agent(_) => None,
         });
-        let Some(index) = moved_cursor_index(current, rows.len(), step) else {
+        let compact = sidebar_is_compact(self.sidebar_width());
+        let Some(index) = stepped_cursor_index(&rows, current, step, compact) else {
             return;
         };
         let SidebarNavRow::Tree(target) = rows[index] else {
@@ -397,7 +415,9 @@ impl PaneFlowApp {
             }
             None => return,
         };
+        let folds = !sidebar_is_compact(self.sidebar_width());
         match (key, row) {
+            ("space" | "left" | "right", _) if !folds => {}
             ("enter", SidebarRow::Folder(ws_idx)) => {
                 self.select_workspace(ws_idx, window, cx);
             }
@@ -442,7 +462,7 @@ mod tests {
 
     use super::{
         CursorMove, SidebarNavRow, SidebarRow, moved_cursor_index, opens_row_menu, row_menu_anchor,
-        sidebar_nav_order,
+        sidebar_nav_order, stepped_cursor_index,
     };
 
     #[test]
@@ -459,6 +479,25 @@ mod tests {
     fn the_keyboard_row_menu_opens_below_the_row_at_its_left_edge() {
         let row = Bounds::new(point(px(12.), px(80.)), size(px(200.), px(28.)));
         assert_eq!(row_menu_anchor(row), point(px(12.), px(108.)));
+    }
+
+    #[test]
+    fn a_compact_sidebar_moves_the_cursor_from_tab_to_tab_over_the_dividers() {
+        let rows = sidebar_nav_order(
+            vec![
+                SidebarRow::Folder(0),
+                SidebarRow::Tab(0, 0),
+                SidebarRow::Folder(1),
+                SidebarRow::Tab(1, 0),
+            ],
+            &[],
+        );
+        let step = |from, step, compact| stepped_cursor_index(&rows, from, step, compact);
+        assert_eq!(step(Some(1), CursorMove::Next, true), Some(3));
+        assert_eq!(step(Some(3), CursorMove::Previous, true), Some(1));
+        assert_eq!(step(None, CursorMove::Next, true), Some(1));
+        assert_eq!(step(Some(1), CursorMove::First, true), Some(1));
+        assert_eq!(step(Some(1), CursorMove::Next, false), Some(2));
     }
 
     #[test]

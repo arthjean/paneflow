@@ -245,6 +245,11 @@ impl PaneFlowApp {
         );
         let margin = crate::app::sidebar::SIDEBAR_ROW_MARGIN_X;
         let bubble_left = (self.sidebar_width() - margin - BUBBLE_WIDTH).max(margin);
+        let bubble_bottom = if crate::app::sidebar::sidebar_is_compact(self.sidebar_width()) {
+            BUBBLE_BOTTOM + CAPSULE_HEIGHT
+        } else {
+            BUBBLE_BOTTOM
+        };
         let top = self.usage.bubble_top();
         let bubble = menu_surface_filled(div().id("usage-bubble"), fill, ui)
             .child(
@@ -284,7 +289,7 @@ impl PaneFlowApp {
             "usage-bubble-reveal",
             div()
                 .absolute()
-                .bottom(px(BUBBLE_BOTTOM))
+                .bottom(px(bubble_bottom))
                 .left(px(bubble_left))
                 .occlude()
                 .child(bubble),

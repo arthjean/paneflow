@@ -54,6 +54,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let color = ui.accent_color;
+        let margin = sidebar_row_margin_x(self.sidebar_width());
         let group = SharedString::from(format!("drop-slot-{key}"));
         let mut band = div()
             .id(SharedString::from(format!("drop-band-{key}")))
@@ -61,7 +62,7 @@ impl PaneFlowApp {
             .absolute()
             .top(px(-SIDEBAR_DROP_BAND_REACH))
             .w_full()
-            .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_DROP_LINE_INSET))
+            .px(px(margin + SIDEBAR_DROP_LINE_INSET))
             .h(px(spacing + SIDEBAR_DROP_BAND_REACH * 2.0))
             .flex()
             .flex_col()

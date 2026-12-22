@@ -210,7 +210,7 @@ impl PaneFlowApp {
         let footer_row: AnyElement = if compact {
             div()
                 .id("sidebar-footer-row")
-                .py(px(SIDEBAR_FOOTER_PADDING_X))
+                .pb(px(SIDEBAR_FOOTER_PADDING_BOTTOM))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -236,9 +236,12 @@ impl PaneFlowApp {
         let bubble_top = self.usage.bubble_top();
         bubble_top.set(None);
         let mut footer = div().relative().flex_none();
-        let mut banners: Vec<AnyElement> =
-            self.render_sidebar_update_banner(cx).into_iter().collect();
-        if banners.is_empty() {
+        let mut banners: Vec<AnyElement> = (!compact)
+            .then(|| self.render_sidebar_update_banner(cx))
+            .flatten()
+            .into_iter()
+            .collect();
+        if banners.is_empty() && !compact {
             banners.extend(self.render_sidebar_star_banner(cx));
         }
         for banner in banners {

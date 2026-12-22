@@ -8,7 +8,7 @@ use crate::terminal::view::DisplayOnlyTerminals;
 use crate::workspace::{Workspace, next_workspace_id_in};
 use crate::{FocusWorkspacesSidebar, PaneFlowApp, TabKey};
 
-pub(super) const PINS: usize = 10;
+pub(super) const PINS: usize = 11;
 
 const MIN_RENAME_FIELD_WIDTH: f32 = 120.;
 const ROOMY_SIDEBAR_WIDTH: f32 = 360.;
@@ -523,7 +523,7 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
         cx.set_global(DisplayOnlyTerminals);
         cx.set_global(FakeHost::default());
     });
-    let (_app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
     cx.run_until_parked();
     let window_bottom = cx.update(|window, _| window.viewport_size().height);
     let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
@@ -548,6 +548,31 @@ fn pin_the_sidebar_footer_ends_on_the_panes_bottom_edge(cx: &mut TestAppContext)
         bounds(cx, "sidebar-settings-glyph").size,
         gpui::size(px(18.), px(18.)),
         "the Settings glyph balances the 20 px filter glyph"
+    );
+
+    let narrowest = 44.;
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_resize =
+                crate::app::sidebar::SidebarResize::restored(Some(narrowest), false);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let narrow_settings = bounds(cx, "sidebar-settings-trigger");
+    assert_eq!(
+        (
+            narrow_settings.bottom(),
+            narrow_settings.center().x,
+            narrow_settings.size
+        ),
+        (panes_bottom, px(narrowest / 2.), settings.size),
+        "Settings keeps its height on the screen in a narrow sidebar"
+    );
+    assert_eq!(
+        bounds(cx, "sidebar-empty-open-folder").size,
+        gpui::size(px(32.), px(32.)),
+        "an empty narrow sidebar offers Open folder as a tile"
     );
 }
 
@@ -598,12 +623,12 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
         .expect("the tab tile is painted");
     assert_eq!(
         divider.size.height,
-        px(13.),
-        "a narrow sidebar divides sessions with a line"
+        px(0.),
+        "nothing divides the first session from the title row"
     );
     assert_eq!(
         (tile.size.width, tile.size.height),
-        (px(narrow - 16.), px(32.)),
+        (px(narrow - 12.), px(32.)),
         "a narrow sidebar shows each tab as a full-width icon tile"
     );
 
@@ -641,6 +666,147 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
         pane_focused,
         "collapsing the sidebar from the keyboard hands focus back to the pane"
     );
+}
+
+#[gpui::test]
+#[ignore = "run by every_layout_pin_holds_in_an_isolated_home"]
+fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
+    cx: &mut TestAppContext,
+) {
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let narrowest = 44.;
+    let tabs: Vec<(u64, u64)> = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            for title in ["alpha", "beta", "gamma"] {
+                let ws_id = next_workspace_id_in(None);
+                let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+                let pane = app.create_pane(terminal, ws_id, cx);
+                app.add_workspace_in(Workspace::with_id(ws_id, title, pane), None, cx);
+            }
+            let empty = Workspace::empty_with_cwd_and_id(
+                next_workspace_id_in(None),
+                "delta",
+                std::path::PathBuf::new(),
+            );
+            app.add_workspace_in(empty, None, cx);
+            app.select_workspace_through_model(0, cx);
+            for folded in [1, 2] {
+                app.workspaces[folded].sidebar_expanded = false;
+            }
+            app.sidebar_resize =
+                crate::app::sidebar::SidebarResize::restored(Some(narrowest), false);
+            cx.notify();
+            app.workspaces
+                .iter()
+                .map(|ws| (ws.id, ws.tabs()[0].id))
+                .collect()
+        })
+    });
+    cx.run_until_parked();
+
+    let menu = cx
+        .debug_bounds("title-bar-main-menu-trigger")
+        .expect("the menu button is painted");
+    let menu_left = if cfg!(target_os = "macos") { 80. } else { 9. };
+    assert_eq!(
+        (menu.left(), menu.size.width),
+        (px(menu_left), px(26.)),
+        "the menu button is centered over the tiles, past the traffic lights on macOS"
+    );
+    for hidden in ["title-bar-app-icon", "toggle-primary-sidebar"] {
+        assert!(
+            cx.debug_bounds(hidden).is_none(),
+            "{hidden} has no room above a narrow sidebar"
+        );
+    }
+    if !cfg!(target_os = "macos") {
+        let band = crate::window_chrome::title_band::active().expect("the title band is active");
+        assert_eq!(
+            band.leading_inset, 0.,
+            "the first pane header starts at its own edge, since no control overhangs it"
+        );
+    }
+
+    let bounds = |cx: &mut VisualTestContext, selector: String| {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    };
+    let list_top =
+        cx.update(|window, _| crate::app::constants::title_bar_content_top(window.rem_size()));
+    let mut above = None;
+    for (ws_id, tab_id) in &tabs {
+        let tile = bounds(cx, format!("tab-row-{tab_id}"));
+        assert_eq!(
+            (tile.left(), tile.size),
+            (px(6.), gpui::size(px(32.), px(32.))),
+            "a tab is a square tile, even in a folded workspace"
+        );
+        let divider = bounds(cx, format!("ws-heading-{ws_id}"));
+        match above {
+            None => assert_eq!(
+                tile.top(),
+                list_top + px(8.),
+                "the first tile leads the list"
+            ),
+            Some(above) => assert_eq!(
+                (divider.top(), divider.size.height, tile.top()),
+                (above + px(2.), px(13.), above + px(17.)),
+                "one line stands between two workspaces"
+            ),
+        }
+        above = Some(tile.bottom());
+    }
+
+    let (beta, _) = tabs[1];
+    let divider = bounds(cx, format!("ws-heading-{beta}")).center();
+    cx.simulate_click(divider, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let (shown, unfolded) = cx.update(|_, cx| {
+        let app = app.read(cx);
+        (
+            app.shown_workspace_idx(),
+            app.workspaces[1].sidebar_expanded,
+        )
+    });
+    assert_eq!(
+        (shown, unfolded),
+        (Some(0), false),
+        "a line between workspaces is not a button"
+    );
+
+    cx.update(|_, cx| app.update(cx, |app, cx| app.toggle_activity_view(cx)));
+    cx.run_until_parked();
+    let (_, beta_tab) = tabs[1];
+    bounds(cx, format!("tab-row-{beta_tab}"));
+
+    let (_, empty_tab) = tabs[3];
+    let empty_tile = bounds(cx, format!("tab-row-{empty_tab}")).center();
+    cx.simulate_mouse_down(
+        empty_tile,
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        empty_tile,
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| app.read(cx).workspace_menu_open.map(|menu| menu.idx)),
+        Some(3),
+        "the tile of an empty workspace opens the workspace's own menu"
+    );
+    cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
 }
 
 #[gpui::test]

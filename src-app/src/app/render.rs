@@ -332,6 +332,10 @@ impl Render for PaneFlowApp {
         };
         let primary_sidebar_width = self.rendered_primary_sidebar_width(window);
         let title_bar_rail_width = self.primary_sidebar_expanded_width();
+        let compact_rail_width = (!settings_open
+            && self.primary_sidebar_visible()
+            && crate::app::sidebar::sidebar_is_compact(self.sidebar_width()))
+        .then(|| self.sidebar_width());
         let primary_sidebar_mounted = self.settings_section.is_some()
             || self.primary_sidebar_visible()
             || self.primary_sidebar_animation.is_some();
@@ -619,7 +623,10 @@ impl Render for PaneFlowApp {
         let (brand_extent, trailing_origin, trailing_origin_in_window) = {
             let title_bar = self.title_bar.read(cx);
             (
-                title_bar.brand_extent.get() - content_left,
+                compact_rail_width.map_or_else(
+                    || title_bar.brand_extent.get() - content_left,
+                    |rail| crate::window_chrome::title_bar::compact_menu_right(rail, window),
+                ),
                 title_bar.trailing_origin.get() - content_left,
                 title_bar.trailing_origin.get(),
             )
@@ -736,6 +743,7 @@ impl Render for PaneFlowApp {
             tb.sidebar_visible = self.primary_sidebar_visible();
             tb.diff_dock_open = diff_dock_toggle;
             tb.left_rail_width = title_bar_rail_width;
+            tb.compact_rail_width = compact_rail_width;
             tb.main_menu_open = self.title_bar_menu_open.is_some();
             tb.update_pill = update_pill;
             tb.cockpit = true;

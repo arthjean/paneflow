@@ -11,6 +11,10 @@ pub(crate) const SIDEBAR_TITLE_ROW_GAP: f32 = 8.0;
 pub(super) const SIDEBAR_BADGE_TITLE_GAP: f32 = 6.0;
 pub(super) const SIDEBAR_HEADING_TEXT_SIZE: f32 = 12.0;
 pub(crate) const SIDEBAR_COMPACT_BELOW: f32 = 120.0;
+const SIDEBAR_COMPACT_ROW_MARGIN_X: f32 = 6.0;
+const SIDEBAR_COMPACT_LIST_TOP: f32 = 8.0;
+pub(super) const SIDEBAR_COMPACT_LIST_PADDING_TOP: f32 =
+    SIDEBAR_COMPACT_LIST_TOP - SIDEBAR_ROW_SPACING;
 const SIDEBAR_COMPACT_DIVIDER_HEIGHT: f32 = 13.0;
 const SIDEBAR_COMPACT_DIVIDER_INSET: f32 = 6.0;
 const SIDEBAR_COMPACT_ICON_SIZE: f32 = 16.0;
@@ -441,20 +445,62 @@ pub(crate) fn sidebar_is_compact(sidebar_width: f32) -> bool {
     sidebar_width < SIDEBAR_COMPACT_BELOW
 }
 
-pub(super) fn sidebar_compact_divider(ui: crate::theme::ColorPalette, folded: bool) -> gpui::Div {
+pub(super) fn sidebar_row_margin_x(sidebar_width: f32) -> f32 {
+    if sidebar_is_compact(sidebar_width) {
+        SIDEBAR_COMPACT_ROW_MARGIN_X
+    } else {
+        SIDEBAR_ROW_MARGIN_X
+    }
+}
+
+pub(super) fn sidebar_compact_divider(ui: crate::theme::ColorPalette, first: bool) -> gpui::Div {
     div()
-        .h(px(SIDEBAR_COMPACT_DIVIDER_HEIGHT))
+        .h(px(if first {
+            0.
+        } else {
+            SIDEBAR_COMPACT_DIVIDER_HEIGHT
+        }))
         .px(px(SIDEBAR_COMPACT_DIVIDER_INSET))
         .flex_none()
         .relative()
         .flex()
         .flex_col()
         .justify_center()
-        .child(div().h(px(1.)).w_full().bg(if folded {
-            ui.text_muted_color
-        } else {
-            ui.divider_color
-        }))
+        .children((!first).then(|| div().h(px(1.)).w_full().bg(ui.divider_color)))
+}
+
+pub(super) fn sidebar_compact_tile(
+    id: impl Into<SharedString>,
+    (icon, color): (&'static str, gpui::Hsla),
+    label: SharedString,
+    selected: bool,
+    on_press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let group = SharedString::from(format!("{id}-group"));
+    let selector = id.to_string();
+    let (resting, hovered) = sidebar_row_fills(selected);
+    let tile = div()
+        .id(id)
+        .debug_selector(|| selector)
+        .mx(px(SIDEBAR_COMPACT_ROW_MARGIN_X))
+        .h(px(SIDEBAR_ROW_MIN_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    with_sidebar_row_shape(|| squircle_skin(tile, group, sidebar_row_radius(), resting, hovered))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .on_activate(on_press)
+        .child(
+            svg()
+                .flex_none()
+                .size(px(SIDEBAR_COMPACT_ICON_SIZE))
+                .path(icon)
+                .text_color(color),
+        )
 }
 
 pub(super) fn sidebar_compact_tile_icon(ui: crate::theme::ColorPalette) -> AnyElement {

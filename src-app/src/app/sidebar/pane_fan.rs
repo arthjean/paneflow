@@ -500,6 +500,7 @@ pub(super) struct FanStyle {
     pub(super) needs_input: Hsla,
     pub(super) errored: Hsla,
     pub(super) finished: Hsla,
+    pub(super) working: Option<Hsla>,
     pub(super) dot_ring: Hsla,
     pub(super) on_screen: bool,
     pub(super) flagged: bool,
@@ -584,6 +585,18 @@ pub(super) fn render_pane_fan(fan: u64, panes: &[FanPane], style: FanStyle) -> A
     .into_any_element()
 }
 
+fn status_dot(pane: FanPane, style: FanStyle) -> Option<(&'static str, Hsla)> {
+    match pane.alert {
+        Some(alert) => Some((alert.selector(), style.dot_color(alert))),
+        None => style.working.filter(|_| pane.focused).map(|color| {
+            (
+                "sidebar-pane-fan-working-dot",
+                color.opacity(super::lane::working_pulse()),
+            )
+        }),
+    }
+}
+
 fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> AnyElement {
     let bounce = if pane.alert.is_some() {
         bounce
@@ -614,7 +627,7 @@ fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> 
         .items_center()
         .justify_center()
         .child(art)
-        .when_some(pane.alert, |tile, alert| {
+        .when_some(status_dot(pane, style), |tile, (selector, color)| {
             tile.child(
                 div()
                     .absolute()
@@ -626,13 +639,8 @@ fn fan_tile(pane: FanPane, card: ShownCard, bounce: Bounce, style: FanStyle) -> 
                     .flex()
                     .items_center()
                     .justify_center()
-                    .debug_selector(move || alert.selector().into())
-                    .child(
-                        div()
-                            .size(px(DONE_DOT_SIZE))
-                            .rounded_full()
-                            .bg(style.dot_color(alert)),
-                    ),
+                    .debug_selector(move || selector.into())
+                    .child(div().size(px(DONE_DOT_SIZE)).rounded_full().bg(color)),
             )
         })
         .into_any_element()
@@ -669,6 +677,21 @@ mod tests {
     }
 
     #[test]
+    fn a_working_tab_wears_the_working_dot_until_an_alert_takes_its_place() {
+        let working = FanStyle {
+            working: Some(gpui::yellow()),
+            ..test_style(false)
+        };
+        let selector = |done, style| status_dot(pane(true, done), style).map(|(name, _)| name);
+        assert_eq!(selector(false, test_style(false)), None);
+        assert_eq!(
+            selector(false, working),
+            Some("sidebar-pane-fan-working-dot")
+        );
+        assert_eq!(selector(true, working), Some("sidebar-pane-fan-done-dot"));
+    }
+
+    #[test]
     fn a_lifted_tab_paints_its_icon_above_its_own_card_and_a_resting_one_below_it() {
         assert!(fan_layer(true) > super::super::tab_drag::LIFTED_ROW_LAYER);
         assert!(fan_layer(false) < super::super::tab_drag::LIFTED_ROW_LAYER);
@@ -680,6 +703,7 @@ mod tests {
             needs_input: gpui::yellow(),
             errored: gpui::red(),
             finished: gpui::blue(),
+            working: None,
             dot_ring: gpui::black(),
             on_screen,
             flagged: true,

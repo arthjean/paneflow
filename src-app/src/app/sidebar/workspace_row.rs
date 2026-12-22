@@ -36,7 +36,7 @@ impl PaneFlowApp {
         let drag_preview_width = self.sidebar_width() - 2. * SIDEBAR_ROW_MARGIN_X;
         let compact = sidebar_is_compact(self.sidebar_width());
         let row_shell = if compact {
-            sidebar_compact_divider(ui, !is_expanded)
+            sidebar_compact_divider(ui, first)
         } else {
             sidebar_heading_shell(first)
         };
@@ -48,7 +48,7 @@ impl PaneFlowApp {
             .role(Role::TreeItem)
             .aria_level(1)
             .aria_label(row_name)
-            .aria_expanded(is_expanded)
+            .aria_expanded(compact || is_expanded)
             .aria_selected(!self.remote_hosts.active() && self.shown_workspace_idx() == Some(i))
             .aria_description(SIDEBAR_ROW_MENU_HINT)
             .aria_keyshortcuts(SIDEBAR_ROW_MENU_SHORTCUT)
@@ -56,20 +56,23 @@ impl PaneFlowApp {
                 shell.delayed_tooltip(crate::ui_primitives::text_tooltip(title))
             })
             .group(group_name.clone())
-            .on_drag(
-                WorkspaceDrag {
-                    id: ws_id,
-                    title: ws_title.clone(),
-                },
-                move |drag, _offset, _window, cx| {
-                    cx.new(|_| WorkspaceDragPreview {
-                        title: drag.title.clone(),
-                        width: drag_preview_width,
-                    })
-                },
-            )
+            .when(!compact, |shell| {
+                shell.on_drag(
+                    WorkspaceDrag {
+                        id: ws_id,
+                        title: ws_title.clone(),
+                    },
+                    move |drag, _offset, _window, cx| {
+                        cx.new(|_| WorkspaceDragPreview {
+                            title: drag.title.clone(),
+                            width: drag_preview_width,
+                        })
+                    },
+                )
+            })
             .on_activate(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.sidebar_selection_click(SidebarRow::Folder(idx), e.modifiers(), window, cx)
+                    || compact
                 {
                     return;
                 }
@@ -235,7 +238,7 @@ impl PaneFlowApp {
 
         div()
             .id(SharedString::from(format!("ws-drop-{ws_id}")))
-            .mx(px(SIDEBAR_ROW_MARGIN_X))
+            .mx(px(sidebar_row_margin_x(self.sidebar_width())))
             .flex_none()
             .flex()
             .flex_col()

@@ -362,6 +362,23 @@ pub(super) fn working_dot_opacity(elapsed: Duration, dot: usize) -> f32 {
     WORKING_DOT_FLOOR * (1. - lift) + WORKING_DOT_PEAK * lift
 }
 
+const WORKING_PULSE_CYCLE_S: f32 = 1.4;
+const WORKING_PULSE_FLOOR: f32 = 0.35;
+
+fn working_pulse_opacity(elapsed: Duration) -> f32 {
+    let phase = (elapsed.as_secs_f32() / WORKING_PULSE_CYCLE_S).fract();
+    let wave = ((std::f32::consts::TAU * phase).sin() + 1.) / 2.;
+    WORKING_PULSE_FLOOR + (1. - WORKING_PULSE_FLOOR) * wave
+}
+
+pub(super) fn working_pulse() -> f32 {
+    if crate::ui_primitives::reduce_motion() {
+        return 1.;
+    }
+    SPINNER_DRAWN.with(|drawn| drawn.set(true));
+    working_pulse_opacity(animation_clock::animation_epoch().elapsed())
+}
+
 pub(super) fn render_working_dots(color: gpui::Hsla, alpha: f32) -> AnyElement {
     let elapsed = if crate::ui_primitives::reduce_motion() {
         Duration::from_millis(SPINNER_STEP_MS * 3)
@@ -454,6 +471,15 @@ fn comet_trail_matrix(loader: gpui::Div, head: usize, color: gpui::Hsla) -> gpui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_working_pulse_breathes_between_its_floor_and_full_ink() {
+        let at = |ms| super::working_pulse_opacity(Duration::from_millis(ms));
+        let close = |got: f32, want: f32| assert!((got - want).abs() < 0.001, "{got} for {want}");
+        close(at(350), 1.);
+        close(at(1_050), 0.35);
+        close(at(1_750), 1.);
+    }
 
     #[test]
     fn the_working_dots_follow_the_opacity_curve_on_the_animation_grid() {

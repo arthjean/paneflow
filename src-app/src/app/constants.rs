@@ -183,6 +183,17 @@ pub(crate) const STATUS_BLOCKED_RGBA: gpui::Rgba = gpui::Rgba {
     a: 1.0,
 };
 
+pub(crate) const STATUS_WORKING_RGBA: gpui::Rgba = gpui::Rgba {
+    r: 0.95,
+    g: 0.79,
+    b: 0.3,
+    a: 1.0,
+};
+
+pub(crate) fn status_working_color() -> Hsla {
+    STATUS_WORKING_RGBA.into()
+}
+
 pub(crate) fn status_done_color() -> Hsla {
     STATUS_DONE_RGBA.into()
 }

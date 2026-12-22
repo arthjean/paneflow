@@ -454,13 +454,18 @@ pub(super) fn sidebar_row_title_color(ui: crate::theme::ColorPalette, picked: f3
     lerp_color(ui.text_muted_color, ui.text_color, picked)
 }
 
-fn sidebar_seam_bridge(ui: crate::theme::ColorPalette, inset: f32, joined: f32) -> gpui::Div {
+fn sidebar_seam_bridge(
+    ui: crate::theme::ColorPalette,
+    margin: f32,
+    inset: f32,
+    joined: f32,
+) -> gpui::Div {
     div()
         .absolute()
         .top_0()
         .bottom_0()
-        .left(px(SIDEBAR_ROW_MARGIN_X + inset))
-        .right(px(SIDEBAR_ROW_MARGIN_X))
+        .left(px(margin + inset))
+        .right(px(margin))
         .bg(selection_tint(ui, joined))
 }
 
@@ -563,7 +568,8 @@ impl PaneFlowApp {
         let joined = self
             .sidebar_pick_progress(seam.above)
             .min(self.sidebar_pick_progress(seam.below));
-        (joined > 0.).then(|| sidebar_seam_bridge(ui, seam.inset, joined))
+        let margin = sidebar_row_margin_x(self.sidebar_width());
+        (joined > 0.).then(|| sidebar_seam_bridge(ui, margin, seam.inset, joined))
     }
 
     pub(super) fn sidebar_cursor_ring_for(

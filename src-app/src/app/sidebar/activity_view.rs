@@ -81,6 +81,10 @@ fn render_activity_heading(
 }
 
 impl PaneFlowApp {
+    pub(super) fn activity_rows_shown(&self) -> bool {
+        self.activity_view_open() && !sidebar_is_compact(self.sidebar_width())
+    }
+
     pub(super) fn agents_section_shown(&self) -> bool {
         self.cached_config.sidebar_show.agents_enabled() && !self.activity_view_open()
     }

@@ -20,6 +20,7 @@ pub struct TitleBar {
     pub sidebar_visible: bool,
     pub diff_dock_open: Option<bool>,
     pub left_rail_width: f32,
+    pub compact_rail_width: Option<f32>,
     pub main_menu_open: bool,
     pub update_pill: Option<UpdatePill>,
     pub cockpit: bool,
@@ -216,6 +217,7 @@ impl TitleBar {
             sidebar_visible: true,
             diff_dock_open: None,
             left_rail_width: SIDEBAR_WIDTH,
+            compact_rail_width: None,
             main_menu_open: false,
             update_pill: None,
             cockpit: false,
@@ -227,16 +229,40 @@ impl TitleBar {
         }
     }
 
-    pub(crate) fn render_brand(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let height = crate::app::constants::title_bar_height(window.rem_size());
-        let ui = crate::theme::active_palette();
-        let brand_pl = if cfg!(target_os = "macos") && !window.is_fullscreen() {
-            gpui::px(80.0)
-        } else {
-            TITLE_BAR_EDGE_INSET
-        };
-        let toggle_sidebar_handle = cx.entity().downgrade();
+    fn render_main_menu_trigger(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> crate::ui_primitives::AnimatedHover {
         let toggle_main_menu_handle = cx.entity().downgrade();
+        let was_open = self.main_menu_open;
+        title_bar_menu_trigger(
+            "title-bar-main-menu-trigger",
+            MAIN_MENU_LABEL,
+            was_open,
+            self.main_menu_trigger_center.clone(),
+            crate::app::constants::title_bar_height(window.rem_size()),
+            move |anchor, cx| {
+                if let Some(entity) = toggle_main_menu_handle.upgrade() {
+                    entity.update(cx, |_this, cx| {
+                        cx.emit(TitleBarEvent::ToggleMainMenu { anchor, was_open });
+                    });
+                }
+            },
+        )
+    }
+
+    pub(crate) fn render_brand(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(rail_width) = self.compact_rail_width {
+            return div()
+                .flex_none()
+                .pl(px(compact_menu_left(rail_width, window)))
+                .child(self.render_main_menu_trigger(window, cx))
+                .into_any_element();
+        }
+        let ui = crate::theme::active_palette();
+        let brand_pl = traffic_lights_extent(window).unwrap_or(TITLE_BAR_EDGE_INSET);
+        let toggle_sidebar_handle = cx.entity().downgrade();
         let sidebar_tooltip: gpui::SharedString = if self.sidebar_visible {
             "Hide sidebar"
         } else {
@@ -305,23 +331,7 @@ impl TitleBar {
                             }
                         },
                     ))
-                    .child(title_bar_menu_trigger(
-                        "title-bar-main-menu-trigger",
-                        MAIN_MENU_LABEL,
-                        self.main_menu_open,
-                        self.main_menu_trigger_center.clone(),
-                        height,
-                        {
-                            let was_open = self.main_menu_open;
-                            move |anchor, cx| {
-                                if let Some(entity) = toggle_main_menu_handle.upgrade() {
-                                    entity.update(cx, |_this, cx| {
-                                        cx.emit(TitleBarEvent::ToggleMainMenu { anchor, was_open });
-                                    });
-                                }
-                            }
-                        },
-                    )),
+                    .child(self.render_main_menu_trigger(window, cx)),
             );
         brand
             .child(position_probe(self.brand_extent.clone()))
@@ -667,6 +677,21 @@ pub(crate) const MAIN_MENU_ICON: &str = "icons/menu-01.svg";
 pub(crate) const APP_ICON: &str = "icons/paneflow-app-icon.svg";
 pub(crate) const APP_ICON_LARGE: &str = "icons/paneflow-app-icon-large.svg";
 const ABOUT_LABEL: &str = "About Paneflow";
+
+const TRAFFIC_LIGHTS_EXTENT: gpui::Pixels = px(80.);
+
+fn traffic_lights_extent(window: &Window) -> Option<gpui::Pixels> {
+    (cfg!(target_os = "macos") && !window.is_fullscreen()).then_some(TRAFFIC_LIGHTS_EXTENT)
+}
+
+fn compact_menu_left(rail_width: f32, window: &Window) -> f32 {
+    let centered = ((rail_width - crate::app::constants::HEADER_BUTTON_WIDTH) / 2.).round();
+    centered.max(traffic_lights_extent(window).map_or(0., f32::from))
+}
+
+pub(crate) fn compact_menu_right(rail_width: f32, window: &Window) -> f32 {
+    compact_menu_left(rail_width, window) + crate::app::constants::HEADER_BUTTON_WIDTH
+}
 
 fn title_bar_menu_trigger(
     id: &'static str,
