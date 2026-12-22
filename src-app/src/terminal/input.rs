@@ -106,7 +106,53 @@ fn direct_key(
     {
         return None;
     }
-    Some(input)
+    Some(match shifted_symbol(&keystroke.key) {
+        Some((symbol, us_key)) => with_shift_restored(input, symbol, us_key),
+        None if is_meta_space(&input) => ghostty::KeyInput {
+            unshifted_codepoint: Some(' '),
+            ..input
+        },
+        None => input,
+    })
+}
+
+fn is_meta_space(input: &ghostty::KeyInput) -> bool {
+    input.key == ghostty::Key::Character(' ')
+        && input.modifiers.contains(ghostty::Modifiers::ALT)
+        && !input.modifiers.contains(ghostty::Modifiers::CONTROL)
+        && !input.modifiers.contains(ghostty::Modifiers::SUPER)
+}
+
+fn shifted_symbol(key: &str) -> Option<(char, char)> {
+    let mut chars = key.chars();
+    let symbol = chars.next().filter(|_| chars.next().is_none())?;
+    Some((
+        symbol,
+        paneflow_host::client_key::us_key_of_shifted_symbol(symbol)?,
+    ))
+}
+
+fn with_shift_restored(
+    mut input: ghostty::KeyInput,
+    symbol: char,
+    us_key: char,
+) -> ghostty::KeyInput {
+    input.key = ghostty::Key::Character(us_key);
+    input.unshifted_codepoint = Some(us_key);
+    input.modifiers = input.modifiers | ghostty::Modifiers::SHIFT;
+    if encodes_from_its_symbol(symbol, input.modifiers) {
+        input.consumed_modifiers = ghostty::Modifiers::SHIFT;
+        input.text = symbol.to_string();
+    } else if input.modifiers.contains(ghostty::Modifiers::ALT) {
+        input.unshifted_codepoint = None;
+    }
+    input
+}
+
+fn encodes_from_its_symbol(symbol: char, modifiers: ghostty::Modifiers) -> bool {
+    let has_control_byte = matches!(symbol, '^' | '_' | '?' | '~');
+    !modifiers.contains(ghostty::Modifiers::SUPER)
+        && (has_control_byte || !modifiers.contains(ghostty::Modifiers::CONTROL))
 }
 
 fn platform_would_also_deliver_text(keystroke: &gpui::Keystroke) -> bool {
@@ -234,8 +280,11 @@ pub(super) fn ghostty_text_key_input(
     input
 }
 
-fn ghostty_release_id(keystroke: &gpui::Keystroke) -> String {
-    keystroke.key.clone()
+pub(super) fn ghostty_release_id(keystroke: &gpui::Keystroke) -> String {
+    match shifted_symbol(&keystroke.key) {
+        Some((_, us_key)) => us_key.to_string(),
+        None => keystroke.key.clone(),
+    }
 }
 
 struct ReportedMouseInput {

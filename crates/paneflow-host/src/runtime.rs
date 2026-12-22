@@ -2314,6 +2314,20 @@ fn encode_client_key(
             b"\n".to_vec()
         });
     }
+    let named;
+    let input = if let ghostty::Key::Character(key) = input.key
+        && input.unshifted_codepoint.is_none()
+        && input.text.is_empty()
+        && terminal.modes()?.kitty_keyboard
+    {
+        named = ghostty::KeyInput {
+            unshifted_codepoint: Some(key),
+            ..input.clone()
+        };
+        &named
+    } else {
+        input
+    };
     if !meta || !input.modifiers.contains(ghostty::Modifiers::ALT) {
         return terminal.encode_key(input);
     }
@@ -2553,6 +2567,61 @@ mod tests {
             encode_client_key(&mut terminal, &input, true).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn a_client_key_without_a_codepoint_reaches_a_program_using_the_kitty_protocol() {
+        for (key, mods, legacy, press, release) in [
+            (
+                "digit_7",
+                "shift+ctrl+alt",
+                "",
+                "\x1b[55;8u",
+                "\x1b[55;8:3u",
+            ),
+            (
+                "digit_7",
+                "shift+alt+super",
+                "",
+                "\x1b[55;12u",
+                "\x1b[55;12:3u",
+            ),
+            ("space", "ctrl", "\0", "\x1b[32;5u", "\x1b[32;5:3u"),
+        ] {
+            let mut terminal = ghostty::DisplayTerminal::new(
+                ghostty::WindowSize::new(80, 24, 8, 16).unwrap(),
+                100,
+                ghostty::TerminalAppearance::default(),
+            )
+            .unwrap();
+            let mut input = crate::client_key::from_wire(
+                serde_json::from_value(serde_json::json!({
+                    "key": key, "mods": mods, "consumed_mods": "", "text": "",
+                    "unshifted_codepoint": 0, "composing": false, "action": "press"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            for meta in [true, false] {
+                assert_eq!(
+                    encode_client_key(&mut terminal, &input, meta).unwrap(),
+                    legacy.as_bytes(),
+                    "{mods} {key} in a shell"
+                );
+            }
+            terminal.feed(b"\x1b[>3u").unwrap();
+            assert_eq!(
+                encode_client_key(&mut terminal, &input, true).unwrap(),
+                press.as_bytes(),
+                "{mods} {key} under the Kitty protocol"
+            );
+            input.action = ghostty::KeyAction::Release;
+            assert_eq!(
+                encode_client_key(&mut terminal, &input, true).unwrap(),
+                release.as_bytes(),
+                "{mods} {key} released under the Kitty protocol"
+            );
+        }
     }
 
     #[test]

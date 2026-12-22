@@ -1,4 +1,4 @@
-use super::super::{ghostty_key_input, ghostty_text_key_input};
+use super::super::{direct_key, ghostty_key_input, ghostty_text_key_input};
 use gpui::{Keystroke, Modifiers};
 use paneflow_host::client_key::{from_wire, to_wire};
 use paneflow_terminal_ghostty::{
@@ -155,6 +155,81 @@ fn client_key_matches_protocol_fields_for_altgr() {
             "unshifted_codepoint": 101, "composing": false, "action": "press"
         })
     );
+}
+
+#[test]
+fn a_shifted_symbol_shortcut_names_a_key_every_server_parses() {
+    for (symbol, wire, kitty) in [
+        (
+            "+",
+            serde_json::json!({
+                "key": "equal", "mods": "shift+ctrl", "consumed_mods": "", "text": "",
+                "unshifted_codepoint": 61, "composing": false, "action": "press"
+            }),
+            "\x1b[61;6u",
+        ),
+        (
+            "_",
+            serde_json::json!({
+                "key": "minus", "mods": "shift+ctrl", "consumed_mods": "shift", "text": "_",
+                "unshifted_codepoint": 45, "composing": false, "action": "press"
+            }),
+            "\x1b[45;6u",
+        ),
+    ] {
+        let stroke = Keystroke {
+            key: symbol.into(),
+            key_char: None,
+            modifiers: Modifiers::control(),
+        };
+        let input = direct_key(&stroke, false, false, KeyAction::Press).unwrap();
+        assert_eq!(
+            serde_json::to_value(to_wire(&input).unwrap()).unwrap(),
+            wire,
+            "{symbol}"
+        );
+        assert_eq!(
+            terminal(false, false, 1).encode_key(&input).unwrap(),
+            kitty.as_bytes(),
+            "{symbol} under the Kitty keyboard protocol"
+        );
+    }
+}
+
+#[test]
+fn an_alt_symbol_without_a_control_byte_leaves_its_encoding_to_the_server() {
+    for (modifiers, mods) in [
+        (
+            Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            },
+            "shift+ctrl+alt",
+        ),
+        (
+            Modifiers {
+                platform: true,
+                alt: true,
+                ..Default::default()
+            },
+            "shift+alt+super",
+        ),
+    ] {
+        let stroke = Keystroke {
+            key: "&".into(),
+            key_char: None,
+            modifiers,
+        };
+        let input = direct_key(&stroke, true, false, KeyAction::Press).unwrap();
+        assert_eq!(
+            serde_json::to_value(to_wire(&input).unwrap()).unwrap(),
+            serde_json::json!({
+                "key": "digit_7", "mods": mods, "consumed_mods": "", "text": "",
+                "unshifted_codepoint": 0, "composing": false, "action": "press"
+            })
+        );
+    }
 }
 
 #[test]

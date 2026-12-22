@@ -37,9 +37,9 @@ impl Chord {
             "unidentified" => return None,
             _ if rest.len() == 1 && rest.as_bytes()[0].is_ascii_graphic() => {
                 let c = rest.chars().next()?;
-                if let Some(i) = r#"~!@#$%^&*()_+{}|:"<>?"#.find(c) {
+                if let Some(unshifted) = us_key_of_shifted_symbol(c) {
                     mods = mods | Modifiers::SHIFT;
-                    Key::Character(char::from(br#"`1234567890-=[]\;',./"#[i]))
+                    Key::Character(unshifted)
                 } else {
                     Key::Character(c)
                 }
@@ -63,6 +63,11 @@ impl Chord {
         );
         Some(Self(input.key, mods))
     }
+}
+
+pub fn us_key_of_shifted_symbol(symbol: char) -> Option<char> {
+    let index = r#"~!@#$%^&*()_+{}|:"<>?"#.find(symbol)?;
+    br#"`1234567890-=[]\;',./"#.get(index).copied().map(char::from)
 }
 
 const MODIFIERS: &[(&str, Modifiers)] = &[

@@ -1250,7 +1250,7 @@ impl TerminalView {
             };
             let release_id = pending
                 .as_ref()
-                .map(|(keystroke, _, _)| keystroke.key.clone());
+                .map(|(keystroke, _, _)| super::input::ghostty_release_id(keystroke));
             let input = pending
                 .as_ref()
                 .map(|(keystroke, action, prefer_character_input)| {
@@ -2668,6 +2668,41 @@ mod tests {
                 .unwrap();
         }
 
+        fn wait_bound(&self, chord: &str) {
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            loop {
+                let keymap = self
+                    .owner_link
+                    .call("client.keymap", serde_json::json!({}), Self::PATIENCE)
+                    .unwrap();
+                if keymap["bindings"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["key"] == chord))
+                {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{chord}: {keymap}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
+        fn pane_ratios(&self) -> Vec<f64> {
+            let view = self
+                .owner_link
+                .call(
+                    "workspace.view",
+                    serde_json::json!({"workspace_id":self.workspace}),
+                    Self::PATIENCE,
+                )
+                .unwrap();
+            view["tabs"][0]["root"]["children"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the tab is split: {view}"))
+                .iter()
+                .map(|child| child["ratio"].as_f64().expect("a ratio"))
+                .collect()
+        }
+
         pub(crate) fn open_tab(&self) -> (u64, paneflow_config::schema::SessionId) {
             use serde_json::json;
             self.act("new_tab");
@@ -3551,6 +3586,359 @@ mod tests {
                 "{shortcut}"
             );
         }
+    }
+
+    fn delivered(modifiers: &str, key: &str, key_char: Option<&str>) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control: modifiers.contains("ctrl"),
+                alt: modifiers.contains("alt"),
+                shift: modifiers.contains("shift"),
+                platform: modifiers.contains("cmd"),
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: key_char.map(Into::into),
+        }
+    }
+
+    #[gpui::test]
+    fn a_shifted_symbol_typed_in_a_terminal_reaches_the_server_once_as_its_chord(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_host::client_key::Chord;
+
+        for (typed, keystroke, chord, bytes) in [
+            (
+                "Ctrl+Shift+= on Windows and macOS",
+                delivered("ctrl", "+", None),
+                "ctrl-shift-=",
+                "",
+            ),
+            (
+                "Ctrl+Shift+= on Linux, or Ctrl and the unshifted + of a German keyboard",
+                delivered("ctrl", "+", Some("+")),
+                "ctrl-shift-=",
+                "",
+            ),
+            (
+                "Cmd+Shift+= on macOS",
+                delivered("cmd", "+", None),
+                "cmd-shift-=",
+                "",
+            ),
+            (
+                "Ctrl+Shift+-, or Ctrl and the unshifted _ of a French keyboard",
+                delivered("ctrl", "_", None),
+                "ctrl-shift--",
+                "\x1f",
+            ),
+            (
+                "Ctrl+Shift+8, or Ctrl+Shift and the + key of a German keyboard",
+                delivered("ctrl", "*", Some("*")),
+                "ctrl-shift-8",
+                "",
+            ),
+            (
+                "Ctrl+Shift+2",
+                delivered("ctrl", "@", None),
+                "ctrl-shift-2",
+                "",
+            ),
+            (
+                "Ctrl+Shift+6",
+                delivered("ctrl", "^", None),
+                "ctrl-shift-6",
+                "\x1e",
+            ),
+            (
+                "Ctrl+Shift+`",
+                delivered("ctrl", "~", None),
+                "ctrl-shift-`",
+                "\x1e",
+            ),
+            (
+                "Ctrl+Shift+/",
+                delivered("ctrl", "?", Some("?")),
+                "ctrl-shift-/",
+                "\x7f",
+            ),
+            (
+                "Ctrl+Alt+Shift+-",
+                delivered("ctrl-alt", "_", None),
+                "ctrl-alt-shift--",
+                "\x1b\x1f",
+            ),
+            (
+                "Alt+Shift+.",
+                delivered("alt", ">", Some(">")),
+                "alt-shift-.",
+                "\x1b>",
+            ),
+        ] {
+            let keys = type_with_option(true, keystroke, cx);
+            let chords: Vec<_> = keys.iter().map(Chord::from_input).collect();
+            assert_eq!(chords, vec![Chord::parse(chord)], "{typed}: {keys:?}");
+            assert_eq!(
+                encoded_presses(&keys, true),
+                vec![bytes.as_bytes().to_vec()],
+                "{typed}, bound to nothing, in a shell"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_unbound_alt_shortcut_on_an_azerty_digit_key_types_nothing_in_a_shell(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use paneflow_host::client_key::Chord;
+
+        for (typed, keystroke, chord) in [
+            (
+                "Ctrl+Alt+& on Windows",
+                delivered("ctrl-alt", "&", None),
+                "ctrl-alt-shift-7",
+            ),
+            (
+                "Ctrl+Alt+& on Linux",
+                delivered("ctrl-alt", "&", Some("&")),
+                "ctrl-alt-shift-7",
+            ),
+            (
+                "Ctrl+Alt+\" on Linux",
+                delivered("ctrl-alt", "\"", Some("\"")),
+                "ctrl-alt-shift-'",
+            ),
+            (
+                "Cmd+Option+& on macOS",
+                delivered("cmd-alt", "&", None),
+                "cmd-alt-shift-7",
+            ),
+            (
+                "Cmd+Option+_ on macOS",
+                delivered("cmd-alt", "_", None),
+                "cmd-alt-shift--",
+            ),
+        ] {
+            for option_as_meta in [true, false] {
+                let keys = type_with_option(option_as_meta, keystroke.clone(), cx);
+                let chords: Vec<_> = keys.iter().map(Chord::from_input).collect();
+                assert_eq!(chords, vec![Chord::parse(chord)], "{typed}: {keys:?}");
+                assert_eq!(
+                    encoded_presses(&keys, option_as_meta),
+                    vec![Vec::<u8>::new()],
+                    "{typed}, option_as_meta {option_as_meta}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn alt_space_typed_in_a_shell_sends_escape_then_a_space(cx: &mut gpui::TestAppContext) {
+        for (keystroke, bytes) in [
+            (delivered("alt", "space", None), "\x1b "),
+            (delivered("alt", "space", Some(" ")), "\x1b "),
+            (delivered("ctrl", "space", None), "\0"),
+            (delivered("cmd-alt", "space", None), ""),
+        ] {
+            let typed = format!("{keystroke:?}");
+            let keys = type_with_option(true, keystroke, cx);
+            assert_eq!(
+                encoded_presses(&keys, true),
+                vec![bytes.as_bytes().to_vec()],
+                "{typed}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_symbol_typed_as_text_stays_text(cx: &mut gpui::TestAppContext) {
+        use paneflow_host::client_key::Chord;
+
+        let composed_with_option = if cfg!(target_os = "macos") {
+            "|"
+        } else {
+            "\x1b|"
+        };
+        for (typed, keystroke, bytes) in [
+            ("a plain +", delivered("", "+", Some("+")), "+"),
+            ("AltGr on Linux", delivered("", "{", Some("{")), "{"),
+            (
+                "Option on macOS",
+                delivered("alt", "|", Some("|")),
+                composed_with_option,
+            ),
+        ] {
+            let text = keystroke.key.clone();
+            let keys = type_with_option(false, keystroke, cx);
+            assert_eq!(keys.len(), 1, "{typed}: {keys:?}");
+            assert_eq!(keys[0].text, text, "{typed}");
+            assert_eq!(
+                keys[0].key,
+                paneflow_terminal_ghostty::Key::Unidentified,
+                "{typed}"
+            );
+            assert_eq!(
+                encoded_presses(&keys, false),
+                vec![bytes.as_bytes().to_vec()],
+                "{typed}"
+            );
+        }
+
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        focus_terminal(&terminal, cx);
+        redraw(cx);
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: delivered("ctrl-alt", "<", Some("|")),
+            is_held: false,
+            prefer_character_input: true,
+        });
+        terminal.update(cx, |view, cx| view.commit_text("|", cx));
+        let keys = terminal.read_with(cx, |view, _| view.terminal.queued_key_input_for_test());
+        assert_eq!(
+            keys.iter().map(|key| key.text.as_str()).collect::<Vec<_>>(),
+            ["|"],
+            "AltGr on Windows"
+        );
+        assert_ne!(
+            keys.iter().find_map(Chord::from_input),
+            Chord::parse("ctrl-alt-shift-,"),
+            "AltGr on Windows types a symbol, it is not a shortcut"
+        );
+        assert_eq!(encoded_presses(&keys, true), vec![b"|".to_vec()]);
+    }
+
+    #[gpui::test]
+    fn a_symbol_shortcut_is_released_whichever_of_shift_and_the_symbol_comes_up_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for up in ["-", "_"] {
+            let (terminal, _host, cx) = hosted_terminal(cx);
+            focus_terminal(&terminal, cx);
+            redraw(cx);
+            let what = format!("ctrl and _, then {up} comes up");
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: delivered("ctrl", "_", None),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: delivered("", up, None),
+            });
+            terminal.read_with(cx, |view, _| {
+                assert!(view.ghostty_pressed_keys.is_empty(), "{what}");
+                assert_eq!(
+                    view.terminal
+                        .queued_key_input_for_test()
+                        .iter()
+                        .map(|key| key.action)
+                        .collect::<Vec<_>>(),
+                    [
+                        paneflow_terminal_ghostty::KeyAction::Press,
+                        paneflow_terminal_ghostty::KeyAction::Release
+                    ],
+                    "{what}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_equalize_shortcut_typed_in_a_terminal_evens_the_panes_on_the_server(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let other_platform_chord = if cfg!(target_os = "macos") {
+            "ctrl-shift-="
+        } else {
+            "cmd-shift-="
+        };
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            paneflow_home::init_lua_path_in(home.path()),
+            format!("paneflow.bind('{other_platform_chord}', 'split_equalize')\n"),
+        )
+        .unwrap();
+        let shared = SharedTerminal::start_in(home.path());
+        shared.wait_bound(other_platform_chord);
+        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        focus_terminal(&terminal, cx);
+        redraw(cx);
+        let even = |ratios: &[f64]| ratios.iter().all(|ratio| (ratio - ratios[0]).abs() < 0.001);
+
+        shared.act("split_vertically");
+        for (panes, platform, modifiers, key_char) in [
+            (3, "Windows", "ctrl", None),
+            (4, "Linux", "ctrl", Some("+")),
+            (5, "macOS", "cmd", None),
+        ] {
+            shared.act("split_vertically");
+            let split = shared.pane_ratios();
+            assert_eq!(split.len(), panes, "{split:?}");
+            assert!(!even(&split), "a split leaves uneven panes: {split:?}");
+
+            let keystroke = delivered(modifiers, "+", key_char);
+            cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+            let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
+            loop {
+                cx.run_until_parked();
+                let ratios = shared.pane_ratios();
+                if even(&ratios) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the equalize shortcut, as {platform} delivers it, evens the panes: {ratios:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        drop(terminal);
+        cx.run_until_parked();
+        shared.stop();
+    }
+
+    #[gpui::test]
+    fn a_program_reads_ctrl_underscore_and_alt_space_once_and_nothing_for_an_unbound_alt_symbol(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let shared = SharedTerminal::start();
+        let (terminal, _host, cx) = hosted_terminal_built_by(cx, shared.viewer());
+        SharedTerminal::wait_attached(&terminal, cx);
+        redraw(cx);
+        focus_terminal(&terminal, cx);
+        redraw(cx);
+        #[cfg(windows)]
+        let (line, read) = (
+            "powershell -NoProfile -Command \"[Console]::Write('PF_'+'READY');while($true){[Console]::Write('<'+[int][Console]::ReadKey($true).KeyChar+'>')}\"\r",
+            "PF_READY<31><32><120>",
+        );
+        #[cfg(unix)]
+        let (line, read) = (
+            "stty raw -echo; printf 'PF_%s' READY; cat -uv\r",
+            "PF_READY^_^[ x",
+        );
+        terminal.update(cx, |view, _| {
+            assert!(matches!(
+                view.terminal.write_to_pty(line.as_bytes().to_vec()),
+                crate::terminal::pty_session::BackendInputResult::Accepted
+            ));
+        });
+        shows(&terminal, cx, "PF_READY");
+
+        cx.update(|window, cx| window.dispatch_keystroke(delivered("ctrl-alt", "&", None), cx));
+        cx.update(|window, cx| window.dispatch_keystroke(delivered("ctrl", "_", None), cx));
+        cx.update(|window, cx| window.dispatch_keystroke(delivered("alt", "space", None), cx));
+        cx.update(|window, cx| window.dispatch_keystroke(delivered("", "x", None), cx));
+        shows(&terminal, cx, read);
+
+        drop(terminal);
+        cx.run_until_parked();
+        shared.stop();
     }
 
     #[gpui::test]
