@@ -901,7 +901,7 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
 
 #[cfg(target_os = "macos")]
 pub fn process_argv(pid: u32) -> Option<Vec<String>> {
-    parse_procargs2(&kernel_process_arguments(pid)?)
+    parse_procargs2(&paneflow_peer::kernel_process_arguments(pid)?)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -930,42 +930,6 @@ fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
         cursor = cursor.checked_add(end + 1)?;
     }
     Some(argv)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn kernel_process_arguments(pid: u32) -> Option<Vec<u8>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
-    let mut size: libc::size_t = 0;
-    if unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            std::ptr::null_mut(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    } != 0
-        || size == 0
-    {
-        return None;
-    }
-    let mut buffer = vec![0u8; size];
-    if unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            buffer.as_mut_ptr().cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    } != 0
-    {
-        return None;
-    }
-    buffer.truncate(size);
-    Some(buffer)
 }
 
 #[cfg(windows)]

@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod launched_link;
 mod lineage;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -21,6 +23,8 @@ mod start_time;
 mod windows;
 
 pub use lineage::{Ancestor, LeaderStamp, Lineage, LineageReader, LiveLineage};
+#[cfg(target_os = "macos")]
+pub use macos::{kernel_process_arguments, process_executable};
 pub use membership::{Membership, PaneLeader, classify};
 #[cfg(unix)]
 pub use start_time::process_session;

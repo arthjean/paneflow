@@ -4,6 +4,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use crate::launched_link::{launch_path, launched_link};
 use crate::membership::{ProcessFacts, ProcessTable};
 use crate::{PeerIdentity, PeerRead, PeerSource};
 
@@ -187,6 +188,61 @@ pub(crate) fn read(socket: BorrowedFd<'_>) -> PeerRead {
     })
 }
 
+pub fn process_executable(pid: u32) -> Option<PathBuf> {
+    let signed = i32::try_from(pid).ok()?;
+    let mut buffer = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+    let written = unsafe {
+        libc::proc_pidpath(
+            signed,
+            buffer.as_mut_ptr().cast::<libc::c_void>(),
+            PROC_PIDPATHINFO_MAXSIZE as u32,
+        )
+    };
+    let written = usize::try_from(written)
+        .ok()
+        .filter(|written| *written > 0)?;
+    buffer.truncate(written);
+    let image = PathBuf::from(OsString::from_vec(buffer));
+    Some(launched_link(image, || {
+        launch_path(&kernel_process_arguments(pid)?)
+    }))
+}
+
+pub fn kernel_process_arguments(pid: u32) -> Option<Vec<u8>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || size == 0
+    {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast::<libc::c_void>(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    buffer.truncate(size);
+    Some(buffer)
+}
+
 pub(crate) struct LiveTable;
 
 impl ProcessTable for LiveTable {
@@ -237,22 +293,7 @@ impl ProcessTable for LiveTable {
                 .collect();
             (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
         });
-        let mut buffer = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
-        let written = unsafe {
-            libc::proc_pidpath(
-                signed,
-                buffer.as_mut_ptr().cast::<libc::c_void>(),
-                PROC_PIDPATHINFO_MAXSIZE as u32,
-            )
-        };
-        let executable = usize::try_from(written)
-            .ok()
-            .filter(|written| *written > 0)
-            .map(|written| {
-                buffer.truncate(written);
-                PathBuf::from(OsString::from_vec(buffer))
-            });
-        (name, executable)
+        (name, process_executable(pid))
     }
 }
 

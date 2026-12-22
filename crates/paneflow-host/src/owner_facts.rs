@@ -297,28 +297,14 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    const PATH_BUFFER_BYTES: usize = 4 * 1024;
-
     pub fn executable(pid: u32) -> Option<String> {
-        let pid = libc::c_int::try_from(pid).ok()?;
-        let mut buffer = vec![0u8; PATH_BUFFER_BYTES];
-        let written = unsafe {
-            libc::proc_pidpath(
-                pid,
-                buffer.as_mut_ptr().cast::<libc::c_void>(),
-                buffer.len() as u32,
-            )
-        };
-        let written = usize::try_from(written)
-            .ok()
-            .filter(|written| *written > 0)?;
-        buffer.truncate(written);
-        let path = String::from_utf8(buffer).ok()?;
-        path.starts_with('/').then_some(path)
+        let path = paneflow_peer::process_executable(pid)?;
+        let path = path.to_str()?;
+        path.starts_with('/').then(|| path.to_owned())
     }
 
     pub fn environment_variables(pid: u32) -> Option<Vec<String>> {
-        let buffer = crate::process::kernel_process_arguments(pid)?;
+        let buffer = paneflow_peer::kernel_process_arguments(pid)?;
         super::procargs2_environment(&buffer)
     }
 
