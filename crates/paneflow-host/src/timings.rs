@@ -48,6 +48,11 @@ impl HostTimings {
         paced(self.follow_keepalive)
     }
 
+    pub(crate) fn launch_write_window(&self) -> Duration {
+        self.launch_response_budget
+            .max(self.critical_write_deadline)
+    }
+
     pub fn scan_period(&self) -> Duration {
         paced(self.viewport_scan_interval)
     }

@@ -8,6 +8,7 @@ use paneflow_program_resume::{
 use super::*;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
+const HELD_WRITE: Duration = Duration::from_secs(1);
 
 fn tool() -> String {
     if cfg!(windows) {
@@ -190,6 +191,24 @@ impl Pane {
         self.host = Some(open_host(self.home.path(), self.timings));
     }
 
+    fn is_killed_with_its_host_as_the_disk_stands(&mut self) {
+        let path = crate::manifest::manifest_path(self.home.path(), &self.session);
+        let left_on_disk = std::fs::read(&path).unwrap();
+        self.host().set_barrier(Arc::new(|_| {}));
+        self.host.take().unwrap().request_shutdown(true).unwrap();
+        std::fs::write(&path, left_on_disk).unwrap();
+        self.host = Some(open_host(self.home.path(), self.timings));
+    }
+
+    fn loses_its_shell(&self) {
+        let shell = self
+            .home
+            .path()
+            .join("missing")
+            .join(Path::new(&tool()).file_name().unwrap());
+        self.change(|manifest| manifest.launch.shell = shell.display().to_string());
+    }
+
     fn summary(&self) -> SessionSummary {
         self.host().inspect(&self.session).unwrap()
     }
@@ -271,6 +290,38 @@ impl Pane {
     fn restart(&self) -> Result<SessionSummary, HostError> {
         self.host()
             .restart_with(&self.session, None, self.restart_request().as_ref())
+    }
+
+    fn restart_through_a_client(&self) -> Result<SessionSummary, String> {
+        let endpoint = endpoint(self.home.path());
+        let server =
+            crate::server::ServerHandle::spawn(Arc::clone(self.host()), endpoint.clone()).unwrap();
+        let request = self.restart_request().unwrap();
+        let answer = crate::HostClient::connect(&endpoint, &crate::ClientHello::local("restart"))
+            .unwrap()
+            .restart_resuming(&self.session, None, &request)
+            .map_err(|error| error.to_string());
+        drop(server);
+        answer
+    }
+
+    fn before_the_write_of_a_failed_launch(
+        &self,
+        step: impl Fn(&Arc<SessionHost>) + Send + Sync + 'static,
+    ) {
+        let host = Arc::downgrade(self.host());
+        let session = self.session.clone();
+        self.host().set_barrier(Arc::new(move |point| {
+            let host = host.upgrade().unwrap();
+            if point == Barrier::ManifestPersist
+                && matches!(
+                    host.inspect(&session).unwrap().manifest.lifecycle,
+                    SessionLifecycle::Failed { .. }
+                )
+            {
+                step(&host);
+            }
+        }));
     }
 
     fn command_the_launcher_receives(&self) -> Option<Vec<String>> {
@@ -488,12 +539,7 @@ fn a_host_lost_between_the_child_report_and_the_start_notice_resumes_only_the_ch
 #[test]
 fn a_launch_that_fails_closes_its_attempt_and_the_next_host_resumes_the_program() {
     let mut pane = Pane::that_ran("first");
-    let shell = pane
-        .home
-        .path()
-        .join("missing")
-        .join(Path::new(&tool()).file_name().unwrap());
-    pane.change(|manifest| manifest.launch.shell = shell.display().to_string());
+    pane.loses_its_shell();
     let failed = pane.restart();
     assert!(
         matches!(failed, Err(HostError::SpawnFailed { .. })),
@@ -514,23 +560,102 @@ fn a_launch_that_fails_closes_its_attempt_and_the_next_host_resumes_the_program(
 }
 
 #[test]
-fn a_restart_whose_write_fails_closes_its_attempt_and_the_next_host_resumes_the_program() {
+fn a_host_killed_once_it_answered_that_a_shell_did_not_start_leaves_the_program_to_the_next() {
+    let mut pane = Pane::that_ran("first");
+    pane.loses_its_shell();
+    pane.before_the_write_of_a_failed_launch(|host| {
+        host.persistence.spawn_exclusive(|| {
+            std::thread::sleep(HELD_WRITE);
+            Ok(())
+        });
+    });
+    let refused = pane.restart();
+    let on_disk = pane.words_on_disk();
+    pane.is_killed_with_its_host_as_the_disk_stands();
+    assert!(
+        matches!(refused, Err(HostError::SpawnFailed { .. })),
+        "{refused:?}"
+    );
+    pane.change(|manifest| manifest.launch.shell = tool());
+    assert_eq!(
+        (pane.resumed_by_the_next_host(), on_disk),
+        (command("first"), saved("first", true))
+    );
+}
+
+#[test]
+fn a_host_killed_once_it_answered_that_a_restart_was_undone_leaves_the_program_to_the_next() {
     let mut pane = Pane::with_timings(
         "first",
         HostTimings {
-            critical_write_deadline: Duration::from_secs(2),
+            critical_write_deadline: Duration::from_secs(3),
+            launch_response_budget: OUTCOME_DEADLINE,
             ..HostTimings::DEFAULT
         },
     );
     pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
     pane.host().persistence.spawn_exclusive(move || {
-        let _ = release_rx.recv_timeout(OUTCOME_DEADLINE);
+        let _ = held.recv_timeout(OUTCOME_DEADLINE);
         Ok(())
     });
-    let failed = pane.restart();
-    assert!(matches!(failed, Err(HostError::Storage(_))), "{failed:?}");
-    release_tx.send(()).unwrap();
+    let host = Arc::downgrade(pane.host());
+    let session = pane.session.clone();
+    let release = Mutex::new(Some(release));
+    let before = pane.summary().manifest.generation;
+    pane.host().set_barrier(Arc::new(move |point| {
+        let host = host.upgrade().unwrap();
+        if point != Barrier::ManifestPersist
+            || host.inspect(&session).unwrap().manifest.generation != before
+        {
+            return;
+        }
+        let Some(release) = release.lock().unwrap().take() else {
+            return;
+        };
+        host.persistence.spawn_exclusive(|| {
+            std::thread::sleep(HELD_WRITE);
+            Ok(())
+        });
+        release.send(()).unwrap();
+        let path = crate::manifest::manifest_path(&host.home, &session);
+        wait_for("the late write of the undone restart", || {
+            let saved = crate::manifest::read_manifest(&path).ok()?;
+            (saved.generation != before).then_some(())
+        });
+    }));
+    let refused = pane.restart();
+    let on_disk = pane.words_on_disk();
+    pane.is_killed_with_its_host_as_the_disk_stands();
+    assert!(matches!(refused, Err(HostError::Storage(_))), "{refused:?}");
+    assert_eq!(
+        (pane.resumed_by_the_next_host(), on_disk),
+        (command("first"), saved("first", true))
+    );
+}
+
+fn held_until_released(host: &SessionHost) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    host.persistence.spawn_exclusive(move || {
+        let _ = held.recv_timeout(OUTCOME_DEADLINE);
+        Ok(())
+    });
+    release
+}
+
+#[test]
+fn a_client_reads_that_a_restart_admitted_late_on_a_stalled_disk_is_undone_and_not_saved_yet() {
+    let mut pane = Pane::that_ran("first");
+    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let release = held_until_released(pane.host());
+    let admission = pane.timings.launch_admission_deadline;
+    pane.host().set_barrier(Arc::new(move |point| {
+        if point == Barrier::RestartChecked {
+            std::thread::sleep(admission);
+        }
+    }));
+    let answer = pane.restart_through_a_client();
+    release.send(()).unwrap();
     pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
     let attempt = pane.summary().resume_attempt;
     let on_disk = pane.words_on_disk();
@@ -539,6 +664,81 @@ fn a_restart_whose_write_fails_closes_its_attempt_and_the_next_host_resumes_the_
         (command("first"), saved("first", true))
     );
     assert_eq!(attempt, None);
+    let answer = answer.unwrap_err();
+    assert!(
+        answer.contains("the previous state is not saved yet"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_client_reads_why_a_shell_did_not_start_after_a_slow_restart_on_a_stalled_disk() {
+    const SLOW_STEP: Duration = Duration::from_secs(3);
+    let mut pane = Pane::that_ran("first");
+    pane.loses_its_shell();
+    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let release = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&release);
+    let host = Arc::downgrade(pane.host());
+    let session = pane.session.clone();
+    pane.host().set_barrier(Arc::new(move |point| {
+        let host = host.upgrade().unwrap();
+        if point == Barrier::RestartChecked {
+            std::thread::sleep(SLOW_STEP);
+            host.persistence.spawn_exclusive(|| {
+                std::thread::sleep(SLOW_STEP);
+                Ok(())
+            });
+        } else if point == Barrier::ManifestPersist
+            && matches!(
+                host.inspect(&session).unwrap().manifest.lifecycle,
+                SessionLifecycle::Failed { .. }
+            )
+        {
+            *kept.lock().unwrap() = Some(held_until_released(&host));
+        }
+    }));
+    let answer = pane.restart_through_a_client();
+    drop(release.lock().unwrap().take());
+    pane.host().set_barrier(Arc::new(|_| {}));
+    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let on_disk = pane.words_on_disk();
+    pane.change(|manifest| manifest.launch.shell = tool());
+    assert_eq!(
+        (pane.resumed_by_the_next_host(), on_disk),
+        (command("first"), saved("first", true))
+    );
+    let answer = answer.unwrap_err();
+    assert!(answer.contains("this outcome is not saved yet"), "{answer}");
+}
+
+#[test]
+fn other_windows_learn_that_a_shell_did_not_start_before_the_disk_takes_it() {
+    let pane = Pane::that_ran("first");
+    pane.loses_its_shell();
+    pane.host().persistence.drain(OUTCOME_DEADLINE).unwrap();
+    let release = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&release);
+    pane.before_the_write_of_a_failed_launch(move |host| {
+        *kept.lock().unwrap() = Some(held_until_released(host));
+    });
+    let window = pane.host().follow_agents();
+    let answer = std::thread::scope(|scope| {
+        let restart = scope.spawn(|| pane.restart());
+        wait_for("the other window learning of the failure", || {
+            let frame = window.frames.recv_timeout(Duration::from_millis(25)).ok()?;
+            frame.to_string().contains("\"failed\"").then_some(())
+        });
+        drop(wait_for("the write being held", || {
+            release.lock().unwrap().take()
+        }));
+        restart.join().unwrap()
+    });
+    pane.host().unsubscribe_agents(window.id);
+    assert!(
+        matches!(&answer, Err(HostError::SpawnFailed { reason, .. }) if !reason.contains("not saved yet")),
+        "{answer:?}"
+    );
 }
 
 #[test]

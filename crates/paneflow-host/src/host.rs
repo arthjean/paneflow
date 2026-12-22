@@ -1562,6 +1562,8 @@ impl SessionHost {
 
     pub fn create(&self, mut request: CreateSession) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
+        let respond_by = requested + self.timings.launch_response_budget;
+        let write_by = requested + self.timings.launch_write_window();
         if let Some(asked) = request
             .env
             .remove(paneflow_config::schema::SANDBOX_REQUEST_ENV)
@@ -1706,7 +1708,7 @@ impl SessionHost {
                 ))
             })
             .and_then(|()| {
-                self.persist(&manifest, &durability, WriteClass::Critical)
+                self.persist_critical_before(&manifest, &durability, write_by)
                     .map_err(|error| {
                         HostError::Storage(format!("cannot write the session manifest: {error}"))
                     })
@@ -1796,7 +1798,7 @@ impl SessionHost {
             spec,
             SessionGeneration::FIRST,
             operation,
-            requested + self.timings.launch_response_budget,
+            respond_by,
         );
         if created.is_ok() {
             self.trim_terminated_records();
@@ -1854,6 +1856,8 @@ impl SessionHost {
         resume: Option<&ResumeRequest>,
     ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
+        let respond_by = requested + self.timings.launch_response_budget;
+        let write_by = requested + self.timings.launch_write_window();
         if self.is_shutting_down() {
             return Err(HostError::ShuttingDown);
         }
@@ -2113,7 +2117,7 @@ impl SessionHost {
         self.barrier(Barrier::RestartPersist);
         #[cfg(not(test))]
         self.barrier(());
-        if let Err(error) = self.persist(&manifest, &durability, WriteClass::Critical) {
+        if let Err(error) = self.persist_critical_before(&manifest, &durability, write_by) {
             let mut sessions = self.lock_sessions();
             if let Some(record) = sessions.get_mut(session)
                 && record
@@ -2128,8 +2132,14 @@ impl SessionHost {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = prior;
                 drop(sessions);
+                drop(ledger);
                 self.launch_slots.notify_all();
-                self.persist_final(&manifest, &durability);
+                if let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by)
+                {
+                    return Err(HostError::Storage(format!(
+                        "cannot write the restart of {session}: {error}; the previous state is not saved yet: {unsaved}"
+                    )));
+                }
             }
             return Err(HostError::Storage(format!(
                 "cannot write the restart of {session}; the previous state is kept: {error}"
@@ -2146,14 +2156,7 @@ impl SessionHost {
         }
         ledger.receipts.clear();
         drop(ledger);
-        self.launch(
-            session.clone(),
-            manifest,
-            spec,
-            next,
-            operation,
-            requested + self.timings.launch_response_budget,
-        )
+        self.launch(session.clone(), manifest, spec, next, operation, respond_by)
     }
 
     fn refuse_replacement(
@@ -2223,10 +2226,11 @@ impl SessionHost {
                 .workspace
                 .clone();
             if let Err(error) = self.open_pane_endpoint(&session, workspace.as_ref()) {
-                return Err(self.fail_launch(
+                return Err(self.refuse_launch(
                     &session,
                     operation,
                     format!("cannot create the sandboxed pane's endpoint: {error}"),
+                    respond_by,
                 ));
             }
         }
@@ -2242,7 +2246,9 @@ impl SessionHost {
         let observer = self.observer_for(Arc::clone(&manifest), durability, generation, token);
         let handle = match SessionRuntime::launch(spec, generation, observer) {
             Ok(handle) => handle,
-            Err(error) => return Err(self.fail_launch(&session, operation, error.0)),
+            Err(error) => {
+                return Err(self.refuse_launch(&session, operation, error.0, respond_by));
+            }
         };
         {
             let mut sessions = self.lock_sessions();
@@ -2273,7 +2279,9 @@ impl SessionHost {
             LaunchWait::Ready(runtime) | LaunchWait::Recovery(runtime) => {
                 self.commit_launch(&session, operation, runtime)
             }
-            LaunchWait::Failed(reason) => Err(self.fail_launch(&session, operation, reason)),
+            LaunchWait::Failed(reason) => {
+                Err(self.refuse_launch(&session, operation, reason, respond_by))
+            }
             LaunchWait::Pending(handle) => {
                 log::warn!(
                     "paneflow-host: session {session} did not start within {startup_wait:?}; the launch stays owned until it resolves"
@@ -2449,6 +2457,40 @@ impl SessionHost {
         operation: OperationId,
         reason: String,
     ) -> HostError {
+        if let Some((manifest, durability)) = self.close_failed_launch(session, operation, &reason)
+        {
+            self.persist_final(&manifest, &durability);
+        }
+        HostError::SpawnFailed {
+            session: session.clone(),
+            reason,
+        }
+    }
+
+    fn refuse_launch(
+        &self,
+        session: &SessionId,
+        operation: OperationId,
+        mut reason: String,
+        respond_by: Instant,
+    ) -> HostError {
+        if let Some((manifest, durability)) = self.close_failed_launch(session, operation, &reason)
+            && let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by)
+        {
+            reason = format!("{reason}; this outcome is not saved yet: {unsaved}");
+        }
+        HostError::SpawnFailed {
+            session: session.clone(),
+            reason,
+        }
+    }
+
+    fn close_failed_launch(
+        &self,
+        session: &SessionId,
+        operation: OperationId,
+        reason: &str,
+    ) -> Option<(Arc<Mutex<SessionManifest>>, Durability)> {
         let replaced = self.lock_sessions().get(session).is_some_and(|record| {
             record
                 .launch
@@ -2460,21 +2502,13 @@ impl SessionHost {
         }
         let snapshot = {
             let mut sessions = self.lock_sessions();
-            let Some(record) = sessions.get_mut(session) else {
-                return HostError::SpawnFailed {
-                    session: session.clone(),
-                    reason,
-                };
-            };
+            let record = sessions.get_mut(session)?;
             let owns = record
                 .launch
                 .as_ref()
                 .is_some_and(|launch| launch.operation == operation);
             if !owns {
-                return HostError::SpawnFailed {
-                    session: session.clone(),
-                    reason,
-                };
+                return None;
             }
             let launch_generation = record.launch.take().map(|launch| launch.generation);
             let mut guard = record
@@ -2483,7 +2517,7 @@ impl SessionHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if Some(guard.generation) == launch_generation {
                 guard.lifecycle = SessionLifecycle::Failed {
-                    reason: reason.clone(),
+                    reason: reason.to_owned(),
                 };
                 guard.updated_at_ms = now_ms();
                 let unlaunched = resume::close_unlaunched_attempt(
@@ -2500,19 +2534,14 @@ impl SessionHost {
             }
         };
         self.launch_slots.notify_all();
-        if let Some((manifest, durability, unlaunched)) = snapshot {
-            if let Some(attempt) = unlaunched {
-                crate::resume_launch::remove_attempt_files(&crate::resume_launch::handoff_path(
-                    &self.session_data_dir(session),
-                    &attempt,
-                ));
-            }
-            self.persist_final(&manifest, &durability);
+        let (manifest, durability, unlaunched) = snapshot?;
+        if let Some(attempt) = unlaunched {
+            crate::resume_launch::remove_attempt_files(&crate::resume_launch::handoff_path(
+                &self.session_data_dir(session),
+                &attempt,
+            ));
         }
-        HostError::SpawnFailed {
-            session: session.clone(),
-            reason,
-        }
+        Some((manifest, durability))
     }
 
     fn commit_launch(
@@ -3536,13 +3565,17 @@ impl SessionHost {
         class: WriteClass,
     ) -> Result<(), PersistError> {
         let outcome = self.persist_revision(manifest, durability, class);
+        self.announce_manifest(manifest);
+        outcome
+    }
+
+    fn announce_manifest(&self, manifest: &Arc<Mutex<SessionManifest>>) {
         let session = manifest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .session
             .clone();
         self.announce_session_change(&session);
-        outcome
     }
 
     fn persist_revision(
@@ -3551,6 +3584,21 @@ impl SessionHost {
         durability: &Durability,
         class: WriteClass,
     ) -> Result<(), PersistError> {
+        let record = self.next_manifest_revision(manifest, durability, class)?;
+        match class {
+            WriteClass::Critical => self
+                .persistence
+                .submit_and_wait(record, self.timings.critical_write_deadline),
+            WriteClass::Metadata | WriteClass::Final => self.persistence.submit(record),
+        }
+    }
+
+    fn next_manifest_revision(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        class: WriteClass,
+    ) -> Result<ManifestRevision, PersistError> {
         #[cfg(test)]
         self.barrier(Barrier::ManifestPersist);
         let (snapshot, revision) = {
@@ -3559,13 +3607,7 @@ impl SessionHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (guard.clone(), durability.next_revision())
         };
-        let record = ManifestRevision::encode(&snapshot, revision, durability, class)?;
-        match class {
-            WriteClass::Critical => self
-                .persistence
-                .submit_and_wait(record, self.timings.critical_write_deadline),
-            WriteClass::Metadata | WriteClass::Final => self.persistence.submit(record),
-        }
+        ManifestRevision::encode(&snapshot, revision, durability, class)
     }
 
     fn await_critical_durability(
@@ -3618,6 +3660,35 @@ impl SessionHost {
         if let Err(error) = self.persist(manifest, durability, WriteClass::Final) {
             log::warn!("paneflow-host: {error}");
         }
+    }
+
+    fn persist_critical_before(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        write_by: Instant,
+    ) -> Result<(), PersistError> {
+        let outcome = self
+            .next_manifest_revision(manifest, durability, WriteClass::Critical)
+            .and_then(|record| {
+                let remaining = write_by.saturating_duration_since(Instant::now());
+                self.persistence
+                    .submit_and_wait(record, remaining.min(self.timings.critical_write_deadline))
+            });
+        self.announce_manifest(manifest);
+        outcome
+    }
+
+    fn persist_final_before(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        respond_by: Instant,
+    ) -> Result<(), PersistError> {
+        self.announce_manifest(manifest);
+        let record = self.next_manifest_revision(manifest, durability, WriteClass::Final)?;
+        self.persistence
+            .submit_and_wait(record, respond_by.saturating_duration_since(Instant::now()))
     }
 
     fn persist_record(&self, session: &SessionId, class: WriteClass) -> Result<(), PersistError> {

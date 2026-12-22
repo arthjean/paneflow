@@ -326,13 +326,14 @@ impl Persistence {
             let size = record.bytes();
             let admitted = queue.queued_bytes.saturating_add(size) <= QUEUE_BUDGET_BYTES;
             if !admitted {
-                let queued = queue.queued_bytes;
-                drop(queue);
                 let error = PersistError::QueueFull {
-                    queued,
+                    queued: queue.queued_bytes,
                     budget: QUEUE_BUDGET_BYTES,
                 };
                 record.state.set_error(Some(error.to_string()));
+                if record.class == WriteClass::Final {
+                    retain_pending_final(&mut queue, record);
+                }
                 return Err(error);
             }
             queue.queued_bytes += size;
@@ -424,14 +425,7 @@ impl Persistence {
     pub fn drain(&self, deadline: Duration) -> Result<(), Vec<String>> {
         let started = Instant::now();
         {
-            let mut queue = self.lock();
-            let pending: Vec<_> = std::mem::take(&mut queue.pending_final)
-                .into_values()
-                .collect();
-            for record in pending {
-                queue.queued_bytes += record.bytes();
-                queue.ordered.push_back(Job::Manifest(record, None));
-            }
+            requeue_pending_finals(&mut self.lock());
         }
         self.shared.wake.notify_one();
         let (tx, rx) = sync_channel(1);
@@ -507,8 +501,16 @@ fn retain_pending_final(queue: &mut Queue, record: ManifestRevision) {
     }
 }
 
+fn requeue_pending_finals(queue: &mut Queue) {
+    for record in std::mem::take(&mut queue.pending_final).into_values() {
+        queue.queued_bytes += record.bytes();
+        queue.ordered.push_back(Job::Manifest(record, None));
+    }
+}
+
 fn writer_loop(home: &Path, shared: &Arc<Shared>) {
     let mut prefer_metadata = false;
+    let mut retry_at = None;
     loop {
         let next = {
             let mut queue = shared
@@ -516,6 +518,14 @@ fn writer_loop(home: &Path, shared: &Arc<Shared>) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
+                if queue.pending_final.is_empty() {
+                    retry_at = None;
+                } else if Instant::now()
+                    >= *retry_at.get_or_insert_with(|| Instant::now() + RETRY_INTERVAL)
+                {
+                    retry_at = None;
+                    requeue_pending_finals(&mut queue);
+                }
                 if let Some(job) = take_next(&mut queue, prefer_metadata) {
                     prefer_metadata = !prefer_metadata;
                     break Some(job);
@@ -523,28 +533,20 @@ fn writer_loop(home: &Path, shared: &Arc<Shared>) {
                 if queue.stopped {
                     break None;
                 }
-                let has_retries = !queue.pending_final.is_empty();
-                if has_retries {
-                    let (guard, timeout) = shared
-                        .wake
-                        .wait_timeout(queue, RETRY_INTERVAL)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    queue = guard;
-                    if timeout.timed_out() {
-                        let pending: Vec<_> = std::mem::take(&mut queue.pending_final)
-                            .into_values()
-                            .collect();
-                        for record in pending {
-                            queue.queued_bytes += record.bytes();
-                            queue.ordered.push_back(Job::Manifest(record, None));
-                        }
+                queue = match retry_at {
+                    Some(due) => {
+                        let remaining = due.saturating_duration_since(Instant::now());
+                        shared
+                            .wake
+                            .wait_timeout(queue, remaining)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .0
                     }
-                } else {
-                    queue = shared
+                    None => shared
                         .wake
                         .wait(queue)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                };
             }
         };
         let Some(job) = next else {
@@ -891,6 +893,43 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_final_revision_is_retried_while_another_session_keeps_writing() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Persistence::start(home.path()).unwrap();
+        let session = SessionId::new();
+        let state = Arc::new(SessionPersistence::default());
+        let path = manifest::manifest_path(home.path(), &session);
+        std::fs::create_dir_all(&path).unwrap();
+        let refused = service.submit_and_wait(
+            encode(&sample(&session, "final"), &state, WriteClass::Final),
+            CRITICAL_DEADLINE,
+        );
+        assert!(
+            matches!(refused, Err(PersistError::Storage(_))),
+            "{refused:?}"
+        );
+        std::fs::remove_dir(&path).unwrap();
+        let busy = SessionId::new();
+        let busy_state = Arc::new(SessionPersistence::default());
+        let deadline = Instant::now() + RETRY_INTERVAL * 4;
+        while stored_title(home.path(), &session).is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the kept revision was never retried"
+            );
+            service
+                .submit(encode(
+                    &sample(&busy, "busy"),
+                    &busy_state,
+                    WriteClass::Metadata,
+                ))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(service.report().pending_final_revisions, 0);
+    }
+
+    #[test]
     fn a_stalled_exclusive_job_times_out_the_waiter_without_losing_the_queue() {
         let home = tempfile::tempdir().unwrap();
         let service = Persistence::start(home.path()).unwrap();
@@ -914,6 +953,47 @@ mod tests {
             stored_title(home.path(), &session).as_deref(),
             Some("after stall")
         );
+    }
+
+    #[test]
+    fn a_final_revision_awaited_on_a_full_queue_is_retained_until_the_queue_drains() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Persistence::start(home.path()).unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        service.spawn_exclusive(move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            Ok(())
+        });
+        let filler = "x".repeat(QUEUE_BUDGET_BYTES / 16);
+        let mut admitted = 0;
+        while service
+            .submit(ManifestRevision {
+                manifest: filler.clone().into_bytes(),
+                ..encode(
+                    &sample(&SessionId::new(), "filler"),
+                    &Arc::new(SessionPersistence::default()),
+                    WriteClass::Critical,
+                )
+            })
+            .is_ok()
+        {
+            admitted += 1;
+            assert!(admitted <= 16, "the queue never filled");
+        }
+        let session = SessionId::new();
+        let state = Arc::new(SessionPersistence::default());
+        let refused = service.submit_and_wait(
+            encode(&sample(&session, "refused"), &state, WriteClass::Final),
+            CRITICAL_DEADLINE,
+        );
+        assert!(
+            matches!(refused, Err(PersistError::QueueFull { .. })),
+            "{refused:?}"
+        );
+        release_tx.send(()).unwrap();
+        service.drain(Duration::from_secs(30)).unwrap();
+        assert!(manifest::manifest_path(home.path(), &session).is_file());
+        assert_eq!(state.error(), None);
     }
 
     #[test]
