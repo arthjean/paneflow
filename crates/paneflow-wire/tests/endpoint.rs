@@ -422,6 +422,41 @@ const CUT_PAYLOAD: usize = 4 * 1024 * 1024;
 const CUT_BYTE: u8 = 7;
 const AFTER_THE_CUT: &[u8] = b"after the cut";
 
+fn local_pair() -> (Duplex, Duplex) {
+    let endpoint = endpoint();
+    let (accepted, streams) = channel();
+    let accepted = Mutex::new(accepted);
+    listen(&endpoint.path, move |stream| {
+        let _ = accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(stream);
+    });
+    let client = Duplex::connect(&endpoint.path, TIMEOUT).unwrap();
+    let server = Duplex::accepted(streams.recv_timeout(TIMEOUT).unwrap(), Vec::new()).unwrap();
+    (client, server)
+}
+
+#[cfg(unix)]
+fn within_the_test_deadline<T: Send + 'static>(
+    what: &str,
+    step: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (done, finished) = channel();
+    let step = std::thread::spawn(move || {
+        let _ = done.send(step());
+    });
+    match finished.recv_timeout(TIMEOUT * 2) {
+        Ok(outcome) => outcome,
+        Err(RecvTimeoutError::Timeout) => panic!("{what} never returned"),
+        Err(RecvTimeoutError::Disconnected) => match step.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => panic!("{what} ended without an outcome"),
+        },
+    }
+}
+
 fn drain_after(
     release: Receiver<()>,
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
@@ -449,10 +484,10 @@ fn assert_a_cut_send_breaks_the_link(
     let peer = send.peer();
     let cut = send
         .send_all(&vec![CUT_BYTE; CUT_PAYLOAD], Duration::from_millis(200))
-        .expect_err("a peer that stops reading times out with a partial write");
+        .expect_err("a payload the peer does not read in time is cut short");
     assert_eq!(cut.kind(), io::ErrorKind::TimedOut, "{cut}");
     assert!(peer.is_broken(), "a message cut short left the link open");
-    release.send(()).unwrap();
+    let _ = release.send(());
     let after = send
         .send_all(AFTER_THE_CUT, TIMEOUT)
         .expect_err("a link broken inside a message takes no further message");
@@ -468,22 +503,32 @@ fn assert_a_cut_send_breaks_the_link(
 
 #[test]
 fn a_local_send_cut_short_by_its_deadline_breaks_the_link() {
-    let endpoint = endpoint();
-    let (accepted, streams) = channel();
-    let accepted = Mutex::new(accepted);
-    listen(&endpoint.path, move |stream| {
-        let _ = accepted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send(stream);
-    });
-    let (recv, send) = Duplex::connect(&endpoint.path, TIMEOUT).unwrap().split();
-    let (mut server, _) = Duplex::accepted(streams.recv_timeout(TIMEOUT).unwrap(), Vec::new())
-        .unwrap()
-        .split();
+    let (client, server) = local_pair();
+    let (recv, send) = client.split();
+    let (mut server, _) = server.split();
     let (release, released) = channel();
     let drained = drain_after(released, move |chunk| {
         server.recv(chunk, Instant::now() + TIMEOUT)
+    });
+    assert_a_cut_send_breaks_the_link(send, recv, release, drained);
+}
+
+#[test]
+fn a_local_send_stops_at_its_deadline_while_the_peer_keeps_reading_slowly() {
+    let (client, server) = local_pair();
+    let (recv, send) = client.split();
+    let (mut server, _) = server.split();
+    let (release, released) = channel();
+    let drained = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let _ = released.recv_timeout(Duration::from_millis(25));
+            match server.recv(&mut chunk, Instant::now() + TIMEOUT) {
+                Ok(0) | Err(_) => return received,
+                Ok(read) => received.extend_from_slice(&chunk[..read]),
+            }
+        }
     });
     assert_a_cut_send_breaks_the_link(send, recv, release, drained);
 }
@@ -521,39 +566,27 @@ fn a_tcp_send_cut_short_by_its_deadline_breaks_the_link() {
 #[cfg(unix)]
 #[test]
 fn a_local_send_that_times_out_before_its_first_byte_keeps_the_link() {
-    use std::os::fd::AsRawFd;
-    let endpoint = endpoint();
-    let (accepted, streams) = channel();
-    let accepted = Mutex::new(accepted);
-    listen(&endpoint.path, move |stream| {
-        let _ = accepted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send(stream);
-    });
-    let (_recv, mut send) = Duplex::connect(&endpoint.path, TIMEOUT).unwrap().split();
-    let (mut server, _) = Duplex::accepted(streams.recv_timeout(TIMEOUT).unwrap(), Vec::new())
-        .unwrap()
-        .split();
+    let (client, server) = local_pair();
+    let (_recv, mut send) = client.split();
+    let (mut server, _) = server.split();
     let peer = send.peer();
-    let socket = peer.socket_fd().unwrap().as_raw_fd();
-    let mut filled = 0usize;
-    for size in [64 * 1024, 1] {
-        let bytes = vec![CUT_BYTE; size];
+    let patience = Duration::from_millis(200);
+    let (mut send, filled, full) = within_the_test_deadline("filling the socket", move || {
+        let mut filled = 0usize;
         loop {
-            let sent =
-                unsafe { libc::send(socket, bytes.as_ptr().cast(), size, libc::MSG_DONTWAIT) };
-            if sent < 0 {
-                let error = io::Error::last_os_error();
-                assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
-                break;
+            match send.send_all(&[CUT_BYTE], patience) {
+                Ok(()) => filled += 1,
+                Err(full) => return (send, filled, full),
             }
-            filled += usize::try_from(sent).unwrap();
         }
-    }
-    let unsent = send
-        .send_all(b"x", Duration::from_millis(200))
-        .expect_err("a full socket cannot take one more byte");
+    });
+    assert_eq!(full.kind(), io::ErrorKind::TimedOut, "{full}");
+    assert_ne!(filled, 0);
+    let (mut send, unsent) = within_the_test_deadline("a send on a full socket", move || {
+        let unsent = send.send_all(b"x", patience);
+        (send, unsent)
+    });
+    let unsent = unsent.expect_err("a full socket cannot take one more byte");
     assert_eq!(unsent.kind(), io::ErrorKind::TimedOut, "{unsent}");
     assert!(
         !peer.is_broken(),
@@ -571,8 +604,11 @@ fn a_local_send_that_times_out_before_its_first_byte_keeps_the_link() {
         }
         received
     });
-    send.send_all(b"tail", TIMEOUT).unwrap();
-    let received = drained.join().unwrap();
+    let _send = within_the_test_deadline("a send on a drained socket", move || {
+        send.send_all(b"tail", TIMEOUT).unwrap();
+        send
+    });
+    let received = within_the_test_deadline("draining the socket", move || drained.join().unwrap());
     assert_eq!(received.len(), expected);
     assert!(received[..filled].iter().all(|&byte| byte == CUT_BYTE));
     assert!(received.ends_with(b"tail"));

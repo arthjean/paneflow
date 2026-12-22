@@ -181,6 +181,30 @@ fn broken_off() -> io::Error {
     )
 }
 
+#[cfg(not(windows))]
+fn wait_until_ready(stream: &Stream, events: libc::c_short, deadline: Instant) -> io::Result<()> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    let whole_millis = remaining.as_nanos().div_ceil(1_000_000);
+    let Stream::UdSocket(socket) = stream;
+    let mut readiness = libc::pollfd {
+        fd: socket.as_fd().as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    let timeout = libc::c_int::try_from(whole_millis).unwrap_or(libc::c_int::MAX);
+    if unsafe { libc::poll(&mut readiness, 1, timeout) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 pub fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -195,6 +219,8 @@ impl Duplex {
         #[cfg(not(windows))]
         let transport = {
             use interprocess::TryClone;
+            use interprocess::local_socket::traits::Stream as _;
+            stream.set_nonblocking(true)?;
             Transport::Local {
                 recv: stream.try_clone()?,
                 send: stream.try_clone()?,
@@ -330,12 +356,17 @@ impl RecvHalf {
             }
             #[cfg(not(windows))]
             Transport::Local { recv, .. } => {
-                use interprocess::local_socket::traits::Stream as _;
                 use std::io::Read;
-                let Stream::UdSocket(socket) = recv;
-                let _ = socket.set_recv_timeout(Some(timeout));
+                let deadline = Instant::now() + timeout;
                 let mut reader = recv;
-                reader.read(buffer)
+                loop {
+                    match reader.read(buffer) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            wait_until_ready(recv, libc::POLLIN, deadline)?;
+                        }
+                        outcome => return outcome,
+                    }
+                }
             }
         }
     }
@@ -386,22 +417,15 @@ impl SendHalf {
             }
             #[cfg(not(windows))]
             Transport::Local { send, .. } => {
-                use interprocess::local_socket::traits::Stream as _;
                 use std::io::Write;
-                let Stream::UdSocket(socket) = send;
                 let deadline = Instant::now() + timeout;
                 let mut writer = send;
                 let mut written = 0;
                 while written < payload.len() {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    let outcome = if remaining.is_zero() {
-                        Err(unread_in_time())
-                    } else {
-                        socket
-                            .set_send_timeout(Some(remaining))
-                            .and_then(|()| writer.write(&payload[written..]))
-                    };
-                    match outcome {
+                    if written > 0 && Instant::now() >= deadline {
+                        return Err(SendFailure::after(written, unread_in_time()));
+                    }
+                    match writer.write(&payload[written..]) {
                         Ok(0) => {
                             return Err(SendFailure::after(
                                 written,
@@ -410,6 +434,10 @@ impl SendHalf {
                         }
                         Ok(count) => written += count,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            wait_until_ready(send, libc::POLLOUT, deadline)
+                                .map_err(|error| SendFailure::after(written, error))?;
+                        }
                         Err(error) => return Err(SendFailure::after(written, error)),
                     }
                 }
