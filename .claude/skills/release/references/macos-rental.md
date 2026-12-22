@@ -3,8 +3,8 @@
 The required macOS evidence comes from the hosted runner
 ([macOS on the hosted runner](persistent-qualification.md#macos-on-the-hosted-runner)).
 This runbook is the optional route that adds what a shared VM cannot give: a
-Scaleway Mac mini rented for 24 hours for dedicated-hardware performance, an
-interactive manual smoke on a physical Mac, and local-display latency.
+Scaleway Mac mini rented for 24 hours for an interactive manual smoke on a
+physical Mac.
 Everything that can be done without the Mac is done before the rental starts,
 so the paid window is spent on native evidence only. Its results add cells to
 the macOS report; they do not rewrite the hosted-runner verdicts. macOS
@@ -28,17 +28,15 @@ Rent only when every item holds at one candidate SHA:
    ref it names, so dispatch it on a branch whose tip is the candidate:
    `gh workflow run run_tests.yml --ref <branch>`, then check that the run's
    head SHA is the candidate SHA.
-3. `macos_qualification_package.yml` is green for the same SHA with the full
-   protocol:
-   `gh workflow run macos_qualification_package.yml -f candidate_ref=<sha> -f full_protocol=true`.
+3. `macos_qualification_package.yml` is green for the same SHA:
+   `gh workflow run macos_qualification_package.yml -f candidate_ref=<sha>`.
    Its artifact is kept 30 days; a package older than that must be rebuilt.
    The job summary shows the package SHA-256 and the preflight ledger.
 4. The current quote below has been re-read on the day of provisioning.
 
-Dispatched with `-f full_protocol=true`, the same workflow runs the full
-protocol, the W08 endurance rehearsal, and the host profiles from the
-extracted package on the hosted runner. That run is the required macOS
-evidence; a rental adds to it and never replaces a failing one.
+The same workflow runs the preflight from the extracted package on the hosted
+runner. That run is the required macOS evidence; a rental adds to it and never
+replaces a failing one.
 
 A candidate change after the package was built follows the invalidation
 table in the runbook: a change to the session lifecycle, IPC, or engine needs
@@ -53,13 +51,10 @@ file inside and a `.sha256` for the archive itself:
 |---|---|
 | `candidate/PaneFlow.app` | the candidate desktop and host, byte-identical to the release build the manifest hashes |
 | `candidate/candidate.json` | the candidate manifest (`scripts/candidate-manifest.sh`): SHA, `dirty: false`, desktop, host, fixture, embedded helpers, engine archive |
-| `candidate/bin/paneflow-session-fixture` | the deterministic fixture every workload drives |
-| `candidate/bin/persistent_baseline` | the prebuilt harness; `benchmarks/persistent.sh --prebuilt` runs it without Cargo |
-| `candidate/bin/paneflow-worker-replacement` | a second copy of the candidate desktop at another path, for the W04 and D-03 build replacement |
-| `profiling/candidate/paneflow-server`, `profiling/baseline/paneflow-host` | the server at the candidate and the host at the pre-refactor baseline `f881c8bc`, each under the name its build ships, with line tables and a packed dSYM for `sample` symbolication |
+| `candidate/bin/paneflow-session-fixture` | the deterministic fixture the sessions run |
+| `candidate/bin/paneflow-worker-replacement` | a second copy of the candidate desktop at another path, for the D-03 build replacement |
 | `scripts/` | `qualify-macos-preflight.sh`, `profile-host-macos.sh` |
-| `benchmarks/` | `persistent.sh` |
-| `PACKAGE.txt` | candidate and baseline SHAs, the workflow run, toolchain, runner, signing state |
+| `PACKAGE.txt` | candidate SHA, the workflow run, toolchain, runner, signing state |
 
 The package is signed only by the linker's ad-hoc signatures. It is not
 Developer ID signed or notarized, so a qualification from it says nothing
@@ -83,9 +78,7 @@ record the quote in the report.
 | M4-S | M4 | 16 GB / 256 GB | 0.22 | 5.28 |
 | M4-M | M4 | 32 GB / 1 TB | 0.29 | 6.96 |
 
-Use `M4-S` in `fr-par-1`. The workloads hold 50 sessions with desktop, host,
-and worker attached; the 8 GB M1 risks memory pressure that would distort the
-NFR-03 and NFR-05 decisions. Expected total: EUR 5.28 before VAT, about
+Use `M4-S` in `fr-par-1`. Expected total: EUR 5.28 before VAT, about
 EUR 6.34 with French VAT at 20 %, plus every hour the machine exists past the 24th. One
 IPv4 and one IPv6 address are included.
 
@@ -123,8 +116,8 @@ and the password.
 
 Log in once through VNC before anything else. GPUI needs the logged-in
 graphical session and its Metal device; a desktop started from a plain SSH
-shell has no window server. Run the preflight, the desktop cells, and the
-endurance run from a Terminal inside the VNC session. Keep the machine awake
+shell has no window server. Run the preflight and the desktop cells
+from a Terminal inside the VNC session. Keep the machine awake
 for the whole rental with `caffeinate -dimsu &` in that Terminal.
 
 ## Transfer and preflight
@@ -179,55 +172,25 @@ both must pass.
 
 ## Qualification commands
 
-Every command runs from the package root; results land in
-`benchmarks/results/` inside it. Each harness run creates and removes its own
-private home. Interactive cells use a dedicated home under
-`~/paneflow-qualification/homes/`, never `~/.paneflow`.
+Every command runs from the package root. Interactive cells use a dedicated
+home under `~/paneflow-qualification/homes/`, never `~/.paneflow`.
 
 | Evidence | Command |
 |---|---|
-| W01-W05 host only, full protocol | `benchmarks/persistent.sh --prebuilt candidate` |
-| W01-W05 host and worker | `benchmarks/persistent.sh --prebuilt candidate --with-worker` |
-| W01-W05 with the native desktop | `benchmarks/persistent.sh --prebuilt candidate --with-desktop` |
-| W04 build replacement | `benchmarks/persistent.sh --prebuilt candidate --worker-replacement candidate/bin/paneflow-worker-replacement` |
-| W08 endurance rehearsal (required) | `PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 12 --idle-minutes 4` |
-| W08 8-hour run (optional) | `benchmarks/persistent.sh --prebuilt candidate --with-desktop --endurance 480 --idle-minutes 30` |
-| Rerun after a failure | add `--prior benchmarks/results/<failed result>.json` |
-| Host profiles, memory | `scripts/profile-host-macos.sh profiling/<side>/<server> candidate/bin/paneflow-session-fixture memory ~/paneflow-qualification/evidence/profiles/memory <side>` for `baseline` (`paneflow-host`) and `candidate` (`paneflow-server`); the export below archives only `paneflow-qualification/evidence`, so a profile written elsewhere is lost at teardown |
-| Host profiles, CPU | the same with `cpu` and `~/paneflow-qualification/evidence/profiles/cpu`; `sample` writes `sample-idle-<side>.txt` and `sample-output-<side>.txt` |
-| Interactive D-cells and W07 | `PANEFLOW_HOME=~/paneflow-qualification/homes/d-cells candidate/PaneFlow.app/Contents/MacOS/paneflow` from the VNC Terminal, then the D-01 to D-11 table of the runbook |
+| Interactive D-cells | `PANEFLOW_HOME=~/paneflow-qualification/homes/d-cells candidate/PaneFlow.app/Contents/MacOS/paneflow` from the VNC Terminal, then the D-01 to D-11 table of the runbook |
 | Upgrade from the last release | install the latest published release DMG in a dedicated home, keep fixtures running, then start the candidate against that home |
 
-On macOS the harness samples resident memory, thread count, descriptor count,
-and per-thread CPU through `proc_pidinfo`, so W01, W05, and W08 decide their
-memory, thread, and descriptor thresholds natively. The profile driver adds
-`vmmap` physical footprint, `ps` thread counts, `lsof` descriptors, and
-`sample` call trees. NFR-08 echo timing is measured by the harness against a
-local monotonic clock; VNC latency is never a measurement.
+## Schedule
 
-## 24-hour schedule
-
-Elapsed from the moment the Mac is reachable:
-
-| Window | Work |
-|---|---|
-| Before rental | the gate above; package downloaded and verified on the operator machine |
-| Hours 0-2 | VNC login, `caffeinate`, transfer, preflight, first evidence fetch; environment capture |
-| Hours 2-6 | host-only, host and worker, and desktop full protocols; D-cells; upgrade cell |
-| Hours 6-10 | repeated short runs, W04 build replacement, baseline and candidate profiles |
-| Hours 10-12 | W08 endurance rehearsal, untouched except for the scheduled cycles |
-| Hours 12-22 | analysis, focused reruns with `--prior`, unresolved cases documented; the optional 8-hour run only if it ends before hour 22 |
-| Hours 22-24 | export and verify, cleanup, deletion once the 24-hour minimum lease has elapsed |
-
-Since PRD v1.5 the required W08 evidence is the rehearsal, as on Windows and
-Linux, so the active work fits in the first twelve hours; the lease still
-bills 24.
+Log in through VNC, start `caffeinate`, transfer the package, run the
+preflight, and fetch its evidence first. Then run the D-cells and the upgrade
+cell. Export, verify, and clean up, and delete the machine once the 24-hour
+minimum lease has elapsed.
 
 A delay, an unavailable machine, or a failure that consumes the window leaves
-the affected cells `pending`; arrange a separate rental rather than shortening
-a protocol. A fix produces a new candidate SHA, a new package, and a rerun of
-the cells its changed boundary invalidates. The rental ending is never a
-waiver.
+the affected cells `pending`. A fix produces a new candidate SHA, a new
+package, and a rerun of the cells its changed boundary invalidates. The rental
+ending is never a waiver.
 
 ## Export and teardown
 
@@ -235,7 +198,7 @@ On the Mac:
 
 ```bash
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-tar -czf ~/macos-evidence-$stamp.tar.gz -C ~ paneflow-qualification/evidence -C ~/paneflow-macos-qualification-<sha12> benchmarks/results PACKAGE.txt candidate/candidate.json
+tar -czf ~/macos-evidence-$stamp.tar.gz -C ~ paneflow-qualification/evidence -C ~/paneflow-macos-qualification-<sha12> PACKAGE.txt candidate/candidate.json
 shasum -a 256 ~/macos-evidence-$stamp.tar.gz >~/macos-evidence-$stamp.tar.gz.sha256
 ```
 
@@ -250,7 +213,6 @@ scw apple-silicon server list zone=fr-par-1
 ```
 
 The report records the deletion time and confirms the server is gone from the
-list and from the console's billing view. The measurement artifacts go under
-`benchmarks/results/`. Include the report in the commit message or
+list and from the console's billing view. Include the report in the commit message or
 pull request (RULES.md R6.4), with one row per
 required cell as the runbook requires.

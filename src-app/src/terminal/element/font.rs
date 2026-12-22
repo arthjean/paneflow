@@ -292,11 +292,6 @@ fn build_font(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn base_font() -> Font {
-    cached_font_config().font
-}
-
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 32.0;
 
@@ -567,18 +562,6 @@ fn face_from_tables(tables: &face_tables::FaceTables, size_device: f32) -> FaceM
         x_height: tables.x_height * scale,
         cap_height: tables.cap_height * scale,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn embedded_mono_cell_metrics(font_size: Pixels, scale_factor: f32) -> CellMetrics {
-    let tables = face_tables::embedded_face_tables(EMBEDDED_MONO_FAMILY)
-        .expect("the embedded mono font ships its face tables");
-    cell_metrics_from_face(
-        face_from_tables(&tables, font_size.as_f32() * scale_factor),
-        scale_factor,
-        DEFAULT_LINE_HEIGHT,
-        DEFAULT_CELL_WIDTH,
-    )
 }
 
 fn measure_face(window: &Window, font_id: FontId, size_device: f32) -> FaceMetrics {

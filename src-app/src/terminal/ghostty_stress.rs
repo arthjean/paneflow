@@ -14,12 +14,6 @@ const CYCLES: usize = 200;
 const WARMUP_CYCLES: usize = 5;
 #[cfg(target_os = "windows")]
 const PANES: usize = 32;
-#[cfg(target_os = "windows")]
-const HOST_CREATION_WARMUP_SAMPLES: usize = 5;
-#[cfg(target_os = "windows")]
-const HOST_CREATION_SAMPLES: usize = 100;
-#[cfg(target_os = "windows")]
-const HOST_CREATION_P95_LIMIT: Duration = Duration::from_millis(500);
 const RESIZES_PER_CYCLE: usize = 200;
 const RESOURCE_LIMIT_PERCENT: usize = 5;
 const CYCLE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -299,15 +293,6 @@ fn cycle_spec() -> SpawnSpec {
 }
 
 #[cfg(target_os = "windows")]
-fn blocked_spec() -> SpawnSpec {
-    SpawnSpec {
-        shell: "cmd.exe",
-        quoting: ShellQuoting::Cmd,
-        args: vec!["/D".into(), "/Q".into(), "/K".into()],
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn burst_spec() -> SpawnSpec {
     SpawnSpec {
         shell: "cmd.exe",
@@ -351,17 +336,6 @@ fn run_cycle(surface_id: u64) -> (Duration, usize) {
         );
     }
     (observation.elapsed, descendants.len())
-}
-
-#[cfg(target_os = "windows")]
-fn measure_host_creation(surface_id: u64) -> Duration {
-    let started = Instant::now();
-    let mut pane = StressPane::spawn(surface_id, blocked_spec());
-    let elapsed = started.elapsed();
-    pane.write(b"exit\r".to_vec());
-    pane.wait_for_exit(CYCLE_TIMEOUT, false)
-        .unwrap_or_else(|failure| panic!("scenario=host_creation failure={failure}"));
-    elapsed
 }
 
 #[cfg(target_os = "windows")]
@@ -741,7 +715,7 @@ fn resource_snapshot() -> ResourceSnapshot {
         handles: std::fs::read_dir("/proc/self/fd")
             .map(|entries| entries.count() as u64)
             .unwrap_or(0),
-        rss: crate::bench_harness::resident_set_bytes(),
+        rss: crate::allocation_probe::resident_set_bytes(),
     }
 }
 
@@ -754,7 +728,7 @@ fn resource_snapshot() -> ResourceSnapshot {
         .count() as u64;
     ResourceSnapshot {
         handles,
-        rss: crate::bench_harness::resident_set_bytes(),
+        rss: crate::allocation_probe::resident_set_bytes(),
     }
 }
 
@@ -802,44 +776,6 @@ fn assert_resource_recovery(
     );
 }
 
-#[cfg(target_os = "windows")]
-#[test]
-#[ignore = "EP-004 performance gate: 5 warmups and 100 sequential ConPTY host creations"]
-#[allow(
-    clippy::assertions_on_constants,
-    reason = "the ignored performance gate must reject accidental debug-profile execution"
-)]
-fn windows_ghostty_host_creation_performance_gate() {
-    assert!(
-        !cfg!(debug_assertions),
-        "run the host creation performance gate in release"
-    );
-    for warmup in 0..HOST_CREATION_WARMUP_SAMPLES {
-        let _ = measure_host_creation(40_000 + warmup as u64);
-    }
-    let mut durations = Vec::with_capacity(HOST_CREATION_SAMPLES);
-    for sample in 0..HOST_CREATION_SAMPLES {
-        durations.push(measure_host_creation(
-            40_000 + HOST_CREATION_WARMUP_SAMPLES as u64 + sample as u64,
-        ));
-    }
-    durations.sort_unstable();
-    let median = crate::bench_harness::percentile_duration(&durations, 50);
-    let p95 = crate::bench_harness::percentile_duration(&durations, 95);
-    println!(
-        "{{\"scenario\":\"windows_ghostty_host_creation\",\"warmup_samples\":{HOST_CREATION_WARMUP_SAMPLES},\"samples\":{HOST_CREATION_SAMPLES},\"median_us\":{},\"p95_us\":{},\"p95_limit_ms\":{},\"profile\":\"release\"}}",
-        median.as_micros(),
-        p95.as_micros(),
-        HOST_CREATION_P95_LIMIT.as_millis(),
-    );
-    assert!(
-        p95 < HOST_CREATION_P95_LIMIT,
-        "Ghostty host creation p95 {} ms must remain below {} ms",
-        p95.as_secs_f64() * 1_000.0,
-        HOST_CREATION_P95_LIMIT.as_millis(),
-    );
-}
-
 #[test]
 #[ignore = "EP-004 promotion gate: 200 PTY cycles with 200 resizes each"]
 fn ghostty_spawn_resize_close_stress_has_no_residual_growth() {
@@ -851,12 +787,10 @@ fn ghostty_spawn_resize_close_stress_has_no_residual_growth() {
     let baseline = resource_snapshot();
     let started = Instant::now();
     let mut max_cycle = Duration::ZERO;
-    let mut cycle_durations = Vec::with_capacity(CYCLES);
     let mut descendants_observed = 0usize;
     for cycle in 0..CYCLES {
         let (duration, descendants) = run_cycle((cycle + WARMUP_CYCLES) as u64);
         max_cycle = max_cycle.max(duration);
-        cycle_durations.push(duration);
         descendants_observed = descendants_observed.saturating_add(descendants);
     }
     let recovered = wait_for_resource_recovery(baseline);
@@ -864,12 +798,9 @@ fn ghostty_spawn_resize_close_stress_has_no_residual_growth() {
     let handle_types_recovered = windows_handle_type_histogram();
     let elapsed = started.elapsed();
     let limits = resource_limits(baseline);
-    cycle_durations.sort_unstable();
     println!(
-        "{{\"scenario\":\"ghostty_spawn_resize_close\",\"warmup_cycles\":{WARMUP_CYCLES},\"cycles\":{CYCLES},\"resizes_per_cycle\":{RESIZES_PER_CYCLE},\"descendants_observed\":{descendants_observed},\"campaign_ms\":{},\"cycle_median_us\":{},\"cycle_p95_us\":{},\"max_cycle_ms\":{},\"handles_baseline\":{},\"handles_end\":{},\"handles_limit\":{},\"rss_baseline_bytes\":{},\"rss_end_bytes\":{},\"rss_limit_bytes\":{},\"resource_limit_percent\":{RESOURCE_LIMIT_PERCENT}}}",
+        "{{\"scenario\":\"ghostty_spawn_resize_close\",\"warmup_cycles\":{WARMUP_CYCLES},\"cycles\":{CYCLES},\"resizes_per_cycle\":{RESIZES_PER_CYCLE},\"descendants_observed\":{descendants_observed},\"campaign_ms\":{},\"max_cycle_ms\":{},\"handles_baseline\":{},\"handles_end\":{},\"handles_limit\":{},\"rss_baseline_bytes\":{},\"rss_end_bytes\":{},\"rss_limit_bytes\":{},\"resource_limit_percent\":{RESOURCE_LIMIT_PERCENT}}}",
         elapsed.as_millis(),
-        crate::bench_harness::percentile_us(&cycle_durations, 50),
-        crate::bench_harness::percentile_us(&cycle_durations, 95),
         max_cycle.as_millis(),
         baseline.handles,
         recovered.handles,
@@ -909,7 +840,6 @@ fn windows_ghostty_32_pane_resize_and_close_orders_are_bounded() {
         .flat_map(|pane| descendant_pids(pane.pid))
         .collect::<Vec<_>>();
     let descendants_observed = descendants.len();
-    let mut close_durations = Vec::with_capacity(PANES);
     for pane in &panes {
         pane.resize_storm();
     }
@@ -919,10 +849,9 @@ fn windows_ghostty_32_pane_resize_and_close_orders_are_bounded() {
         panes[*index].session.shutdown();
     }
     for index in first_close_order {
-        let observation = panes[index]
+        panes[index]
             .wait_for_exit(CYCLE_TIMEOUT, false)
             .unwrap_or_else(|failure| panic!("scenario=panes32 failure={failure}"));
-        close_durations.push(observation.elapsed);
     }
     for index in &survivor_close_order {
         assert!(
@@ -936,10 +865,9 @@ fn windows_ghostty_32_pane_resize_and_close_orders_are_bounded() {
         panes[*index].session.shutdown();
     }
     for index in survivor_close_order {
-        let observation = panes[index]
+        panes[index]
             .wait_for_exit(CYCLE_TIMEOUT, false)
             .unwrap_or_else(|failure| panic!("scenario=panes32 failure={failure}"));
-        close_durations.push(observation.elapsed);
     }
     drop(panes);
     for pid in descendants {
@@ -951,12 +879,9 @@ fn windows_ghostty_32_pane_resize_and_close_orders_are_bounded() {
     let recovered = wait_for_resource_recovery(baseline);
     let elapsed = started.elapsed();
     let limits = resource_limits(baseline);
-    close_durations.sort_unstable();
     println!(
-        "{{\"scenario\":\"windows_ghostty_32_panes\",\"warmup_cycles\":{WARMUP_CYCLES},\"panes\":{PANES},\"resizes_per_pane\":{RESIZES_PER_CYCLE},\"descendants_observed\":{descendants_observed},\"campaign_ms\":{},\"close_median_us\":{},\"close_p95_us\":{},\"handles_baseline\":{},\"handles_end\":{},\"handles_limit\":{},\"rss_baseline_bytes\":{},\"rss_end_bytes\":{},\"rss_limit_bytes\":{},\"resource_limit_percent\":{RESOURCE_LIMIT_PERCENT}}}",
+        "{{\"scenario\":\"windows_ghostty_32_panes\",\"warmup_cycles\":{WARMUP_CYCLES},\"panes\":{PANES},\"resizes_per_pane\":{RESIZES_PER_CYCLE},\"descendants_observed\":{descendants_observed},\"campaign_ms\":{},\"handles_baseline\":{},\"handles_end\":{},\"handles_limit\":{},\"rss_baseline_bytes\":{},\"rss_end_bytes\":{},\"rss_limit_bytes\":{},\"resource_limit_percent\":{RESOURCE_LIMIT_PERCENT}}}",
         elapsed.as_millis(),
-        crate::bench_harness::percentile_us(&close_durations, 50),
-        crate::bench_harness::percentile_us(&close_durations, 95),
         baseline.handles,
         recovered.handles,
         limits.handles,

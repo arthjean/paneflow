@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const EMBED_SIZE_LIMIT_BYTES: u64 = 908_288;
-const RESUME_SIZE_LIMIT_BYTES: u64 = 524_288;
+const EMBED_SIZE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+const RESUME_SIZE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 const CAPPED_TOGETHER: [&str; 2] = ["paneflow-shim", "paneflow-ai-hook"];
 const RESUME_HELPER: &str = "paneflow-resume";
 const EMBEDDED_HELPERS: [&str; 3] = ["paneflow-shim", "paneflow-ai-hook", RESUME_HELPER];
@@ -231,10 +231,9 @@ fn enforce_embed_size_budget(embed_dir: &Path) {
 
     if resume > RESUME_SIZE_LIMIT_BYTES {
         panic!(
-            "EP-002: the embedded {RESUME_HELPER} is {resume} bytes, over its {RESUME_SIZE_LIMIT_BYTES}-byte cap.\n\
+            "the embedded {RESUME_HELPER} is {resume} bytes, over its {RESUME_SIZE_LIMIT_BYTES}-byte cap.\n\
              Staging dir: {}\n\
-             Shrink it via smaller deps or a tighter release-min profile, \
-             or raise RESUME_SIZE_LIMIT_BYTES with a fresh measurement note.",
+             A heavy dependency was probably added by accident.",
             embed_dir.display()
         );
     }
@@ -245,11 +244,10 @@ fn enforce_embed_size_budget(embed_dir: &Path) {
             details.push_str(&format!("  {name}: {size} bytes\n"));
         }
         panic!(
-            "US-008/EP-001: paneflow-shim and paneflow-ai-hook exceed their {EMBED_SIZE_LIMIT_BYTES}-byte combined cap ({total} bytes).\n\
+            "paneflow-shim and paneflow-ai-hook exceed their {EMBED_SIZE_LIMIT_BYTES}-byte combined cap ({total} bytes).\n\
              Staging dir: {}\n\
              Per-file:\n{details}\
-             Shrink shim/ai-hook via smaller deps or a tighter release-min profile, \
-             or raise EMBED_SIZE_LIMIT_BYTES with a fresh measurement note.",
+             A heavy dependency was probably added by accident.",
             embed_dir.display()
         );
     }

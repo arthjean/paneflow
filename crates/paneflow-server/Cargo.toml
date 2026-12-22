@@ -97,10 +97,6 @@ name = "pane_facts"
 path = "../paneflow-host/tests/pane_facts.rs"
 
 [[test]]
-name = "persistent_baseline"
-path = "../paneflow-host/tests/persistent_baseline.rs"
-
-[[test]]
 name = "program_resume"
 path = "../paneflow-host/tests/program_resume.rs"
 

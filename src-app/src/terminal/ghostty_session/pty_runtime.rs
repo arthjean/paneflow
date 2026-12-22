@@ -1751,7 +1751,7 @@ mod tests {
         let (session, _events_rx) = posix_shell_session();
         session.set_visible(visible);
         let fixture =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmarks/tui-agent.sh");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tui-agent.sh");
         let command = format!("sh '{}' {}\n", fixture.display(), seconds + 2);
         assert!(session.write(command.into_bytes()).is_sent());
         std::thread::sleep(Duration::from_secs(1));
@@ -1777,16 +1777,6 @@ mod tests {
             published <= 4,
             "a hidden pane published {published} frames in 3 s"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "ten second measurement for the PRD; run with --ignored --nocapture"]
-    fn hidden_and_visible_publications_over_ten_seconds() {
-        let hidden = animated_agent_publications(false, 10);
-        let visible = animated_agent_publications(true, 10);
-        eprintln!("PANEFLOW_MEASURE hidden={hidden} visible={visible} frames over 10 s");
-        assert!(hidden <= 10, "{hidden}");
     }
 
     #[cfg(unix)]

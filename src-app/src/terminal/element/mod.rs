@@ -34,8 +34,6 @@ pub(crate) use font::{
     DEFAULT_CELL_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, apply_font_config,
     normalize_font_weight_key,
 };
-#[cfg(test)]
-pub(crate) use font::{base_font, embedded_mono_cell_metrics};
 use geometry::CellGeometry;
 pub use hyperlink::{
     detect_code_paths_on_line_mapped, detect_file_paths_on_line_mapped, detect_urls_on_line_mapped,
@@ -552,53 +550,6 @@ pub(crate) struct TerminalRenderCache {
     rows: RowLayoutCache,
 }
 
-#[cfg(test)]
-impl LayoutCacheKey {
-    pub(crate) fn for_bench(
-        content_generation: u64,
-        dimensions: CellDimensions,
-        base_font: Font,
-        lays_out_the_overscan_rows: bool,
-    ) -> Self {
-        Self {
-            content_generation,
-            theme_generation: 0,
-            bounds: Bounds::default(),
-            first_visible_row: 0,
-            last_visible_row: i32::MAX,
-            dimensions,
-            base_font,
-            focused: false,
-            search_highlights: Vec::new(),
-            exited: None,
-            exit_signal: None,
-            default_cursor_shape: CursorShape::Block,
-            cursor_color_override: None,
-            integrated_glyphs_enabled: true,
-            color_emoji_enabled: true,
-            minimum_contrast: 0.0,
-            lays_out_the_overscan_rows,
-        }
-    }
-}
-
-#[cfg(test)]
-impl LayoutState {
-    pub(crate) fn with_overscan(
-        mut self,
-        above: Vec<LayoutState>,
-        below: Vec<LayoutState>,
-    ) -> Self {
-        self.overscan_above = above;
-        self.overscan_below = below;
-        self
-    }
-}
-
-#[cfg(test)]
-pub(crate) static ROW_LAYOUTS_BUILT: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
 impl TerminalRenderCache {
     pub(crate) fn current_layout(&self, key: &LayoutCacheKey) -> Option<Arc<LayoutState>> {
         self.layout
@@ -997,41 +948,6 @@ pub(crate) fn overscan_row_layout(
 #[cfg(test)]
 pub(crate) fn layout_from_snapshot(inputs: LayoutInputs<'_>) -> LayoutState {
     layout_from_snapshot_cached(inputs, &[], 0, &mut RowLayoutCache::default())
-}
-
-#[cfg(test)]
-pub(crate) fn decoration_and_sprite_counts(layout: &LayoutState) -> (usize, usize) {
-    (layout.decorations().count(), layout.sprites().count())
-}
-
-#[cfg(test)]
-pub(crate) fn paint_sprite_paths(
-    layout: &LayoutState,
-    metrics: CellMetrics,
-    window: &mut Window,
-    cx: &App,
-) {
-    paint::sprites::paint_sprites(
-        layout,
-        &CellGeometry::new(Point::default(), metrics),
-        window,
-        cx,
-    );
-}
-
-#[cfg(test)]
-pub(crate) fn paint_decoration_paths(
-    layout: &LayoutState,
-    metrics: CellMetrics,
-    window: &mut Window,
-    cx: &App,
-) {
-    paint::decorations::paint_decorations(
-        layout,
-        &CellGeometry::new(Point::default(), metrics),
-        window,
-        cx,
-    );
 }
 
 pub(crate) fn layout_from_snapshot_cached(
@@ -1456,8 +1372,6 @@ pub(crate) fn layout_from_snapshot_cached(
         let layout = reused.unwrap_or_else(|| {
             let start = cells.partition_point(|cell| cell.point.line.0 < row as i32);
             let end = cells.partition_point(|cell| cell.point.line.0 <= row as i32);
-            #[cfg(test)]
-            ROW_LAYOUTS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Arc::new(build_row(&cells[start..end]))
         });
         let line = row as i32;

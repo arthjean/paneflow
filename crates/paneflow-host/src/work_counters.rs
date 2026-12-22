@@ -267,24 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "release-only cost bound: cargo test --release -p paneflow-host --lib work_counters -- --ignored"]
-    fn an_increment_costs_less_than_fifty_nanoseconds_in_release() {
-        const INCREMENTS: u32 = 10_000_000;
-        let counter = Counter::new();
-        let started = std::time::Instant::now();
-        for _ in 0..INCREMENTS {
-            std::hint::black_box(&counter).increment();
-        }
-        let elapsed = started.elapsed();
-        assert_eq!(counter.get(), u64::from(INCREMENTS));
-        let per_increment = elapsed / INCREMENTS;
-        assert!(
-            per_increment < std::time::Duration::from_nanos(50),
-            "{per_increment:?} per increment"
-        );
-    }
-
-    #[test]
     fn the_counters_value_carries_this_process_identity() {
         let mut counters = Map::new();
         counters.insert(

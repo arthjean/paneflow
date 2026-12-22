@@ -397,16 +397,8 @@ pub(crate) fn lex_count_for_test() -> usize {
 }
 
 #[cfg(test)]
-pub(crate) const DISABLE_ENV: &str = "PANEFLOW_BENCH_WITHOUT_LAYER1";
-
-#[cfg(test)]
 pub(crate) fn set_disabled_for_test(disabled: bool) {
     DISABLED.with(|cell| cell.set(disabled));
-}
-
-#[cfg(test)]
-fn disabled_for_test() -> bool {
-    DISABLED.with(std::cell::Cell::get) || std::env::var_os(DISABLE_ENV).is_some()
 }
 
 #[cfg(test)]
@@ -422,7 +414,7 @@ fn injected_failure() -> Option<LexError> {
 impl LexicalLayer {
     pub(crate) fn open(doc: &CodeDocument, syntax: &DiffSyntax) -> Option<Self> {
         #[cfg(test)]
-        if disabled_for_test() {
+        if DISABLED.with(std::cell::Cell::get) {
             return None;
         }
         let language = language_for_path(doc.path())?;
@@ -578,14 +570,6 @@ impl LexicalLayer {
     #[cfg(test)]
     pub(crate) fn drop_document_for_test(&mut self) {
         self.state = LexState::Pending;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn linear_bytes(&self) -> usize {
-        match &self.state {
-            LexState::Ready(lexed) => lexed.memory_bytes(),
-            LexState::Pending => 0,
-        }
     }
 
     #[cfg(test)]

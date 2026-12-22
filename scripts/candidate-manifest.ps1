@@ -66,9 +66,9 @@ if ($Target -like "*windows*") {
 }
 
 if (-not $Out) {
-    New-Item -ItemType Directory -Force benchmarks/results | Out-Null
+    New-Item -ItemType Directory -Force target | Out-Null
     $short = (git rev-parse --short=12 HEAD).Trim()
-    $Out = "benchmarks/results/candidate-$short-$Target.json"
+    $Out = "target/candidate-$short-$Target.json"
 }
 
 $document = [ordered]@{

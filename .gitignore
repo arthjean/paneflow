@@ -26,9 +26,6 @@ LOG_*.text
 
 .codex
 
-/benchmarks/results/*
-!/benchmarks/results/.gitkeep
-
 /RELEASE_MACOS_PLAN.md
 /RELEASE_V0.2.0_PLAN.md
 /RELEASE_WINDOWS_PLAN.md

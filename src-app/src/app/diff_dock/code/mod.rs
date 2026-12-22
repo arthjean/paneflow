@@ -23,11 +23,11 @@ mod navigation;
 mod navigation_paint;
 #[cfg(test)]
 mod oracle;
-#[cfg(test)]
-mod perf_bench;
 pub(crate) mod rows;
 pub(crate) mod save;
 pub(crate) mod semantic;
+#[cfg(test)]
+mod text_shaping_tests;
 pub(crate) mod view;
 pub(crate) mod wrap;
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use paneflow_host::bootstrap::{self, Probe};
 use paneflow_host::protocol::{ClientHello, ERR_SESSION_LIVE};
-use paneflow_host::{HostClient, SessionReconnection, SessionSummary};
+use paneflow_host::{CreateSession, HostClient, SessionReconnection, SessionSummary};
 use serde_json::json;
 
 #[cfg(windows)]
@@ -891,4 +891,91 @@ fn a_detached_host_inherits_none_of_the_controllers_stray_handles() {
     client.call("host.shutdown", json!({})).unwrap();
     drop(client);
     assert!(wait_unreachable(home.path(), &endpoint, &hello));
+}
+
+fn kill_signal_delivered(pid: u32) -> bool {
+    let status = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+    };
+    status.is_ok_and(|status| status.success())
+}
+
+#[test]
+fn an_acknowledged_durable_hook_survives_a_host_kill() {
+    allow_breakaway_like_the_desktop_does();
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+    let adoption = bootstrap::ensure_host_running(home.path(), &host_executable(), "hook-kill")
+        .expect("the detached host starts");
+    let host_identity = paneflow_host::ProcessIdentity::capture(adoption.identity.pid);
+    let mut client = HostClient::connect(&endpoint, &ClientHello::local("hook-kill")).unwrap();
+    let session = client
+        .create(&CreateSession {
+            shell: Some(env!("CARGO_BIN_EXE_paneflow-session-fixture").to_string()),
+            args: vec!["idle".to_string()],
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            cols: Some(80),
+            rows: Some(24),
+            ..CreateSession::default()
+        })
+        .expect("the fixture session starts")
+        .manifest
+        .session;
+    let mut hook =
+        HostClient::connect(&endpoint, &ClientHello::control("hook-kill-ai-hook")).unwrap();
+    let ack = hook
+        .call(
+            paneflow_host::protocol::METHOD_AGENT_EVENT,
+            json!({
+                "session": session,
+                "runtime_generation": 1,
+                "kind": "ai.prompt_submit",
+                "tool": "claude",
+                "hook_payload": {"hook_event_name": "UserPromptSubmit", "session_id": "survivor"},
+            }),
+        )
+        .unwrap();
+    assert_eq!(ack["accepted"], true, "{ack}");
+    assert_eq!(ack["durable"], true, "{ack}");
+    drop(hook);
+    drop(client);
+
+    assert!(
+        kill_signal_delivered(adoption.identity.pid),
+        "the host is killed"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host_identity.is_provably_live() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!host_identity.is_provably_live(), "the host is gone");
+
+    let on_disk = paneflow_host::manifest::read_manifest(&paneflow_host::manifest::manifest_path(
+        home.path(),
+        &session,
+    ))
+    .unwrap();
+    if let Some(process) = on_disk
+        .process
+        .as_ref()
+        .filter(|process| process.is_provably_live())
+    {
+        assert!(
+            kill_signal_delivered(process.pid) || !process.is_provably_live(),
+            "process {} is killed",
+            process.pid
+        );
+    }
+    assert_eq!(on_disk.hook_revision, ack["revision"].as_u64().unwrap());
+    let hook = on_disk.last_hook.expect("the acknowledged hook is on disk");
+    assert_eq!(hook.hook_event_name, "UserPromptSubmit");
+    assert_eq!(hook.provider_session_id.as_deref(), Some("survivor"));
 }

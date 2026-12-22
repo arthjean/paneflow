@@ -336,7 +336,7 @@ impl PublishGate {
 }
 
 #[cfg(test)]
-pub(in crate::terminal) fn simulate_gate_trickle(interval: Duration, chunks: usize) -> usize {
+fn simulate_gate_trickle(interval: Duration, chunks: usize) -> usize {
     let origin = Instant::now();
     let mut gate = PublishGate::at(origin);
     let mut published = 0usize;

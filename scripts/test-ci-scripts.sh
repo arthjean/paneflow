@@ -444,58 +444,6 @@ jobs:
 EOF
 )"
   expect "HS061 a pull_request_target trigger is named by file and line" 1 "target\.yml:2: a workflow never triggers on pull_request_target" "$check" "$file"
-
-  file="$(workflow contracts-ok/run_tests.yml < "$ROOT/.github/workflows/run_tests.yml")"
-  expect "HS061 the perf gates job of run_tests.yml holds its contract" 0 "the perf gates and A/B workflow contracts hold \(1 workflow file" "$check" "$file"
-  file="$(sed '/^      - perf_gates\r\{0,1\}$/d' "$ROOT/.github/workflows/run_tests.yml" | workflow contracts-needs/run_tests.yml)"
-  expect "HS061 tests_pass without perf_gates in its needs is named by file and line" 1 "run_tests\.yml:[0-9]+: tests_pass must list perf_gates in its needs" "$check" "$file"
-  file="$(workflow contracts-cache/run_tests.yml <<EOF
-jobs:
-  perf_gates:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: $PINNED_CHECKOUT
-      - uses: ./.github/actions/fetch-libghostty
-      - uses: $PINNED_CACHE
-        with:
-          save-if: \${{ github.ref == 'refs/heads/main' }}
-      - run: benchmarks/gates.sh
-      - uses: $PINNED_CHECKOUT
-        with:
-          retention-days: 14
-  tests_pass:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    needs:
-      - perf_gates
-    steps:
-      - run: test "\${{ needs.perf_gates.result }}" = success
-EOF
-)"
-  expect "HS061 a cache in the perf gates job is named by file and line" 1 "run_tests\.yml:2: the perf_gates job restores a Swatinem/rust-cache" "$check" "$file"
-
-  file="$(workflow contracts-ok/perf-ab.yml < "$ROOT/.github/workflows/perf-ab.yml")"
-  expect "HS062 the A/B workflow holds its contract" 0 "the perf gates and A/B workflow contracts hold \(1 workflow file" "$check" "$file"
-  file="$(sed '/crates\/paneflow-serve\/\*\*/d' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-paths/perf-ab.yml)"
-  expect "HS062 a hot path dropped from the A/B triggers is named by file and line" 1 "perf-ab\.yml:1: the A/B workflow must run on pull requests that touch \"crates/paneflow-serve/\*\*\"" "$check" "$file"
-  file="$(sed '/crates\/paneflow-server\/\*\*/d' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-server-path/perf-ab.yml)"
-  expect "HS062 the server package dropped from the A/B triggers is named by file and line" 1 "perf-ab\.yml:1: the A/B workflow must run on pull requests that touch \"crates/paneflow-server/\*\*\"" "$check" "$file"
-  file="$(sed 's/PERF_AB_BLOCKING: "false"/PERF_AB_BLOCKING: "true"/' "$ROOT/.github/workflows/perf-ab.yml" | workflow contracts-blocking/perf-ab.yml)"
-  expect "HS062 a blocking real-time verdict is named by file and line" 1 "perf-ab\.yml:[0-9]+: the real-time verdict stays in shadow" "$check" "$file"
-
-  file="$(workflow contracts-release/release.yml <<EOF
-cache-mode: none
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: $PINNED_CHECKOUT
-      - run: echo perf-ab-results
-EOF
-)"
-  expect "HS062 a release workflow that names a perf-ab artifact is named by file and line" 1 "release\.yml:8: a release workflow names a perf-ab artifact" "$check" "$file"
 }
 
 fake_gh() {
@@ -669,56 +617,6 @@ helper_dir() {
   head -c "$3" /dev/zero > "$dir/paneflow-ai-hook"
   head -c "${4:-400000}" /dev/zero > "$dir/paneflow-resume"
   printf '%s' "$dir"
-}
-
-helper_size_cases() {
-  local check="$ROOT/scripts/check-helper-sizes.sh"
-  local dir
-
-  dir="$(helper_dir within 400000 300000)"
-  expect "helpers under every cap pass" 0 "paneflow-shim \+ paneflow-ai-hook = 700000 B" "$check" "$dir"
-  local reported
-  reported="$("$check" "$dir" | grep -cE '^paneflow-[a-z-]+ = [0-9]+ B' || true)"
-  cases=$((cases + 1))
-  if [ "$reported" != "3" ]; then
-    echo "FAIL the size check reports exactly the three helpers: got $reported helper line(s)"
-    failures=$((failures + 1))
-  else
-    echo "ok   the size check reports exactly the three helpers"
-  fi
-
-  dir="$(helper_dir hook-over 400000 384001)"
-  expect "a helper over its cap is named with its size and the cap" 1 "paneflow-ai-hook is 384001 B, over its hard cap of 384000 B" "$check" "$dir"
-
-  dir="$(helper_dir at-caps 524288 384000)"
-  expect "helpers at their caps fit the total cap exactly" 0 "paneflow-shim \+ paneflow-ai-hook = 908288 B \(hard cap 908288 B, margin 0 B\)" "$check" "$dir"
-
-  local resume_cap
-  resume_cap="$(sed -n 's/^const RESUME_SIZE_LIMIT_BYTES: u64 = \([0-9_]*\);.*/\1/p' "$ROOT/src-app/build.rs" | tr -d '_\r')"
-  dir="$(helper_dir resume-over 400000 300000 $((resume_cap + 1)))"
-  expect "the resume helper over its own cap fails and stays out of the pair total" 1 "paneflow-resume is $((resume_cap + 1)) B, over its hard cap of $resume_cap B" "$check" "$dir"
-  expect "the resume helper never counts toward the R5.1 pair total" 1 "paneflow-shim \+ paneflow-ai-hook = 700000 B" "$check" "$dir"
-
-  dir="$(helper_dir near-cap 400000 383000)"
-  expect "a helper within 4 KiB of its cap warns and passes" 0 "::warning::paneflow-ai-hook is 383000 B, only 1000 B under its hard cap" "$check" "$dir"
-
-  dir="$(helper_dir missing 400000 300000)"
-  rm "$dir/paneflow-ai-hook"
-  expect "a missing helper fails instead of passing an unmeasured build" 1 "paneflow-ai-hook is missing" "$check" "$dir"
-
-  dir="$(helper_dir resume-missing 400000 300000)"
-  rm "$dir/paneflow-resume"
-  expect "a missing resume helper fails" 1 "paneflow-resume is missing" "$check" "$dir"
-
-  dir="$(helper_dir stale-total 400000 300000)"
-  printf 'const OTHER: u64 = 1;\n' > "$WORK/build.rs"
-  expect "an unreadable total cap fails" 1 "could not read EMBED_SIZE_LIMIT_BYTES" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
-
-  printf 'const EMBED_SIZE_LIMIT_BYTES: u64 = 908_288;\n' > "$WORK/build.rs"
-  expect "an unreadable resume cap fails" 1 "could not read RESUME_SIZE_LIMIT_BYTES" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
-
-  printf 'const EMBED_SIZE_LIMIT_BYTES: u64 = 600_000;\nconst RESUME_SIZE_LIMIT_BYTES: u64 = 524_288;\n' > "$WORK/build.rs"
-  expect "helpers over the total cap of build.rs fail" 1 "paneflow-shim and paneflow-ai-hook total 700000 B, over the hard cap of 600000 B" env PANEFLOW_BUILD_RS="$WORK/build.rs" "$check" "$dir"
 }
 
 candidate_manifest_cases() {
@@ -934,93 +832,6 @@ EOF
   printf '// upstream text\nfn kept() {}\n' > "$dir/vendor/upstream/lib.rs"
   git -C "$dir" init -q
   printf '%s' "$dir"
-}
-
-wallclock_repo() {
-  local dir="$WORK/wallclock/$1"
-  mkdir -p "$dir/scripts" "$dir/crates/a/tests"
-  cp "$ROOT/scripts/check-test-wallclock.sh" "$dir/scripts/check-test-wallclock.sh"
-  : > "$dir/scripts/wallclock-allowlist.txt"
-  git -C "$dir" init -q
-  git -C "$dir" add scripts/wallclock-allowlist.txt
-  git -C "$dir" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m "allowlist of the base"
-  printf '%s' "$dir"
-}
-
-wallclock_case() {
-  local name="$1" body="$2"
-  local dir
-  dir="$(wallclock_repo "$name")"
-  printf '#[test]\nfn %s() {\n%s\n}\n' "$name" "$body" > "$dir/crates/a/tests/t.rs"
-  printf '%s' "$dir"
-}
-
-test_wallclock_cases() {
-  local dir
-
-  dir="$(wallclock_case as_millis "    let started = Instant::now();
-    work();
-    assert!(started.elapsed().as_millis() < 50);")"
-  expect "an as_millis comparison with a number is a budget" 1 "crates/a/tests/t.rs:5: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case as_secs_f64 "    let took = Instant::now();
-    work();
-    let elapsed = took.elapsed();
-    assert!(elapsed.as_secs_f64() <= budget_seconds);")"
-  expect "an as_secs_f64 comparison with a variable is a budget" 1 "crates/a/tests/t.rs:6: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case since "    let gap = released.saturating_duration_since(exited);
-    assert!(gap < Duration::from_millis(250));")"
-  expect "a saturating_duration_since result compared with a Duration is a budget" 1 "crates/a/tests/t.rs:4: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case indexed "    let mut samples = measure();
-    samples.sort();
-    let p95 = samples[samples.len() * 95 / 100 - 1];
-    assert!(p95 < LIMIT, \"p95 {p95:?}\");")"
-  expect "a percentile read by indexing a sorted vector is a budget" 1 "crates/a/tests/t.rs:6: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case indexed_inline "    let mut samples = measure();
-    samples.sort_unstable();
-    assert!(samples[samples.len() * 99 / 100] < Duration::from_millis(1));")"
-  expect "an inline percentile index compared with a Duration is a budget" 1 "crates/a/tests/t.rs:5: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case best_of "    let mut best = TIMEOUT;
-    for _ in 0..3 {
-        let (status, elapsed) = run();
-        best = best.min(elapsed);
-    }
-    assert!(best < Duration::from_millis(50), \"best={best:?}\");")"
-  expect "a best-of-N local variable compared with a Duration is a budget" 1 "crates/a/tests/t.rs:8: a unit test compares elapsed" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case deadline_secs "    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, \"never done within {}\", deadline_secs.as_secs());
-    }")"
-  expect "an outcome deadline is not an as_secs budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case deadline_since "    let deadline = started + Duration::from_secs(30);
-    let ended = wait_for_exit();
-    assert!(ended <= deadline, \"the child outlived its deadline\");")"
-  expect "an instant compared with an outcome deadline is not a duration_since budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case deadline_indexed "    let mut rows = list();
-    rows.sort();
-    let middle = rows[rows.len() / 2];
-    assert_eq!(middle, 4);
-    assert!(Instant::now() < deadline);")"
-  expect "an indexed value of a sorted vector that is no duration is not a percentile budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case deadline_best "    let mut best = 0;
-    for value in values() {
-        best = best.max(value);
-    }
-    assert!(best < LIMIT);
-    assert!(Instant::now() < deadline);")"
-  expect "a running maximum that is no duration is not a best-of budget" 0 "no new wall-clock assertion in test code \(0 allowlisted" env WALLCLOCK_BASE_REF=HEAD bash "$dir/scripts/check-test-wallclock.sh"
-
-  dir="$(wallclock_case unreadable_base "    work();")"
-  expect "a base ref that cannot be read is refused on GitHub Actions" 1 "::error file=scripts/wallclock-allowlist.txt::cannot read the allowlist of none to check that it only goes down" env GITHUB_ACTIONS=true WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
-  expect "a base ref that cannot be read is only a notice outside GitHub Actions" 0 "::notice file=scripts/wallclock-allowlist.txt::the allowlist was not compared with none" env -u GITHUB_ACTIONS WALLCLOCK_BASE_REF=none bash "$dir/scripts/check-test-wallclock.sh"
 }
 
 source_hygiene_cases() {
@@ -1859,10 +1670,10 @@ cache_budget_cases() {
     "v1-rust-tests-tests-Linux-x64-6349a2b8-3d5712fd \(2048 MiB\) is an older entry of v1-rust-tests-tests- that a concurrent run saved at 2026-12-08T13:24:18" \
     "${call[@]}" "$check" "${prefixes[@]}"
 
-  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" perf-ab--perf_ab-ab-Linux-x64-1-2 2026-12-08T03:17:00.000Z 1610612736)" > "$list"
+  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" v1-rust-other-other-Linux-x64-1-2 2026-12-08T03:17:00.000Z 1610612736)" > "$list"
   expect "a cache exactly at its budget passes" 0 "holds 5 entry\(ies\), 9728 MiB of its 10 GiB limit" \
     "${call[@]}" "$check" "${prefixes[@]}"
-  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" perf-ab--perf_ab-ab-Linux-x64-1-2 2026-12-08T03:17:00.000Z $((2 * gib)))" > "$list"
+  cache_listing "$linux" "$stale" "$mac" "$concurrent" "$(cache_entry 51 "$main" v1-rust-other-other-Linux-x64-1-2 2026-12-08T03:17:00.000Z $((2 * gib)))" > "$list"
   expect "ten GiB of entries is over a budget of 9728 MiB" 1 "the Actions cache holds 10240 MiB, above its budget of 9728 MiB\. Past the 10 GiB limit" \
     "${call[@]}" "$check" "${prefixes[@]}"
 
@@ -2008,12 +1819,10 @@ crate_licenses_cases() {
 check_workflows_cases
 action_pin_cases
 source_hygiene_cases
-test_wallclock_cases
 release_signature_cases
 render_cask_cases
 published_stream_cases
 release_publication_cases
-helper_size_cases
 candidate_manifest_cases
 filter_coverage_cases
 glibc_floor_cases

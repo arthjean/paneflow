@@ -303,9 +303,9 @@ mod tests {
             let png = png_declaring(width, height);
             assert!(png.len() <= 1_024, "{} bytes", png.len());
 
-            let (before, _) = crate::bench_harness::allocation_counters();
+            let before = crate::allocation_probe::allocated_bytes_on_this_thread();
             let decoded = decode_png(&png);
-            let (after, _) = crate::bench_harness::allocation_counters();
+            let after = crate::allocation_probe::allocated_bytes_on_this_thread();
 
             assert!(decoded.is_none(), "{width}x{height} must be refused");
             assert!(

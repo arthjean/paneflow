@@ -1,6 +1,6 @@
 ---
 name: maintainer
-description: Maintain Paneflow's pinned inputs, fixtures, and packaging. Use for Rust, libghostty, ConPTY, GPUI, agent runtimes, icons, text diffs, layout checks, debug probes, Xvfb tests, benchmarks, and performance gates.
+description: Maintain Paneflow's pinned inputs, fixtures, and packaging. Use for Rust, libghostty, ConPTY, GPUI, agent runtimes, icons, text diffs, layout checks, debug probes, and Xvfb tests.
 ---
 
 # Maintainer
@@ -25,8 +25,6 @@ Read only the reference that matches the task.
 | Update Zed or work on GPUI controls | [gpui.md](references/gpui.md) |
 | Enable debug probes or simulate updates | [debugging.md](references/debugging.md) |
 | Test a desktop under Xvfb | [desktop-testing.md](references/desktop-testing.md) |
-| Run a suite or record a baseline | [benchmarks.md](references/benchmarks.md) |
-| Check budgets or compare commits | [performance-gates.md](references/performance-gates.md) |
 
 ## Packaging
 
@@ -37,9 +35,7 @@ Keep the GPL-3.0-or-later metadata in sync with `LICENSE` and `Cargo.toml`.
 When shipping a new binary, add it to the roots in
 `scripts/generate-crate-licenses.sh`. A new package format must install the
 target's `CRATE_LICENSES.md` and check it with `scripts/require-crate-licenses.sh`
-(R8.4). Check helper limits in `scripts/check-helper-sizes.sh` and
-`src-app/build.rs`. The build enforces a separate cap on `paneflow-resume`
-in addition to the combined limit in R5.1.
+(R8.4). `src-app/build.rs` enforces the wide helper size ceilings of R5.1.
 
 Record measurements, verdicts, and decisions in the commit message or pull
 request (R6.4).

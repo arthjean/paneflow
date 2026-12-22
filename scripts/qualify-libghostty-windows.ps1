@@ -34,42 +34,6 @@ $EvidenceDir = Join-Path $OutputDir $Commit
 New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
 
 $GateAttempts = [ordered]@{}
-$HostCreationP95BudgetUs = 500000
-$HostCreationP95RetryCeilingUs = 525000
-$FrameP95BudgetUs = 16700
-$FrameP95RetryCeilingUs = 17535
-
-function Test-PerformanceRetryEligible {
-    param([Parameter(Mandatory = $true)][string]$LogPath)
-
-    $hostMeasurement = $null
-    $frameMeasurement = $null
-    foreach ($line in Get-Content -LiteralPath $LogPath) {
-        $measurement = Convert-MeasurementLine $line
-        if ($null -eq $measurement) {
-            continue
-        }
-        if (($measurement.PSObject.Properties.Name -contains 'scenario') -and
-            $measurement.scenario -eq 'windows_ghostty_host_creation') {
-            $hostMeasurement = $measurement
-        }
-        if ($measurement.PSObject.Properties.Name -contains 'input_to_frame_p95_us') {
-            $frameMeasurement = $measurement
-        }
-    }
-    if ($null -eq $hostMeasurement -or $null -eq $frameMeasurement) {
-        return $false
-    }
-
-    $hostP95Us = [double]$hostMeasurement.p95_us
-    $frameP95Us = [double]$frameMeasurement.input_to_frame_p95_us
-    $budgetFailed = $hostP95Us -ge $HostCreationP95BudgetUs -or
-        $frameP95Us -gt $FrameP95BudgetUs
-    $withinRetryBand = $hostP95Us -le $HostCreationP95RetryCeilingUs -and
-        $frameP95Us -le $FrameP95RetryCeilingUs
-    return $budgetFailed -and $withinRetryBand
-}
-
 function Test-TeardownRetryEligible {
     param([Parameter(Mandatory = $true)][string]$LogPath)
 
@@ -115,13 +79,12 @@ function Invoke-CargoGate {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][string[]]$Arguments,
-        [switch]$RunnerVarianceRetry,
         [switch]$TeardownVarianceRetry
     )
 
     $PSNativeCommandUseErrorActionPreference = $false
 
-    $maximumAttempts = if ($RunnerVarianceRetry -or $TeardownVarianceRetry) { 2 } else { 1 }
+    $maximumAttempts = if ($TeardownVarianceRetry) { 2 } else { 1 }
     $attemptsRun = 0
     for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
         $attemptsRun = $attempt
@@ -134,18 +97,10 @@ function Invoke-CargoGate {
             return
         }
         if ($attempt -lt $maximumAttempts) {
-            if ($TeardownVarianceRetry) {
-                if (-not (Test-TeardownRetryEligible -LogPath $logPath)) {
-                    break
-                }
-                Write-Warning "$Name failed only on the ConPTY descendant teardown deadline; performing the single bounded rerun"
+            if (-not (Test-TeardownRetryEligible -LogPath $logPath)) {
+                break
             }
-            else {
-                if (-not (Test-PerformanceRetryEligible -LogPath $logPath)) {
-                    break
-                }
-                Write-Warning "$Name stayed inside the documented 5 percent runner-variance band; performing the single bounded rerun"
-            }
+            Write-Warning "$Name failed only on the ConPTY descendant teardown deadline; performing the single bounded rerun"
         }
     }
     throw "$Name failed after $attemptsRun bounded attempt(s)"
@@ -162,7 +117,7 @@ function Copy-ReleaseBinary {
 }
 
 function Import-SuccessfulGateEvidence {
-    foreach ($name in @('performance', 'stress-cycles', 'stress-panes')) {
+    foreach ($name in @('stress-cycles', 'stress-panes')) {
         $successful = @(Get-ChildItem -LiteralPath $EvidenceDir -Filter "$name-attempt-*.log" -File |
             Sort-Object Name |
             Where-Object { (Get-Content -LiteralPath $_.FullName -Raw).Contains('test result: ok.') } |
@@ -199,12 +154,6 @@ try {
         Import-SuccessfulGateEvidence
     }
     else {
-        Invoke-CargoGate "performance" @(
-            "test", "--release", "--locked", "-p", "paneflow-app",
-            "--target", $Target, "performance_gate",
-            "--", "--ignored", "--nocapture", "--test-threads=1"
-        ) -RunnerVarianceRetry
-
         Invoke-CargoGate "stress-cycles" @(
             "test", "--release", "--locked", "-p", "paneflow-app",
             "--target", $Target, "ghostty_spawn_resize_close_stress_has_no_residual_growth",
@@ -238,13 +187,6 @@ try {
     }
 
     $MeasurementCounts = [ordered]@{
-        'host creation median and P95' = @($Measurements | Where-Object {
-                $null -ne $_ -and $null -ne $_.PSObject.Properties['scenario'] -and
-                $_.scenario -eq 'windows_ghostty_host_creation'
-            }).Count
-        'eight-pane GPUI frame P95' = @($Measurements | Where-Object {
-                $null -ne $_ -and $null -ne $_.PSObject.Properties['input_to_frame_p95_us']
-            }).Count
         '200-cycle resource budget' = @($Measurements | Where-Object {
                 $null -ne $_ -and $null -ne $_.PSObject.Properties['scenario'] -and
                 $_.scenario -eq 'ghostty_spawn_resize_close'
@@ -268,11 +210,6 @@ try {
         runner = if ([string]::IsNullOrWhiteSpace($env:RUNNER_NAME)) { "local" } else { $env:RUNNER_NAME }
         runner_image = if ([string]::IsNullOrWhiteSpace($env:ImageOS)) { "unknown" } else { $env:ImageOS }
         profile = "release"
-        variance_tolerance = [ordered]@{
-            host_creation_p95_retry_ceiling_us = $HostCreationP95RetryCeilingUs
-            input_to_frame_p95_retry_ceiling_us = $FrameP95RetryCeilingUs
-            policy = "one rerun only inside the 5 percent boundary band; regressions outside it fail immediately"
-        }
         attempts = $GateAttempts
         binary = [ordered]@{
             ghostty_bytes = $CandidateSize

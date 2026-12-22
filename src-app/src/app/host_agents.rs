@@ -996,9 +996,9 @@ mod tests {
         let sessions: Vec<Value> = (0..ENDED_SESSIONS).map(ended_entry).collect();
         let mut view = HostAgentView::default();
 
-        let before = crate::bench_harness::live_bytes_on_this_thread();
+        let before = crate::allocation_probe::live_bytes_on_this_thread();
         assert!(view.accept_snapshot(&sessions, &capabilities, true));
-        let retained = crate::bench_harness::live_bytes_on_this_thread() - before;
+        let retained = crate::allocation_probe::live_bytes_on_this_thread() - before;
 
         assert!(
             retained < RETAINED_LIMIT,

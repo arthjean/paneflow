@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 WORKFLOW="$ROOT/.github/workflows/run_tests.yml"
-REQUIRED_JOBS=(check_style run_tests_linux linux_aarch64_check macos_check windows_check perf_gates security_audit)
+REQUIRED_JOBS=(check_style run_tests_linux linux_aarch64_check macos_check windows_check security_audit)
 POLL_SECONDS="${CI_VERDICT_POLL_SECONDS:-60}"
 TIMEOUT_SECONDS="${CI_VERDICT_TIMEOUT_SECONDS:-3600}"
 

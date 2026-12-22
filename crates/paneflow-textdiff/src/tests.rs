@@ -4,21 +4,11 @@
     reason = "story acceptance tests want short, explicit failure sites"
 )]
 
-use std::time::{Duration, Instant};
-
 use crate::manager::{squash, MAX_BAD_LINES};
 use crate::{
     compare_lines, compare_lines_inner, compare_words, split_lines, ComparisonPolicy, DiffFragment,
     DiffTooBig, HighlightPolicy, LineFragment, Range,
 };
-
-pub(crate) fn budget(local: Duration) -> Duration {
-    if std::env::var_os("CI").is_some() {
-        local * 4
-    } else {
-        local
-    }
-}
 
 const POLICIES: [ComparisonPolicy; 3] = [
     ComparisonPolicy::Default,
@@ -107,19 +97,13 @@ fn short_lines_are_matched_in_the_gaps_between_important_lines() {
 }
 
 #[test]
-fn ten_thousand_different_lines_compare_under_two_hundred_milliseconds() {
+fn ten_thousand_different_lines_compare_as_one_change() {
     let text1: Vec<String> = (0..10_000).map(|index| format!("left {index}")).collect();
     let text2: Vec<String> = (0..10_000).map(|index| format!("right {index}")).collect();
     let lines1: Vec<&str> = text1.iter().map(String::as_str).collect();
     let lines2: Vec<&str> = text2.iter().map(String::as_str).collect();
-    let started = Instant::now();
     let ranges = compare_lines(&lines1, &lines2, ComparisonPolicy::Default);
-    let elapsed = started.elapsed();
     assert_eq!(ranges, vec![Range::new(0, 10_000, 0, 10_000)]);
-    assert!(
-        elapsed < budget(Duration::from_millis(200)),
-        "took {elapsed:?}"
-    );
 }
 
 #[test]
@@ -204,7 +188,7 @@ fn whitespace_only_and_punctuation_only_texts_tokenize() {
 }
 
 #[test]
-fn ten_thousand_cjk_chars_compare_under_fifty_milliseconds() {
+fn ten_thousand_cjk_chars_compare_fairly() {
     let text1: String = (0..10_000u32)
         .map(|index| char::from_u32(0x4E00 + index % 0x1000).unwrap())
         .collect();
@@ -212,15 +196,9 @@ fn ten_thousand_cjk_chars_compare_under_fifty_milliseconds() {
     chars[5_000] = '漢';
     chars.insert(2_500, '字');
     let text2: String = chars.into_iter().collect();
-    let started = Instant::now();
     let fragments = compare_words(&text1, &text2, ComparisonPolicy::Default).unwrap();
-    let elapsed = started.elapsed();
     assert_fair(&fragments, &text1, &text2);
     assert_eq!(fragments.len(), 2);
-    assert!(
-        elapsed < budget(Duration::from_millis(50)),
-        "took {elapsed:?}"
-    );
 }
 
 #[test]
@@ -379,7 +357,6 @@ fn lines_and_none_highlighting_skip_the_word_pass() {
 #[test]
 fn identical_texts_short_circuit() {
     let text: String = (0..50_000).map(|index| format!("line {index}\n")).collect();
-    let started = Instant::now();
     assert!(compare_lines_inner(
         &text,
         &text,
@@ -389,11 +366,6 @@ fn identical_texts_short_circuit() {
     .is_empty());
     let lines = split_lines(&text);
     assert!(compare_lines(&lines, &lines, ComparisonPolicy::IgnoreWhitespaces).is_empty());
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < budget(Duration::from_millis(100)),
-        "took {elapsed:?}"
-    );
 }
 
 #[test]

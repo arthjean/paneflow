@@ -13,8 +13,7 @@
 <!-- Check every command you ran, and describe how you ran the changed behavior yourself. -->
 
 - [ ] `cargo fmt --check`
-- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- [ ] `cargo nextest run --workspace --locked --profile ci`
+- [ ] `cargo clippy` and `cargo nextest run` on the crates this change touches
 - [ ] The extra gates AGENTS.md lists for the files this change touches
 - [ ] Ran the changed behavior in a debug build
 

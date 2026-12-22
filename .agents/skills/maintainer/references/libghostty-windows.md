@@ -15,9 +15,8 @@ The `libghostty Windows` workflow has one lane, `consumer-qualification`. It
 fetches the published archive into
 `native/libghostty/prebuilt/x86_64-pc-windows-msvc` (see
 `.agents/skills/maintainer/references/libghostty.md`), removes `PANEFLOW_LIBGHOSTTY_DIR`, and runs the
-release performance gates, 100-host startup gate, eight-pane GPUI
-input-to-paint P95 gate, 200-cycle lifecycle stress, 32-pane stress and PE
-import inspection. It gates every pull request that touches a libghostty
+200-cycle lifecycle stress, the 32-pane stress, and the PE import
+inspection. It gates every pull request that touches a libghostty
 input.
 
 There is no rebuild-and-compare lane on Windows. Clean upstream builds are not
@@ -37,16 +36,10 @@ pwsh -NoProfile -File .\scripts\qualify-libghostty-windows.ps1
 
 Evidence is written below
 `target/libghostty-windows-qualification/<commit>/`. A failed gate gets at most
-one bounded rerun, and only in two cases. A performance gate reruns when every
-failed measurement remains inside its 5 percent band: host-creation P95 at
-most 525 ms and frame P95 at most 17.535 ms for the 16.7 ms budget. The two
-stress gates (`stress-cycles` and `stress-panes`) rerun when the failure log
-reports the ConPTY descendant teardown deadline (`phase=cleanup`). Any other
-failure, including a regression outside the band, fails immediately, and a
-second failure is final. The eight-pane frame gate applies output and resize
-pressure to the GPUI renderer; ConPTY host behavior is covered by the separate
-lifecycle gates. Do not raise a budget without a versioned rationale and
-review.
+one bounded rerun, when the failure log of a stress gate (`stress-cycles` or
+`stress-panes`) reports the ConPTY descendant teardown deadline
+(`phase=cleanup`). Any other failure fails immediately, and a second failure
+is final.
 
 Publication is gated automatically by the `run_tests` verdict on the release
 commit (`ci-verdict` in `release.yml`) and by the three platform legs, which

@@ -55,8 +55,6 @@ pub mod settings;
 pub mod sidebar;
 pub mod sidebar_actions_menu;
 pub(crate) mod spaces;
-#[cfg(test)]
-pub(crate) mod split_probe;
 pub(crate) mod star_prompt;
 pub mod system_info_dialog;
 pub mod tab_worktree;

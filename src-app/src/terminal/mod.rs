@@ -17,8 +17,6 @@ mod marks;
 pub(crate) mod palette;
 mod path_picker;
 pub(crate) use path_picker::project_files;
-#[cfg(test)]
-mod perf_bench;
 pub(crate) mod program_resume;
 mod pty_session;
 pub(crate) use pty_session::is_executable_path_title;

@@ -5,8 +5,6 @@ mod list;
 mod model;
 pub(crate) mod open_with;
 mod panel;
-#[cfg(test)]
-mod perf_bench;
 mod projection;
 mod row;
 mod search;

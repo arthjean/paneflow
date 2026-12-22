@@ -3046,21 +3046,6 @@ fn a_hook_burst_with_slow_durability_loses_nothing_and_never_queues_behind_the_l
         p95,
         by_revision,
     } = run_hook_burst("hook-burst");
-    if let Some(out) = std::env::var_os("PANEFLOW_GATE_HOOK_BURST_OUT") {
-        let durable: std::collections::BTreeSet<u64> =
-            by_revision.iter().map(|(revision, _)| *revision).collect();
-        std::fs::write(
-            out,
-            serde_json::to_vec_pretty(&json!({
-                "hooks": HOOKS,
-                "durability_latency_ms": 100,
-                "p95_ms": p95.as_secs_f64() * 1000.0,
-                "lost": HOOKS - durable.len(),
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    }
     assert!(
         p95 < Duration::from_secs(2),
         "p95 {p95:?}: hooks must not wait for each other's durability"
@@ -3405,7 +3390,7 @@ fn host_status_lists_sessions_without_a_runtime_and_says_why() {
 }
 
 #[test]
-fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
+fn host_status_bounds_the_memory_reads_of_silent_sessions() {
     let home = tempfile::tempdir().unwrap();
     let host = SessionHost::open(
         home.path(),
@@ -3413,11 +3398,8 @@ fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
         HostTimings::default(),
     )
     .unwrap();
-    let count: usize = std::env::var("PANEFLOW_GATE_HOST_STATUS_SESSIONS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(8);
-    let sessions: Vec<SessionId> = (0..count)
+    const SESSIONS: usize = 8;
+    let sessions: Vec<SessionId> = (0..SESSIONS)
         .map(|_| host.create(shell_request(80, 24)).unwrap().manifest.session)
         .collect();
     let runtimes: Vec<_> = sessions
@@ -3439,23 +3421,9 @@ fn host_status_bounds_the_memory_reads_of_sixty_four_silent_sessions() {
     let started = Instant::now();
     let report = host.resource_report();
     let elapsed = started.elapsed();
-    eprintln!("host.status: {count} silent sessions answered in {elapsed:?}");
-    if let Some(out) = std::env::var_os("PANEFLOW_GATE_HOST_STATUS_OUT") {
-        std::fs::write(
-            out,
-            serde_json::to_vec_pretty(&json!({
-                "sessions": sessions.len(),
-                "memory_budget_ms": crate::runtime::MEMORY_USAGE_BUDGET.as_secs_f64() * 1000.0,
-                "elapsed_ms": elapsed.as_secs_f64() * 1000.0,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    }
-
     assert!(
         elapsed < crate::runtime::MEMORY_USAGE_BUDGET + Duration::from_secs(1),
-        "host.status took {elapsed:?} for {count} silent sessions: one shared deadline bounds the memory reads"
+        "host.status took {elapsed:?} for {SESSIONS} silent sessions: one shared deadline bounds the memory reads"
     );
     for session in &sessions {
         let entry = report

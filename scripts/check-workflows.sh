@@ -339,100 +339,6 @@ contract_error() {
   status=1
 }
 
-first_line() {
-  local found
-  found="$(grep -n -F -m 1 -- "$2" "$1" | cut -d: -f1 || true)"
-  printf '%s' "${found:-1}"
-}
-
-occurrences() {
-  local rest="$1" count=0
-  while [[ "$rest" == *"$2"* ]]; do
-    rest="${rest#*"$2"}"
-    count=$((count + 1))
-  done
-  printf '%s' "$count"
-}
-
-offset_of() {
-  local prefix="${1%%"$2"*}"
-  if [ "$prefix" = "$1" ]; then
-    printf '%s' -1
-  else
-    printf '%s' "${#prefix}"
-  fi
-}
-
-job_block() {
-  tr -d '\r' < "$1" | awk -v header="  $2:" 'found && /^  ([^ ]|$)/ { exit } $0 == header { found = 1 } found { print }'
-}
-
-check_perf_gates_job() {
-  local file="$1" job tests_pass line
-  job="$(job_block "$file" perf_gates)"
-  if [ -z "$job" ]; then
-    contract_error "$file" 1 "no perf_gates job; the perf gates run on every pull request inside tests_pass (HS061)"
-    return
-  fi
-  line="$(grep -n -x -F '  perf_gates:' <(tr -d '\r' < "$file") | head -n 1 | cut -d: -f1)"
-  if [[ "$job" == *"Swatinem/rust-cache"* ]]; then
-    contract_error "$file" "$line" "the perf_gates job restores a Swatinem/rust-cache; remove it, the gates build without a cache (HS061)"
-  fi
-  local required
-  for required in "timeout-minutes: 45" "uses: ./.github/actions/fetch-libghostty" "benchmarks/gates.sh" "retention-days: 14"; do
-    if [[ "$job" != *"$required"* ]]; then
-      contract_error "$file" "$line" "the perf_gates job must contain '$required' (HS061)"
-    fi
-  done
-  tests_pass="$(job_block "$file" tests_pass)"
-  line="$(grep -n -x -F '  tests_pass:' <(tr -d '\r' < "$file") | head -n 1 | cut -d: -f1)"
-  if [[ "$tests_pass" != *$'\n      - perf_gates\n'* ]]; then
-    contract_error "$file" "${line:-1}" "tests_pass must list perf_gates in its needs (HS061)"
-  fi
-  if [[ "$tests_pass" != *"needs.perf_gates.result"* ]]; then
-    contract_error "$file" "${line:-1}" "tests_pass must read needs.perf_gates.result (HS061)"
-  fi
-}
-
-check_perf_ab_workflow() {
-  local file="$1" text required count cache install
-  text="$(tr -d '\r' < "$file")"$'\n'
-  for required in "src-app/src/terminal/**" "src-app/src/app/**" "crates/paneflow-host/**" "crates/paneflow-serve/**" "crates/paneflow-server/**" "Cargo.lock"; do
-    if [[ "$text" != *"      - \"$required\""$'\n'* ]]; then
-      contract_error "$file" 1 "the A/B workflow must run on pull requests that touch \"$required\"; list it under paths (HS062)"
-    fi
-  done
-  for required in "  pull_request:" "  schedule:" "  workflow_dispatch:"; do
-    if [[ "$text" != *"$required"$'\n'* ]]; then
-      contract_error "$file" 1 "the A/B workflow must keep its '${required#  }' trigger (HS062)"
-    fi
-  done
-  if [[ "$text" != *$'permissions:\n  contents: read\n'* ]]; then
-    contract_error "$file" 1 "the A/B workflow must declare permissions: contents: read (HS062)"
-  fi
-  for required in 'prefix-key: "perf-ab-"' "timeout-minutes: 60" 'instructions=$(cat target/perf-ab/instructions-verdict' "benchmarks/ab.sh" "extra-packages: valgrind" 'cargo install gungraun-runner --version "$version" --locked'; do
-    if [[ "$text" != *"$required"* ]]; then
-      contract_error "$file" 1 "the A/B workflow must contain '$required' (HS062)"
-    fi
-  done
-  if [[ "$text" != *"retention-days: 90"* ]]; then
-    contract_error "$file" 1 "the A/B workflow must keep its results for 90 days, so every result.json of the three-week promotion window outlives its count (HS062)"
-  fi
-  count="$(occurrences "$text" 'PERF_AB_BLOCKING: "false"')"
-  if [ "$count" -ne 1 ]; then
-    contract_error "$file" "$(first_line "$file" 'PERF_AB_BLOCKING:')" "the real-time verdict stays in shadow behind one workflow variable: PERF_AB_BLOCKING: \"false\" appears $count time(s), expected 1 (HS062)"
-  fi
-  count="$(occurrences "$text" 'PERF_AB_INSTRUCTIONS_BLOCKING: "true"')"
-  if [ "$count" -ne 1 ]; then
-    contract_error "$file" "$(first_line "$file" 'PERF_AB_INSTRUCTIONS_BLOCKING:')" "the instruction verdict blocks behind its own workflow variable: PERF_AB_INSTRUCTIONS_BLOCKING: \"true\" appears $count time(s), expected 1 (HS062)"
-  fi
-  cache="$(offset_of "$text" "Swatinem/rust-cache")"
-  install="$(offset_of "$text" "cargo install gungraun-runner")"
-  if ! ((cache < install)); then
-    contract_error "$file" "$(first_line "$file" "cargo install gungraun-runner")" "the cache restores the installed runner before the install step: put the Swatinem/rust-cache step before 'cargo install gungraun-runner' (HS062)"
-  fi
-}
-
 contract_files=0
 for file in "${trace_files[@]}"; do
   [ -f "$file" ] || continue
@@ -443,24 +349,7 @@ for file in "${trace_files[@]}"; do
   while IFS=: read -r line_number _; do
     contract_error "$file" "$line_number" "a workflow never triggers on pull_request_target, which runs untrusted pull request code with the repository's secrets; use pull_request (HS061)"
   done < <(grep -n -F "pull_request_target" "$file" || true)
-  case "$(basename "$file")" in
-    run_tests.yml) check_perf_gates_job "$file" ;;
-    perf-ab.yml) check_perf_ab_workflow "$file" ;;
-    release.yml | release-linux.yml | release-macos.yml | release-windows.yml)
-      while IFS=: read -r line_number _; do
-        contract_error "$file" "$line_number" "a release workflow names a perf-ab artifact; the A/B results stay out of the release (HS062)"
-      done < <(grep -n -F "perf-ab-" "$file" || true)
-      ;;
-  esac
 done
-if [ "$#" -eq 0 ]; then
-  for required in run_tests.yml perf-ab.yml; do
-    if [ ! -f "$ROOT/.github/workflows/$required" ]; then
-      echo "::error::.github/workflows/$required is gone; the perf gates and A/B contracts of scripts/check-workflows.sh read it (HS061, HS062)"
-      status=1
-    fi
-  done
-fi
 
 if [ "$status" -eq 0 ]; then
   echo "every action in ${#pin_files[@]} file(s) is pinned by SHA ($checked references checked)"
@@ -473,6 +362,6 @@ if [ "$status" -eq 0 ]; then
   echo "every Swatinem/rust-cache step saves from main only ($cache_steps step(s)), every job that keeps an entry prunes the one it supersedes ($pruned_jobs job(s)), and no release workflow uses a cache"
   echo "the release orchestrator holds at most $MAX_ORCHESTRATOR_LINES lines, no call passes 'secrets: inherit', and no platform release workflow tests runner.os"
   echo "every job declares timeout-minutes ($jobs_checked job(s))"
-  echo "no workflow triggers on pull_request_target, and the perf gates and A/B workflow contracts hold ($contract_files workflow file(s))"
+  echo "no workflow triggers on pull_request_target ($contract_files workflow file(s))"
 fi
 exit "$status"

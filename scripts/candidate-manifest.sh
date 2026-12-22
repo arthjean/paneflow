@@ -90,8 +90,8 @@ case "$target" in
 esac
 
 if [ -z "$out" ]; then
-  mkdir -p benchmarks/results
-  out="benchmarks/results/candidate-$(git rev-parse --short=12 HEAD)-$target.json"
+  mkdir -p target
+  out="target/candidate-$(git rev-parse --short=12 HEAD)-$target.json"
 fi
 
 {

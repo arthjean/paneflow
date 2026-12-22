@@ -211,10 +211,6 @@ gh run watch --exit-status "$(gh run list --workflow run_tests.yml --commit "$(g
   --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Before tagging a minor version (`X.Y.0`) that changes rendering, run the
-[real hardware protocol](#real-hardware-protocol) on Linux. Compare this
-commit with the previous minor version. No CI gate covers this check.
-
 ```bash
 git tag -a "v$VERSION" -m "Release v$VERSION"
 git push origin "v$VERSION"
@@ -263,8 +259,7 @@ the guard refused the release run: read its `if:` in the workflow.
 Read the annotations of a green `release` run. On a tag push a missing
 signing secret fails its leg (the Windows leg through
 `scripts/check-staged-assets.sh`, after a warning), so the warnings a green
-release can carry come from `scripts/check-helper-sizes.sh` (a helper close to its
-size cap, which the next bump can push over) and from the network retries of
+release can carry come from the network retries of
 `scripts/ci-retry-network.sh` and `scripts/smoke-linux-package.sh`. A
 `ci-verdict` failure is not fixed by any re-run of the build legs. The
 release declares `cache-mode: none`, so no cache step runs and none can
@@ -458,7 +453,6 @@ the MCP helper was removed).
 |---|---|---|---|
 | `check-appstream-version.sh` | none | | Fails when the top `<release>` of the AppStream metainfo is not the workspace version |
 | `check-glibc-floor.sh` (fixtures) | `<floor> <elf>...`, for example `2.35 target/<triple>/release/paneflow` | `OBJDUMP` to use another objdump | Fails and names each symbol that needs a glibc newer than the floor |
-| `check-helper-sizes.sh` (fixtures) | `[helper-dir]` | | Enforces the size caps of the three embedded helpers, `paneflow-shim`, `paneflow-ai-hook` and `paneflow-resume`, and the cap on the sum of the first two |
 | `verify-libghostty-package.sh` | `--binary <elf> --notice <file>` | | Checks that the binary links the pinned libghostty statically and that the notice names it |
 | `bundle-tarball.sh` | `[version]` | `ARCH`, `TARGET` | Builds the `.tar.gz`; the version defaults to the one in `Cargo.toml` |
 | `bundle-appimage.sh` | `<version>` | `ARCH`, `TARGET` | Builds the `.AppImage` and its `.zsync` with the pinned `linuxdeploy` and `appimagetool` |
@@ -540,40 +534,6 @@ installed.
 | `require-tag-at-commit.sh` (fixtures) | `<tag> <sha>` | `GITHUB_REPOSITORY` | Fails when the tag no longer points at the commit the run built |
 | `sign-release-assets.sh` | `<asset-dir>` | `MINISIGN_SECRET_KEY` | Writes a `.minisig` next to every asset |
 | `install-minisign.sh` | `<install-dir>` | `GITHUB_PATH`, optional | Installs the pinned minisign as `<install-dir>/minisign`, checked against a pinned SHA-256, on Linux, macOS (arm64 only) and Windows (Git Bash). `sign-release-assets.sh` and `sign-update-e2e-tarball.sh` call it themselves |
-
-## Real hardware protocol
-
-Use physical hardware for frame timing and GPU load. CI has no reliable GPU.
-
-Run from a terminal outside Paneflow. The script needs exactly one desktop
-and one `paneflow-server`. If a personal instance or another server would
-interfere, defer the measurement. Never close the user's
-apps or stop their sessions. Use a quiet GPU because `nvidia-smi` and the
-amdgpu sysfs file report the whole device.
-
-`benchmarks/hardware.sh` (Linux, macOS) or `benchmarks/hardware.ps1`
-(Windows) runs the ignored test `hardware_protocol` against the one running
-instance.
-
-```bash
-benchmarks/hardware.sh --state idle-4-panes --label v0.17.5
-benchmarks/hardware.sh --state agent-thinking --label main-abc1234 --frame-log /tmp/hw/paneflow_*.csv
-benchmarks/hardware.ps1 -State stream-4 -Label v0.17.5 -FrameLog C:\hw\presentmon.csv
-```
-
-- Launch the build under test from the same terminal with an isolated
-  `PANEFLOW_HOME` (`~/.paneflow-hw-<label>`), seeded like the
-  [startup suite](../../../../.agents/skills/maintainer/references/benchmarks.md),
-  so the daily state is never migrated.
-- States: `idle-4-panes`, `agent-thinking`, `stream-4`
-  (`paneflow-session-fixture stream 16384 600` in four panes), `panes-8`, and
-  `tui-30-workspaces` (`benchmarks/tui-agent.sh 600` in the active pane).
-  Hold each state, untouched, for the 60 s window.
-- Frame time comes from a MangoHud log on Linux or PresentMon 2.x on Windows
-  (`--frame-log`). A reading that cannot be taken is written
-  `{"not_measured": "<reason>"}`, never 0.
-- Record the measured values and summary in the commit message or PR (R6.4).
-  Include the summary in the release notes if there is no release PR.
 
 ## Downstream packagers
 

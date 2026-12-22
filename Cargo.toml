@@ -151,13 +151,6 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-[profile.gates]
-inherits = "release"
-codegen-units = 16
-
-[profile.bench]
-strip = false
-
 [profile.release-min]
 inherits = "release"
 opt-level = "z"

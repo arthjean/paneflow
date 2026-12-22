@@ -15,11 +15,11 @@ mod agent_updates;
 mod agents;
 mod ai_hooks;
 mod ai_types;
+#[cfg(test)]
+mod allocation_probe;
 mod app;
 mod app_icon;
 mod assets;
-#[cfg(test)]
-mod bench_harness;
 mod claude_sessions;
 mod cli;
 mod codex_sessions;
@@ -81,8 +81,6 @@ mod search;
 mod settings;
 mod space_avatar;
 mod space_env;
-#[cfg(test)]
-mod startup_bench;
 mod startup_trace;
 mod system_info;
 mod tab_stops;

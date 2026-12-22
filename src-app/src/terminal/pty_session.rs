@@ -650,7 +650,7 @@ impl TerminalState {
         self.resolved_hover_link.take()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn processed_output_bytes_for_test(&self) -> usize {
         self.ghostty.processed_output_bytes_for_test()
     }

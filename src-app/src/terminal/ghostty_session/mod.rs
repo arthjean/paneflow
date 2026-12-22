@@ -69,8 +69,6 @@ pub(super) use convert::{CellMirror, blank_content};
 pub(super) use events::{GhosttyUiEvent, ProgramNotification};
 #[cfg(test)]
 pub(super) use events::{wait_for_wakeup_after_for_test, wakeups_for_test};
-#[cfg(test)]
-pub(super) use publish::simulate_gate_trickle;
 
 #[cfg(not(any(unix, windows)))]
 compile_error!("terminal::ghostty_session requires a Unix or Windows target");

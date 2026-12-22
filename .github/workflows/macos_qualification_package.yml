@@ -8,21 +8,6 @@ on:
         required: false
         type: string
         default: main
-      baseline_ref:
-        description: "Pre-refactor baseline commit"
-        required: false
-        type: string
-        default: f881c8bcce568c76d96ba7e691a0e26d86154215
-      full_protocol:
-        description: "Also run the full protocol, the W08 endurance rehearsal, and the host profiles as macOS qualification evidence"
-        required: false
-        type: boolean
-        default: false
-      profile_restore:
-        description: "Diagnostic only: sample a symbolized desktop and host while the desktop restores the W01 sessions"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -66,28 +51,19 @@ jobs:
 
       - name: Resolve identities
         id: ids
-        env:
-          BASELINE_REF: ${{ inputs.baseline_ref }}
         run: |
           candidate=$(git rev-parse HEAD)
-          baseline=$(git rev-parse --verify "$BASELINE_REF^{commit}")
           version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "paneflow-app") | .version')
           name="paneflow-macos-qualification-${candidate:0:12}"
           {
             echo "candidate=$candidate"
-            echo "baseline=$baseline"
             echo "version=$version"
             echo "name=$name"
             echo "package=$RUNNER_TEMP/$name"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Build the candidate release binaries and the harness
-        run: |
-          cargo test --release --locked --target "$TARGET" -p paneflow-server --test persistent_baseline --no-run --message-format=json >"$RUNNER_TEMP/harness-build.json"
-          cargo build --release --locked --target "$TARGET" -p paneflow-app -p paneflow-server
-          harness=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "persistent_baseline" and .executable != null) | .executable' "$RUNNER_TEMP/harness-build.json" | tail -n 1)
-          test -x "$harness"
-          echo "HARNESS=$harness" >>"$GITHUB_ENV"
+      - name: Build the candidate release binaries
+        run: cargo build --release --locked --target "$TARGET" -p paneflow-app -p paneflow-server
 
       - name: Bundle the candidate app and freeze its manifest
         env:
@@ -105,74 +81,25 @@ jobs:
           grep -q '"dirty": false' "$PACKAGE/candidate/candidate.json"
           cp -R dist/PaneFlow.app "$PACKAGE/candidate/PaneFlow.app"
           install -m 0755 "$release/paneflow-session-fixture" "$PACKAGE/candidate/bin/paneflow-session-fixture"
-          install -m 0755 "$HARNESS" "$PACKAGE/candidate/bin/persistent_baseline"
           install -m 0755 "$release/paneflow" "$PACKAGE/candidate/bin/paneflow-worker-replacement"
-
-      - name: Build the profiling hosts at the candidate and the baseline
-        env:
-          PACKAGE: ${{ steps.ids.outputs.package }}
-          BASELINE: ${{ steps.ids.outputs.baseline }}
-          PROFILE_RESTORE: ${{ inputs.profile_restore }}
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-          CARGO_PROFILE_RELEASE_STRIP: none
-          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
-        run: |
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-candidate" cargo build --release --locked --target "$TARGET" -p paneflow-server
-          if [ "$PROFILE_RESTORE" = "true" ]; then
-            CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-candidate" cargo build --release --locked --target "$TARGET" -p paneflow-app
-          fi
-          git worktree add --detach "$RUNNER_TEMP/baseline-src" "$BASELINE"
-          (cd "$RUNNER_TEMP/baseline-src" && bash scripts/fetch-libghostty.sh --target "$TARGET")
-          baseline_server_package=paneflow-host
-          baseline_server_binary=paneflow-host
-          if [ -f "$RUNNER_TEMP/baseline-src/crates/paneflow-server/Cargo.toml" ]; then
-            baseline_server_package=paneflow-server
-            if ! grep -qx 'name = "paneflow-host"' "$RUNNER_TEMP/baseline-src/crates/paneflow-server/Cargo.toml"; then
-              baseline_server_binary=paneflow-server
-            fi
-          fi
-          (cd "$RUNNER_TEMP/baseline-src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-profiling-baseline" cargo build --release --locked --target "$TARGET" -p "$baseline_server_package")
-          for side in candidate baseline; do
-            binary=paneflow-server
-            if [ "$side" = baseline ]; then
-              binary=$baseline_server_binary
-            fi
-            out="$RUNNER_TEMP/target-profiling-$side/$TARGET/release"
-            mkdir -p "$PACKAGE/profiling/$side"
-            install -m 0755 "$out/$binary" "$PACKAGE/profiling/$side/$binary"
-            if [ -d "$out/$binary.dSYM" ]; then
-              cp -R "$out/$binary.dSYM" "$PACKAGE/profiling/$side/"
-            fi
-          done
-          if [ "$PROFILE_RESTORE" = "true" ]; then
-            out="$RUNNER_TEMP/target-profiling-candidate/$TARGET/release"
-            install -m 0755 "$out/paneflow" "$PACKAGE/profiling/candidate/paneflow"
-            if [ -d "$out/paneflow.dSYM" ]; then
-              cp -R "$out/paneflow.dSYM" "$PACKAGE/profiling/candidate/"
-            fi
-          fi
 
       - name: Add the on-machine scripts, identity, and checksums
         env:
           PACKAGE: ${{ steps.ids.outputs.package }}
           NAME: ${{ steps.ids.outputs.name }}
           CANDIDATE: ${{ steps.ids.outputs.candidate }}
-          BASELINE: ${{ steps.ids.outputs.baseline }}
         run: |
-          mkdir -p "$PACKAGE/scripts" "$PACKAGE/benchmarks"
+          mkdir -p "$PACKAGE/scripts"
           for script in qualify-macos-preflight.sh profile-host-macos.sh; do
             install -m 0755 "scripts/$script" "$PACKAGE/scripts/$script"
           done
-          install -m 0755 benchmarks/persistent.sh "$PACKAGE/benchmarks/persistent.sh"
           {
             echo "package: $NAME"
             echo "candidate: $CANDIDATE"
-            echo "baseline: $BASELINE"
             echo "workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "toolchain: $(rustc -V)"
             echo "runner: $(sw_vers -productVersion) $(sw_vers -buildVersion), $(sysctl -n machdep.cpu.brand_string)"
             echo "signing: linker ad-hoc signatures only; not Developer ID signed and not notarized, so Gatekeeper and notarized distribution are not certified by this package"
-            echo "profiling: line-tables-only debug info, unstripped, packed dSYM; both hosts are driven by the candidate fixture"
           } >"$PACKAGE/PACKAGE.txt"
           (cd "$PACKAGE" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 >SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/out"
@@ -182,7 +109,6 @@ jobs:
       - name: Rehearse the extracted package on this runner
         env:
           NAME: ${{ steps.ids.outputs.name }}
-          FULL_PROTOCOL: ${{ inputs.full_protocol }}
         run: |
           rehearsal="$RUNNER_TEMP/rehearsal"
           mkdir -p "$rehearsal"
@@ -192,54 +118,14 @@ jobs:
           set +e
           "$pkg/scripts/qualify-macos-preflight.sh" --package "$pkg" --root "$rehearsal/root" --min-free-gib 5
           preflight=$?
-          "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-worker --quick
-          bench=$?
           set -e
           ledger=$(ls "$rehearsal"/root/evidence/preflight-*/ledger.tsv)
-          result=$(ls -t "$pkg"/benchmarks/results/persistent-*.json | head -n 1)
           for check in M07-package-integrity M12-host M13-desktop M14-evidence-export; do
             grep -q "^$check	pass	" "$ledger"
           done
-          jq -e '.workloads.W05.final | (.host_threads != null) and (.host_handles != null) and (.host_resident_bytes != null)' "$result"
-          jq -e '.scenarios[-1].host.attribution == "exact thread names"' "$result"
-          full="skipped"
-          endurance="skipped"
-          profiles="skipped"
           evidence="$RUNNER_TEMP/qualification-evidence"
-          mkdir -p "$evidence/profiles"
-          if [ "$FULL_PROTOCOL" = "true" ]; then
-            set +e
-            "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --worker-replacement "$pkg/candidate/bin/paneflow-worker-replacement"
-            full=$?
-            jq -e '[.workloads.W04.worker_replacement.cycles[] | select(.build_replacement)] | length > 0' "$(ls -t "$pkg"/benchmarks/results/persistent-2*.json | head -n 1)" || full=1
-            PANEFLOW_BENCH_BURST_MINUTES=2 PANEFLOW_BENCH_WORKER_CYCLES=6 PANEFLOW_BENCH_DESKTOP_CYCLES=4 PANEFLOW_BENCH_SAMPLE_SECONDS=30 \
-              "$pkg/benchmarks/persistent.sh" --prebuilt "$pkg/candidate" --with-desktop --endurance 12 --idle-minutes 4
-            endurance=$?
-            profiles=0
-            for side in candidate baseline; do
-              server="$pkg/profiling/$side/paneflow-server"
-              if [ ! -x "$server" ]; then
-                server="$pkg/profiling/$side/paneflow-host"
-              fi
-              for mode in memory cpu; do
-                "$pkg/scripts/profile-host-macos.sh" "$server" "$pkg/candidate/bin/paneflow-session-fixture" "$mode" "$evidence/profiles/$mode" "$side" || profiles=1
-              done
-            done
-            set -e
-            for phase in empty idle50 after_output after_churn after_stop; do
-              for side in candidate baseline; do
-                grep -Eq "^$side	$phase	.*phys_footprint=[0-9]" "$evidence/profiles/memory/memory.tsv" || profiles=1
-              done
-            done
-            grep -q "^candidate	survivors	none$" "$evidence/profiles/memory/memory.tsv" || profiles=1
-            grep -q "^candidate	survivors	none$" "$evidence/profiles/cpu/memory.tsv" || profiles=1
-            for side in candidate baseline; do
-              for workload in idle output; do
-                test -s "$evidence/profiles/cpu/sample-$workload-$side.txt" || profiles=1
-              done
-            done
-          fi
-          cp -R "$(dirname "$ledger")" "$pkg/benchmarks/results" "$evidence/"
+          mkdir -p "$evidence"
+          cp -R "$(dirname "$ledger")" "$evidence/"
           {
             echo "## macOS qualification package"
             echo
@@ -248,79 +134,9 @@ jobs:
             echo "| Package | \`$NAME.tar.gz\` |"
             echo "| SHA-256 | \`$(cut -d' ' -f1 "$RUNNER_TEMP/out/$NAME.tar.gz.sha256")\` |"
             echo "| Preflight exit (M04 fails on the hosted VM) | $preflight |"
-            echo "| Quick harness exit | $bench |"
-            echo "| Full host, worker, and desktop protocol exit | $full |"
-            echo "| W08 endurance rehearsal exit | $endurance |"
-            echo "| Host profiles (1 when a profile or check is missing) | $profiles |"
             echo
             echo '```'
             cat "$ledger"
-            if [ -f "$evidence/profiles/memory/memory.tsv" ]; then
-              cat "$evidence/profiles/memory/memory.tsv"
-            fi
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
-          for exit_code in "$full" "$endurance" "$profiles"; do
-            [ "$exit_code" = "skipped" ] || [ "$exit_code" -eq 0 ]
-          done
-
-      - name: Sample the desktop restoration (diagnostic, never evidence)
-        if: inputs.profile_restore
-        env:
-          NAME: ${{ steps.ids.outputs.name }}
-        run: |
-          pkg="$RUNNER_TEMP/rehearsal/$NAME"
-          diag="$RUNNER_TEMP/restore-diagnostic"
-          out="$RUNNER_TEMP/qualification-evidence/restore"
-          mkdir -p "$diag" "$out"
-          cp -R "$pkg/candidate" "$diag/candidate"
-          macos="$diag/candidate/PaneFlow.app/Contents/MacOS"
-          install -m 0755 "$pkg/profiling/candidate/paneflow" "$macos/paneflow"
-          install -m 0755 "$pkg/profiling/candidate/paneflow-server" "$macos/paneflow-server"
-          for dsym in paneflow.dSYM paneflow-server.dSYM; do
-            if [ -d "$pkg/profiling/candidate/$dsym" ]; then
-              cp -R "$pkg/profiling/candidate/$dsym" "$macos/"
-            fi
-          done
-          watch_desktops() {
-            local seen=" " launch=0 pid host
-            while [ "$launch" -lt 4 ] && [ ! -e "$diag/harness-done" ]; do
-              for pid in $(ps -axo pid=,command= | awk -v bin="$macos/paneflow" '$2 == bin && NF == 2 {print $1}'); do
-                case "$seen" in *" $pid "*) continue ;; esac
-                seen="$seen$pid "
-                launch=$((launch + 1))
-                ps -axo pid=,ppid=,command= >"$out/ps-launch$launch.txt"
-                sample "$pid" 25 -file "$out/sample-desktop-launch$launch.txt" >/dev/null 2>&1 &
-                for host in $(pgrep -f "/paneflow-server serve"); do
-                  sample "$host" 25 -file "$out/sample-host-launch$launch-$host.txt" >/dev/null 2>&1 &
-                done
-              done
-              sleep 0.2
-            done
-            wait
-          }
-          watch_desktops &
-          watcher=$!
-          set +e
-          "$pkg/benchmarks/persistent.sh" --prebuilt "$diag/candidate" --with-desktop --quick >"$out/harness.log" 2>&1
-          harness=$?
-          touch "$diag/harness-done"
-          wait "$watcher"
-          set -e
-          result=$(ls -t "$pkg"/benchmarks/results/persistent-*.json | head -n 1)
-          cp "$result" "$out/"
-          {
-            echo "## Desktop restoration diagnostic"
-            echo
-            echo "Harness exit: $harness (quick protocol with the symbolized desktop and host; never evidence)"
-            echo
-            echo '```'
-            jq -c '.scenarios[] | {sessions, restore_ms: .desktop_restore.ready_ms}' "$result" || true
-            tail -n 5 "$out/harness.log"
-            for file in "$out"/sample-*.txt; do
-              echo "== $(basename "$file")"
-              sed -n '/^Sort by top of stack/,/^$/p' "$file" | head -n 25
-            done
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
 

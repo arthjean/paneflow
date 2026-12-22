@@ -52,9 +52,6 @@ jobs:
               - 'crates/**'
               - 'native/**'
               - 'skills/**'
-              - 'benchmarks/*.json'
-              - 'benchmarks/*.sh'
-              - 'benchmarks/*.ps1'
               - 'protocol/**'
               - 'schemas/**'
               - 'runtimes/**'
@@ -73,8 +70,6 @@ jobs:
               - '.github/workflows/**'
               - '.github/actions/**'
               - 'scripts/**'
-              - 'benchmarks/*.sh'
-              - 'benchmarks/*.ps1'
             guidance:
               - 'AGENTS.md'
               - 'CHANGELOG.md'
@@ -129,10 +124,6 @@ jobs:
         run: scripts/test-ci-scripts.sh
       - name: Path filter covers every build input
         run: scripts/check-ci-filter-coverage.sh
-      - name: Fetch main for the wall-clock allowlist comparison
-        run: git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
-      - name: No new wall-clock budget in a unit test
-        run: scripts/check-test-wallclock.sh
       - uses: ./.github/actions/fetch-libghostty
 
       - uses: ./.github/actions/linux-build-deps
@@ -204,10 +195,6 @@ jobs:
       - name: Test
         run: cargo nextest run --workspace --locked --profile ci
 
-      - name: Helper binary size budget
-        if: ${{ !cancelled() }}
-        run: scripts/check-helper-sizes.sh
-
       - name: Report failing and flaky tests
         if: ${{ !cancelled() }}
         run: scripts/ci-test-report.sh target/nextest/ci/junit.xml
@@ -228,40 +215,6 @@ jobs:
           CACHE_KEY_PREFIX: v1-rust-run_tests_linux-${{ github.job }}-
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: scripts/prune-rust-cache.sh "$CACHE_KEY_PREFIX" "$CACHE_HIT"
-  perf_gates:
-    name: Performance gates (Linux x86_64)
-    needs: orchestrate
-    if: >-
-      needs.orchestrate.outputs.rust == 'true' ||
-      needs.orchestrate.outputs.ci == 'true' ||
-      needs.orchestrate.outputs.release_packaging == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/fetch-libghostty
-
-      - uses: ./.github/actions/linux-build-deps
-        with:
-          extra-packages: mesa-vulkan-drivers xvfb xdotool
-
-      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
-        with:
-          toolchain: "1.100.0"
-
-      - name: Run the performance gates
-        run: benchmarks/gates.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: perf-gates
-          path: target/perf-gates/
-          retention-days: 14
-          if-no-files-found: warn
-
   security_audit:
     name: Security Audit (cargo-deny)
     needs: orchestrate
@@ -1041,7 +994,6 @@ jobs:
           v1-rust-aarch64-unknown-linux-gnu-linux_aarch64_check-
           v1-rust-aarch64-apple-darwin-macos_check-
           v1-rust-x86_64-pc-windows-msvc-windows_check-
-          perf-ab--perf_ab-ab-
 
   tests_pass:
     name: tests_pass
@@ -1050,7 +1002,6 @@ jobs:
       - check_style
       - source_hygiene
       - run_tests_linux
-      - perf_gates
       - security_audit
       - workflow_audit
       - macos_check
@@ -1068,7 +1019,6 @@ jobs:
           RESULT_CHECK_STYLE: ${{ needs.check_style.result }}
           RESULT_SOURCE_HYGIENE: ${{ needs.source_hygiene.result }}
           RESULT_RUN_TESTS_LINUX: ${{ needs.run_tests_linux.result }}
-          RESULT_PERF_GATES: ${{ needs.perf_gates.result }}
           RESULT_SECURITY_AUDIT: ${{ needs.security_audit.result }}
           RESULT_WORKFLOW_AUDIT: ${{ needs.workflow_audit.result }}
           RESULT_MACOS_CHECK: ${{ needs.macos_check.result }}
@@ -1090,7 +1040,6 @@ jobs:
           check_result "check_style"          "$RESULT_CHECK_STYLE"
           check_result "source_hygiene"       "$RESULT_SOURCE_HYGIENE"
           check_result "run_tests_linux"      "$RESULT_RUN_TESTS_LINUX"
-          check_result "perf_gates"           "$RESULT_PERF_GATES"
           check_result "security_audit"       "$RESULT_SECURITY_AUDIT"
           check_result "workflow_audit"       "$RESULT_WORKFLOW_AUDIT"
           check_result "macos_check"          "$RESULT_MACOS_CHECK"

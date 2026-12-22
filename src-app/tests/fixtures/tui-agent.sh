@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-usage="usage: benchmarks/tui-agent.sh <seconds>"
+usage="usage: tui-agent.sh <seconds>"
 duration=${1:-}
 case "$duration" in
   '' | *[!0-9]*)
