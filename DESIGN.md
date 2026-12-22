@@ -358,7 +358,8 @@ to the surfaces named:
 
 | Value | Where | Why |
 | --- | --- | --- |
-| `#339cff` | Toggle track when on, primary button fill under a white label | Platform toggle blue |
+| `#00bc7d` | Settings switch track when on | Fixed on state of the glass switch |
+| `#339cff` | Toggle track when on outside Settings, primary button fill under a white label | Platform toggle blue |
 | `#ff453a` | Destructive button | System red, white label |
 | `#007aff` | Pane and sidebar drop target, Paneflow terminal cursor | System blue for drag affordances |
 | `#5aa6ff`, light `#0550ae` | Filter and settings search match text, `filter_match_color` | Match blue, identical in every theme of an appearance; each value keeps 14 px semibold text at 4.5:1 on the active row tint |
@@ -575,6 +576,7 @@ changes nothing. It sits in the sidebar capsule at 16 px.
 | --- | --- | --- | --- |
 | Hover on any control | 120 ms, scaled by the distance left to travel | ease-out quint | `animated_hover`, retargets mid-flight, pauses during a drag; the settings button skins (`raised_skin`, `soft_skin`, `ghost_skin`) blend their squircle fill through `animated_squircle_skin`. Press feedback stays instant. Menu and select rows keep an instant highlight |
 | Toggle switch | 180 ms, scaled by the distance left to travel | ease-out quint | `animated_toggle`: the knob slides and the track crossfades between off and `switch_blue`; retargets mid-flight, and a switch seen for the first time rests |
+| Settings switch | Thumb: critically damped spring, stiffness 686; track: 180 ms | spring; ease-out quint | `kit::switch`: the thumb's position, size and glass share one spring that keeps its speed when retargeted; Reduce motion applies every state at once |
 | Pane header buttons | 120 ms | ease-out quint | Tint of the action buttons and the close glyph; the close slot itself toggles with the header hover |
 | Unfocused pane dim | 130 ms, scaled by distance | ease-out quint | Overlay of the terminal background |
 | Primary sidebar slide | 150 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
@@ -1679,8 +1681,12 @@ apart, each a section head (12 px Medium, an optional hint in the tertiary ink)
 8 px above a card of radius 12. A row (`kit::row`) holds an optional 32 px lead
 (`disc`, `avatar`, `mark_tile`), a title at 13 Medium over lines at 12 in the
 secondary ink, and its control at the trailing edge; rows are split by
-`kit::rule`. Switches are 40 by 24 with an 18 px knob inset 3, in the system
-blue when on. Buttons are `kit::button_with` in the Primary, Secondary, Ghost
+`kit::rule`. Switches (`kit::switch`, in
+`kit/glass_switch.rs`) are 40 by 20 with a 24 by 16 white thumb inset 2, on
+`#00bc7d` when on and `#e5e5e5` (light) or `#fafafa` at 0.15 (dark) when off.
+Pressed, the thumb swells into a 36 by 24 glass capsule that overflows the
+track by 2 px and follows the pointer; past 3 px of travel the release commits
+the side the thumb is on, otherwise it flips the switch. Buttons are `kit::button_with` in the Primary, Secondary, Ghost
 and Danger tones, and icon-only actions are `kit::icon_button`. Selects open a
 `select_menu` under the trigger. Destructive actions use the fixed red
 button. The Theme section starts with an `Appearance` row for System, Light or Dark, then

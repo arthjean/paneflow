@@ -9,7 +9,11 @@ use crate::agent_launcher::TerminalAgent;
 use crate::settings::components::{
     keyboard_focus_inset, select_menu_surface, switch_blue, with_alpha,
 };
-use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt, highlight_matches, lerp_color};
+use crate::ui_primitives::{AccessibleControlExt, highlight_matches, lerp_color};
+
+mod glass_switch;
+
+pub(crate) use glass_switch::switch;
 
 pub(crate) const TEXT_INSET: f32 = 17.;
 pub(crate) const CARD_GAP: f32 = 16.;
@@ -34,10 +38,6 @@ const DISC_GLYPH: f32 = 16.;
 const MARK_INK: u32 = 0x0b0b0c;
 pub(crate) const ICON_BUTTON: f32 = 24.;
 const ICON_GLYPH: f32 = 16.;
-const SWITCH_WIDTH: f32 = 40.;
-const SWITCH_HEIGHT: f32 = 24.;
-const SWITCH_KNOB: f32 = 18.;
-const SWITCH_INSET: f32 = 3.;
 const DIALOG_RADIUS: f32 = 16.;
 const DIALOG_PADDING: f32 = 20.;
 const DIALOG_GAP: f32 = 20.;
@@ -105,8 +105,6 @@ pub(crate) struct Ink {
     pub(crate) well_hover: Hsla,
     pub(crate) well_pressed: Hsla,
     track: Hsla,
-    track_on: Hsla,
-    knob_shadow: Hsla,
     light: bool,
     dialog: Hsla,
     dialog_edge: Hsla,
@@ -145,8 +143,6 @@ impl Ink {
             well_hover: pick(0.12, 0.08),
             well_pressed: pick(0.16, 0.11),
             track: pick(0.14, 0.09),
-            track_on: with_alpha(switch_blue(), if light { 0.82 } else { 0.78 }),
-            knob_shadow: gpui::black().opacity(if light { 0.14 } else { 0.35 }),
             light,
             dialog: select_menu_surface(ui),
             dialog_edge: pick(0.07, 0.14),
@@ -699,51 +695,6 @@ pub(crate) fn avatar_of(seed: &str, size: f32) -> AnyElement {
             gpui::linear_color_stop(Hsla::from(rgb(deep)), 1.),
         ))
         .into_any_element()
-}
-
-pub(crate) fn switch(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    on: bool,
-    ink: Ink,
-) -> Stateful<Div> {
-    let id: ElementId = id.into();
-    let travel = SWITCH_WIDTH - SWITCH_KNOB - 2. * SWITCH_INSET;
-    let (track_off, track_on, knob_shadow) = (ink.track, ink.track_on, ink.knob_shadow);
-    let track = div()
-        .id((id.clone(), "track"))
-        .relative()
-        .w(px(SWITCH_WIDTH))
-        .h(px(SWITCH_HEIGHT))
-        .rounded_full()
-        .animated_toggle(on, move |track, delta| {
-            track.style().bg(lerp_color(track_off, track_on, delta));
-            track.extend([div()
-                .absolute()
-                .top(px(SWITCH_INSET))
-                .left(px(SWITCH_INSET + travel * delta))
-                .size(px(SWITCH_KNOB))
-                .rounded_full()
-                .bg(gpui::white())
-                .shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(1.), knob_shadow).blur_radius(px(2.)),
-                ])
-                .into_any_element()]);
-        });
-    div()
-        .id(id)
-        .flex_none()
-        .focusable()
-        .cursor(gpui::CursorStyle::PointingHand)
-        .role(gpui::accesskit::Role::Switch)
-        .aria_label(label.into())
-        .aria_toggled(if on {
-            gpui::accesskit::Toggled::True
-        } else {
-            gpui::accesskit::Toggled::False
-        })
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(track)
 }
 
 pub(crate) fn icon_button(
