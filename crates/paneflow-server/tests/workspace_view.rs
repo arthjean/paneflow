@@ -1874,13 +1874,13 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
     );
     assert_eq!(
         next_event(&events, |kind, _| kind == "client_action"),
-        json!({"action":"open_settings","args":{"section":"general"}})
+        json!({"action":"open_settings","args":{"section":"general"},"user":true,"repeat":false})
     );
     let named = json!({"action":"font_size_increase","key":"y","window_id":10});
     assert_eq!(call(&other, "client.action", named), handled);
     assert_eq!(
         next_event(&second, |kind, _| kind == "client_action"),
-        json!({"action":"font_size_increase","args":null,"window_id":10})
+        json!({"action":"font_size_increase","args":null,"user":true,"repeat":false,"window_id":10})
     );
     for invalid in [
         json!({"action":"unknown"}),
