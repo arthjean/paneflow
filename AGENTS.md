@@ -120,8 +120,8 @@ in the inventory after a restart. A server restart ends running processes.
   crate's manifest header before editing or updating it.
 - Reuse the profiles in `Cargo.toml`. A profile per run duplicates the build
   tree. Build the main checkout in the default target directory.
-- On the Windows machine, take one of the permanent worktrees `C:\dev\pf-1`,
-  `pf-2`, or `pf-3` instead of creating one: they are already compiled, and
+- On the Windows machine, take one of the permanent worktrees `C:\dev\pf-1`
+  to `pf-5` instead of creating one: they are already compiled, and
   each has its own target directory configured. `git worktree list --porcelain`
   shows which are locked, so in use.
   - Claim: `git worktree lock --reason "<task>" C:/dev/pf-1`. If it is already
