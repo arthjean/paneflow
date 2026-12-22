@@ -460,9 +460,7 @@ impl SessionHost {
             weak: weak.clone(),
             _owner: owner,
         });
-        for stale in crate::pane_endpoint::pane_dir_sessions(home) {
-            crate::pane_endpoint::remove_pane_dir(home, &stale);
-        }
+        crate::pane_endpoint::remove_stale_pane_dirs(home);
         host.adopt_previous_records();
         host.trim_terminated_records();
         host.write_instance_record()?;
@@ -1239,7 +1237,12 @@ impl SessionHost {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(helper);
     }
 
-    fn open_pane_endpoint(
+    #[cfg(test)]
+    pub(crate) fn share_one_pane_endpoint(&self, endpoint: PathBuf) {
+        self.pane_endpoints.share_one_endpoint(endpoint);
+    }
+
+    pub(crate) fn open_pane_endpoint(
         &self,
         session: &SessionId,
         workspace: Option<&WorkspaceId>,
@@ -1263,7 +1266,6 @@ impl SessionHost {
 
     pub fn close_pane_endpoint(&self, session: &SessionId) {
         self.pane_endpoints.close(session.as_str());
-        crate::pane_endpoint::remove_pane_dir(&self.home, session.as_str());
     }
 
     pub fn pane_endpoint_open(&self, session: &SessionId) -> bool {
@@ -2399,7 +2401,15 @@ impl SessionHost {
         operation: OperationId,
         reason: String,
     ) -> HostError {
-        self.close_pane_endpoint(session);
+        let replaced = self.lock_sessions().get(session).is_some_and(|record| {
+            record
+                .launch
+                .as_ref()
+                .is_none_or(|launch| launch.operation != operation)
+        });
+        if !replaced {
+            self.close_pane_endpoint(session);
+        }
         let snapshot = {
             let mut sessions = self.lock_sessions();
             let Some(record) = sessions.get_mut(session) else {

@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use interprocess::local_socket::prelude::*;
@@ -15,6 +16,8 @@ use crate::server::ConnectionGuard;
 pub const CONNECTIONS_PER_PANE_ENDPOINT: usize = 16;
 
 const PANE_ENDPOINT_LABEL: &str = "host";
+
+const PREVIOUS_CLOSE_DEADLINE: Duration = Duration::from_secs(10);
 
 pub type ServeStream = Arc<dyn Fn(Stream, Principal) + Send + Sync>;
 
@@ -45,12 +48,57 @@ pub struct PaneListener {
     identity: PaneIdentity,
     shutdown: Arc<PaneShutdown>,
     thread: Option<JoinHandle<()>>,
+    _dir: Option<PaneDir>,
+}
+
+struct PaneDir(PathBuf);
+
+impl PaneDir {
+    fn create(dir: &Path) -> io::Result<Self> {
+        if let Some(panes) = dir.parent() {
+            paneflow_home::create_private_dir_all(panes)?;
+        }
+        let mut exclusive = std::fs::DirBuilder::new();
+        exclusive.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            exclusive.mode(0o700);
+        }
+        exclusive.create(dir).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{} is left from an earlier run of this pane and Paneflow cannot delete it; \
+                         make its contents writable, delete it, then restart the pane",
+                        dir.display()
+                    ),
+                )
+            } else {
+                error
+            }
+        })?;
+        Ok(Self(dir.to_path_buf()))
+    }
+}
+
+impl Drop for PaneDir {
+    fn drop(&mut self) {
+        remove_dir(&self.0);
+    }
 }
 
 impl PaneListener {
     pub fn open(home: &Path, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
         let endpoint = paneflow_home::pane_endpoint_path(home, &identity.session);
-        let listener = bind_pane_endpoint(home, &identity.session, &endpoint)?;
+        Self::open_at(endpoint, identity, serve)
+    }
+
+    fn open_at(endpoint: PathBuf, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
+        refuse_unusable(&endpoint, &identity.session)?;
+        let dir = pane_dir_of(&endpoint).map(PaneDir::create).transpose()?;
+        let listener = bind_pane_endpoint(&identity.session, &endpoint)?;
         let shutdown = Arc::new(PaneShutdown::default());
         let flag = Arc::clone(&shutdown);
         let principal = identity.principal();
@@ -73,6 +121,7 @@ impl PaneListener {
             identity,
             shutdown,
             thread: Some(thread),
+            _dir: dir,
         })
     }
 
@@ -195,7 +244,7 @@ fn accept_pane_connections(
     }
 }
 
-fn bind_pane_endpoint(home: &Path, session: &str, endpoint: &Path) -> io::Result<Listener> {
+fn refuse_unusable(endpoint: &Path, session: &str) -> io::Result<()> {
     if !paneflow_home::is_pane_session_name(session) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -203,13 +252,33 @@ fn bind_pane_endpoint(home: &Path, session: &str, endpoint: &Path) -> io::Result
         ));
     }
     #[cfg(unix)]
+    if std::os::unix::net::SocketAddr::from_pathname(endpoint).is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is {} bytes, too long for a Unix socket; choose a shorter PANEFLOW_HOME",
+                endpoint.display(),
+                endpoint.as_os_str().len()
+            ),
+        ));
+    }
+    #[cfg(windows)]
+    let _ = endpoint;
+    Ok(())
+}
+
+fn pane_dir_of(endpoint: &Path) -> Option<&Path> {
+    if cfg!(unix) { endpoint.parent() } else { None }
+}
+
+fn bind_pane_endpoint(session: &str, endpoint: &Path) -> io::Result<Listener> {
+    #[cfg(unix)]
     {
-        paneflow_home::create_private_dir_all(&paneflow_home::pane_dir_in(home, session))?;
+        let _ = session;
         crate::server::bind_owner_only(endpoint, PANE_ENDPOINT_LABEL)
     }
     #[cfg(windows)]
     {
-        let _ = home;
         let sddl = pane_pipe_sddl(session).map_err(io::Error::other)?;
         crate::server::bind_with_sddl(endpoint, PANE_ENDPOINT_LABEL, &sddl)
     }
@@ -225,21 +294,81 @@ pub fn pane_pipe_sddl(session: &str) -> Result<String, String> {
 }
 
 #[derive(Default)]
+struct Endpoints {
+    open: HashMap<String, PaneListener>,
+    closing: HashSet<PathBuf>,
+}
+
+#[derive(Default)]
 pub struct PaneEndpoints {
-    open: Mutex<HashMap<String, PaneListener>>,
+    state: Mutex<Endpoints>,
+    closed: Condvar,
+    #[cfg(test)]
+    shared: Mutex<Option<PathBuf>>,
+}
+
+struct Closing<'a> {
+    owner: &'a PaneEndpoints,
+    endpoint: PathBuf,
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.owner.lock().closing.remove(&self.endpoint);
+        self.owner.closed.notify_all();
+    }
 }
 
 impl PaneEndpoints {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PaneListener>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Endpoints> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn share_one_endpoint(&self, endpoint: PathBuf) {
+        *self.shared.lock().unwrap() = Some(endpoint);
+    }
+
+    fn endpoint_for(&self, home: &Path, session: &str) -> PathBuf {
+        #[cfg(test)]
+        if let Some(shared) = self.shared.lock().unwrap().clone() {
+            return shared;
+        }
+        paneflow_home::pane_endpoint_path(home, session)
+    }
+
+    fn release(&self, ended: impl Fn(&str, &PaneListener) -> bool) -> Vec<String> {
+        let retired: Vec<(String, PaneListener, Closing<'_>)> = {
+            let mut state = self.lock();
+            let Endpoints { open, closing } = &mut *state;
+            open.extract_if(|session, listener| ended(session, listener))
+                .map(|(session, listener)| {
+                    let endpoint = listener.endpoint.clone();
+                    closing.insert(endpoint.clone());
+                    let mark = Closing {
+                        owner: self,
+                        endpoint,
+                    };
+                    (session, listener, mark)
+                })
+                .collect()
+        };
+        retired
+            .into_iter()
+            .map(|(session, listener, mark)| {
+                drop(listener);
+                drop(mark);
+                session
+            })
+            .collect()
     }
 
     pub fn is_open(&self, session: &str) -> bool {
-        self.lock().contains_key(session)
+        self.lock().open.contains_key(session)
     }
 
     pub fn sessions(&self) -> Vec<String> {
-        self.lock().keys().cloned().collect()
+        self.lock().open.keys().cloned().collect()
     }
 
     pub fn ensure(
@@ -248,57 +377,89 @@ impl PaneEndpoints {
         identity: PaneIdentity,
         serve: &ServeStream,
     ) -> io::Result<()> {
-        let mut open = self.lock();
-        if open
-            .get(&identity.session)
-            .is_some_and(|listener| listener.identity == identity && listener.endpoint_present())
+        let endpoint = self.endpoint_for(home, &identity.session);
+        refuse_unusable(&endpoint, &identity.session)?;
+        let current =
+            |listener: &PaneListener| listener.identity == identity && listener.endpoint_present();
+        let deadline = Instant::now() + PREVIOUS_CLOSE_DEADLINE;
+        let mut state = self.lock();
+        loop {
+            match state.open.get(&identity.session).map(current) {
+                Some(true) => return Ok(()),
+                Some(false) => {
+                    drop(state);
+                    self.release(|session, listener| {
+                        session == identity.session && !current(listener)
+                    });
+                    state = self.lock();
+                }
+                None if state.closing.contains(&endpoint) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AddrInUse,
+                            format!("{} is still closing", endpoint.display()),
+                        ));
+                    }
+                    state = self
+                        .closed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+                None => break,
+            }
+        }
+        if state
+            .open
+            .values()
+            .any(|listener| listener.endpoint == endpoint)
         {
-            return Ok(());
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("{} already serves another pane", endpoint.display()),
+            ));
+        }
+        if let Some(unowned) = pane_dir_of(&endpoint) {
+            remove_dir(unowned);
         }
         let session = identity.session.clone();
-        if let Some(previous) = open.remove(&session) {
-            drop(open);
-            drop(previous);
-            open = self.lock();
-        }
-        let listener = PaneListener::open(home, identity, Arc::clone(serve))?;
-        open.insert(session, listener);
+        let listener = PaneListener::open_at(endpoint, identity, Arc::clone(serve))?;
+        state.open.insert(session, listener);
         Ok(())
     }
 
     pub fn close(&self, session: &str) -> bool {
-        let removed = self.lock().remove(session);
-        removed.is_some()
+        !self.release(|open, _| open == session).is_empty()
     }
 
     pub fn retain(&self, live: impl Fn(&str) -> bool) -> Vec<String> {
-        let mut open = self.lock();
-        let ended: Vec<String> = open
-            .keys()
-            .filter(|session| !live(session))
-            .cloned()
-            .collect();
-        let closed: Vec<PaneListener> = ended
-            .iter()
-            .filter_map(|session| open.remove(session))
-            .collect();
-        drop(open);
-        drop(closed);
-        ended
+        self.release(|session, _| !live(session))
     }
 
     pub fn close_all(&self) {
-        let closed: Vec<PaneListener> = self.lock().drain().map(|(_, listener)| listener).collect();
-        drop(closed);
+        self.release(|_, _| true);
     }
 }
 
-pub fn remove_pane_dir(home: &Path, session: &str) {
-    if !paneflow_home::is_pane_session_name(session) {
+pub fn remove_stale_pane_dirs(home: &Path) {
+    let Ok(entries) = std::fs::read_dir(paneflow_home::panes_dir_in(home)) else {
         return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(paneflow_home::is_pane_session_name)
+        {
+            remove_dir(&entry.path());
+        }
     }
-    let dir = paneflow_home::pane_dir_in(home, session);
-    match std::fs::remove_dir_all(&dir) {
+}
+
+fn remove_dir(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => log::warn!(
@@ -306,18 +467,6 @@ pub fn remove_pane_dir(home: &Path, session: &str) {
             dir.display()
         ),
     }
-}
-
-pub fn pane_dir_sessions(home: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(paneflow_home::panes_dir_in(home)) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| paneflow_home::is_pane_session_name(name))
-        .collect()
 }
 
 #[cfg(test)]
@@ -354,7 +503,229 @@ mod tests {
         assert_eq!(line.trim(), "pane");
         assert!(endpoints.close("a-session"));
         assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
         assert!(!endpoints.is_open("a-session"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_no_pane_holds_is_replaced_and_never_trusted() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = paneflow_home::pane_dir_in(home.path(), "a-session");
+        std::fs::create_dir_all(dir.join("left")).unwrap();
+        let endpoints = PaneEndpoints::default();
+        endpoints
+            .ensure(
+                home.path(),
+                PaneIdentity {
+                    session: "a-session".into(),
+                    workspace: None,
+                },
+                &serve_whoami(),
+            )
+            .unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["host.sock"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_deleted_is_refused_naming_the_path_and_the_remedy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root deletes a directory whatever its mode");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let dir = paneflow_home::pane_dir_in(home.path(), "a-session");
+        let locked = dir.join("locked");
+        std::fs::create_dir_all(locked.join("kept")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let endpoints = PaneEndpoints::default();
+        let open = || {
+            let identity = PaneIdentity {
+                session: "a-session".into(),
+                workspace: None,
+            };
+            endpoints.ensure(home.path(), identity, &serve_whoami())
+        };
+        let refused = open();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains(&dir.display().to_string()), "{message}");
+        assert!(message.contains("delete it"), "{message}");
+        assert!(locked.join("kept").exists());
+        open().unwrap();
+        assert!(!locked.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_endpoint_serves_in_a_home_as_deep_as_the_macos_temporary_directory() {
+        use std::io::BufRead as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        const MACOS_TEMPORARY_HOME: &str =
+            "/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/.tmpqF8gmf";
+        const MACOS_SUN_PATH_BYTES: usize = 104;
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let depth = MACOS_TEMPORARY_HOME.len() - root.path().as_os_str().len() - 1;
+        let home = root.path().join("h".repeat(depth));
+        assert_eq!(home.as_os_str().len(), MACOS_TEMPORARY_HOME.len());
+        let session = crate::SessionId::new().to_string();
+        let endpoints = PaneEndpoints::default();
+        endpoints
+            .ensure(
+                &home,
+                PaneIdentity {
+                    session: session.clone(),
+                    workspace: None,
+                },
+                &serve_whoami(),
+            )
+            .unwrap();
+        let path = paneflow_home::pane_endpoint_path(&home, &session);
+        assert!(
+            path.as_os_str().len() < MACOS_SUN_PATH_BYTES,
+            "{}",
+            path.display()
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(std::os::unix::net::UnixStream::connect(&path).unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "pane");
+        for (guarded, mode) in [(path.as_path(), 0o600), (path.parent().unwrap(), 0o700)] {
+            let actual = std::fs::metadata(guarded).unwrap().permissions().mode() & 0o777;
+            assert_eq!(actual, mode, "{}: {actual:o}", guarded.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_too_deep_for_any_socket_is_refused_naming_the_path_and_the_remedy() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let home = root.path().join("h".repeat(100));
+        let refused = PaneEndpoints::default()
+            .ensure(
+                &home,
+                PaneIdentity {
+                    session: "a-session".into(),
+                    workspace: None,
+                },
+                &serve_whoami(),
+            )
+            .unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        let message = refused.to_string();
+        let endpoint = paneflow_home::pane_endpoint_path(&home, "a-session");
+        assert!(
+            message.contains(&endpoint.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("PANEFLOW_HOME"), "{message}");
+        assert!(!home.exists());
+    }
+
+    fn greeting(endpoint: &Path) -> String {
+        use std::io::BufRead as _;
+        #[cfg(unix)]
+        let stream = std::os::unix::net::UnixStream::connect(endpoint).unwrap();
+        #[cfg(windows)]
+        let stream = std::fs::File::open(endpoint).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(stream)
+            .read_line(&mut line)
+            .unwrap();
+        line.trim().to_string()
+    }
+
+    #[test]
+    fn a_pane_stuck_closing_blocks_no_other_pane_and_reopens_after_it_ends() {
+        const PATIENCE: Duration = Duration::from_secs(60);
+        let home = Arc::new(tempfile::tempdir().unwrap());
+        let endpoints = Arc::new(PaneEndpoints::default());
+        let open = |session: &str| {
+            let (home, endpoints) = (Arc::clone(&home), Arc::clone(&endpoints));
+            let identity = PaneIdentity {
+                session: session.into(),
+                workspace: None,
+            };
+            let (done, outcome) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let opened = endpoints.ensure(home.path(), identity, &serve_whoami());
+                let _ = done.send(opened);
+            });
+            outcome
+        };
+        open("stuck").recv_timeout(PATIENCE).unwrap().unwrap();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        {
+            let mut state = endpoints.lock();
+            let listener = state.open.get_mut("stuck").unwrap();
+            let accepting = listener.thread.take().unwrap();
+            listener.thread = Some(std::thread::spawn(move || {
+                let _ = finished.recv();
+                let _ = accepting.join();
+            }));
+        }
+        let closing = {
+            let endpoints = Arc::clone(&endpoints);
+            std::thread::spawn(move || endpoints.close("stuck"))
+        };
+        let started = Instant::now();
+        while endpoints.is_open("stuck") {
+            assert!(started.elapsed() < PATIENCE);
+            std::thread::yield_now();
+        }
+
+        open("other").recv_timeout(PATIENCE).unwrap().unwrap();
+        let other = paneflow_home::pane_endpoint_path(home.path(), "other");
+        assert_eq!(greeting(&other), "pane");
+
+        let reopened = [open("stuck"), open("stuck")];
+        finish.send(()).unwrap();
+        assert!(closing.join().unwrap());
+        for opened in reopened {
+            opened.recv_timeout(PATIENCE).unwrap().unwrap();
+        }
+        let stuck = paneflow_home::pane_endpoint_path(home.path(), "stuck");
+        assert_eq!(greeting(&stuck), "pane");
+    }
+
+    #[test]
+    fn a_pane_directory_has_one_holder_and_goes_only_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = paneflow_home::pane_dir_in(home.path(), "a-session");
+        let holder = PaneDir::create(&dir).unwrap();
+        let kept = dir.join("kept");
+        std::fs::write(&kept, b"").unwrap();
+        let second = PaneDir::create(&dir).err().unwrap();
+        assert_eq!(second.kind(), io::ErrorKind::AlreadyExists);
+        let message = second.to_string();
+        assert!(message.contains(&dir.display().to_string()), "{message}");
+        assert!(message.contains("delete it"), "{message}");
+        assert!(kept.exists());
+        drop(holder);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_new_server_removes_every_pane_directory_a_previous_one_left() {
+        let home = tempfile::tempdir().unwrap();
+        let panes = paneflow_home::panes_dir_in(home.path());
+        let left_by_session_name = panes.join("0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b");
+        let left = paneflow_home::pane_dir_in(home.path(), "a-session");
+        let unrelated = panes.join("not a pane");
+        for dir in [&left_by_session_name, &left, &unrelated] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        remove_stale_pane_dirs(home.path());
+        assert!(!left_by_session_name.exists());
+        assert!(!left.exists());
+        assert!(unrelated.exists());
     }
 
     #[test]

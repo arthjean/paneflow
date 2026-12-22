@@ -256,7 +256,12 @@ fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
     assert_eq!(report["home_write"], json!(libc::EROFS), "{report}");
     assert_eq!(report["cwd_write"], json!(true), "{report}");
     assert_eq!(report["agent_dir_write"], json!(true), "{report}");
-    assert_eq!(report["panes"], json!([session.as_str()]), "{report}");
+    let pane_dir = paneflow_home::pane_dir_in(fixture.home.path(), session.as_str());
+    assert_eq!(
+        report["panes"],
+        json!([pane_dir.file_name().unwrap().to_str().unwrap()]),
+        "{report}"
+    );
     assert_eq!(report["no_new_privs"], json!(true), "{report}");
     assert_eq!(
         report["runtime_brokers"],
@@ -264,7 +269,6 @@ fn a_sandboxed_pane_reaches_the_host_only_through_its_own_endpoint() {
         "a session bus or a systemd socket would start a process outside the sandbox: {report}"
     );
     let deadline = Instant::now() + Duration::from_secs(60);
-    let pane_dir = paneflow_home::pane_dir_in(fixture.home.path(), session.as_str());
     while pane_host.exists() || fixture.host.pane_endpoint_open(&session) || pane_dir.exists() {
         assert!(
             Instant::now() < deadline,

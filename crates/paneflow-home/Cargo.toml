@@ -7,6 +7,7 @@ description = "Resolves the per-user Paneflow home directory and its layout"
 
 [dependencies]
 dirs.workspace = true
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

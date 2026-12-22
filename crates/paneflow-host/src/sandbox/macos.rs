@@ -159,7 +159,10 @@ mod tests {
             .find("(deny network-outbound (remote unix-socket (subpath \"/Users/u/.paneflow-dev/panes\")))")
             .unwrap();
         let allow_own = profile
-            .find("(allow network-outbound (remote unix-socket (subpath \"/Users/u/.paneflow-dev/panes/s-1\")))")
+            .find(&format!(
+                "(allow network-outbound (remote unix-socket (subpath {})))",
+                quoted(&paneflow_home::pane_dir_in(&home, "s-1"))
+            ))
             .unwrap();
         assert!(deny_panes < allow_own);
         assert!(profile.contains("(path-literal \"/var/folders/x/T/paneflow-host-1.sock\")"));

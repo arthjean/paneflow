@@ -5439,6 +5439,42 @@ mod tests {
         server.stop().unwrap();
     }
 
+    #[test]
+    fn a_launch_refused_a_directory_a_live_pane_holds_leaves_that_pane_its_endpoint() {
+        let (home, host, server) = start();
+        let live = crate::SessionId::parse("0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b").unwrap();
+        let aimed = crate::SessionId::parse("d4e3cc6a-bf33-727d-6682-21932bf2f92b").unwrap();
+        let endpoint = paneflow_home::pane_endpoint_path(home.path(), live.as_str());
+        host.share_one_pane_endpoint(endpoint.clone());
+        host.open_pane_endpoint(&live, None).unwrap();
+        let not_created_by_the_launch = paneflow_home::pane_dir_in(home.path(), aimed.as_str());
+        std::fs::create_dir_all(&not_created_by_the_launch).unwrap();
+        for attempt in 0..2 {
+            let mut request = shell_create_params();
+            request["session"] = json!(aimed);
+            request["sandbox"] = json!(true);
+            let refused = if attempt == 0 {
+                host.create(serde_json::from_value(request).unwrap())
+            } else {
+                host.restart(&aimed, None)
+            };
+            match refused {
+                Err(crate::HostError::SpawnFailed { reason, .. }) => assert!(
+                    reason.contains("cannot create the sandboxed pane's endpoint"),
+                    "{reason}"
+                ),
+                other => panic!("a held endpoint must refuse the launch: {other:?}"),
+            }
+            let whoami = pane_control(&endpoint)
+                .call(METHOD_WHOAMI, json!({}))
+                .unwrap();
+            assert_eq!(whoami["payload"]["session"], live.as_str(), "{whoami}");
+            assert!(not_created_by_the_launch.exists());
+        }
+        host.close_pane_endpoint(&live);
+        server.stop().unwrap();
+    }
+
     fn cursor_keys_application_params() -> Value {
         #[cfg(windows)]
         let (shell, args) = (

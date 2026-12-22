@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use sha2::{Digest as _, Sha256};
+
 pub const PANES_DIR_NAME: &str = "panes";
 
 pub const PANE_HOST_ENDPOINT_ENV: &str = "PANEFLOW_PANE_HOST_ENDPOINT";
@@ -32,7 +34,23 @@ pub fn panes_dir_in(home: &Path) -> PathBuf {
 }
 
 pub fn pane_dir_in(home: &Path, session: &str) -> PathBuf {
-    panes_dir_in(home).join(session)
+    panes_dir_in(home).join(pane_dir_name(session))
+}
+
+fn session_digest(session: &str) -> u128 {
+    Sha256::digest(session.as_bytes())
+        .iter()
+        .take(16)
+        .fold(0, |bits, byte| bits << 8 | u128::from(*byte))
+}
+
+fn pane_dir_name(session: &str) -> String {
+    const CASE_INSENSITIVE_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let digest = session_digest(session);
+    (1..=16)
+        .map(|letter| digest >> (128 - 5 * letter) & 31)
+        .map(|index| char::from(CASE_INSENSITIVE_ALPHABET[index as usize]))
+        .collect()
 }
 
 pub fn is_pane_session_name(session: &str) -> bool {
@@ -61,30 +79,32 @@ fn pane_pipe_prefix(home: &Path) -> String {
     format!("paneflow-pane-{}-", crate::home_fingerprint(home))
 }
 
-pub fn pane_endpoint_session(home: &Path, path: &Path) -> Option<String> {
-    let session = endpoint_session(home, path)?;
-    crate::same_endpoint(&pane_endpoint_path(home, &session), path).then_some(session)
-}
-
 #[cfg(unix)]
-fn endpoint_session(home: &Path, path: &Path) -> Option<String> {
+fn is_pane_endpoint_of(home: &Path, path: &Path) -> bool {
     if !path.is_absolute()
         || path
             .components()
             .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
     {
-        return None;
+        return false;
     }
-    let rest = path.strip_prefix(panes_dir_in(home)).ok()?;
+    let Ok(rest) = path.strip_prefix(panes_dir_in(home)) else {
+        return false;
+    };
     let mut parts = rest.components();
-    let (Some(Component::Normal(session)), Some(Component::Normal(file)), None) =
+    let (Some(Component::Normal(dir)), Some(Component::Normal(file)), None) =
         (parts.next(), parts.next(), parts.next())
     else {
-        return None;
+        return false;
     };
-    let session = session.to_str()?;
-    (is_pane_session_name(session) && file == OsStr::new(&format!("{PANE_ENDPOINT_STEM}.sock")))
-        .then(|| session.to_string())
+    dir.to_str().is_some_and(is_pane_session_name)
+        && file == OsStr::new(&format!("{PANE_ENDPOINT_STEM}.sock"))
+}
+
+#[cfg(windows)]
+fn is_pane_endpoint_of(home: &Path, path: &Path) -> bool {
+    endpoint_session(home, path)
+        .is_some_and(|session| crate::same_endpoint(&pane_endpoint_path(home, &session), path))
 }
 
 #[cfg(windows)]
@@ -110,8 +130,7 @@ fn endpoint_session(home: &Path, path: &Path) -> Option<String> {
 
 pub fn pane_endpoint_from(home: &Path, raw: Option<&OsStr>) -> Option<PathBuf> {
     let path = PathBuf::from(raw.filter(|raw| !raw.is_empty())?);
-    pane_endpoint_session(home, &path)?;
-    Some(path)
+    is_pane_endpoint_of(home, &path).then_some(path)
 }
 
 pub fn pane_endpoint_for_current_home() -> Option<PathBuf> {
@@ -120,10 +139,9 @@ pub fn pane_endpoint_for_current_home() -> Option<PathBuf> {
 }
 
 pub fn pane_sandbox_sid(session: &str) -> String {
-    let digest = crate::home_fingerprint(Path::new(session));
-    let high = u32::from_str_radix(&digest[..8], 16).unwrap_or_default();
-    let low = u32::from_str_radix(&digest[8..], 16).unwrap_or_default();
-    format!("{SANDBOX_SID_PREFIX}-1-{high}-{low}")
+    let digest = session_digest(session);
+    let [a, b, c, d] = [96, 64, 32, 0].map(|shift| (digest >> shift) as u32);
+    format!("{SANDBOX_SID_PREFIX}-1-{a}-{b}-{c}-{d}")
 }
 
 #[cfg(test)]
@@ -141,15 +159,52 @@ mod tests {
     const SESSION: &str = "0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5b";
 
     #[test]
-    fn a_pane_endpoint_resolves_back_to_its_session() {
+    fn each_session_has_its_own_endpoint_and_its_home_honors_it() {
         let path = pane_endpoint_path(&home(), SESSION);
-        assert_eq!(
-            pane_endpoint_session(&home(), &path).as_deref(),
-            Some(SESSION)
+        assert_ne!(
+            path,
+            pane_endpoint_path(&home(), "0b5f3c1e-7d1a-4f0e-9a4b-2c8d6e1f3a5c")
         );
         assert_eq!(
             pane_endpoint_from(&home(), Some(path.as_os_str())),
             Some(path)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_endpoint_in_a_home_under_the_macos_temporary_directory_fits_its_sun_path() {
+        const MACOS_SUN_PATH_BYTES: usize = 104;
+        let home = Path::new("/var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/.tmpqF8gmf");
+        let longest_session = "s".repeat(64);
+        for session in [SESSION, &longest_session] {
+            let endpoint = pane_endpoint_path(home, session);
+            let bytes = endpoint.as_os_str().len();
+            assert!(
+                bytes < MACOS_SUN_PATH_BYTES,
+                "{bytes} bytes: {}",
+                endpoint.display()
+            );
+        }
+    }
+
+    #[test]
+    fn sessions_built_to_share_a_home_fingerprint_share_no_directory_and_no_sid() {
+        let aimed = "d4e3cc6a-bf33-727d-6682-21932bf2f92b";
+        assert_eq!(
+            crate::home_fingerprint(Path::new(SESSION)),
+            crate::home_fingerprint(Path::new(aimed))
+        );
+        assert_ne!(pane_dir_in(&home(), SESSION), pane_dir_in(&home(), aimed));
+        assert_ne!(pane_sandbox_sid(SESSION), pane_sandbox_sid(aimed));
+    }
+
+    #[test]
+    fn a_pane_name_and_sid_are_the_leading_bits_of_the_sha_256_of_the_session() {
+        assert_eq!(pane_dir_name("abc"), "xj4bnp4pahh6uqkb");
+        assert_eq!(
+            pane_sandbox_sid("abc"),
+            "S-1-9-1347-1-3128432319-2399260650-1094795486-1571693091"
         );
     }
 

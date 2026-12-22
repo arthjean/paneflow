@@ -16,7 +16,7 @@ pub use endpoint::{
 pub use pane::{
     PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SHARED_SID,
     SANDBOX_SID_PREFIX, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
-    pane_endpoint_from, pane_endpoint_path, pane_endpoint_session, pane_sandbox_sid, panes_dir_in,
+    pane_endpoint_from, pane_endpoint_path, pane_sandbox_sid, panes_dir_in,
 };
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,

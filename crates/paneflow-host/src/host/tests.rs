@@ -3825,3 +3825,36 @@ fn a_zero_scan_interval_keeps_scanning_at_the_floored_period() {
         "a host opened with a zero scan interval stopped scanning"
     );
 }
+
+#[test]
+fn a_late_launch_that_no_longer_owns_its_session_leaves_the_open_pane_endpoint() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("superseded-launch"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
+    host.open_pane_endpoint(&session, None).unwrap();
+    let superseded = host.next_operation();
+    host.fail_launch(&session, superseded, "the shell did not start".into());
+    assert!(host.pane_endpoint_open(&session));
+    host.close_pane_endpoint(&session);
+    host.stop(&session, None).unwrap();
+}
+
+#[test]
+fn a_launch_that_fails_after_its_session_was_removed_closes_the_pane_endpoint() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("removed-launch"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let removed = SessionId::new();
+    host.open_pane_endpoint(&removed, None).unwrap();
+    host.fail_launch(&removed, host.next_operation(), "removed".into());
+    assert!(!host.pane_endpoint_open(&removed));
+}
