@@ -11,6 +11,8 @@ use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSu
 use paneflow_program_resume::rules::{Fact, ParentKind};
 use paneflow_program_resume::{Record, RecordId, RecordSource};
 
+use crate::resumed::accepted_resume;
+
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const GROK_RUNTIME: &str = "ai.x.grok-cli";
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
@@ -451,10 +453,7 @@ fn a_detected_grok_comes_back_as_grok_continue_and_an_unlisted_one_as_a_plain_sh
     );
 
     let restarted = bench.restart_with(&session, record);
-    let attempt = restarted
-        .resume_attempt
-        .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    accepted_resume(&restarted);
     let (argv, _) = bench.started_grok(&folder);
     assert!(
         same_path(&argv[0], &bench.tools.join("grok.exe")),
@@ -524,8 +523,7 @@ fn a_grok_pane_comes_back_once_the_pane_it_shared_a_folder_with_runs_no_grok() {
         !summary.live && !summary.pending_launch
     });
     let restarted = bench.restart_with(&alone, record);
-    let attempt = restarted.resume_attempt.unwrap();
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    accepted_resume(&restarted);
     let (argv, _) = bench.started_grok(&folder);
     assert_eq!(argv[1..], ["--continue"]);
 }

@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use paneflow_host::host::{AttemptOutcome, ResumeRequest};
+use paneflow_host::host::ResumeRequest;
 use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
 use paneflow_program_resume::rules::{Fact, ParentKind};
 use paneflow_program_resume::{Record, RecordId, RecordSource};
+
+use crate::resumed::accepted_resume;
 
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -341,10 +343,7 @@ fn lose_and_restore(
         .client()
         .restart_resuming(session, None, &ResumeRequest { record: Some(id) })
         .unwrap();
-    let attempt = restarted
-        .resume_attempt
-        .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    accepted_resume(&restarted);
     let (argv, resumed) = bench.started(folder);
     assert_eq!(argv[1..], *restored);
     (id, resumed)

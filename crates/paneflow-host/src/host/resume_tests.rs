@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use paneflow_program_resume::{
-    Action, Admission, CwdSource, Outcome, ProcessStamp, Record, RecordCwd, Report,
+    Action, Admission, AttemptFailure, AttemptId, AttemptPhase, CwdSource, Outcome, ProcessStamp,
+    Record, RecordCwd, Report,
 };
 
 use super::*;
@@ -853,4 +854,246 @@ fn an_elevated_host_resumes_no_reported_record_unless_accept_elevated_is_set() {
         Err(HostError::ResumeRefused(ResumeRefusal::Elevated))
     ));
     host.stop(&session, None).unwrap();
+}
+
+struct Published {
+    summary: SessionSummary,
+    on_disk: SessionManifest,
+}
+
+impl Published {
+    fn assert_the_attempt_matches_its_record(&self) {
+        let report = self.summary.resume_attempt.as_ref().unwrap();
+        let store = &self.summary.manifest.program_resume;
+        let held = store
+            .records()
+            .iter()
+            .find_map(|record| record.attempt.as_ref())
+            .map(|attempt| attempt.phase);
+        let expected = match report.outcome {
+            AttemptOutcome::Prepared => Some(AttemptPhase::Prepared),
+            AttemptOutcome::Started => Some(AttemptPhase::Started),
+            AttemptOutcome::Settled | AttemptOutcome::Failed | AttemptOutcome::Refused => None,
+        };
+        assert_eq!(held, expected, "{report:?} beside {store:?}");
+    }
+}
+
+struct ResumingPane {
+    _home: tempfile::TempDir,
+    host: Arc<SessionHost>,
+    session: SessionId,
+    origin: PaneOrigin,
+    attempt: AttemptId,
+}
+
+impl ResumingPane {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let host = open_host(home.path());
+        let session = host.create(shell_request()).unwrap().manifest.session;
+        inject(
+            &host,
+            &session,
+            command_report(4242, &["before"]),
+            admission(1_000),
+        );
+        let record = records(&host, &session)[0].id;
+        let attempt = AttemptId::from_bytes([7; 16]);
+        let (manifest, durability) = handles(&host, &session);
+        assert!(host.commit(
+            &manifest,
+            &durability,
+            None,
+            WriteClass::Critical,
+            |current| {
+                current
+                    .program_resume
+                    .begin_attempt(record, attempt.clone())
+                    .unwrap();
+            }
+        ));
+        host.note_resume_attempt(
+            &session,
+            ResumeAttemptReport {
+                attempt: Some(attempt.clone()),
+                record: Some(record),
+                outcome: AttemptOutcome::Prepared,
+                reason: None,
+                program: Some("before".into()),
+                pid: None,
+            },
+        );
+        let runtime = host
+            .lock_sessions()
+            .get(&session)
+            .and_then(|record| record.runtime.clone())
+            .unwrap();
+        let process = runtime.process();
+        let origin = PaneOrigin {
+            leader: ProcessStamp {
+                pid: process.pid,
+                started_at: process.started_at.unwrap(),
+            },
+            process_session: runtime.process_session(),
+            spawn_cwd: std::env::temp_dir().display().to_string(),
+            sandbox: None,
+            helper_dir: None,
+            #[cfg(windows)]
+            job: runtime.pane_job(),
+        };
+        Self {
+            _home: home,
+            host,
+            session,
+            origin,
+            attempt,
+        }
+    }
+
+    fn resumed_pid(&self) -> u32 {
+        self.origin.leader.pid
+    }
+
+    fn report_start(&self) {
+        self.host
+            .resume_attempt(
+                &self.session,
+                &self.attempt,
+                ReportedAttempt::Started {
+                    pid: self.resumed_pid(),
+                },
+            )
+            .unwrap();
+    }
+
+    fn report_command(&self, argv: &[&str]) {
+        ingest_from(
+            &self.host,
+            &self.session,
+            &PaneToken::generate().unwrap(),
+            &command_report(self.resumed_pid(), argv),
+            self.origin.clone(),
+        );
+    }
+
+    fn published_by(&self, step: impl FnOnce(&Self)) -> Vec<Published> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let host = Arc::downgrade(&self.host);
+        let session = self.session.clone();
+        let stepping = std::thread::current().id();
+        let before_each_write = Arc::clone(&seen);
+        self.host.set_barrier(Arc::new(move |point| {
+            if point == Barrier::ManifestPersist
+                && std::thread::current().id() == stepping
+                && let Some(host) = host.upgrade()
+            {
+                before_each_write
+                    .lock()
+                    .unwrap()
+                    .push(published(&host, &session));
+            }
+        }));
+        step(self);
+        self.host.set_barrier(Arc::new(|_| {}));
+        let mut seen = std::mem::take(&mut *seen.lock().unwrap());
+        assert!(!seen.is_empty(), "the step never published a change");
+        seen.push(published(&self.host, &self.session));
+        for published in &seen {
+            published.assert_the_attempt_matches_its_record();
+        }
+        seen
+    }
+}
+
+impl Drop for ResumingPane {
+    fn drop(&mut self) {
+        let _ = self.host.stop(&self.session, None);
+    }
+}
+
+fn published(host: &SessionHost, session: &SessionId) -> Published {
+    let path = crate::manifest::manifest_path(host.home(), session);
+    let mut on_disk = None;
+    assert!(wait_until(|| {
+        on_disk = crate::manifest::read_manifest(&path).ok();
+        on_disk.is_some()
+    }));
+    Published {
+        summary: host.inspect(session).unwrap(),
+        on_disk: on_disk.unwrap(),
+    }
+}
+
+#[test]
+fn a_resumed_owner_is_never_published_by_its_report_beside_an_open_attempt() {
+    let pane = ResumingPane::new();
+    pane.report_start();
+    let seen = pane.published_by(|pane| pane.report_command(&["again"]));
+    for published in &seen {
+        let record = &published.summary.manifest.program_resume.records()[0];
+        assert_eq!(record.argv, ["again"]);
+        assert_eq!(record.owner, pane.origin.leader);
+        let attempt = published.summary.resume_attempt.as_ref().unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Settled);
+        assert_eq!(attempt.pid, Some(pane.resumed_pid()));
+        for saved in published.on_disk.program_resume.records() {
+            assert_eq!(saved.settled(), saved.argv == ["again"], "{saved:?}");
+        }
+    }
+    let saved = &seen.last().unwrap().on_disk.program_resume;
+    assert_eq!(saved.records().len(), 1);
+    assert_eq!(saved.records()[0].argv, ["again"]);
+}
+
+#[test]
+fn a_report_that_beats_the_start_notice_leaves_no_open_attempt() {
+    let pane = ResumingPane::new();
+    pane.published_by(|pane| pane.report_command(&["again"]));
+    let seen = pane.published_by(ResumingPane::report_start);
+    for published in &seen {
+        assert!(published.summary.resume_candidate.as_ref().unwrap().settled);
+        let attempt = published.summary.resume_attempt.as_ref().unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Settled);
+        assert_eq!(attempt.pid, Some(pane.resumed_pid()));
+    }
+}
+
+#[test]
+fn a_start_then_the_first_typed_input_each_publish_the_attempt_with_its_record() {
+    let pane = ResumingPane::new();
+    let started = pane.published_by(ResumingPane::report_start);
+    for published in &started {
+        let attempt = published.summary.resume_attempt.as_ref().unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Started);
+        assert_eq!(attempt.pid, Some(pane.resumed_pid()));
+    }
+    let settled = pane.published_by(|pane| {
+        pane.host.input(&pane.session, None, b" ".to_vec()).unwrap();
+    });
+    for published in &settled {
+        let attempt = published.summary.resume_attempt.as_ref().unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Settled);
+    }
+    assert!(settled.last().unwrap().on_disk.program_resume.records()[0].settled());
+}
+
+#[test]
+fn a_failed_attempt_is_published_with_the_record_it_drops() {
+    let pane = ResumingPane::new();
+    let failed = pane.published_by(|pane| {
+        pane.host
+            .resume_attempt(
+                &pane.session,
+                &pane.attempt,
+                ReportedAttempt::Failed(AttemptFailure::NotFound),
+            )
+            .unwrap();
+    });
+    for published in &failed {
+        let attempt = published.summary.resume_attempt.as_ref().unwrap();
+        assert_eq!(attempt.outcome, AttemptOutcome::Failed);
+        assert_eq!(attempt.reason.as_deref(), Some("not_found"));
+        assert!(published.summary.manifest.program_resume.is_empty());
+    }
 }

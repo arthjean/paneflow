@@ -2,6 +2,8 @@
 
 #[path = "../../test_support/child.rs"]
 mod child;
+#[path = "../../test_support/resumed.rs"]
+mod resumed;
 
 #[path = "../../paneflow-host/tests/caller_identity.rs"]
 mod caller_identity;

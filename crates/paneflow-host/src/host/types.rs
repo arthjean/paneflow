@@ -197,6 +197,12 @@ pub enum AttemptOutcome {
     Refused,
 }
 
+impl AttemptOutcome {
+    pub(super) fn is_open(self) -> bool {
+        matches!(self, Self::Prepared | Self::Started)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeAttemptReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]

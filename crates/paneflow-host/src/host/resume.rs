@@ -60,12 +60,12 @@ impl SessionHost {
             .unwrap_or_default();
         let now = now_ms();
         let mut changed = false;
-        self.commit(
+        self.commit_with_resume_attempt(
             manifest,
             durability,
             Some(generation),
             WriteClass::Critical,
-            |record| {
+            |record, attempt| {
                 changed = record.program_resume.apply(
                     outcome,
                     |_| admission,
@@ -74,6 +74,9 @@ impl SessionHost {
                 );
                 if changed {
                     program_resume::fit_store_budget(&mut record.program_resume);
+                    if let Some(owner) = owner {
+                        settle_reported_attempt(attempt, owner.pid, &lineage);
+                    }
                 }
             },
         );
@@ -81,7 +84,6 @@ impl SessionHost {
             && changed
         {
             self.watch_resume_owner(&session, manifest, durability, owner);
-            self.settle_reported_attempt(&session, owner.pid, &lineage);
         }
     }
 
@@ -253,23 +255,6 @@ impl SessionHost {
         }
     }
 
-    fn settle_reported_attempt(&self, session: &SessionId, pid: u32, lineage: &[u32]) {
-        if let Some(report) = self
-            .lock_sessions()
-            .get_mut(session)
-            .and_then(|record| record.resume_attempt.as_mut())
-            .filter(|report| {
-                report.outcome == AttemptOutcome::Started
-                    && report
-                        .pid
-                        .is_some_and(|started| started == pid || lineage.contains(&started))
-            })
-        {
-            report.outcome = AttemptOutcome::Settled;
-            report.pid = Some(pid);
-        }
-    }
-
     pub(super) fn watch_resume_owner(
         &self,
         session: &SessionId,
@@ -380,6 +365,18 @@ impl SessionHost {
     #[cfg(test)]
     pub(crate) fn watched_resume_owners(&self) -> usize {
         self.lock_resume_watches().len()
+    }
+}
+
+fn settle_reported_attempt(attempt: &mut Option<ResumeAttemptReport>, pid: u32, lineage: &[u32]) {
+    if let Some(report) = attempt.as_mut().filter(|report| {
+        report.outcome == AttemptOutcome::Started
+            && report
+                .pid
+                .is_some_and(|started| started == pid || lineage.contains(&started))
+    }) {
+        report.outcome = AttemptOutcome::Settled;
+        report.pid = Some(pid);
     }
 }
 
@@ -881,12 +878,12 @@ impl SessionHost {
             .map_err(|refusal| self.refuse_resume(session, refusal, request.record))?;
         if let Some((id, revision)) = plan.record {
             let mut bound = false;
-            self.commit(
+            self.commit_with_resume_attempt(
                 &manifest,
                 &durability,
                 Some(snapshot.generation),
                 WriteClass::Critical,
-                |current| {
+                |current, report| {
                     let unchanged = current
                         .program_resume
                         .get(id)
@@ -896,14 +893,18 @@ impl SessionHost {
                             .program_resume
                             .begin_attempt(id, plan.attempt.clone())
                             .is_ok();
+                    if bound {
+                        *report = Some(plan.report(AttemptOutcome::Prepared));
+                    }
                 },
             );
             if !bound {
                 crate::resume_launch::remove_attempt_files(&handoff);
                 return Err(self.refuse_resume(session, ResumeRefusal::UnknownRecord, Some(id)));
             }
+        } else {
+            self.note_resume_attempt(session, plan.report(AttemptOutcome::Prepared));
         }
-        self.note_resume_attempt(session, plan.report(AttemptOutcome::Prepared));
         Ok(PreparedResume {
             attempt: plan.attempt.clone(),
             launcher: plan.launcher.display().to_string(),
@@ -976,17 +977,12 @@ impl SessionHost {
         };
         let pending = pending
             .filter(|report| report.attempt.as_ref() == Some(attempt))
-            .filter(|report| {
-                matches!(
-                    report.outcome,
-                    AttemptOutcome::Prepared | AttemptOutcome::Started
-                )
-            })
+            .filter(|report| report.outcome.is_open())
             .ok_or(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt))?;
         let _ = std::fs::remove_file(crate::resume_launch::cmd_script_path(
             &crate::resume_launch::handoff_path(&self.session_data_dir(session), attempt),
         ));
-        let mut updated = pending.clone();
+        let mut published = None;
         match outcome {
             ReportedAttempt::Started { pid } => {
                 if pending.outcome != AttemptOutcome::Prepared {
@@ -1017,57 +1013,78 @@ impl SessionHost {
                     pid,
                     started_at: admission.started_at,
                 };
-                if pending.record.is_some() {
-                    let mut moved = false;
-                    self.commit(
-                        &manifest,
-                        &durability,
-                        Some(generation),
-                        WriteClass::Critical,
-                        |current| {
-                            moved = current
+                self.commit_with_resume_attempt(
+                    &manifest,
+                    &durability,
+                    Some(generation),
+                    WriteClass::Critical,
+                    |current, report| {
+                        let Some(report) = report.as_mut().filter(|report| {
+                            report.attempt.as_ref() == Some(attempt)
+                                && report.outcome == AttemptOutcome::Prepared
+                        }) else {
+                            return;
+                        };
+                        let mut settled = false;
+                        if report.record.is_some() {
+                            let Ok(moved) = current.program_resume.attempt_started(
+                                attempt,
+                                owner,
+                                admission.ancestors,
+                                admission.facts,
+                                admission.user,
+                            ) else {
+                                return;
+                            };
+                            settled = current
                                 .program_resume
-                                .attempt_started(
-                                    attempt,
-                                    owner,
-                                    admission.ancestors.clone(),
-                                    admission.facts.clone(),
-                                    admission.user.clone(),
-                                )
-                                .is_ok();
-                        },
-                    );
-                    if !moved {
-                        return Err(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt));
-                    }
+                                .get(moved)
+                                .is_some_and(Record::settled);
+                        }
+                        report.outcome = if settled {
+                            AttemptOutcome::Settled
+                        } else {
+                            AttemptOutcome::Started
+                        };
+                        report.pid = Some(pid);
+                        published = Some(report.clone());
+                    },
+                );
+                if published
+                    .as_ref()
+                    .is_some_and(|report| report.record.is_some())
+                {
                     self.watch_resume_owner(session, &manifest, &durability, owner);
                 }
-                updated.outcome = AttemptOutcome::Started;
-                updated.pid = Some(pid);
             }
             ReportedAttempt::Failed(failure) => {
-                if pending.record.is_some() {
-                    let mut dropped = false;
-                    self.commit(
-                        &manifest,
-                        &durability,
-                        None,
-                        WriteClass::Critical,
-                        |current| {
-                            dropped = current
+                self.commit_with_resume_attempt(
+                    &manifest,
+                    &durability,
+                    None,
+                    WriteClass::Critical,
+                    |current, report| {
+                        let Some(report) = report.as_mut().filter(|report| {
+                            report.attempt.as_ref() == Some(attempt) && report.outcome.is_open()
+                        }) else {
+                            return;
+                        };
+                        if report.record.is_some()
+                            && current
                                 .program_resume
                                 .attempt_failed(attempt, failure)
-                                .is_ok();
-                        },
-                    );
-                    if !dropped {
-                        return Err(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt));
-                    }
-                }
-                updated.outcome = AttemptOutcome::Failed;
-                updated.reason = Some(attempt_failure_reason(failure).to_owned());
+                                .is_err()
+                        {
+                            return;
+                        }
+                        report.outcome = AttemptOutcome::Failed;
+                        report.reason = Some(attempt_failure_reason(failure).to_owned());
+                        published = Some(report.clone());
+                    },
+                );
             }
         }
+        let updated = published.ok_or(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt))?;
         log::info!(
             "paneflow-host: session {session}: resume attempt {attempt} {:?}{}",
             updated.outcome,
@@ -1077,34 +1094,36 @@ impl SessionHost {
                 .map(|reason| format!(" ({reason})"))
                 .unwrap_or_default()
         );
-        self.note_resume_attempt(session, updated.clone());
         Ok(updated)
     }
 
     pub(super) fn settle_started_attempt(&self, session: &SessionId) {
-        let target = {
-            let mut sessions = self.lock_sessions();
-            let Some(record) = sessions.get_mut(session) else {
-                return;
-            };
-            let Some(report) = record
-                .resume_attempt
-                .as_mut()
-                .filter(|report| report.outcome == AttemptOutcome::Started)
-            else {
-                return;
-            };
-            report.outcome = AttemptOutcome::Settled;
-            (Arc::clone(&record.manifest), Arc::clone(&record.durability))
+        let target = self
+            .lock_sessions()
+            .get(session)
+            .filter(|record| {
+                record
+                    .resume_attempt
+                    .as_ref()
+                    .is_some_and(|report| report.outcome == AttemptOutcome::Started)
+            })
+            .map(|record| (Arc::clone(&record.manifest), Arc::clone(&record.durability)));
+        let Some((manifest, durability)) = target else {
+            return;
         };
-        let (manifest, durability) = target;
-        self.commit(
+        self.commit_with_resume_attempt(
             &manifest,
             &durability,
             None,
             WriteClass::Critical,
-            |current| {
-                let _ = current.program_resume.settle_on_input();
+            |current, report| {
+                if let Some(report) = report
+                    .as_mut()
+                    .filter(|report| report.outcome == AttemptOutcome::Started)
+                {
+                    report.outcome = AttemptOutcome::Settled;
+                    let _ = current.program_resume.settle_on_input();
+                }
             },
         );
     }

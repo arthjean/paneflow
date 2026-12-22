@@ -3524,14 +3524,28 @@ impl SessionHost {
         class: WriteClass,
         apply: impl FnOnce(&mut SessionManifest),
     ) -> Option<bool> {
+        self.commit_with_resume_attempt(
+            manifest,
+            durability,
+            expected_generation,
+            class,
+            |manifest, _| apply(manifest),
+        )
+    }
+
+    fn commit_with_resume_attempt(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        expected_generation: Option<SessionGeneration>,
+        class: WriteClass,
+        apply: impl FnOnce(&mut SessionManifest, &mut Option<ResumeAttemptReport>),
+    ) -> Option<bool> {
         let changed = {
-            let sessions = self.lock_sessions();
-            if !sessions
-                .values()
-                .any(|record| Arc::ptr_eq(&record.manifest, manifest))
-            {
-                return None;
-            }
+            let mut sessions = self.lock_sessions();
+            let record = sessions
+                .values_mut()
+                .find(|record| Arc::ptr_eq(&record.manifest, manifest))?;
             let mut guard = manifest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3546,7 +3560,7 @@ impl SessionHost {
                 return None;
             }
             let before = guard.clone();
-            apply(&mut guard);
+            apply(&mut guard, &mut record.resume_attempt);
             let changed = *guard != before;
             if changed {
                 guard.updated_at_ms = now_ms();

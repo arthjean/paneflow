@@ -13,6 +13,8 @@ use paneflow_program_resume::{
     Action, Admission, AttemptId, CwdSource, Outcome, RecordCwd, RecordId, Report,
 };
 
+use crate::resumed::accepted_resume;
+
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
 const TRUSTED_WORDS: [&str; 6] = [
@@ -493,10 +495,7 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
             },
         )
         .unwrap();
-    let attempt = restarted
-        .resume_attempt
-        .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
+    let attempt = accepted_resume(&restarted);
     assert!(restarted.manifest.launch.args.is_empty());
     let attempt = attempt.attempt.unwrap().to_string();
 

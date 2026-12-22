@@ -10,6 +10,8 @@ use paneflow_host::manifest::{manifest_path, read_manifest};
 use paneflow_host::{ClientHello, CreateSession, HostClient, SessionId, SessionSummary};
 use paneflow_program_resume::RecordId;
 
+use crate::resumed::accepted_resume;
+
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(30);
 const FIXTURE_NAME: &str = "paneflow-session-fixture";
 const EXACT_ARGV: [&str; 8] = [
@@ -336,10 +338,7 @@ fn resume_exactly_in(shell: &str) -> Vec<Vec<u8>> {
     let session = bench.create(shell, &[]);
     let record = bench.report_from_the_pane(&session, &EXACT_ARGV);
     let restarted = bench.lose_and_resume(&session, record);
-    let attempt = restarted
-        .resume_attempt
-        .expect("the restart names its attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    accepted_resume(&restarted);
     let (dump, pid) = bench.dump();
     let summary = bench.summary_until(
         &session,
@@ -371,8 +370,7 @@ fn a_killed_host_resumes_the_program_in_bash_with_its_exact_argv_and_hands_it_th
     let session = bench.create("/bin/bash", &[]);
     let record = bench.report_from_the_pane(&session, &EXACT_ARGV);
     let restarted = bench.lose_and_resume(&session, record);
-    let attempt = restarted.resume_attempt.clone().unwrap();
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    let attempt = accepted_resume(&restarted);
     assert_eq!(attempt.record, Some(record));
     assert_eq!(restarted.manifest.cwd, bench.work.display().to_string());
 
@@ -907,8 +905,7 @@ fn a_sigkilled_host_resumes_the_reporting_fixture_whose_new_report_settles_it_un
     );
 
     let restarted = bench.lose_and_resume(&session, record);
-    let attempt = restarted.resume_attempt.unwrap();
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    let attempt = accepted_resume(&restarted);
     assert_eq!(attempt.record, Some(record));
 
     let settled = bench.summary_until(&session, "the resumed fixture's own report", |summary| {
@@ -1053,10 +1050,7 @@ fn a_killed_host_restarts_the_session_folder_a_fake_fx_reported_with_its_pane_to
     assert_eq!(stored["cwd"], serde_json::json!(work));
 
     let restarted = bench.lose_and_resume(&session, record);
-    assert_eq!(
-        restarted.resume_attempt.unwrap().outcome,
-        AttemptOutcome::Prepared
-    );
+    accepted_resume(&restarted);
     let (dump, pid) = bench.dump();
     let expected: Vec<Vec<u8>> = reported
         .iter()
@@ -1136,10 +1130,7 @@ fn a_killed_host_restarts_the_session_a_fake_opencode_reported_with_its_pane_tok
     assert_eq!(stored["cwd"], serde_json::json!(work));
 
     let restarted = bench.lose_and_resume(&session, record);
-    assert_eq!(
-        restarted.resume_attempt.unwrap().outcome,
-        AttemptOutcome::Prepared
-    );
+    accepted_resume(&restarted);
     let (dump, pid) = bench.dump();
     let expected: Vec<Vec<u8>> = reported
         .iter()
@@ -1254,9 +1245,7 @@ fn a_killed_host_restarts_a_fake_vibe_launcher_that_execs_its_binary_inside_its_
     let (session, record) = report_through_the_fake_vibe(&bench, &vibe);
 
     let restarted = bench.lose_and_resume(&session, record);
-    let attempt = restarted.resume_attempt.expect("a resume attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
-    assert_eq!(attempt.reason, None, "{attempt:?}");
+    accepted_resume(&restarted);
     let (dump, pid) = bench.dump();
     assert_eq!(
         dump,
@@ -1343,9 +1332,7 @@ fn a_killed_host_restarts_the_exact_session_a_fake_goose_reported_in_its_folder_
     let record = report_through_the_fake_goose(&bench, &session, &bench.work, "");
 
     let restarted = bench.lose_and_resume(&session, record);
-    let attempt = restarted.resume_attempt.expect("a resume attempt");
-    assert_eq!(attempt.outcome, AttemptOutcome::Prepared, "{attempt:?}");
-    assert_eq!(attempt.reason, None, "{attempt:?}");
+    accepted_resume(&restarted);
     assert_eq!(restarted.manifest.cwd, bench.work.display().to_string());
     let (dump, pid) = bench.dump();
     let expected: Vec<Vec<u8>> = GOOSE_RESUME

@@ -502,6 +502,36 @@ fn a_live_session_prepares_a_handoff_for_its_record_and_refuses_a_request_withou
 }
 
 #[test]
+fn a_prepared_attempt_is_published_with_the_record_it_opens() {
+    let bench = Bench::new();
+    let session = bench.bash();
+    let id = bench.inject(&session, &["lazygit"], Some(&bench.work), |_| {});
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let preparing = std::thread::current().id();
+    let host = Arc::downgrade(&bench.host);
+    let inspected = session.clone();
+    let before_each_write = Arc::clone(&seen);
+    bench.host.set_barrier(Arc::new(move |point| {
+        if point == Barrier::ManifestPersist
+            && std::thread::current().id() == preparing
+            && let Some(host) = host.upgrade()
+        {
+            before_each_write
+                .lock()
+                .unwrap()
+                .push(host.inspect(&inspected).unwrap());
+        }
+    }));
+    let prepared = bench.host.prepare_resume(&session, &record(id)).unwrap();
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].resume_candidate.as_ref().unwrap().settled);
+    let attempt = seen[0].resume_attempt.as_ref().unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Prepared);
+    assert_eq!(attempt.attempt, Some(prepared.attempt));
+}
+
+#[test]
 fn attempt_reports_move_settle_drop_or_block_the_record_and_unknown_ids_are_refused() {
     let bench = Bench::new();
     let session = bench.bash();
