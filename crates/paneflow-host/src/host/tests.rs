@@ -4116,9 +4116,19 @@ fn a_server_lists_again_the_folders_of_its_sandboxed_panes_but_none_it_would_ref
     let endpoint = paneflow_home::host_endpoint_path(home.path());
     let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
 
+    let folder = project.path().canonicalize().unwrap();
     assert_eq!(
         paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
-        [project.path().canonicalize().unwrap()]
+        std::slice::from_ref(&folder)
+    );
+    host.trust_folder(&folder).unwrap();
+    let _ = host.request_shutdown(true);
+    drop(host);
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    assert_eq!(
+        paneflow_home::sandboxed_folders_in(home.path()).unwrap(),
+        Vec::<PathBuf>::new(),
+        "a new server keeps the choice"
     );
     let _ = host.request_shutdown(true);
 }

@@ -1,15 +1,17 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use paneflow_home::FolderPlace;
 use paneflow_process::ProcError;
 
 use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
+use crate::private_config::{Layout, PrivateConfig, Setting};
 
 const CONFIG_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -23,11 +25,188 @@ pub(crate) const SANDBOX_REACHES_IT: &str = "a sandboxed pane can write this rep
 
 const LFS_DRIVER: &str = "lfs";
 
-const CONFIG_WITHOUT_COMMANDS: &[(&str, &str)] = &[
+const POINTER_FILE_CAP: u64 = 64 * 1024;
+
+const SETTINGS_PANEFLOW_DECIDES: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
+    ("core.protectHFS", "true"),
+    ("core.protectNTFS", "true"),
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
     ("submodule.recurse", "false"),
     ("safe.bareRepository", "explicit"),
+    ("worktree.useRelativePaths", "false"),
+    #[cfg(windows)]
+    ("core.ignoreCase", "true"),
 ];
+
+#[derive(Clone, Copy, Debug)]
+enum Values {
+    Flag,
+    FlagOr(&'static [&'static str]),
+    Sharing,
+    Number,
+    NumberOr(&'static [&'static str]),
+    Word(&'static [&'static str]),
+    Exactly(&'static [&'static str]),
+    RemoteName,
+    Reference,
+    Refspec,
+    Text,
+}
+
+impl Values {
+    fn accept(self, value: Option<&str>) -> bool {
+        let Some(value) = value else {
+            return matches!(self, Self::Flag | Self::FlagOr(_));
+        };
+        let one_of = |words: &[&str]| words.iter().any(|word| value.eq_ignore_ascii_case(word));
+        match self {
+            Self::Flag => one_of(FLAGS),
+            Self::FlagOr(words) => one_of(FLAGS) || one_of(words),
+            Self::Sharing => {
+                one_of(FLAGS)
+                    || one_of(&["group", "umask"])
+                    || is_a_mode_only_the_group_shares(value)
+            }
+            Self::Number => is_a_number(value),
+            Self::NumberOr(words) => is_a_number(value) || one_of(words),
+            Self::Word(words) => one_of(words),
+            Self::Exactly(words) => words.contains(&value),
+            Self::RemoteName => is_a_remote_name(value),
+            Self::Reference => is_a_reference(value),
+            Self::Refspec => is_a_refspec(value),
+            Self::Text => !value.contains(char::is_control),
+        }
+    }
+}
+
+const FLAGS: &[&str] = &["", "0", "1", "false", "no", "off", "on", "true", "yes"];
+
+const HASHES: &[&str] = &["sha1", "sha256"];
+
+const HARMLESS_SETTINGS: &[(&str, Values)] = &[
+    (
+        "branch.autosetupmerge",
+        Values::FlagOr(&["always", "inherit", "simple"]),
+    ),
+    (
+        "branch.autosetuprebase",
+        Values::Word(&["always", "local", "never", "remote"]),
+    ),
+    ("checkout.defaultremote", Values::RemoteName),
+    (
+        "core.abbrev",
+        Values::NumberOr(&["auto", "false", "no", "off"]),
+    ),
+    ("core.autocrlf", Values::FlagOr(&["input"])),
+    ("core.bare", Values::Flag),
+    ("core.bigfilethreshold", Values::Number),
+    ("core.checkstat", Values::Word(&["default", "minimal"])),
+    ("core.compression", Values::Number),
+    ("core.eol", Values::Word(&["crlf", "lf", "native"])),
+    ("core.filemode", Values::Flag),
+    ("core.ignorecase", Values::Flag),
+    ("core.logallrefupdates", Values::FlagOr(&["always"])),
+    ("core.longpaths", Values::Flag),
+    ("core.precomposeunicode", Values::Flag),
+    (FORMAT_VERSION, Values::Exactly(&["0", "1"])),
+    ("core.safecrlf", Values::FlagOr(&["warn"])),
+    ("core.sharedrepository", Values::Sharing),
+    ("core.sparsecheckout", Values::Flag),
+    ("core.sparsecheckoutcone", Values::Flag),
+    ("core.symlinks", Values::Flag),
+    ("core.trustctime", Values::Flag),
+    (
+        "diff.algorithm",
+        Values::Word(&["default", "histogram", "minimal", "myers", "patience"]),
+    ),
+    ("diff.renamelimit", Values::Number),
+    ("diff.renames", Values::FlagOr(&["copies", "copy"])),
+    ("extensions.compatobjectformat", Values::Exactly(HASHES)),
+    ("extensions.noop", Values::Flag),
+    ("extensions.objectformat", Values::Exactly(HASHES)),
+    ("extensions.partialclone", Values::RemoteName),
+    ("extensions.preciousobjects", Values::Flag),
+    (
+        "extensions.refstorage",
+        Values::Exactly(&["files", "reftable"]),
+    ),
+    ("extensions.relativeworktrees", Values::Flag),
+    ("index.sparse", Values::Flag),
+    ("lfs.repositoryformatversion", Values::Number),
+    ("user.email", Values::Text),
+    ("user.name", Values::Text),
+];
+
+const HARMLESS_SETTINGS_OF_A_NAME: &[(&str, &str, Values)] = &[
+    ("branch", "merge", Values::Reference),
+    ("branch", "pushremote", Values::RemoteName),
+    (
+        "branch",
+        "rebase",
+        Values::FlagOr(&["i", "interactive", "m", "merges"]),
+    ),
+    ("branch", "remote", Values::RemoteName),
+    ("remote", "fetch", Values::Refspec),
+    ("remote", "promisor", Values::Flag),
+    ("submodule", "active", Values::Flag),
+    (
+        "submodule",
+        "ignore",
+        Values::Word(&["all", "dirty", "none", "untracked"]),
+    ),
+];
+
+const FORMAT_VERSION: &str = "core.repositoryformatversion";
+
+const WORKTREE_CONFIGURATION: &str = "extensions.worktreeconfig";
+
+const FILES_GIT_READS_RULES_FROM: [&str; 2] = ["core.attributesfile", "core.excludesfile"];
+
+const RULES_CAP: u64 = 4 * 1024 * 1024;
+
+fn is_a_number(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let digits = digits
+        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G'])
+        .unwrap_or(digits);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_a_remote_name(value: &str) -> bool {
+    value == "."
+        || value.split('/').all(|part| {
+            part.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
+                && !part.contains("..")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
+}
+
+fn is_a_mode_only_the_group_shares(value: &str) -> bool {
+    value.len() <= 5
+        && value.starts_with('0')
+        && u32::from_str_radix(value, 8).is_ok_and(|mode| mode & !0o070 == 0o600)
+}
+
+fn is_a_reference(value: &str) -> bool {
+    value.strip_prefix("refs/").is_some_and(|name| {
+        name.split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with('.'))
+            && !name.contains("..")
+            && !name.contains(|c: char| c.is_control() || " ~^:?[\\".contains(c))
+    })
+}
+
+fn is_a_refspec(value: &str) -> bool {
+    let spec = value.strip_prefix(['+', '^']).unwrap_or(value);
+    match spec.split_once(':') {
+        Some((from, to)) => is_a_reference(from) && is_a_reference(to),
+        None => is_a_reference(spec),
+    }
+}
 
 struct Repository {
     cwd: PathBuf,
@@ -57,7 +236,22 @@ impl Repository {
             .collect()
     }
 
+    fn discovered(&self) -> Option<(PathBuf, PathBuf)> {
+        self.discovered_roots().into_iter().find_map(|root| {
+            let root = crate::repo::strip_verbatim_prefix(root);
+            let git_dir = crate::worktree::repo_git_dir(&root)?;
+            git_dir
+                .join("HEAD")
+                .symlink_metadata()
+                .is_ok()
+                .then_some((git_dir, root))
+        })
+    }
+
     fn is_within_reach_of(&self, folders: &[PathBuf]) -> bool {
+        if folders.is_empty() {
+            return false;
+        }
         let mut read_by_git = vec![self.cwd.clone()];
         let mut work_tree = self.work_tree.clone();
         match &self.git_dir {
@@ -74,30 +268,174 @@ impl Repository {
             }
         }
         read_by_git.extend(work_tree.clone());
-        let work_tree = work_tree.map(|dir| real_path(&dir));
-        let read_by_git: Vec<PathBuf> = read_by_git.iter().map(|path| real_path(path)).collect();
+        let work_tree = work_tree.map(|dir| FolderPlace::of(&real_path(&dir)));
+        let place_of = |path: &PathBuf| FolderPlace::of(&real_path(path));
+        let read_by_git: Vec<FolderPlace> = read_by_git.iter().map(place_of).collect();
         folders.iter().any(|folder| {
-            read_by_git.iter().any(|path| path.starts_with(folder))
+            let folder = FolderPlace::of(folder);
+            read_by_git.iter().any(|path| folder.holds(path))
                 || work_tree
                     .as_ref()
-                    .is_some_and(|work_tree| folder.starts_with(work_tree))
+                    .is_some_and(|work_tree| work_tree.holds(&folder))
         })
     }
 
-    fn keeps_its_work_tree(&self, configured: &str) -> bool {
-        if self.work_tree.is_some() {
-            return true;
-        }
-        let root = self.discovered_roots().into_iter().next();
-        let git_dir = self
-            .git_dir
-            .clone()
-            .or_else(|| crate::worktree::repo_git_dir(root.as_deref()?));
-        match (root, git_dir) {
-            (Some(root), Some(git_dir)) => real_path(&git_dir.join(configured)) == real_path(&root),
-            _ => false,
+    fn at(folder: &Path) -> Self {
+        Self {
+            cwd: folder.to_path_buf(),
+            git_dir: None,
+            work_tree: None,
         }
     }
+
+    fn located(&self, only_reads: bool) -> Result<Option<Located>, String> {
+        match &self.git_dir {
+            Some(git_dir) => {
+                let work_tree = self.work_tree.as_deref().filter(|_| !only_reads);
+                Located::at(git_dir, work_tree).map(Some)
+            }
+            None => self
+                .discovered()
+                .map(|(git_dir, root)| Located::at(&git_dir, Some(&root)))
+                .transpose(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedBack {
+    ByItsPlace,
+    OnlyByItsConfiguration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Located {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    root: Option<PathBuf>,
+    named_back: NamedBack,
+}
+
+impl Located {
+    fn at(git_dir: &Path, root: Option<&Path>) -> Result<Self, String> {
+        let real = |path: &Path| {
+            std::fs::canonicalize(path).map_err(|error| {
+                format!(
+                    "its git directory {} cannot be found: {error}",
+                    path.display()
+                )
+            })
+        };
+        let git_dir = real(git_dir)?;
+        let root = root.map(real).transpose()?;
+        let elsewhere = || {
+            format!(
+                "its git directory {} does not name this folder back",
+                crate::repo::strip_verbatim_prefix(git_dir.clone()).display()
+            )
+        };
+        let pointer = git_dir.join("commondir");
+        let mut named_back = NamedBack::ByItsPlace;
+        let common_dir = if pointer.symlink_metadata().is_ok() {
+            let named = paneflow_home::read_regular_string_capped(&pointer, POINTER_FILE_CAP)
+                .map_err(|error| format!("{} cannot be read: {error}", pointer.display()))?;
+            let common_dir = real(&git_dir.join(named.trim_end_matches(['\r', '\n'])))?;
+            if git_dir.parent() != Some(&common_dir.join("worktrees"))
+                || root
+                    .as_ref()
+                    .is_some_and(|root| !crate::worktree::is_the_git_dir_of(&git_dir, root))
+            {
+                return Err(elsewhere());
+            }
+            common_dir
+        } else {
+            if root
+                .as_ref()
+                .is_some_and(|root| !paneflow_home::folder_holds(root, &git_dir))
+            {
+                named_back = NamedBack::OnlyByItsConfiguration;
+            }
+            git_dir.clone()
+        };
+        Ok(Self {
+            git_dir: crate::repo::strip_verbatim_prefix(git_dir),
+            common_dir: crate::repo::strip_verbatim_prefix(common_dir),
+            root: root.map(crate::repo::strip_verbatim_prefix),
+            named_back,
+        })
+    }
+
+    pub(crate) fn root_apart_from_its_git_directory(&self) -> Option<&Path> {
+        self.root
+            .as_deref()
+            .filter(|root| !paneflow_home::folder_holds(root, &self.common_dir))
+    }
+
+    fn folder_git_starts_in(&self) -> Option<PathBuf> {
+        let listed = || {
+            let named = crate::repo::read_capped(&self.git_dir.join("gitdir"), POINTER_FILE_CAP);
+            let pointer = named.ok()?;
+            let pointer = self.git_dir.join(pointer.trim_end_matches(['\r', '\n']));
+            Some(pointer.parent()?.to_path_buf())
+        };
+        let beside = || {
+            (self.git_dir.file_name() == Some(OsStr::new(".git")))
+                .then(|| self.git_dir.parent().map(Path::to_path_buf))
+                .flatten()
+        };
+        self.root.clone().or_else(beside).or_else(listed)
+    }
+
+    fn accepts(&self, configured: &Configured) -> Result<(), String> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        match &configured.work_tree {
+            Some(named) if real_path(&self.git_dir.join(named)) != real_path(root) => {
+                Err(format!("its core.worktree names another folder: {named}"))
+            }
+            None if self.named_back == NamedBack::OnlyByItsConfiguration => Err(format!(
+                "its git directory {0} does not name this folder back. If you put it there yourself, \
+                 trust the folder in Settings, Worktrees, or run: git --git-dir=\"{0}\" config \
+                 core.worktree \"{1}\"",
+                self.git_dir.display(),
+                root.display()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn accepted(
+    repository: &Repository,
+    reached: &Reached,
+    only_reads: bool,
+) -> Result<Option<(Located, Configured)>, ProcError> {
+    let located = repository
+        .located(only_reads)
+        .map_err(|reason| reached.refusal(reason))?;
+    let Some(located) = located else {
+        return Ok(None);
+    };
+    let configured = Configured::read(&located, reached)?;
+    located
+        .accepts(&configured)
+        .map_err(|reason| reached.refusal(reason))?;
+    Ok(Some((located, configured)))
+}
+
+pub(crate) fn located_in(folder: &Path) -> Result<Option<Located>, String> {
+    Repository::at(folder).located(false)
+}
+
+pub(crate) fn accepted_in(folder: &Path) -> Result<Option<Located>, String> {
+    let repository = Repository::at(folder);
+    let Some(reached) = reached_from_a_sandbox(&repository) else {
+        return repository.located(false);
+    };
+    accepted(&repository, &reached, false)
+        .map(|accepted| accepted.map(|(located, _)| located))
+        .map_err(|error| error.to_string())
 }
 
 fn named_directory(command: &Command, key: &str, option: &str, cwd: &Path) -> Option<PathBuf> {
@@ -130,11 +468,12 @@ struct Reached {
 
 impl Reached {
     fn refusal(&self, reason: impl std::fmt::Display) -> ProcError {
-        ProcError::Spawn(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("{}, and {reason}", self.because),
-        ))
+        ProcError::Refused(format!("{}, and {reason}", self.because))
     }
+}
+
+pub fn is_restricted(cwd: &Path, folders: &[PathBuf]) -> bool {
+    !folders.is_empty() && Repository::at(cwd).is_within_reach_of(folders)
 }
 
 fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
@@ -149,31 +488,100 @@ fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
     Some(Reached { because })
 }
 
-pub(crate) fn withhold_repository_commands(command: &mut Command) -> Result<bool, ProcError> {
+pub(crate) struct Withheld {
+    private: Option<PrivateConfig>,
+    _claim: Option<paneflow_home::FolderClaim>,
+}
+
+impl Withheld {
+    pub(crate) fn finish(self, output: &mut paneflow_process::BoundedOutput) {
+        if let Some(private) = self.private {
+            private.finish(output);
+        }
+    }
+}
+
+pub(crate) fn withhold_repository_commands(
+    command: &mut Command,
+) -> Result<Option<Withheld>, ProcError> {
     let repository = Repository::named_by(command);
     let Some(reached) = reached_from_a_sandbox(&repository) else {
-        return Ok(false);
+        return Ok(None);
     };
-    let configured = Configured::read(&repository, &reached)?;
-    if let Some(work_tree) = &configured.work_tree
-        && !repository.keeps_its_work_tree(work_tree)
-    {
-        return Err(reached.refusal(format!(
-            "its core.worktree names another folder: {work_tree}"
-        )));
+    let only_reads = is_probe(command);
+    let refused = |reason: String| reached.refusal(reason);
+    let Some(located) = repository.located(only_reads).map_err(refused)? else {
+        command.env("GIT_DIR", crate::command::no_repository());
+        return Ok(Some(Withheld {
+            private: None,
+            _claim: None,
+        }));
+    };
+    let claim = if only_reads {
+        None
+    } else {
+        Some(crate::work_tree::claim_to_write_in(&located).map_err(refused)?)
+    };
+    let Some((found_again, configured)) = accepted(&repository, &reached, only_reads)?
+        .filter(|(found_again, _)| *found_again == located)
+    else {
+        return Err(reached.refusal("it changed while Paneflow checked it"));
+    };
+    let mut rules = Vec::new();
+    for (key, named) in &configured.rules {
+        let read = rules_in(named, &found_again).map_err(|reason| {
+            reached.refusal(format!(
+                "its {key} names {named:?}, which Paneflow does not read: {reason}"
+            ))
+        })?;
+        rules.push((*key, read));
     }
-    let mut settings: Vec<(String, String)> = CONFIG_WITHOUT_COMMANDS
+    let Located {
+        git_dir,
+        common_dir,
+        root,
+        ..
+    } = found_again;
+    if configured.settings.is_empty()
+        && std::fs::metadata(common_dir.join("config")).is_ok_and(|config| config.len() > 0)
+    {
+        return Err(reached.refusal("git does not read its configuration"));
+    }
+    let root = root.filter(|_| repository.git_dir.is_none());
+    let bare = root.is_some()
+        && configured.bare
+        && configured.work_tree.is_none()
+        && git_dir == common_dir;
+    let layout = Layout {
+        git_dir: &git_dir,
+        common_dir: &common_dir,
+        work_tree: root
+            .as_deref()
+            .filter(|_| !bare && repository.work_tree.is_none()),
+        bare,
+        only_reads,
+    };
+    let private =
+        PrivateConfig::give_to(command, &layout, &configured.settings).map_err(|error| {
+            reached.refusal(format!(
+                "Paneflow cannot keep its configuration apart: {error}"
+            ))
+        })?;
+    let mut settings: Vec<(String, String)> = SETTINGS_PANEFLOW_DECIDES
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect();
     settings.push((
         "core.hooksPath".to_string(),
-        crate::command::empty_hooks_dir().display().to_string(),
+        crate::command::no_hooks_path().display().to_string(),
     ));
-    for hook in &configured.hooks {
-        settings.push((format!("hook.{hook}.enabled"), "false".to_string()));
+    for (key, read) in rules {
+        let copy = private
+            .keep(key, &read)
+            .map_err(|error| reached.refusal(format!("Paneflow cannot copy its {key}: {error}")))?;
+        settings.push((key.to_string(), copy.display().to_string()));
     }
-    let withheld = if is_probe(command) {
+    let withheld = if only_reads {
         NEUTRALIZED_FILTER_SETTINGS
     } else {
         REFUSING_FILTER_SETTINGS
@@ -185,7 +593,10 @@ pub(crate) fn withhold_repository_commands(command: &mut Command) -> Result<bool
     }
     crate::command::push_config(command, settings);
     command.env("GIT_NO_LAZY_FETCH", "1");
-    Ok(true)
+    Ok(Some(Withheld {
+        private: Some(private),
+        _claim: claim,
+    }))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,9 +624,10 @@ pub(crate) fn refuse_files_of_withheld_filters(
     let Some(reached) = reached_from_a_sandbox(&repository) else {
         return Ok(());
     };
-    let withheld = Configured::read(&repository, &reached)
+    let withheld = accepted(&repository, &reached, false)
         .map_err(|error| error.to_string())?
-        .filters;
+        .map(|(_, configured)| configured.filters)
+        .unwrap_or_default();
     if withheld.is_empty() {
         return Ok(());
     }
@@ -285,6 +697,42 @@ fn files_of_a_filter(
     Ok(None)
 }
 
+#[cfg(windows)]
+pub(crate) fn files_a_switch_may_change(
+    checkout: &Path,
+    target: &str,
+) -> Result<(PathBuf, Vec<String>), String> {
+    const SUBMODULE: &str = "160000";
+    let mut repository = Repository {
+        cwd: checkout.to_path_buf(),
+        git_dir: None,
+        work_tree: None,
+    };
+    let root = repository
+        .discovered_roots()
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("{} is not a git repository", checkout.display()))?;
+    repository.cwd = root.clone();
+    let target = resolved_commit(&repository, target)?;
+    let indexed = ask(&repository, ["ls-files", "-s", "-z"], None)?;
+    let list = ["ls-tree", "-r", "--full-tree", "-z", &target];
+    let committed = ask(&repository, list, None)?;
+    let mut files = Vec::new();
+    for listed in [indexed, committed] {
+        let listed = String::from_utf8(listed)
+            .map_err(|_| "a file name in this repository is not UTF-8".to_string())?;
+        files.extend(
+            listed
+                .split('\0')
+                .filter(|entry| !entry.starts_with(SUBMODULE))
+                .filter_map(|entry| entry.split_once('\t'))
+                .map(|(_, name)| name.to_string()),
+        );
+    }
+    Ok((root, files))
+}
+
 fn resolved_commit(repository: &Repository, target: &str) -> Result<String, String> {
     let named = |name: String| {
         let commit = format!("{name}^{{commit}}");
@@ -308,6 +756,38 @@ fn resolved_commit(repository: &Repository, target: &str) -> Result<String, Stri
         return Err(format!("{target} names no commit"));
     }
     Ok(commit)
+}
+
+pub(crate) fn give_the_sparse_checkout_of(folder: &Path, new_git_dir: &Path) -> Result<(), String> {
+    let repository = Repository {
+        cwd: folder.to_path_buf(),
+        git_dir: None,
+        work_tree: None,
+    };
+    let Some(reached) = reached_from_a_sandbox(&repository) else {
+        return Ok(());
+    };
+    let configured = accepted(&repository, &reached, false).map_err(|error| error.to_string())?;
+    for setting in configured
+        .into_iter()
+        .flat_map(|(_, configured)| configured.settings)
+    {
+        if setting.of_one_worktree && is_sparse_checkout_setting(&setting.key) {
+            let value = setting.value.as_deref().unwrap_or("true");
+            crate::private_config::config_file(
+                &new_git_dir.join("config.worktree"),
+                &[&setting.key, value],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_sparse_checkout_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "core.sparsecheckout" | "core.sparsecheckoutcone" | "index.sparse"
+    )
 }
 
 fn files_in(repository: &Repository, commit: &str) -> Result<Vec<u8>, String> {
@@ -335,7 +815,7 @@ fn ask<'a>(
         FILE_QUERY_DEADLINE,
         FILE_QUERY_STDOUT_CAP,
     )
-    .map_err(|error| format!("git {} failed: {error}", args[0]))?;
+    .map_err(|error| error.of(&format!("git {}", args[0])))?;
     if truncated {
         return Err(format!("git {} listed too much to check", args[0]));
     }
@@ -352,20 +832,66 @@ fn ask<'a>(
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Configured {
     filters: BTreeSet<String>,
-    hooks: BTreeSet<String>,
     work_tree: Option<String>,
+    bare: bool,
+    settings: Vec<Setting>,
+    rules: BTreeMap<&'static str, String>,
+}
+
+fn rules_in(named: &str, located: &Located) -> Result<Vec<u8>, String> {
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    if named.starts_with([':', '%']) {
+        return Err("it is not a plain path".to_string());
+    }
+    let path = match named.strip_prefix('~') {
+        Some(rest) => {
+            let rest = rest.strip_prefix('/').ok_or("it is not a plain path")?;
+            std::env::home_dir()
+                .ok_or("the home folder cannot be found")?
+                .join(rest)
+        }
+        None => located
+            .folder_git_starts_in()
+            .ok_or("its folder cannot be found")?
+            .join(named),
+    };
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    {
+        let on_a_drive = matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+        );
+        if !on_a_drive {
+            return Err("it is not on a local drive".to_string());
+        }
+        if crate::work_tree::a_link_leads_to(&path) {
+            return Err("a link leads to it".to_string());
+        }
+    }
+    if path.is_dir() {
+        return Err("it is a folder, not a file".to_string());
+    }
+    match paneflow_home::read_regular_capped(&path, RULES_CAP) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read.map_err(|error| error.to_string()),
+    }
 }
 
 impl Configured {
-    fn read(repository: &Repository, reached: &Reached) -> Result<Self, ProcError> {
+    fn read(located: &Located, reached: &Reached) -> Result<Self, ProcError> {
+        #[cfg(test)]
+        act_as_a_live_pane(Moment::BeforeTheCheck);
         let mut query = git(
             GitProfile::Probe,
             ["config", "--list", "--show-scope", "-z"],
         );
-        query.current_dir(&repository.cwd);
-        if let Some(git_dir) = &repository.git_dir {
-            query.env("GIT_DIR", git_dir);
-        }
+        query
+            .current_dir(&located.git_dir)
+            .env("GIT_DIR", &located.git_dir);
         crate::command::record_spawn(&query);
         let output = paneflow_process::run_with_timeout(
             query,
@@ -381,7 +907,7 @@ impl Configured {
         Self::parse(&output.stdout).map_err(|reason| reached.refusal(reason))
     }
 
-    fn parse(listing: &[u8]) -> Result<Self, &'static str> {
+    fn parse(listing: &[u8]) -> Result<Self, String> {
         let mut configured = Self::default();
         let fields: Vec<&[u8]> = listing.split(|byte| *byte == 0).collect();
         for [scope, entry] in fields.as_chunks::<2>().0 {
@@ -392,26 +918,76 @@ impl Configured {
                 continue;
             }
             let entry = std::str::from_utf8(entry).map_err(|_| "its configuration is not UTF-8")?;
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            let (key, value) = match entry.split_once('\n') {
+                Some((key, value)) => (key, Some(value)),
+                None => (entry, None),
+            };
             if key.starts_with("includeif.") {
-                return Err("its configuration includes another file on a condition");
+                return Err("its configuration includes another file on a condition".to_string());
             }
             if key == "core.worktree" {
-                configured.work_tree = Some(value.to_string());
+                configured.work_tree = Some(value.unwrap_or_default().to_string());
+            }
+            if key == "core.bare" {
+                configured.bare = value.is_none_or(is_true);
             }
             if runs_a_command_for_lfs(key) {
                 configured.filters.insert(LFS_DRIVER.to_string());
             }
-            let named = |section: &str| {
-                key.strip_prefix(section)
-                    .and_then(|rest| rest.rsplit_once('.'))
-                    .map(|(name, _)| name.to_string())
-            };
-            configured.filters.extend(named("filter."));
-            configured.hooks.extend(named("hook."));
+            let driver = key
+                .strip_prefix("filter.")
+                .and_then(|rest| rest.rsplit_once('.'));
+            configured
+                .filters
+                .extend(driver.map(|(driver, _)| driver.to_string()));
+            if let Some(file) = FILES_GIT_READS_RULES_FROM.iter().find(|file| **file == key) {
+                configured
+                    .rules
+                    .insert(file, value.unwrap_or_default().to_string());
+            }
+            let harmless = is_harmless(key, value);
+            let is_the_format = key == FORMAT_VERSION || key.starts_with("extensions.");
+            if !harmless && key != WORKTREE_CONFIGURATION && is_the_format {
+                return Err(format!(
+                    "it uses a repository format Paneflow does not know: {key} is {:?}. If you set \
+                     it yourself, trust the folder in Settings, Worktrees",
+                    value.unwrap_or_default()
+                ));
+            }
+            if harmless {
+                configured.settings.push(Setting {
+                    key: key.to_string(),
+                    value: value.map(str::to_string),
+                    of_one_worktree: *scope == b"worktree",
+                });
+            }
         }
         Ok(configured)
     }
+}
+
+fn is_true(value: &str) -> bool {
+    ["true", "yes", "on"]
+        .iter()
+        .any(|yes| value.eq_ignore_ascii_case(yes))
+        || value.parse::<i64>().is_ok_and(|number| number != 0)
+}
+
+fn is_harmless(key: &str, value: Option<&str>) -> bool {
+    let of_a_name = || {
+        let (section, rest) = key.split_once('.')?;
+        let (_, setting) = rest.rsplit_once('.')?;
+        HARMLESS_SETTINGS_OF_A_NAME
+            .iter()
+            .find(|(named, known, _)| *named == section && *known == setting)
+            .map(|(_, _, values)| *values)
+    };
+    HARMLESS_SETTINGS
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map(|(_, values)| *values)
+        .or_else(of_a_name)
+        .is_some_and(|values| values.accept(value))
 }
 
 fn runs_a_command_for_lfs(key: &str) -> bool {
@@ -420,6 +996,30 @@ fn runs_a_command_for_lfs(key: &str) -> bool {
         || (key.starts_with("lfs.") && key.ends_with("standalonetransferagent"))
         || (key.starts_with("credential.") && key.ends_with("helper"))
         || matches!(key, "core.sshcommand" | "core.askpass" | "core.gitproxy")
+}
+
+pub(crate) fn listed_folders() -> std::io::Result<Vec<PathBuf>> {
+    home().map_or_else(
+        || Ok(Vec::new()),
+        |home| paneflow_home::sandboxed_folders_in(&home),
+    )
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) fn state_home() -> Option<PathBuf> {
+    home()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn state_home() -> Option<PathBuf> {
+    TEST_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .or_else(|| {
+            std::env::var_os(paneflow_home::HOME_ENV).and_then(|_| paneflow_home::paneflow_home())
+        })
+        .or_else(|| Some(crate::fixture::private_temp_root().join("home")))
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -444,6 +1044,33 @@ pub fn read_sandboxed_folders_from(home: &Path) {
     *TEST_HOME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(home.to_path_buf());
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moment {
+    BeforeTheCheck,
+    BeforeGit,
+    BetweenDeletions,
+    BeforeTheClaim,
+}
+
+#[cfg(test)]
+type LivePane = Box<dyn Fn(Moment)>;
+
+#[cfg(test)]
+thread_local! {
+    static LIVE_PANE: std::cell::RefCell<Option<LivePane>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn act_as_a_live_pane(moment: Moment) {
+    LIVE_PANE.with_borrow(|pane| {
+        if let Some(act) = pane {
+            act(moment);
+        }
+    });
 }
 
 #[cfg(test)]

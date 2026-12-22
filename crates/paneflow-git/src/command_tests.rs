@@ -90,9 +90,7 @@ fn only_the_probe_profile_isolates_config_and_disables_diff_programs() {
     for setting in PROBE_CONFIG {
         assert!(probe.iter().any(|arg| arg == setting), "missing {setting}");
     }
-    let hooks_dir = empty_hooks_dir();
-    assert!(hooks_dir.is_dir(), "{} must exist", hooks_dir.display());
-    let hooks = format!("core.hooksPath={}", hooks_dir.display());
+    let hooks = format!("core.hooksPath={}", no_hooks_path().display());
     assert!(probe.contains(&hooks));
     let diff_at = probe.iter().position(|arg| arg == "diff").expect("diff");
     assert_eq!(
@@ -115,6 +113,17 @@ fn only_the_probe_profile_isolates_config_and_disables_diff_programs() {
         !probe_with_options.contains(&"--no-ext-diff".to_string()),
         "the value of -C is never mistaken for the subcommand"
     );
+}
+
+#[test]
+fn nothing_can_fill_the_folders_git_is_sent_to_for_hooks_and_configuration() {
+    for path in [no_hooks_path(), &no_repository()] {
+        assert!(path.is_absolute());
+        assert!(std::fs::create_dir_all(path).is_err());
+        assert!(std::fs::write(path, "").is_err());
+        assert!(std::fs::write(path.join("post-checkout"), "").is_err());
+        assert!(!path.exists());
+    }
 }
 
 fn write_filter_script(script: &Path, marker: &Path) {

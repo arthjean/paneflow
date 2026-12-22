@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
     PathPromptOptions, SharedString, Styled, div, prelude::*, px,
@@ -5,6 +7,7 @@ use gpui::{
 use paneflow_config::schema::{WORKTREES_KEEP_LIMIT_MAX, WorktreesConfig};
 
 use crate::PaneFlowApp;
+use crate::sandbox_panes::RestrictedFolder;
 use crate::settings::kit::{self, Ink, Size, Text, Tone};
 use crate::settings::search::{self, Block, SearchCard};
 use crate::ui_primitives::AccessibleControlExt as _;
@@ -15,6 +18,8 @@ const WORKTREES_INTRO: &str =
 const MANAGED_HINT: &str =
     "Removing one asks first while a tab or a terminal uses it. Its branch is never deleted.";
 const SNAPSHOTS_HINT: &str = "Uncommitted changes saved when a worktree was removed.";
+const RESTRICTED_HINT: &str = "A sandboxed pane could write these folders, so Paneflow ignores the commands in their Git hooks, filters, and agent settings. Before you trust one, check that the pane added none.";
+const RESTRICTED_ICON: &str = "icons/shield-sandbox.svg";
 const BRANCH_ICON: &str = "icons/settings/git-branch.svg";
 const SNAPSHOT_ICON: &str = "icons/settings/layers-01.svg";
 const ADD_ICON: &str = "icons/settings/add-01.svg";
@@ -43,6 +48,7 @@ impl PaneFlowApp {
             .child(self.render_worktree_storage(kit::section_gap(&mut first), ink, cx))
             .child(self.render_managed_worktrees(kit::section_gap(&mut first), ink, cx))
             .child(self.render_worktree_snapshots(kit::section_gap(&mut first), ink, cx))
+            .child(self.render_restricted_folders(kit::section_gap(&mut first), ink, cx))
             .into_any_element()
     }
 
@@ -345,6 +351,109 @@ impl PaneFlowApp {
             Some(controls.into_any_element()),
         )
         .into_any_element()
+    }
+
+    fn render_restricted_folders(
+        &self,
+        top_gap: f32,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folders = crate::sandbox_panes::restricted_folders();
+        let body = if folders.is_empty() {
+            kit::group(ink).child(empty_row(
+                ink,
+                RESTRICTED_ICON,
+                "No restricted folders",
+                "Folders you open in a sandboxed pane appear here.",
+            ))
+        } else {
+            kit::separated(
+                ink,
+                folders
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, folder)| self.restricted_folder_row(idx, folder, ink, cx)),
+            )
+        };
+        Block::new("Restricted folders")
+            .top_gap(top_gap)
+            .child(kit::section(
+                ink,
+                "Restricted folders",
+                (!folders.is_empty()).then_some(RESTRICTED_HINT),
+                body,
+            ))
+            .finish()
+    }
+
+    fn restricted_folder_row(
+        &self,
+        idx: usize,
+        folder: &RestrictedFolder,
+        ink: Ink,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = folder.path.clone();
+        let shown = paneflow_git::repo::strip_verbatim_prefix(path.clone());
+        let name = shown.file_name().map_or_else(
+            || shown.display().to_string(),
+            |name| name.display().to_string(),
+        );
+        let armed = self.folder_trust_armed.as_ref() == Some(&path);
+        let disarm_path = path.clone();
+        let trust = (!folder.sandbox_open).then(|| {
+            kit::button(
+                SharedString::from(format!("restricted-folder-trust-{idx}")),
+                if armed { "Confirm trust" } else { "Trust" },
+                if armed { Tone::Danger } else { Tone::Secondary },
+                Size::Small,
+                ink,
+            )
+            .debug_selector(move || format!("restricted-folder-trust-{idx}"))
+            .on_mouse_down_out(cx.listener(move |this, _, _w, cx| {
+                if this.folder_trust_armed.as_ref() == Some(&disarm_path) {
+                    this.folder_trust_armed = None;
+                    cx.notify();
+                }
+            }))
+            .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                if this.folder_trust_armed.as_ref() == Some(&path) {
+                    this.folder_trust_armed = None;
+                    this.trust_restricted_folder(path.clone(), cx);
+                } else {
+                    this.folder_trust_armed = Some(path.clone());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        });
+        kit::row(
+            ink,
+            Some(kit::disc(ink, RESTRICTED_ICON)),
+            Text::new(name)
+                .line(kit::mono_line(ink, display_path(&shown)))
+                .maybe_line(folder.sandbox_open.then(|| {
+                    kit::line(ink, "Close its sandboxed pane to trust it.").into_any_element()
+                })),
+            trust,
+        )
+        .into_any_element()
+    }
+
+    fn trust_restricted_folder(&self, folder: PathBuf, cx: &mut Context<Self>) {
+        let Some(home) = paneflow_home::paneflow_home() else {
+            return;
+        };
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let trusted = smol::unblock(move || crate::sandbox_panes::trust(&home, &folder)).await;
+            if let Err(error) = trusted {
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast(format!("Could not trust the folder: {error}"), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn persist_worktrees(&mut self, next: WorktreesConfig, cx: &mut Context<Self>) {

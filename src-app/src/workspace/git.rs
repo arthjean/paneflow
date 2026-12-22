@@ -186,7 +186,7 @@ pub(crate) fn resolve_head(
     );
     cmd.current_dir(cwd);
     let output = crate::git_command::run(cmd, deadline, 4096)
-        .map_err(|error| format!("git rev-parse HEAD failed: {error}"))?;
+        .map_err(|error| error.of("git rev-parse HEAD"))?;
     let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
     match output.status.code() {
         Some(0) if !sha.is_empty() => Ok(Some(sha)),

@@ -129,7 +129,7 @@ pub(crate) fn run_listing(
     let label = describe(&command);
     let (output, truncated) =
         crate::command::run_keeping_stdout_head(command, remaining(deadline)?, stdout_cap)
-            .map_err(|error| format!("{label} failed: {error}"))?;
+            .map_err(|error| error.of(&label))?;
     if output.status.success() || truncated {
         Ok(Listing {
             stdout: output.stdout,
@@ -154,6 +154,6 @@ pub(crate) fn head_is_unborn(snapshot: &IndexSnapshot, deadline: Instant) -> Res
     );
     command.current_dir(snapshot.cwd());
     let output = crate::command::run(command, remaining(deadline)?, 4096)
-        .map_err(|error| format!("git rev-parse failed: {error}"))?;
+        .map_err(|error| error.of("git rev-parse"))?;
     Ok(!output.status.success() && output.stdout.is_empty())
 }

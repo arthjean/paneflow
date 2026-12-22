@@ -3,6 +3,8 @@ use super::*;
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::AnimatedHoverExt;
 
+const RESTRICTED_FOLDER_TOOLTIP: &str = "Restricted: Paneflow ignores this folder's Git hooks, filters, and agent settings, because a sandboxed pane could write it. Trust it in Settings › Worktrees.";
+
 impl PaneFlowApp {
     pub(super) fn render_workspace_row(
         &self,
@@ -25,11 +27,18 @@ impl PaneFlowApp {
         let pick = SidebarPick::Workspace(ws_id);
         let shape = self.sidebar_pick_shape(pick);
         let picked = shape.picked;
-        let row_name: SharedString = if picked >= 0.5 {
-            format!("{}, selected", ws.title).into()
-        } else {
-            ws_title.clone()
-        };
+        let restricted = crate::sandbox_panes::is_restricted(&ws.cwd);
+        let row_name: SharedString = format!(
+            "{}{}{}",
+            ws.title,
+            if restricted {
+                ", restricted folder"
+            } else {
+                ""
+            },
+            if picked >= 0.5 { ", selected" } else { "" }
+        )
+        .into();
 
         let title_tooltip =
             (title.chars().count() > SIDEBAR_TITLE_TOOLTIP_MIN_CHARS).then(|| ws_title.clone());
@@ -155,6 +164,16 @@ impl PaneFlowApp {
                 self.render_workspace_branch_label(ws, cx),
                 SIDEBAR_BRANCH_GAP,
             ))
+            .children(restricted.then(|| {
+                div()
+                    .id(SharedString::from(format!("ws-restricted-{ws_id}")))
+                    .debug_selector(move || format!("ws-restricted-{ws_id}"))
+                    .flex_none()
+                    .delayed_tooltip(crate::ui_primitives::text_tooltip(
+                        RESTRICTED_FOLDER_TOOLTIP,
+                    ))
+                    .child(crate::pane::sandbox_tab_marker(ui.text_muted_color))
+            }))
             .children(
                 self.render_workspace_diffstat(ws)
                     .map(|counts| div().flex_none().ml_auto().child(counts)),

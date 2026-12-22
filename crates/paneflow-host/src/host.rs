@@ -900,6 +900,37 @@ impl SessionHost {
             .map_err(|e| HostError::Storage(format!("cannot write the instance record: {e}")))
     }
 
+    pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {
+        let sessions = self.lock_sessions();
+        for record in sessions.values().filter(|record| record.owns_process()) {
+            let launch = record
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .launch
+                .clone();
+            if !launch.sandbox {
+                continue;
+            }
+            if record.launch.is_some() {
+                return Err(HostError::InvalidRequest(
+                    "a sandboxed pane is starting; try again once it is open".into(),
+                ));
+            }
+            let elsewhere = launch
+                .sandbox_folder
+                .is_some_and(|opened| !paneflow_home::folders_overlap(folder, &opened));
+            if !elsewhere {
+                return Err(HostError::InvalidRequest(format!(
+                    "a sandboxed pane is open in {}; close it first",
+                    folder.display()
+                )));
+            }
+        }
+        paneflow_home::trust_sandboxed_folder(&self.home, folder)
+            .map_err(|error| HostError::InvalidRequest(error.to_string()))
+    }
+
     fn adopt_previous_records(&self) {
         let paths = match crate::manifest::list_manifest_paths(&self.home) {
             Ok(paths) => paths,
@@ -937,7 +968,7 @@ impl SessionHost {
                     [],
                 )
                 .staying_in(manifest.launch.sandbox_folder.clone())
-                .record_admitted_folder()
+                .keep_admitted_folder()
             {
                 log::warn!(
                     "paneflow-host: {} is not recorded as a sandboxed folder: {error}",

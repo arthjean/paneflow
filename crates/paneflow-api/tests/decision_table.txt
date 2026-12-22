@@ -452,6 +452,11 @@ approval.decide host window allowed:instance allowed:instance allowed:instance n
 approval.decide host pane refused:principal_refused refused:principal_refused refused:principal_refused none
 approval.decide host external refused:principal_refused refused:principal_refused refused:principal_refused none
 approval.decide host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+sandbox.trust_folder host window allowed:instance allowed:instance allowed:instance none
+sandbox.trust_folder host pane refused:principal_refused refused:principal_refused refused:principal_refused none
+sandbox.trust_folder host external refused:principal_refused refused:principal_refused refused:principal_refused none
+sandbox.trust_folder host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller none
+sandbox.trust_folder host worker refused:principal_refused refused:principal_refused refused:principal_refused none
 agent.event host window allowed:instance allowed:instance allowed:instance none
 agent.event host pane allowed:instance allowed:instance allowed:instance none
 agent.event host external allowed:instance allowed:instance allowed:instance none

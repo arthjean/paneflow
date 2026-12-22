@@ -336,6 +336,9 @@ pub(crate) fn run_clone(
     cancel: &AtomicBool,
     on_progress: impl FnMut(CloneProgress) + Send + Clone + 'static,
 ) -> Result<(), CloneFailure> {
+    let hold =
+        paneflow_git::work_tree::hold(destination, destination).map_err(CloneFailure::Failed)?;
+    let destination = hold.work_tree();
     let tool = clone_tool_for(target);
     let mut result = run_clone_command(
         clone_command(tool, target, destination, space_env),

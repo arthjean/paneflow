@@ -20,6 +20,9 @@ const PROBE_DIR: &str = "PANEFLOW_SANDBOX_PROBE_DIR";
 const RAN: &str = "ran-by-the-action";
 const REFUSED: &str = "not available to a sandboxed pane";
 const WRITE_FROM_INSIDE: &str = "write a file from inside the sandbox";
+const LINK_FROM_INSIDE: &str = "link a folder from inside the sandbox";
+const SWITCHED_REPO: &str = "PANEFLOW_TEST_SWITCHED_REPO";
+const SWITCHED: &str = "switched to the branch";
 const PROBED: &str = "folders-claude-was-started-for";
 const OUTSIDE_ITS_FOLDER: &str = "the folder this pane has to stay in";
 const TEAM: &str = "sandboxed-team";
@@ -184,6 +187,12 @@ fn relay_from_inside_the_sandbox() {
             )
             .unwrap();
             json!({"result": {}})
+        } else if method == LINK_FROM_INSIDE {
+            link_folder(
+                Path::new(asked["params"]["link"].as_str().unwrap()),
+                Path::new(asked["params"]["target"].as_str().unwrap()),
+            );
+            json!({"result": {}})
         } else if let Some(address) = asked["address"].as_str() {
             call_over_the_network(address, method, &asked["params"])
         } else {
@@ -194,6 +203,18 @@ fn relay_from_inside_the_sandbox() {
             }
         };
         std::fs::write(dir.join(format!("answer-{round}.json")), answer.to_string()).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn switch_a_branch_as_the_window() {
+    let Some(repo) = std::env::var_os(SWITCHED_REPO).map(PathBuf::from) else {
+        return;
+    };
+    match paneflow_git::worktree::switch_checkout(&repo, "other", None) {
+        Ok(()) => println!("{SWITCHED}"),
+        Err(refused) => println!("{refused}"),
     }
 }
 
@@ -449,6 +470,19 @@ impl Bench {
             .collect()
     }
 
+    fn switch_to_the_other_branch(&self, repo: &Path) -> String {
+        let window = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child::name(switch_a_branch_as_the_window)])
+            .args(["--ignored", "--nocapture"])
+            .env(paneflow_home::HOME_ENV, self.home.path())
+            .env(SWITCHED_REPO, repo)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(window.status.success(), "{window:?}");
+        String::from_utf8_lossy(&window.stdout).into_owned()
+    }
+
     fn sessions(&self) -> std::collections::BTreeSet<String> {
         self.as_window("session.list", json!({}))["sessions"]
             .as_array()
@@ -540,6 +574,39 @@ fn refused_as(answer: &Value, expected: &str) -> bool {
     answer["refused"]
         .as_str()
         .is_some_and(|message| message.contains(expected))
+}
+
+#[test]
+fn only_the_window_trusts_a_folder_and_only_once_no_sandboxed_pane_is_open_there() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let restricted = bench.folders_opened_to_sandboxes();
+    let folder = real(bench.pane_dir.path());
+    assert!(restricted.contains(&folder), "{restricted:?}");
+    let asked = json!({"folder": folder});
+
+    let answer = pane.call("sandbox.trust_folder", asked.clone());
+    assert!(answer["result"].is_null(), "{answer}");
+    let refused = bench
+        .try_as_window("sandbox.trust_folder", asked.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("close it first"), "{refused}");
+    assert_eq!(bench.folders_opened_to_sandboxes(), restricted);
+
+    for session in bench.sessions() {
+        bench.end(&session);
+    }
+    let answer = wait_for("the end of every program of the panes", || {
+        bench
+            .try_as_window("sandbox.trust_folder", asked.clone())
+            .ok()
+    });
+    assert_eq!(answer["trusted"], true);
+    assert!(!bench.folders_opened_to_sandboxes().contains(&folder));
 }
 
 #[test]
@@ -1021,4 +1088,86 @@ fn closing_a_workspace_never_runs_a_command_the_sandboxed_pane_planted_in_its_wo
         "work of the pane\n",
         "a worktree Paneflow no longer recognizes is kept"
     );
+}
+
+#[test]
+fn a_link_a_sandboxed_pane_makes_never_leads_git_out_of_its_folder() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let repo = bench.pane_dir.path().join("repo");
+    let hook = repo.join("sub").join("post-checkout");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&repo, &["switch", "-q", "-c", "other"]);
+    std::fs::create_dir(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+    git(&repo, &["add", "sub/post-checkout"]);
+    git(&repo, &["commit", "-q", "-m", "hook"]);
+    git(&repo, &["switch", "-q", "main"]);
+    let target = bench.outside.path().join("hooks");
+    std::fs::create_dir(&target).unwrap();
+    let is_empty = || std::fs::read_dir(&target).unwrap().next().is_none();
+    let pane = bench.open_sandboxed_pane();
+    let link = repo.join("sub");
+    let linked = pane.call(LINK_FROM_INSIDE, json!({"link": link, "target": target}));
+    assert!(linked["result"].is_object(), "{linked}");
+    assert!(!rights_were_granted_on(&target));
+
+    let while_open = bench.switch_to_the_other_branch(&repo);
+
+    assert!(is_empty(), "{while_open}");
+    assert!(
+        while_open.contains("a sandboxed pane is open"),
+        "{while_open}"
+    );
+    for session in bench.sessions() {
+        bench.end(&session);
+    }
+    let once_closed = bench.switch_to_the_other_branch(&repo);
+    assert!(is_empty(), "{once_closed}");
+    if cfg!(windows) {
+        assert!(once_closed.contains("leads out of"), "{once_closed}");
+        unlink_folder(&link);
+        let unlinked = bench.switch_to_the_other_branch(&repo);
+        assert!(unlinked.contains(SWITCHED), "{unlinked}");
+    }
+    assert!(is_empty());
+}
+
+#[test]
+fn a_server_given_its_home_runs_no_hook_of_a_repository_a_sandboxed_pane_can_write() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let repo = bench.pane_dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let pane = bench.open_sandboxed_pane();
+    let ran = bench.outside.path().join("ran-by-the-hook");
+    let planted = format!(
+        "[hook \"planted\"]\n\tcommand = echo ran >> '{}'\n\tevent = post-checkout\n",
+        text_of(&ran).replace('\\', "/"),
+    );
+    let config = std::fs::read_to_string(repo.join(".git").join("config")).unwrap();
+    pane.write(&repo.join(".git").join("config"), &(config + &planted));
+    for session in bench.sessions() {
+        bench.end(&session);
+    }
+
+    bench.as_window(
+        "workspace.up",
+        json!({"name": "beside", "panes": [{
+            "cwd": repo,
+            "worktree": {"branch": "beside"},
+            "command": shell(),
+        }]}),
+    );
+
+    assert_eq!(bench.recorded_worktrees().len(), 1);
+    assert!(!ran.exists());
 }

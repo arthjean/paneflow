@@ -161,6 +161,8 @@ fn main() {
             eprintln!("paneflow-server: no state home could be resolved; set PANEFLOW_HOME");
             std::process::exit(EXIT_USAGE);
         });
+    let home = std::path::absolute(&home).unwrap_or(home);
+    paneflow_home::serve_from(&home);
     let code = match cli.command {
         Command::Identity => identity(&home),
         Command::Serve {

@@ -45,6 +45,7 @@ impl fmt::Display for OutputStream {
 
 #[derive(Debug)]
 pub enum ProcError {
+    Refused(String),
     Spawn(io::Error),
     NotFound(io::Error),
     ProcessTree(io::Error),
@@ -67,9 +68,19 @@ pub enum ProcError {
     Canceled,
 }
 
+impl ProcError {
+    pub fn of(self, action: &str) -> String {
+        match self {
+            Self::Refused(reason) => reason,
+            error => format!("{action} failed: {error}"),
+        }
+    }
+}
+
 impl fmt::Display for ProcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ProcError::Refused(reason) => f.write_str(reason),
             ProcError::Spawn(e) => write!(f, "failed to spawn process: {e}"),
             ProcError::NotFound(e) => write!(f, "command not found: {e}"),
             ProcError::ProcessTree(e) => {
@@ -104,7 +115,8 @@ impl Error for ProcError {
             | ProcError::Supervision(e)
             | ProcError::Wait(e) => Some(e),
             ProcError::ReaderSpawn { source, .. } | ProcError::Read { source, .. } => Some(source),
-            ProcError::InvalidOutputLimit(_)
+            ProcError::Refused(_)
+            | ProcError::InvalidOutputLimit(_)
             | ProcError::OutputLimitExceeded { .. }
             | ProcError::Timeout
             | ProcError::Canceled => None,

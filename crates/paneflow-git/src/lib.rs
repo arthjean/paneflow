@@ -2,6 +2,7 @@
 
 pub mod command;
 pub mod counters;
+mod deletion;
 pub mod directory_env;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
@@ -12,11 +13,13 @@ pub mod directory_env;
 )]
 pub mod fixture;
 pub mod hardening;
+mod private_config;
 mod raw_diff;
 pub mod repo;
 mod snapshot;
 pub mod status;
 pub mod submodules;
+pub mod work_tree;
 pub mod worktree;
 mod worktree_content;
 pub mod worktree_diff;

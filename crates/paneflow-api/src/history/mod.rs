@@ -113,7 +113,7 @@ impl History {
             base: 1,
             revisions: vec![Revision {
                 number: DETACHED_PANES_REVISION,
-                added_methods: &["workspace.detached"],
+                added_methods: &["workspace.detached", "sandbox.trust_folder"],
                 up: unchanged,
                 down_result: legacy_layout_result,
                 down_event: unchanged,

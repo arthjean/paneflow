@@ -125,6 +125,9 @@ pub(crate) fn hash_worktree_files(
     ];
     let mut attribute_dirs: BTreeSet<&[u8]> = BTreeSet::new();
     for (index, path) in paths.iter().enumerate() {
+        if !crate::work_tree::is_a_plain_name(&String::from_utf8_lossy(path)) {
+            continue;
+        }
         let relative = path_from_bytes(path);
         let source = location.toplevel.join(&relative);
         let target = mirror.0.join(&relative);
@@ -214,7 +217,7 @@ fn run_hash_object(
         remaining(deadline)?,
         HASH_STDOUT_CAP,
     )
-    .map_err(|error| format!("git hash-object failed: {error}"))?;
+    .map_err(|error| error.of("git hash-object"))?;
     if !output.status.success() || truncated {
         return Err(format!(
             "git hash-object failed: {}",

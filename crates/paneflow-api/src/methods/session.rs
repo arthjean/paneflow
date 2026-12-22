@@ -644,6 +644,27 @@ method! {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrustFolderParams {
+    #[schemars(description = "The restricted folder, as Paneflow lists it")]
+    pub folder: String,
+}
+
+method! {
+    SandboxTrustFolder {
+        name: "sandbox.trust_folder",
+        summary: "Let Paneflow run the Git hooks, filters, and agent settings of a folder a sandboxed pane could write. Refused while a sandboxed pane is open there.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        gate: Gate::Open,
+        audience: Audience::WindowOnly,
+        reply: Reply::Ready,
+        params: TrustFolderParams,
+        result: Fields,
+        examples: [({"folder": "/home/me/project"} => {"trusted": true})],
+    }
+}
+
 method! {
     AgentEvent {
         name: "agent.event",

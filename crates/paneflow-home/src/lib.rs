@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+mod claims;
 mod endpoint;
 mod pane;
+mod places;
 mod read;
 mod sandboxed;
 mod write;
 
+pub use claims::{ClaimError, Claimant, FolderClaim, claim_folders};
 #[cfg(unix)]
 pub use endpoint::runtime_dir;
 pub use endpoint::{
@@ -19,12 +23,16 @@ pub use pane::{
     folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
     pane_endpoint_from, pane_endpoint_path, pane_sandbox_sid, panes_dir_in,
 };
+pub use places::{
+    FolderPlace, folder_holds, folders_overlap, is_spelled_inside, is_the_same_folder,
+};
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,
     read_regular_capped, read_regular_string_capped, secure_home_dir, too_large,
 };
 pub use sandboxed::{
-    record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in, sandboxed_folders_path_in,
+    keep_sandboxed_folder, record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in,
+    sandboxed_folders_path_in, trust_sandboxed_folder,
 };
 pub use write::{StagedWrite, resolve_write_target, stage_write, write_atomically};
 
@@ -50,7 +58,16 @@ const LEGACY_SUBDIR: &str = if cfg!(debug_assertions) {
     "paneflow"
 };
 
+static HOME_OF_THIS_PROCESS: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn serve_from(home: &Path) {
+    let _ = HOME_OF_THIS_PROCESS.set(home.to_path_buf());
+}
+
 pub fn paneflow_home() -> Option<PathBuf> {
+    if let Some(home) = HOME_OF_THIS_PROCESS.get() {
+        return Some(home.clone());
+    }
     resolve_home(
         std::env::var_os(HOME_ENV),
         dirs::home_dir(),

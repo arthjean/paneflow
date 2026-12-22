@@ -242,9 +242,11 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
     let Some(create_branch) = plan.create else {
         return Ok(notices);
     };
-    worktree::add_worktree(
+    let hold = crate::work_tree::hold(&plan.repo_root, &plan.path)
+        .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
+    worktree::add_held_worktree(
+        &hold,
         &plan.repo_root,
-        &plan.path,
         &plan.branch,
         create_branch,
         plan.base.as_deref(),
@@ -252,7 +254,7 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
     .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
 
     if plan.copy_env {
-        let outcome = worktree::copy_include_files(&plan.repo_root, &plan.path);
+        let outcome = worktree::copy_include_files(hold.repository(), hold.work_tree());
         if !outcome.copied.is_empty() {
             notices.push(format!(
                 "pane {}: copied {} into {}",
@@ -265,6 +267,8 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
             notices.push(format!("pane {}: {failure}", plan.pane_idx));
         }
     }
+
+    drop(hold);
 
     if let Some(setup) = plan.setup.as_deref().filter(|s| !s.is_empty())
         && let Err(reason) = run_setup(setup, &plan.path, plan.setup_timeout)

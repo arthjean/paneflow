@@ -512,9 +512,12 @@ fn switch_branch(
     cwd: &str,
     branch: &str,
 ) -> Result<(String, bool, crate::workspace::GitDiffStats), String> {
-    let command = paneflow_git::worktree::switch_branch_command(std::path::Path::new(cwd), branch)?;
-    let output = crate::git_command::run(command, BRANCH_GIT_DEADLINE, BRANCH_GIT_OUTPUT_CAP)
-        .map_err(|err| err.to_string())?;
+    let output = paneflow_git::worktree::switch_branch(
+        std::path::Path::new(cwd),
+        branch,
+        BRANCH_GIT_DEADLINE,
+        BRANCH_GIT_OUTPUT_CAP,
+    )?;
     if !output.status.success() {
         return Err(git_output_error(&output));
     }

@@ -99,7 +99,7 @@ fn query_config(
     args.push(pattern.into());
     let command = snapshot.git(&args)?;
     let output = crate::command::run(command, remaining(deadline)?, CONFIG_STDOUT_CAP)
-        .map_err(|error| format!("git config failed: {error}"))?;
+        .map_err(|error| error.of("git config"))?;
     match output.status.code() {
         Some(0) => Ok(config_pairs(&output.stdout)),
         Some(1) => Ok(Vec::new()),
@@ -134,7 +134,7 @@ fn gitmodules_source(
     probe.current_dir(snapshot.cwd());
     snapshot.apply(&mut probe);
     let output = crate::command::run(probe, remaining(deadline)?, 4096)
-        .map_err(|error| format!("git cat-file failed: {error}"))?;
+        .map_err(|error| error.of("git cat-file"))?;
     Ok(output
         .status
         .success()

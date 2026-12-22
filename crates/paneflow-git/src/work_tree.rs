@@ -1,0 +1,593 @@
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use paneflow_home::{ClaimError, Claimant, FolderClaim, FolderPlace, claim_folders};
+
+use crate::hardening::{
+    Located, SANDBOX_REACHES_IT, accepted_in, is_restricted, listed_folders, located_in, state_home,
+};
+
+const PATIENCE: Duration = Duration::from_secs(3);
+
+const ONLY_READ_BY_GIT: &[&str] = &["hooks", "info", "modules"];
+
+const MOST_LINKS: usize = 64;
+
+const RETRY_DELAY: Duration = Duration::from_millis(50);
+
+pub struct WorkTreeHold {
+    _claim: Option<FolderClaim>,
+    restricted: bool,
+    repository: PathBuf,
+    work_tree: PathBuf,
+    git_directory: Option<Located>,
+}
+
+impl WorkTreeHold {
+    pub(crate) fn is_restricted(&self) -> bool {
+        self.restricted
+    }
+
+    pub(crate) fn repository(&self) -> &Path {
+        &self.repository
+    }
+
+    pub fn work_tree(&self) -> &Path {
+        &self.work_tree
+    }
+
+    pub(crate) fn named_worktree(&self, name: &OsStr) -> Result<PathBuf, String> {
+        self.git_directory
+            .as_ref()
+            .filter(|_| !name.is_empty())
+            .map(|located| located.common_dir.join("worktrees").join(name))
+            .ok_or_else(|| format!("{} has no git directory", shown(&self.work_tree)))
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn refuse_links_in_the_way_of(
+        &self,
+        _checkout: &Path,
+        _target: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refuse_links_in_the_way_of(
+        &self,
+        checkout: &Path,
+        target: &str,
+    ) -> Result<(), String> {
+        if self.restricted {
+            let (root, files) = crate::hardening::files_a_switch_may_change(checkout, target)?;
+            tracked::refuse_what_leads_elsewhere(&root, &files)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn hold(repo: &Path, work_tree: &Path) -> Result<WorkTreeHold, String> {
+    hold_for(repo, work_tree, PATIENCE)
+}
+
+pub(crate) fn hold_for(
+    repo: &Path,
+    work_tree: &Path,
+    patience: Duration,
+) -> Result<WorkTreeHold, String> {
+    hold_folders(repo, Some(work_tree), patience)
+}
+
+pub(crate) fn hold_git_directory(repo: &Path) -> Result<WorkTreeHold, String> {
+    hold_folders(repo, None, Duration::ZERO)
+}
+
+#[derive(PartialEq, Eq)]
+struct Way {
+    links: Vec<PathBuf>,
+    real: PathBuf,
+}
+
+impl Way {
+    fn to(path: &Path) -> Self {
+        let named = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let (links, end) = followed(&named);
+        Self {
+            links,
+            real: crate::repo::strip_verbatim_prefix(real_path_to(&end)),
+        }
+    }
+
+    fn crosses(&self, folders: &[PathBuf]) -> bool {
+        let places: Vec<FolderPlace> = self
+            .links
+            .iter()
+            .chain([&self.real])
+            .map(|place| FolderPlace::of(place))
+            .collect();
+        folders.iter().any(|folder| {
+            let folder = FolderPlace::of(folder);
+            places.iter().any(|place| folder.holds(place))
+        })
+    }
+
+    fn leaves<'a>(&self, folders: &'a [PathBuf]) -> Option<(&Path, &'a Path)> {
+        if self.links.is_empty() {
+            return None;
+        }
+        let real = FolderPlace::of(&self.real);
+        folders.iter().find_map(|folder| {
+            let place = FolderPlace::of(folder);
+            let holds = |link: &&PathBuf| place.holds(&FolderPlace::of(link));
+            let inside = self.links.iter().find(holds)?;
+            (!place.holds(&real)).then_some((inside.as_path(), folder.as_path()))
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Found {
+    repository: Way,
+    work_tree: Option<Way>,
+    located: Option<Located>,
+}
+
+impl Found {
+    fn from(repo: &Path, work_tree: Option<&Path>) -> Self {
+        Self {
+            repository: Way::to(repo),
+            work_tree: work_tree.map(Way::to),
+            located: located_in(repo).ok().flatten(),
+        }
+    }
+
+    fn ways(&self) -> impl Iterator<Item = &Way> {
+        std::iter::once(&self.repository).chain(&self.work_tree)
+    }
+
+    fn folders_to_claim(&self) -> Vec<PathBuf> {
+        let work_tree = self
+            .work_tree
+            .iter()
+            .flat_map(|way| way.links.iter().chain([&way.real]));
+        let apart = self
+            .located
+            .iter()
+            .filter_map(Located::root_apart_from_its_git_directory)
+            .map(Path::to_path_buf);
+        self.repository
+            .links
+            .iter()
+            .chain(work_tree)
+            .cloned()
+            .chain(apart)
+            .chain(self.located.iter().flat_map(git_directories_of))
+            .collect()
+    }
+}
+
+fn hold_folders(
+    repo: &Path,
+    work_tree: Option<&Path>,
+    patience: Duration,
+) -> Result<WorkTreeHold, String> {
+    let named = work_tree.unwrap_or(repo);
+    let Some(home) = state_home() else {
+        return Ok(WorkTreeHold {
+            _claim: None,
+            restricted: false,
+            repository: repo.to_path_buf(),
+            work_tree: named.to_path_buf(),
+            git_directory: None,
+        });
+    };
+    let deadline = Instant::now() + patience;
+    let (found, claimed) = loop {
+        let found = Found::from(repo, work_tree);
+        #[cfg(test)]
+        crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheClaim);
+        let left = deadline.saturating_duration_since(Instant::now());
+        let claimed = claim_folders(&home, Claimant::GitAction, &found.folders_to_claim(), left);
+        if Found::from(repo, work_tree) == found {
+            break (found, claimed);
+        }
+        drop(claimed);
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{SANDBOX_REACHES_IT}, and {} changed while Paneflow checked it",
+                shown(named)
+            ));
+        }
+        std::thread::sleep(RETRY_DELAY);
+    };
+    let (folders, known) = match listed_folders() {
+        Ok(folders) => (folders, true),
+        Err(_) => (Vec::new(), false),
+    };
+    if let Some((link, folder)) = found.ways().find_map(|way| way.leaves(&folders)) {
+        return Err(leads_out(link, folder));
+    }
+    let restricted = !known
+        || is_restricted(repo, &folders)
+        || found
+            .ways()
+            .any(|way| is_restricted(&way.real, &folders) || way.crosses(&folders));
+    let claim = match claimed {
+        Ok(claim) => Some(claim),
+        Err(ClaimError::Io(error)) if !restricted => {
+            log::warn!(
+                "git: cannot keep sandboxed panes out of {}: {error}",
+                named.display()
+            );
+            None
+        }
+        Err(error) => return Err(not_claimed(error)),
+    };
+    if !restricted {
+        return Ok(WorkTreeHold {
+            _claim: claim,
+            restricted,
+            repository: repo.to_path_buf(),
+            work_tree: named.to_path_buf(),
+            git_directory: found.located,
+        });
+    }
+    let accepted = accepted_in(&found.repository.real)?;
+    if accepted != found.located {
+        return Err(format!(
+            "{SANDBOX_REACHES_IT}, and it changed while Paneflow checked it"
+        ));
+    }
+    if let Some(located) = &accepted {
+        refuse_links_in_the_directories_of(located)?;
+    }
+    let Found {
+        repository,
+        work_tree,
+        ..
+    } = found;
+    Ok(WorkTreeHold {
+        _claim: claim,
+        restricted,
+        work_tree: work_tree.map_or_else(|| repository.real.clone(), |way| way.real),
+        repository: repository.real,
+        git_directory: accepted,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn a_link_leads_to(path: &Path) -> bool {
+    first_link_in(path).is_some()
+}
+
+fn followed(path: &Path) -> (Vec<PathBuf>, PathBuf) {
+    let mut links = Vec::new();
+    let mut way = without_substituted_drives(path.to_path_buf());
+    while links.len() < MOST_LINKS
+        && let Some((link, below)) = first_link_in(&way)
+    {
+        let parent = link.parent().unwrap_or(&link);
+        let target = std::fs::read_link(&link).map(|target| parent.join(target));
+        let name = link.file_name().unwrap_or_default();
+        links.push(crate::repo::strip_verbatim_prefix(
+            real_path_to(parent).join(name),
+        ));
+        match target {
+            Ok(target) => way = without_substituted_drives(target.join(below)),
+            Err(_) => break,
+        }
+    }
+    (links, way)
+}
+
+#[cfg(not(windows))]
+fn without_substituted_drives(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(windows)]
+fn without_substituted_drives(mut path: PathBuf) -> PathBuf {
+    for _ in 0..MOST_LINKS {
+        match behind_its_substituted_drive(&path) {
+            Some(behind) => path = behind,
+            None => break,
+        }
+    }
+    path
+}
+
+#[cfg(windows)]
+fn behind_its_substituted_drive(path: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+
+    const LONGEST_TARGET: u32 = 32 * 1024;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    let drive = [letter.into(), b':'.into(), 0];
+    let mut target = vec![0_u16; LONGEST_TARGET as usize];
+    let length = unsafe { QueryDosDeviceW(drive.as_ptr(), target.as_mut_ptr(), LONGEST_TARGET) };
+    let target = target[..length as usize].split(|unit| *unit == 0).next()?;
+    let target = String::from_utf16(target).ok()?;
+    let folder = target.strip_prefix(r"\??\")?;
+    let folder = match folder.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}\"),
+        None => format!(r"{folder}\"),
+    };
+    let below = components.as_path();
+    Some(PathBuf::from(folder).join(below.strip_prefix(r"\").unwrap_or(below)))
+}
+
+fn first_link_in(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut components = path.components();
+    let mut at = PathBuf::new();
+    while let Some(component) = components.next() {
+        if component == std::path::Component::ParentDir {
+            at.pop();
+            continue;
+        }
+        at.push(component);
+        let is_a_link = at
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+        if is_a_link {
+            return Some((at, components.as_path().to_path_buf()));
+        }
+    }
+    None
+}
+
+pub(crate) fn claim_to_write_in(located: &Located) -> Result<FolderClaim, String> {
+    let home = state_home().ok_or("the Paneflow home cannot be found")?;
+    let folders: Vec<PathBuf> = git_directories_of(located).collect();
+    let claim =
+        claim_folders(&home, Claimant::GitAction, &folders, PATIENCE).map_err(not_claimed)?;
+    refuse_links_in_the_directories_of(located)?;
+    Ok(claim)
+}
+
+fn git_directories_of(located: &Located) -> impl Iterator<Item = PathBuf> {
+    let apart = located.git_dir != located.common_dir;
+    std::iter::once(located.common_dir.clone()).chain(apart.then(|| located.git_dir.clone()))
+}
+
+fn not_claimed(error: ClaimError) -> String {
+    match error {
+        ClaimError::Held(folder) => format!(
+            "a sandboxed pane is open in {}, and it could make Git change files elsewhere. Close that pane, then try again",
+            shown(&folder)
+        ),
+        ClaimError::Io(error) => format!(
+            "{SANDBOX_REACHES_IT}, and Paneflow cannot tell whether one is open there: {error}"
+        ),
+    }
+}
+
+fn shown(path: &Path) -> String {
+    crate::repo::strip_verbatim_prefix(path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+fn leads_out(link: &Path, folder: &Path) -> String {
+    format!(
+        "{SANDBOX_REACHES_IT}, and {} leads out of {}: Git would write or delete files there. Remove that link, then try again",
+        shown(link),
+        shown(folder)
+    )
+}
+
+fn unreadable(path: &Path, error: &std::io::Error) -> String {
+    format!(
+        "{SANDBOX_REACHES_IT}, and Paneflow cannot check {} for links: {error}",
+        shown(path)
+    )
+}
+
+fn real_path_to(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|existing| {
+            let real = std::fs::canonicalize(existing).ok()?;
+            let missing = path.strip_prefix(existing).ok()?;
+            Some(if missing.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(missing)
+            })
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+pub(crate) fn is_a_plain_name(name: &str) -> bool {
+    name.split('/').all(is_a_plain_component)
+}
+
+#[cfg(not(windows))]
+fn is_a_plain_component(component: &str) -> bool {
+    !matches!(component, "" | "." | "..")
+}
+
+#[cfg(windows)]
+fn is_a_plain_component(component: &str) -> bool {
+    !component.is_empty()
+        && !component.ends_with(['.', ' '])
+        && !component.contains(|c: char| {
+            c.is_ascii_control() || r#"<>:"|?*\"#.contains(c) || c == '\u{fffd}'
+        })
+}
+
+fn refuse_links_in_the_directories_of(located: &Located) -> Result<(), String> {
+    for dir in git_directories_of(located) {
+        for path in links_and_folders_in(&dir)? {
+            if !ONLY_READ_BY_GIT.iter().any(|name| path.ends_with(name)) {
+                refuse_any_link_in(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refuse_any_link_in(path: &Path) -> Result<(), String> {
+    if is_a_link(path)? {
+        return Err(format!(
+            "{SANDBOX_REACHES_IT}, and {} is a link that Git would write through. Remove that link, then try again",
+            shown(path)
+        ));
+    }
+    for inside in links_and_folders_in(path)? {
+        refuse_any_link_in(&inside)?;
+    }
+    Ok(())
+}
+
+fn links_and_folders_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let listed = || -> std::io::Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() || kind.is_symlink() {
+                found.push(entry.path());
+            }
+        }
+        Ok(found)
+    };
+    match listed() {
+        Err(error) if is_not_a_folder(&error) => Ok(Vec::new()),
+        Err(error) => Err(unreadable(dir, &error)),
+        Ok(found) => Ok(found),
+    }
+}
+
+fn is_not_a_folder(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+fn is_a_link(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
+        Err(error) if is_not_a_folder(&error) => Ok(false),
+        Err(error) => Err(unreadable(path, &error)),
+    }
+}
+
+#[cfg(windows)]
+mod tracked {
+    use std::collections::BTreeSet;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK;
+
+    use paneflow_home::is_spelled_inside;
+
+    use super::{
+        SANDBOX_REACHES_IT, is_a_link, is_a_plain_name, is_not_a_folder, leads_out,
+        links_and_folders_in, shown, unreadable,
+    };
+
+    const SHORT_NAME_MARK: char = '~';
+
+    pub(super) fn refuse_what_leads_elsewhere(root: &Path, files: &[String]) -> Result<(), String> {
+        if let Some(name) = files.iter().find(|name| !is_a_plain_name(name)) {
+            return Err(format!(
+                "{SANDBOX_REACHES_IT}, and Windows would not keep the name of its file {name:?}"
+            ));
+        }
+        let folders: BTreeSet<&Path> = files
+            .iter()
+            .flat_map(|file| Path::new(file).ancestors().skip(1))
+            .collect();
+        for folder in &folders {
+            refuse_unless_it_is_where_it_says(root, &root.join(folder))?;
+        }
+        let names: BTreeSet<String> = files.iter().map(|file| folded(file)).collect();
+        for folder in folders {
+            for path in links_and_folders_in(&root.join(folder))? {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let file = folder.join(name.as_ref()).display().to_string();
+                if names.contains(&folded(&file)) {
+                    refuse_any_inside(root, &path)?;
+                }
+            }
+        }
+        for file in files
+            .iter()
+            .filter(|file| file.contains(SHORT_NAME_MARK) || !file.is_ascii())
+        {
+            refuse_any_inside(root, &root.join(file))?;
+        }
+        Ok(())
+    }
+
+    fn refuse_unless_it_is_where_it_says(root: &Path, folder: &Path) -> Result<(), String> {
+        match std::fs::canonicalize(folder) {
+            Ok(real) if is_spelled_inside(folder, &real) && is_spelled_inside(&real, folder) => {
+                Ok(())
+            }
+            Ok(real) if is_spelled_inside(root, &real) => Err(format!(
+                "{SANDBOX_REACHES_IT}, and {} leads to {}: Git would write or delete files there. Remove that link, then try again",
+                shown(folder),
+                shown(&real)
+            )),
+            Ok(_) => Err(leads_out(folder, root)),
+            Err(error) if is_not_a_folder(&error) && !is_a_link(folder)? => Ok(()),
+            Err(error) => Err(unreadable(folder, &error)),
+        }
+    }
+
+    fn folded(name: &str) -> String {
+        name.replace('\\', "/").to_uppercase().to_lowercase()
+    }
+
+    fn refuse_any_inside(root: &Path, path: &Path) -> Result<(), String> {
+        if !is_a_link(path)? {
+            for inside in links_and_folders_in(path)? {
+                refuse_any_inside(root, &inside)?;
+            }
+        } else if reparse_tag(path).map_err(|error| unreadable(path, &error))?
+            != IO_REPARSE_TAG_SYMLINK
+        {
+            return Err(leads_out(path, root));
+        }
+        Ok(())
+    }
+
+    fn reparse_tag(path: &Path) -> std::io::Result<u32> {
+        let link = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let mut info = FILE_ATTRIBUTE_TAG_INFO {
+            FileAttributes: 0,
+            ReparseTag: 0,
+        };
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                link.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                u32::try_from(size_of::<FILE_ATTRIBUTE_TAG_INFO>()).unwrap_or_default(),
+            )
+        };
+        if read == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(info.ReparseTag)
+    }
+}

@@ -175,6 +175,22 @@ fn a_pane_that_claims_an_engine_cannot_decide_a_write_approval() {
 }
 
 #[test]
+fn a_pane_that_claims_an_engine_cannot_trust_a_folder() {
+    let host = Host::start(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let (_, screen) = host.call_from_pane(
+        &WorkspaceId::new(),
+        "engine",
+        "sandbox.trust_folder",
+        json!({"folder": "anywhere"}),
+    );
+    assert_eq!(
+        line(&screen, "call reason=").as_deref(),
+        Some("principal_refused"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn a_pane_that_claims_an_engine_is_refused_input_as_a_control_client_is() {
     let host = Host::start(closed_gates());
     let workspace = WorkspaceId::new();

@@ -77,6 +77,7 @@ pub(crate) enum WorkspaceMenuAction {
     Reveal,
     CopyPath,
     CustomButtons,
+    RestrictedFolder,
     MoveToSpace(Option<paneflow_config::schema::SpaceId>),
     MoveToNewSpace,
     MarkRead,
@@ -307,6 +308,12 @@ impl PaneFlowApp {
                     .icon(icon::PREFERENCES)
                     .mnemonic('b'),
             )
+            .items(
+                crate::sandbox_panes::is_restricted(&workspace.cwd).then(|| {
+                    MenuItem::new("Restricted Folder…", WorkspaceMenuAction::RestrictedFolder)
+                        .icon("icons/shield-sandbox.svg")
+                }),
+            )
             .items((!self.cached_config.spaces.is_empty()).then(|| {
                 MenuItem::submenu("Move to Space", self.space_menu(idx))
                     .icon(icon::MOVE_TO_SPACE)
@@ -500,6 +507,9 @@ impl PaneFlowApp {
             WorkspaceMenuAction::Reveal => self.reveal_workspace_in_file_manager(idx, cx),
             WorkspaceMenuAction::CopyPath => self.copy_workspace_path(idx, cx),
             WorkspaceMenuAction::CustomButtons => self.open_custom_buttons_modal(idx, window, cx),
+            WorkspaceMenuAction::RestrictedFolder => {
+                self.open_settings_at(crate::SettingsSection::Worktrees, window, cx);
+            }
             WorkspaceMenuAction::MoveToSpace(space) => {
                 self.move_workspace_to_space(idx, space.clone(), window, cx);
             }

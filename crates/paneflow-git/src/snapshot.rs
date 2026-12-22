@@ -170,7 +170,7 @@ impl FilterDrivers {
     fn neutralize(&self, command: &mut Command) -> Result<(), String> {
         let drivers = self.resolved.get_or_init(|| {
             crate::command::filter_drivers_in(Some(&self.cwd))
-                .map_err(|error| format!("git config failed: {error}"))
+                .map_err(|error| error.of("git config"))
         });
         crate::command::neutralize_filters(command, drivers.as_ref().map_err(Clone::clone)?);
         Ok(())
@@ -265,7 +265,7 @@ pub(crate) fn remaining(deadline: Instant) -> Result<Duration, String> {
 pub(crate) fn stdout_of(command: Command, deadline: Instant, cap: u64) -> Result<Vec<u8>, String> {
     let label = describe(&command);
     let output = crate::command::run(command, remaining(deadline)?, cap)
-        .map_err(|error| format!("{label} failed: {error}"))?;
+        .map_err(|error| error.of(&label))?;
     if output.status.success() {
         Ok(output.stdout)
     } else {

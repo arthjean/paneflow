@@ -34,11 +34,11 @@ use super::{
     ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
     ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE,
     ERR_SURFACE_TAKEN, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE,
-    METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_WHOAMI,
-    SessionHost, agent_event_envelope, answer_request, authorize_request, classify_for,
-    classify_read, closed_gate_refusal, decide_approval, error_envelope, error_to_envelope,
-    handshake, refuse_window_params_from_outside, result_envelope, resume_attempt,
-    resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
+    METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_TRUST_FOLDER,
+    METHOD_WHOAMI, SessionHost, agent_event_envelope, answer_request, authorize_request,
+    classify_for, classify_read, closed_gate_refusal, decide_approval, error_envelope,
+    error_to_envelope, handshake, refuse_window_params_from_outside, result_envelope,
+    resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
@@ -1769,6 +1769,21 @@ impl Service for HostApi {
                 );
             }
             return Ok(serde_json::json!({"sent": count != 0}));
+        }
+        if method == METHOD_TRUST_FOLDER {
+            if !matches!(self.origin, Origin::Local) || *principal != Principal::Window {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    "Only the Paneflow window on this computer can trust a folder.",
+                ));
+            }
+            let asked: paneflow_api::methods::session::TrustFolderParams =
+                serde_json::from_value(params)
+                    .map_err(|_| ApiError::new(ErrorCode::BadRequest, "Expected a folder."))?;
+            host.trust_folder(std::path::Path::new(&asked.folder))
+                .map_err(|error| api_error(&error_to_envelope(&id, error.into())))?;
+            log::info!("paneflow-host: the user trusts {} again", asked.folder);
+            return Ok(serde_json::json!({"trusted": true}));
         }
         let local_owner = matches!(self.origin, Origin::Local) && principal.is_outside_every_pane();
         if method.starts_with("server.pairing.") {

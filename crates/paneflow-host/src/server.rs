@@ -12,7 +12,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
 
 use crate::agent::AgentEvent;
-use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW};
+use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_TRUST_FOLDER};
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
     CellSize, CreateSession, HostError, ResumeRequest, SessionAppearance, SessionHost,

@@ -249,7 +249,12 @@ pub(crate) const PAIR_SERVER: SettingCopy = SettingCopy {
 const USAGE_HEADERS: &[&str] = &["Plan limits", "Sidebar"];
 const WORKSPACES_HEADERS: &[&str] = &["Workspace templates"];
 const SPACES_HEADERS: &[&str] = &["Spaces"];
-const WORKTREES_HEADERS: &[&str] = &["Storage and cleanup", "Managed worktrees", "Snapshots"];
+const WORKTREES_HEADERS: &[&str] = &[
+    "Storage and cleanup",
+    "Managed worktrees",
+    "Snapshots",
+    "Restricted folders",
+];
 
 fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
     match section {
@@ -539,6 +544,7 @@ mod tests {
         assert!(section_matches(SettingsSection::Terminal, "hot-reloads"));
         assert!(section_matches(SettingsSection::Terminal, "contrast"));
         assert!(section_matches(SettingsSection::Worktrees, "snapshots"));
+        assert!(section_matches(SettingsSection::Worktrees, "restricted"));
         assert!(!section_matches(SettingsSection::Usage, "worktree"));
     }
 

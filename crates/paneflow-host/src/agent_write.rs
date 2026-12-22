@@ -20,6 +20,7 @@ use crate::host::{SessionHost, SessionSummary};
 pub const METHOD_PANE_WRITE: &str = "pane.write";
 pub const METHOD_APPROVAL_FOLLOW: &str = "approval.follow";
 pub const METHOD_APPROVAL_DECIDE: &str = "approval.decide";
+pub const METHOD_TRUST_FOLDER: &str = "sandbox.trust_folder";
 
 pub const MAX_RELAYED_TEXT_BYTES: usize = 16 * 1024;
 pub const APPROVAL_REQUEST_TTL: Duration = Duration::from_secs(120);

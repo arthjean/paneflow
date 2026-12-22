@@ -206,6 +206,16 @@ fn a_foreign_process_that_claims_an_engine_cannot_decide_approvals_type_or_stop_
             "approval.decide",
             json!({"id": 1, "decision": "allow"}),
         ),
+        (
+            "engine",
+            "sandbox.trust_folder",
+            json!({"folder": "anywhere"}),
+        ),
+        (
+            "control",
+            "sandbox.trust_folder",
+            json!({"folder": "anywhere"}),
+        ),
         ("engine", "host.shutdown", json!({"force": true})),
         ("worker", "host.shutdown", json!({"force": true})),
     ] {

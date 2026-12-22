@@ -5,6 +5,8 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use crate::hardening::Withheld;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitProfile {
     Probe,
@@ -71,7 +73,8 @@ const FILTER_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
 const FILTER_QUERY_STDOUT_CAP: u64 = 64 * 1024;
 
-const EMPTY_HOOKS_DIR_NAME: &str = "git-empty-hooks";
+#[cfg(windows)]
+const FILE_ONLY_WINDOWS_REPLACES: &str = r"System32\ntdll.dll";
 
 pub fn git<I, S>(profile: GitProfile, args: I) -> Command
 where
@@ -91,7 +94,7 @@ where
             command.arg("-c").arg(setting);
         }
         let mut hooks_path = OsString::from("core.hooksPath=");
-        hooks_path.push(empty_hooks_dir());
+        hooks_path.push(no_hooks_path());
         command.arg("-c").arg(hooks_path);
     }
     let args: Vec<OsString> = args
@@ -143,6 +146,13 @@ pub fn record_spawn(command: &Command) {
     crate::counters::record_spawn(is_probe(command), subcommand);
 }
 
+pub(crate) fn subcommand_and_operation(command: &Command) -> [Option<String>; 2] {
+    let args: Vec<&OsStr> = command.get_args().collect();
+    let at = subcommand_index(&args);
+    let text = |index: usize| args.get(index)?.to_str().map(str::to_string);
+    [at.and_then(text), at.and_then(|index| text(index + 1))]
+}
+
 fn reads_the_worktree(command: &Command) -> bool {
     let args: Vec<&OsStr> = command.get_args().collect();
     subcommand_index(&args).is_some_and(|index| {
@@ -160,11 +170,24 @@ fn neutralize_repository_filters(command: &mut Command) -> Result<(), paneflow_p
 
 fn withhold_commands_named_by_the_repository(
     command: &mut Command,
-) -> Result<(), paneflow_process::ProcError> {
-    if crate::hardening::withhold_repository_commands(command)? {
-        return Ok(());
+) -> Result<Option<Withheld>, paneflow_process::ProcError> {
+    let withheld = crate::hardening::withhold_repository_commands(command)?;
+    if withheld.is_none() {
+        neutralize_repository_filters(command)?;
     }
-    neutralize_repository_filters(command)
+    #[cfg(test)]
+    crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeGit);
+    Ok(withheld)
+}
+
+fn finished(
+    withheld: Option<Withheld>,
+    mut output: paneflow_process::BoundedOutput,
+) -> paneflow_process::BoundedOutput {
+    if let Some(withheld) = withheld {
+        withheld.finish(&mut output);
+    }
+    output
 }
 
 fn carries_config_overrides(command: &Command) -> bool {
@@ -248,10 +271,9 @@ fn query_filter_drivers(
         paneflow_process::run_with_timeout(query, FILTER_QUERY_DEADLINE, FILTER_QUERY_STDOUT_CAP)?;
     let base = cwd.and_then(git_working_base);
     let listing = repository_filter_listing(&output.stdout, base.as_deref()).ok_or_else(|| {
-        paneflow_process::ProcError::Spawn(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "git reported a filter driver whose name is not UTF-8",
-        ))
+        paneflow_process::ProcError::Refused(
+            "git reported a filter driver whose name is not UTF-8".to_string(),
+        )
     })?;
     let answered =
         output.status.success() || (output.status.code() == Some(1) && output.stdout.is_empty());
@@ -471,9 +493,10 @@ pub fn run(
     stdout_cap: u64,
 ) -> Result<paneflow_process::BoundedOutput, paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    withhold_commands_named_by_the_repository(&mut command)?;
+    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_keeping_stderr_tail(command, deadline, stdout_cap)
+        .map(|output| finished(withheld, output))
 }
 
 pub fn run_keeping_stdout_head(
@@ -482,9 +505,10 @@ pub fn run_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    withhold_commands_named_by_the_repository(&mut command)?;
+    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_keeping_stdout_head(command, deadline, stdout_cap)
+        .map(|(output, truncated)| (finished(withheld, output), truncated))
 }
 
 pub fn run_feeding_stdin_keeping_stdout_head(
@@ -494,39 +518,34 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     stdout_cap: u64,
 ) -> Result<(paneflow_process::BoundedOutput, bool), paneflow_process::ProcError> {
     crate::directory_env::apply(&mut command);
-    withhold_commands_named_by_the_repository(&mut command)?;
+    let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
     paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
         command, stdin, deadline, stdout_cap,
     )
+    .map(|(output, truncated)| (finished(withheld, output), truncated))
 }
 
-pub fn empty_hooks_dir() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = empty_hooks_dir_in(&empty_hooks_parent());
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            log::warn!(
-                "git: cannot create the empty hooks dir {}: {error}",
-                dir.display()
-            );
-        }
-        dir
-    })
+pub fn no_hooks_path() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(path_nothing_can_create)
 }
 
-fn empty_hooks_dir_in(cache: &Path) -> PathBuf {
-    cache.join(EMPTY_HOOKS_DIR_NAME)
+#[cfg(unix)]
+fn path_nothing_can_create() -> PathBuf {
+    PathBuf::from("/dev/null/none")
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn empty_hooks_parent() -> PathBuf {
-    paneflow_home::cache_dir().unwrap_or_else(std::env::temp_dir)
+#[cfg(windows)]
+fn path_nothing_can_create() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows)
+        .join(FILE_ONLY_WINDOWS_REPLACES)
+        .join("none")
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn empty_hooks_parent() -> PathBuf {
-    crate::fixture::private_temp_root().join("cache")
+pub(crate) fn no_repository() -> PathBuf {
+    no_hooks_path().join("no-repository")
 }
 
 #[cfg(test)]

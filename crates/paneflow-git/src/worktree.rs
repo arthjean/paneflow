@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 use crate::command::{GitProfile, git};
-use crate::hardening::{FilteredFiles, refuse_files_of_withheld_filters};
+use crate::hardening::{
+    FilteredFiles, give_the_sparse_checkout_of, refuse_files_of_withheld_filters,
+};
+use crate::work_tree::{self, WorkTreeHold};
 
 const GIT_DEADLINE: Duration = Duration::from_secs(10);
 const ADD_DEADLINE: Duration = Duration::from_secs(120);
@@ -315,7 +317,11 @@ impl Checkout<'_> {
     }
 }
 
-pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snapshot, String> {
+pub fn snapshot_worktree(
+    repo_root: &Path,
+    worktree_path: &Path,
+    recorded_path: &Path,
+) -> Result<Snapshot, String> {
     let checkout = Checkout {
         path: worktree_path,
         git_dir: registered_git_dir(repo_root, worktree_path)?,
@@ -334,7 +340,7 @@ pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snaps
     let mut add = checkout.git(GitProfile::UserAction, &["add", "-A", "--", "."]);
     add.env("GIT_INDEX_FILE", &index_s);
     let out = crate::command::run(add, ADD_DEADLINE, STDOUT_CAP)
-        .map_err(|e| format!("git add -A failed: {e}"))?;
+        .map_err(|error| error.of("git add -A"))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&index);
         return Err(format!(
@@ -345,7 +351,7 @@ pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snaps
     let mut write_tree = checkout.git(GitProfile::UserAction, &["write-tree"]);
     write_tree.env("GIT_INDEX_FILE", &index_s);
     let tree = crate::command::run(write_tree, ADD_DEADLINE, STDOUT_CAP)
-        .map_err(|e| format!("git write-tree failed: {e}"))
+        .map_err(|error| error.of("git write-tree"))
         .and_then(|out| {
             if out.status.success() {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -362,11 +368,11 @@ pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snaps
     let label = branch
         .as_deref()
         .map(branch_slug_or_default)
-        .unwrap_or_else(|| branch_slug_or_default(&worktree_path.to_string_lossy()));
+        .unwrap_or_else(|| branch_slug_or_default(&recorded_path.to_string_lossy()));
     let message = format!(
         "Paneflow snapshot of {}\n\nPaneflow-Path: {}\nPaneflow-Branch: {}\nPaneflow-Head: {head}\nPaneflow-Taken-At: {taken_at}\n",
         branch.as_deref().unwrap_or("detached HEAD"),
-        worktree_path.display(),
+        recorded_path.display(),
         branch.as_deref().unwrap_or(""),
     );
     let mut args: Vec<&str> = SNAPSHOT_IDENTITY.to_vec();
@@ -383,7 +389,7 @@ pub fn snapshot_worktree(repo_root: &Path, worktree_path: &Path) -> Result<Snaps
         commit,
         head,
         branch,
-        path: worktree_path.to_path_buf(),
+        path: recorded_path.to_path_buf(),
         taken_at,
     })
 }
@@ -445,8 +451,9 @@ pub fn parse_snapshot_refs(stdout: &str) -> Vec<Snapshot> {
 }
 
 pub fn delete_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let hold = work_tree::hold_git_directory(repo_root)?;
     run_git(
-        repo_root,
+        hold.repository(),
         &["update-ref", "-d", &snapshot.reference],
         GIT_DEADLINE,
     )
@@ -465,7 +472,9 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             BranchCheckout::Existing(path) | BranchCheckout::Create(path) => path,
         }
     };
-    if path.exists() {
+    let hold = work_tree::hold(repo_root, &path)?;
+    let (held_repo, held_path) = (hold.repository(), hold.work_tree());
+    if held_path.exists() {
         return Err(format!(
             "{} exists; remove it first, then restore again",
             path.display()
@@ -473,27 +482,28 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
     }
     for written in [&snapshot.head, &snapshot.commit] {
         refuse_files_of_withheld_filters(
-            repo_root,
+            held_repo,
             FilteredFiles::WrittenByANewCheckoutOf(written),
         )?;
     }
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = held_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let path_s = path.to_string_lossy().into_owned();
+    let path_s = held_path.to_string_lossy().into_owned();
     run_git(
-        repo_root,
+        held_repo,
         &["worktree", "add", "--detach", &path_s, &snapshot.head],
         ADD_DEADLINE,
     )?;
+    keep_sparse_checkout(&hold, held_repo, held_path);
     let finish = || -> Result<(), String> {
         if let Some(branch) = snapshot.branch.as_deref()
             && !entries
                 .iter()
                 .any(|entry| entry.branch.as_deref() == Some(branch))
             && probe_git(
-                repo_root,
+                held_repo,
                 &[
                     "rev-parse",
                     "--verify",
@@ -504,26 +514,22 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             )
             .is_ok_and(|sha| sha == snapshot.head)
         {
-            run_git(&path, &["switch", "--quiet", branch], GIT_DEADLINE)?;
+            run_git(held_path, &["switch", "--quiet", branch], GIT_DEADLINE)?;
         }
         let tree = format!("{}^{{tree}}", snapshot.commit);
-        run_git(&path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
-        run_git(&path, &["reset", "--quiet", "--", "."], ADD_DEADLINE)?;
-        write_owner_marker(&path, repo_root, &label)?;
-        for failure in copy_include_files(repo_root, &path).failures {
+        run_git(held_path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
+        run_git(held_path, &["reset", "--quiet", "--", "."], ADD_DEADLINE)?;
+        write_owner_marker(held_path, repo_root, &label)?;
+        for failure in copy_include_files(held_repo, held_path).failures {
             log::warn!("snapshot restore: {failure}");
         }
         Ok(())
     };
     if let Err(e) = finish() {
-        let _ = run_git(
-            repo_root,
-            &["worktree", "remove", "--force", &path_s],
-            GIT_DEADLINE,
-        );
+        let _ = remove_held_checkout(&hold, held_repo, held_path, Removal::Forced);
         return Err(e);
     }
-    let _ = delete_snapshot(repo_root, snapshot);
+    let _ = delete_snapshot(held_repo, snapshot);
     Ok(path)
 }
 
@@ -549,26 +555,118 @@ pub fn snapshot_and_remove(
     worktree_path: &Path,
 ) -> Result<Option<Snapshot>, String> {
     registered_git_dir(repo_root, worktree_path)?;
-    migrate_owner_marker(worktree_path);
-    if !has_owner_marker(worktree_path) {
+    let hold = work_tree::hold(repo_root, worktree_path)?;
+    let (held_repo, held_path) = (hold.repository(), hold.work_tree());
+    migrate_owner_marker(held_path);
+    if !has_owner_marker(held_path) {
         return Err(format!(
             "{} was not created by Paneflow - remove it with git worktree remove",
             worktree_path.display()
         ));
     }
-    let snapshot = match is_clean(worktree_path)? {
+    let snapshot = match is_clean(held_path)? {
         true => None,
-        false => Some(snapshot_worktree(repo_root, worktree_path)?),
+        false => Some(snapshot_worktree(held_repo, held_path, worktree_path)?),
     };
-    remove_checkout(repo_root, worktree_path)?;
-    let _ = prune(repo_root);
+    remove_checkout(&hold, held_repo, held_path)?;
+    let _ = prune(held_repo);
     remove_empty_repo_dir(repo_root, worktree_path);
     Ok(snapshot)
 }
 
-fn remove_checkout(repo_root: &Path, worktree_path: &Path) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Removal {
+    Forced,
+    OnlyIfClean,
+}
+
+fn remove_held_checkout(
+    hold: &WorkTreeHold,
+    repo_root: &Path,
+    worktree_path: &Path,
+    removal: Removal,
+) -> Result<(), String> {
+    if !hold.is_restricted() {
+        let path = worktree_path.to_string_lossy();
+        let force = (removal == Removal::Forced).then_some("--force");
+        let args: Vec<&str> = ["worktree", "remove"]
+            .into_iter()
+            .chain(force)
+            .chain([path.as_ref()])
+            .collect();
+        return run_git(repo_root, &args, GIT_DEADLINE).map(|_| ());
+    }
+    let git_dir = restricted_checkout_to_delete(hold, repo_root, worktree_path, removal)?;
+    delete_restricted_checkout(hold, worktree_path, &git_dir)
+}
+
+fn restricted_checkout_to_delete(
+    hold: &WorkTreeHold,
+    repo_root: &Path,
+    worktree_path: &Path,
+    removal: Removal,
+) -> Result<PathBuf, String> {
+    let git_dir = registered_git_dir(repo_root, worktree_path)?;
+    let git_dir = hold.named_worktree(git_dir.file_name().unwrap_or_default())?;
+    let shown = worktree_path.display();
+    if git_dir.join("locked").symlink_metadata().is_ok() {
+        return Err(format!(
+            "{shown} is locked; unlock it with git worktree unlock"
+        ));
+    }
+    if removal == Removal::OnlyIfClean {
+        if git_dir.join("modules").symlink_metadata().is_ok() {
+            return Err(format!("{shown} contains submodules"));
+        }
+        if !is_clean(worktree_path)? {
+            return Err(format!("{shown} contains modified or untracked files"));
+        }
+    }
+    Ok(git_dir)
+}
+
+fn delete_restricted_checkout(
+    hold: &WorkTreeHold,
+    worktree_path: &Path,
+    git_dir: &Path,
+) -> Result<(), String> {
+    let failed = |error: std::io::Error| {
+        format!("{} could not be deleted: {error}", worktree_path.display())
+    };
+    crate::deletion::delete_folder(hold.work_tree(), Some(OsStr::new(".git"))).map_err(failed)?;
+    #[cfg(test)]
+    crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BetweenDeletions);
+    crate::deletion::delete_folder(git_dir, None).map_err(failed)
+}
+
+fn keep_sparse_checkout(hold: &WorkTreeHold, repo_root: &Path, worktree_path: &Path) {
+    if !hold.is_restricted() {
+        return;
+    }
+    if let Err(error) = registered_git_dir(repo_root, worktree_path)
+        .and_then(|git_dir| give_the_sparse_checkout_of(repo_root, &git_dir))
+    {
+        log::warn!(
+            "git: {} does not keep the sparse checkout of {}: {error}",
+            worktree_path.display(),
+            repo_root.display()
+        );
+    }
+}
+
+fn remove_checkout(
+    hold: &WorkTreeHold,
+    repo_root: &Path,
+    worktree_path: &Path,
+) -> Result<(), String> {
+    if hold.is_restricted() {
+        let git_dir =
+            restricted_checkout_to_delete(hold, repo_root, worktree_path, Removal::Forced)?;
+        return retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
+            delete_restricted_checkout(hold, worktree_path, &git_dir)
+        });
+    }
     let registered_at_start = matches!(is_registered(repo_root, worktree_path), Ok(true));
-    let path_s = worktree_path.to_string_lossy();
     let mut first_error: Option<String> = None;
     retry_while_held(REMOVE_ATTEMPTS, REMOVE_RETRY_DELAY, || {
         let dropped_by_git = registered_at_start
@@ -577,12 +675,7 @@ fn remove_checkout(repo_root: &Path, worktree_path: &Path) -> Result<(), String>
         let attempt = if dropped_by_git {
             delete_dropped_checkout(worktree_path)
         } else {
-            run_git(
-                repo_root,
-                &["worktree", "remove", "--force", &path_s],
-                GIT_DEADLINE,
-            )
-            .map(|_| ())
+            remove_held_checkout(hold, repo_root, worktree_path, Removal::Forced)
         };
         if let Err(error) = &attempt {
             first_error.get_or_insert_with(|| error.clone());
@@ -697,7 +790,7 @@ fn answer(
     deadline: Duration,
 ) -> Result<String, String> {
     let out = crate::command::run(command, deadline, STDOUT_CAP)
-        .map_err(|e| format!("git {} failed: {e}", args.join(" ")))?;
+        .map_err(|error| error.of(&format!("git {}", args.join(" "))))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -836,8 +929,9 @@ pub fn prepare_branch_checkout(repo_root: &Path, branch: &str) -> Result<Prepare
                     path.display()
                 ));
             }
-            add_worktree(repo_root, &path, branch, false, None)?;
-            let include_failures = copy_include_files(repo_root, &path).failures;
+            let hold = work_tree::hold(repo_root, &path)?;
+            add_held_worktree(&hold, repo_root, branch, false, None)?;
+            let include_failures = copy_include_files(hold.repository(), hold.work_tree()).failures;
             Ok(PreparedCheckout {
                 path,
                 created: true,
@@ -893,8 +987,9 @@ pub fn create_branch_checkout(
             path.display()
         ));
     }
-    add_worktree(repo_root, &path, branch, true, base)?;
-    let include_failures = copy_include_files(repo_root, &path).failures;
+    let hold = work_tree::hold(repo_root, &path)?;
+    add_held_worktree(&hold, repo_root, branch, true, base)?;
+    let include_failures = copy_include_files(hold.repository(), hold.work_tree()).failures;
     Ok(PreparedCheckout {
         path,
         created: true,
@@ -949,22 +1044,25 @@ pub fn create_detached_checkout(
             path.display()
         ));
     }
-    refuse_files_of_withheld_filters(repo_root, FilteredFiles::WrittenByANewCheckoutOf(&sha))?;
-    if let Some(parent) = path.parent() {
+    let hold = work_tree::hold(repo_root, &path)?;
+    let (held_repo, held_path) = (hold.repository(), hold.work_tree());
+    refuse_files_of_withheld_filters(held_repo, FilteredFiles::WrittenByANewCheckoutOf(&sha))?;
+    if let Some(parent) = held_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let path_s = path.to_string_lossy();
+    let path_s = held_path.to_string_lossy();
     run_git(
-        repo_root,
+        held_repo,
         &["worktree", "add", "--detach", &path_s, &sha],
         ADD_DEADLINE,
     )?;
-    if let Err(e) = write_owner_marker(&path, repo_root, &label) {
-        let _ = remove_worktree(repo_root, &path);
+    keep_sparse_checkout(&hold, held_repo, held_path);
+    if let Err(e) = write_owner_marker(held_path, repo_root, &label) {
+        let _ = remove_held_checkout(&hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
-    let include_failures = copy_include_files(repo_root, &path).failures;
+    let include_failures = copy_include_files(held_repo, held_path).failures;
     Ok(PreparedCheckout {
         path,
         created: true,
@@ -986,17 +1084,35 @@ pub fn switch_checkout(repo_root: &Path, branch: &str, base: Option<&str>) -> Re
     switch(repo_root, &commit, &["-c", branch, &commit])
 }
 
-fn switch(checkout: &Path, target: &str, args: &[&str]) -> Result<(), String> {
-    refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(target))?;
-    let args = [&["switch", "--quiet"], args].concat();
-    run_git(checkout, &args, ADD_DEADLINE).map(|_| ())
+fn hold_for_a_switch(checkout: &Path, target: &str) -> Result<[WorkTreeHold; 2], String> {
+    let named = work_tree::hold(checkout, checkout)?;
+    let root = crate::repo::canonicalize_or(named.work_tree())
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+        .map_or_else(|| named.work_tree().to_path_buf(), Path::to_path_buf);
+    let hold = work_tree::hold(named.work_tree(), &root)?;
+    hold.refuse_links_in_the_way_of(named.work_tree(), target)?;
+    Ok([named, hold])
 }
 
-pub fn switch_branch_command(checkout: &Path, branch: &str) -> Result<Command, String> {
+fn switch(checkout: &Path, target: &str, args: &[&str]) -> Result<(), String> {
+    refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(target))?;
+    let holds = hold_for_a_switch(checkout, target)?;
+    let args = [&["switch", "--quiet"], args].concat();
+    run_git(holds[0].work_tree(), &args, ADD_DEADLINE).map(|_| ())
+}
+
+pub fn switch_branch(
+    checkout: &Path,
+    branch: &str,
+    deadline: Duration,
+    output_cap: u64,
+) -> Result<paneflow_process::BoundedOutput, String> {
     refuse_files_of_withheld_filters(checkout, FilteredFiles::WrittenBySwitchingTo(branch))?;
+    let holds = hold_for_a_switch(checkout, branch)?;
     let mut command = git(GitProfile::UserAction, ["switch", "--quiet", "--", branch]);
-    command.current_dir(checkout);
-    Ok(command)
+    command.current_dir(holds[0].work_tree());
+    crate::command::run(command, deadline, output_cap).map_err(|error| error.to_string())
 }
 
 pub fn create_branch_here(
@@ -1005,13 +1121,25 @@ pub fn create_branch_here(
     branch: &str,
 ) -> Result<(), String> {
     validate_new_branch_name(repo_root, branch)?;
+    let holds = hold_for_a_switch(worktree_path, "HEAD")?;
     let args = ["switch", "--quiet", "-c", branch];
-    run_git(worktree_path, &args, ADD_DEADLINE).map(|_| ())
+    run_git(holds[0].work_tree(), &args, ADD_DEADLINE).map(|_| ())
 }
 
 pub fn add_worktree(
     repo_root: &Path,
     path: &Path,
+    branch: &str,
+    create_branch: bool,
+    base: Option<&str>,
+) -> Result<(), String> {
+    let hold = work_tree::hold(repo_root, path)?;
+    add_held_worktree(&hold, repo_root, branch, create_branch, base)
+}
+
+pub(crate) fn add_held_worktree(
+    hold: &WorkTreeHold,
+    repo_root: &Path,
     branch: &str,
     create_branch: bool,
     base: Option<&str>,
@@ -1022,15 +1150,16 @@ pub fn add_worktree(
     } else {
         branch
     };
+    let (held_repo, held_path) = (hold.repository(), hold.work_tree());
     refuse_files_of_withheld_filters(
-        repo_root,
+        held_repo,
         FilteredFiles::WrittenByANewCheckoutOf(checked_out),
     )?;
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = held_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let path_s = path.to_string_lossy();
+    let path_s = held_path.to_string_lossy();
     let mut args: Vec<&str> = vec!["worktree", "add", &path_s];
     if create_branch {
         args.push("-b");
@@ -1039,9 +1168,10 @@ pub fn add_worktree(
     if create_branch && let Some(base) = base {
         args.push(base);
     }
-    run_git(repo_root, &args, ADD_DEADLINE)?;
-    if let Err(e) = write_owner_marker(path, repo_root, branch) {
-        let _ = remove_worktree(repo_root, path);
+    run_git(held_repo, &args, ADD_DEADLINE)?;
+    keep_sparse_checkout(hold, held_repo, held_path);
+    if let Err(e) = write_owner_marker(held_path, repo_root, branch) {
+        let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
     Ok(())
@@ -1073,8 +1203,13 @@ pub(crate) fn is_clean_with_cap(worktree_path: &Path, output_cap: u64) -> Result
 }
 
 pub fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), String> {
-    let path_s = path.to_string_lossy();
-    run_git(repo_root, &["worktree", "remove", &path_s], GIT_DEADLINE)?;
+    let hold = work_tree::hold(repo_root, path)?;
+    remove_held_checkout(
+        &hold,
+        hold.repository(),
+        hold.work_tree(),
+        Removal::OnlyIfClean,
+    )?;
     remove_empty_repo_dir(repo_root, path);
     Ok(())
 }
@@ -1082,8 +1217,9 @@ pub fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), String> {
 const PRUNE_EXPIRY: &str = "90.days.ago";
 
 pub fn prune(repo_root: &Path) -> Result<(), String> {
+    let hold = work_tree::hold_git_directory(repo_root)?;
     run_git(
-        repo_root,
+        hold.repository(),
         &["worktree", "prune", "--expire", PRUNE_EXPIRY],
         GIT_DEADLINE,
     )
@@ -1447,7 +1583,7 @@ pub fn worktree_git_dir(worktree_path: &Path) -> Option<PathBuf> {
     })
 }
 
-fn is_the_git_dir_of(git_dir: &Path, worktree_path: &Path) -> bool {
+pub(crate) fn is_the_git_dir_of(git_dir: &Path, worktree_path: &Path) -> bool {
     let Ok(contents) = crate::repo::read_capped(&git_dir.join("gitdir"), GITDIR_FILE_CAP) else {
         return false;
     };
@@ -1507,9 +1643,21 @@ pub fn has_owner_marker(worktree_path: &Path) -> bool {
 
 pub fn migrate_owner_marker(worktree_path: &Path) -> bool {
     let legacy = legacy_owner_marker_path(worktree_path);
-    if !legacy.is_file() {
+    if !legacy
+        .symlink_metadata()
+        .is_ok_and(|marker| marker.is_file())
+    {
         return false;
     }
+    let hold = match work_tree::hold_for(worktree_path, worktree_path, Duration::ZERO) {
+        Ok(hold) => hold,
+        Err(error) => {
+            log::warn!("owner marker: {error}");
+            return false;
+        }
+    };
+    let worktree_path = hold.work_tree();
+    let legacy = legacy_owner_marker_path(worktree_path);
     let Some(git_dir) =
         worktree_git_dir(worktree_path).filter(|git_dir| is_the_git_dir_of(git_dir, worktree_path))
     else {
@@ -2839,7 +2987,7 @@ mod tests {
                 .expect("untracked file");
         }
 
-        let snapshot = snapshot_worktree(&repo_root, &path)
+        let snapshot = snapshot_worktree(&repo_root, &path, &path)
             .expect("stderr warnings past 64 KiB must not fail the snapshot");
 
         assert_eq!(

@@ -293,7 +293,7 @@ impl Oracle<'_> {
             .map(|(output, _)| output),
             None => crate::command::run(command, remaining(deadline)?, ORACLE_STDOUT_CAP),
         }
-        .map_err(|error| format!("{label} failed: {error}"))?;
+        .map_err(|error| error.of(&label))?;
         if output.status.success() {
             Ok(output.stdout)
         } else {
@@ -317,7 +317,7 @@ fn submodule_head(
     let mut command = git(GitProfile::Probe, ["rev-parse", "-q", "--verify", "HEAD"]);
     command.current_dir(snapshot.location().toplevel.join(path_from_bytes(path)));
     let output = crate::command::run(command, remaining(deadline)?, 4096)
-        .map_err(|error| format!("git rev-parse failed: {error}"))?;
+        .map_err(|error| error.of("git rev-parse"))?;
     Ok(output
         .status
         .success()

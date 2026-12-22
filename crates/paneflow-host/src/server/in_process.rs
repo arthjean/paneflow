@@ -6,7 +6,8 @@ use serde_json::Value;
 use super::{
     ConnectionAliases, ERR_INCOMPATIBLE, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
     METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY,
-    SessionHost, answer_request, classify_for, error_envelope, handshake, result_envelope,
+    METHOD_TRUST_FOLDER, SessionHost, answer_request, classify_for, error_envelope, handshake,
+    result_envelope,
 };
 
 const STREAMED: &[&str] = &[
@@ -64,6 +65,14 @@ impl InProcess {
                 format!(
                     "{method} is a stream; a caller inside the server follows the host directly"
                 ),
+                None,
+            );
+        }
+        if method == METHOD_TRUST_FOLDER {
+            return error_envelope(
+                &id,
+                ERR_INVALID_REQUEST,
+                "only the user, in the Paneflow window, trusts a folder".to_string(),
                 None,
             );
         }

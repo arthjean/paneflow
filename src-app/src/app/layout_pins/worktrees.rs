@@ -263,3 +263,65 @@ fn pin_a_listed_worktree_another_process_holds_is_removed_by_hand_once_released(
         "no removal error was shown"
     );
 }
+
+#[gpui::test]
+fn pin_a_restricted_workspace_is_marked_until_two_clicks_trust_its_folder(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_restricted_workspace_is_marked_until_two_clicks_trust_its_folder,
+    ) {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().expect("the test's own home");
+    let endpoint = paneflow_home::host_endpoint_path(&home);
+    let host =
+        paneflow_host::SessionHost::open(&home, &endpoint, paneflow_host::HostTimings::default())
+            .expect("a session host");
+    let server = paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint)
+        .expect("its server");
+    let project = tempfile::tempdir().expect("a project folder");
+    paneflow_home::record_sandboxed_folder(&home, project.path()).expect("a restricted folder");
+    let restricted = || paneflow_home::sandboxed_folders_in(&home).expect("a readable list");
+    let mut rig = Rig::mount_rendered(cx);
+    let alpha = rig.workspace("alpha");
+    let cwd = project.path().display().to_string();
+    let id = rig.act(move |app, _, cx| {
+        app.workspaces[alpha].cwd = cwd;
+        cx.notify();
+        app.workspaces[alpha].id
+    });
+    let mark: &'static str = Box::leak(format!("ws-restricted-{id}").into_boxed_str());
+    wait_until(&mut rig, "the workspace is marked", |rig| {
+        rig.cx.debug_bounds(mark).is_some()
+    });
+
+    rig.act(|app, window, cx| {
+        app.open_settings_at(crate::SettingsSection::Worktrees, window, cx);
+    });
+    wait_until(&mut rig, "the folder is listed", |rig| {
+        rig.cx.debug_bounds("restricted-folder-trust-0").is_some()
+    });
+    for already_asked in [false, true] {
+        let app = rig.app.clone();
+        let armed = rig
+            .cx
+            .update(|_, cx| app.read(cx).folder_trust_armed.is_some());
+        assert_eq!(armed, already_asked);
+        assert_eq!(restricted().len(), 1, "one click trusts nothing");
+        let button = rig
+            .cx
+            .debug_bounds("restricted-folder-trust-0")
+            .expect("the button");
+        rig.cx
+            .simulate_click(button.center(), gpui::Modifiers::none());
+    }
+
+    wait_until(&mut rig, "the folder is trusted", |_| {
+        restricted().is_empty()
+    });
+    rig.act(|app, _, cx| app.close_settings(cx));
+    wait_until(&mut rig, "the mark goes away", |rig| {
+        rig.cx.debug_bounds(mark).is_none()
+    });
+    let _ = host.request_shutdown(true);
+    server.stop().expect("the server stops");
+}

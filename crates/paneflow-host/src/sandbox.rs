@@ -8,6 +8,8 @@ mod macos;
 mod windows;
 mod workdir;
 
+const GIT_ACTION_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,18 +99,48 @@ impl SandboxPlan {
         })
     }
 
-    pub fn record_admitted_folder(&self) -> Result<(), String> {
-        self.record(&workdir::admit(self)?)
+    pub fn keep_admitted_folder(&self) -> Result<(), String> {
+        let workdir = workdir::admit(self)?;
+        paneflow_home::keep_sandboxed_folder(&self.home, &self.writable_in(&workdir))
+            .map_err(|error| error.to_string())
     }
 
-    fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {
+    fn writable_in(&self, workdir: &workdir::Workdir) -> PathBuf {
+        self.writable_from(workdir.path())
+    }
+
+    fn writable_from(&self, folder: &Path) -> PathBuf {
         let writable = if cfg!(target_os = "linux") {
-            workdir::worktree_holding(&self.home, workdir.path())
+            workdir::worktree_holding(&self.home, folder)
         } else {
             None
         };
-        let writable = writable.as_deref().unwrap_or(workdir.path());
-        paneflow_home::record_sandboxed_folder(&self.home, writable)
+        writable.unwrap_or_else(|| folder.to_path_buf())
+    }
+
+    pub(crate) fn keep_git_actions_out_of(
+        &self,
+        folder: &Path,
+    ) -> Result<paneflow_home::FolderClaim, String> {
+        paneflow_home::claim_folders(
+            &self.home,
+            paneflow_home::Claimant::SandboxedPane,
+            &[self.writable_from(folder)],
+            GIT_ACTION_PATIENCE,
+        )
+        .map_err(|error| match error {
+            paneflow_home::ClaimError::Held(changed) => format!(
+                "a sandboxed pane cannot start while Paneflow changes files in {}. Try again when it is done",
+                changed.display()
+            ),
+            paneflow_home::ClaimError::Io(error) => {
+                format!("a sandboxed pane cannot start: {error}")
+            }
+        })
+    }
+
+    fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {
+        paneflow_home::record_sandboxed_folder(&self.home, &self.writable_in(workdir))
             .map_err(|error| format!("a sandboxed pane cannot start: {error}"))
     }
 
