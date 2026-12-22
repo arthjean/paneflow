@@ -29,7 +29,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
-use super::workdir::Workdir;
+use super::workdir::{Workdir, without_verbatim_prefix};
 use super::{ExecArgs, SandboxPlan, Wrapped};
 
 const JOB_WAIT: Duration = Duration::from_secs(5);
@@ -229,6 +229,7 @@ pub(super) fn wrap(
             .into_iter()
             .map(|key| (key.to_string(), temp.display().to_string()))
             .collect(),
+        folder: without_verbatim_prefix(workdir.path()),
     })
 }
 

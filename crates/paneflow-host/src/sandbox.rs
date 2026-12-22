@@ -21,6 +21,7 @@ pub struct SandboxPlan {
     #[cfg(target_os = "linux")]
     pub runtime_dir: PathBuf,
     pub cwd: PathBuf,
+    pub stays_in: Vec<PathBuf>,
     pub helper: Result<PathBuf, String>,
     pub scope_pathname_unix: bool,
     pub ssh_agent: Option<PathBuf>,
@@ -31,6 +32,7 @@ pub struct Wrapped {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub folder: PathBuf,
 }
 
 impl SandboxPlan {
@@ -56,6 +58,7 @@ impl SandboxPlan {
             #[cfg(target_os = "linux")]
             runtime_dir: paneflow_home::runtime_dir(),
             cwd: cwd.to_path_buf(),
+            stays_in: Vec::new(),
             helper: host_executable(),
             scope_pathname_unix: false,
             ssh_agent: ssh_agent_socket(),
@@ -65,13 +68,11 @@ impl SandboxPlan {
     pub fn wrap(&self, shell: &str, args: &[String]) -> Result<Wrapped, String> {
         #[cfg(target_os = "linux")]
         {
-            self.record(&workdir::admit(self)?)?;
-            linux::wrap(self, shell, args)
+            linux::wrap(&self.opened()?, shell, args)
         }
         #[cfg(target_os = "macos")]
         {
-            self.record(&workdir::admit(self)?)?;
-            macos::wrap(self, shell, args)
+            macos::wrap(&self.opened()?, shell, args)
         }
         #[cfg(windows)]
         {
@@ -86,13 +87,34 @@ impl SandboxPlan {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn opened(&self) -> Result<Self, String> {
+        let workdir = workdir::admit(self)?;
+        self.record(&workdir)?;
+        Ok(Self {
+            cwd: workdir.path().to_path_buf(),
+            ..self.clone()
+        })
+    }
+
     pub fn record_admitted_folder(&self) -> Result<(), String> {
         self.record(&workdir::admit(self)?)
     }
 
     fn record(&self, workdir: &workdir::Workdir) -> Result<(), String> {
-        paneflow_home::record_sandboxed_folder(&self.home, workdir.path())
+        let writable = if cfg!(target_os = "linux") {
+            workdir::worktree_holding(&self.home, workdir.path())
+        } else {
+            None
+        };
+        let writable = writable.as_deref().unwrap_or(workdir.path());
+        paneflow_home::record_sandboxed_folder(&self.home, writable)
             .map_err(|error| format!("a sandboxed pane cannot start: {error}"))
+    }
+
+    pub fn staying_in(mut self, folder: Option<PathBuf>) -> Self {
+        self.stays_in.extend(folder);
+        self
     }
 
     pub fn with_pathname_unix_scope(mut self, scope: bool) -> Self {

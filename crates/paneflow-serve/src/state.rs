@@ -1377,6 +1377,7 @@ mod tests {
                 rows: 24,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                sandbox_folder: None,
             },
             lifecycle: SessionLifecycle::Running,
             process: None,

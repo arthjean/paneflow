@@ -102,6 +102,7 @@ pub fn launch_env(
         paneflow_home::SERVER_ENV,
         paneflow_home::PANE_HOST_ENDPOINT_ENV,
         paneflow_config::schema::SANDBOX_REQUEST_ENV,
+        paneflow_config::schema::SANDBOX_FOLDER_ENV,
     ];
     let mut env = BTreeMap::new();
     for (key, value) in user {

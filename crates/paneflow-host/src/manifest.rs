@@ -35,6 +35,8 @@ pub struct SessionLaunch {
     pub sandbox: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_unix_scope: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_folder: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +443,7 @@ mod tests {
                 rows: 24,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                sandbox_folder: None,
             },
             lifecycle: SessionLifecycle::Running,
             process: Some(ProcessIdentity {

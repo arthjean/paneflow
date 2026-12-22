@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use super::workdir::worktree_holding;
 use super::{SandboxPlan, Wrapped};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -56,14 +57,13 @@ pub fn profile(plan: &SandboxPlan) -> String {
     for form in spellings(&plan.home) {
         rules.push(format!("(deny file-write* (subpath {}))", quoted(&form)));
     }
-    let mut writable = vec![plan.pane_dir.clone(), plan.session_data_dir.clone()];
-    if plan.cwd != plan.home && plan.cwd.starts_with(&plan.home) && !plan.cwd.starts_with(&panes) {
+    let mut writable = spellings(&plan.pane_dir);
+    writable.extend(spellings(&plan.session_data_dir));
+    if worktree_holding(&plan.home, &plan.cwd).is_some() {
         writable.push(plan.cwd.clone());
     }
     for dir in writable {
-        for form in spellings(&dir) {
-            rules.push(format!("(allow file-write* (subpath {}))", quoted(&form)));
-        }
+        rules.push(format!("(allow file-write* (subpath {}))", quoted(&dir)));
     }
     let mut fixed: Vec<PathBuf> = Vec::new();
     let anchors = plan
@@ -138,6 +138,7 @@ fn wrap_with(
         program: sandbox_exec.display().to_string(),
         args: wrapped,
         env: Vec::new(),
+        folder: plan.cwd.clone(),
     })
 }
 
@@ -171,6 +172,25 @@ mod tests {
             profile.contains("(deny process-info*)\n(allow process-info* (target same-sandbox))")
         );
         assert!(profile.starts_with("(version 1)\n(allow default)"));
+    }
+
+    #[test]
+    fn a_link_swapped_in_after_the_check_adds_no_folder_to_the_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap().join("home");
+        let worktree = home.join("worktrees").join("app").join("w");
+        let scripts = home.join("lua");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(scripts.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&scripts, worktree.join("swapped")).unwrap();
+        let checked = worktree.join("swapped").join("sub");
+        let plan = SandboxPlan::new(&home, "s-1", &checked, [home.join("host.sock")]);
+        let profile = profile(&plan);
+        let writable = |folder: &Path| {
+            profile.contains(&format!("(allow file-write* (subpath {}))", quoted(folder)))
+        };
+        assert!(writable(&checked), "{profile}");
+        assert!(!writable(&scripts.join("sub")), "{profile}");
     }
 
     fn plan_in(home: &Path) -> SandboxPlan {

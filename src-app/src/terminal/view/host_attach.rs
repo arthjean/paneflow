@@ -226,7 +226,12 @@ impl TerminalView {
         };
         let spawn_rule = crate::workspace::SpawnCwd {
             cwd: None,
-            confine_to: self.launch.confine_to.clone(),
+            confine_to: self
+                .launch
+                .saved_sandbox_folder()
+                .filter(|folder| !folder.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| self.launch.confine_to.clone()),
             fallback: self.launch.fallback_to.clone(),
         };
         let max_scrollback = crate::config_snapshot::current(cx)
@@ -477,6 +482,7 @@ impl TerminalView {
         self.launch.cwd = Some(cwd);
         self.launch.confine_to = None;
         self.launch.fallback_to = None;
+        self.launch.forget_sandbox_folder();
         self.relaunch_pending = true;
         self.relaunch_when_ended(cx);
     }
@@ -820,6 +826,139 @@ mod tests {
         }
         a.link.close();
         b.link.close();
+    }
+
+    #[cfg(windows)]
+    struct SavedSandboxedPane {
+        root: tempfile::TempDir,
+        host: Arc<paneflow_host::SessionHost>,
+        server: paneflow_host::ServerHandle,
+        view: gpui::Entity<TerminalView>,
+    }
+
+    #[cfg(windows)]
+    impl SavedSandboxedPane {
+        fn restore(reported: &str, cx: &mut gpui::TestAppContext) -> Self {
+            use paneflow_config::schema::{
+                SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW, SessionId,
+            };
+            cx.executor().allow_parking();
+            let root = tempfile::tempdir().unwrap();
+            for folder in ["home", "worktree/src", "repository"] {
+                std::fs::create_dir_all(root.path().join(folder)).unwrap();
+            }
+            let home = root.path().join("home");
+            std::fs::write(
+                home.join("paneflow.json"),
+                r#"{"default_shell": "cmd.exe", "shell_integration": false}"#,
+            )
+            .unwrap();
+            unsafe {
+                std::env::set_var(paneflow_home::HOME_ENV, &home);
+            }
+            let endpoint = paneflow_home::host_endpoint_path(&home);
+            let host =
+                paneflow_host::SessionHost::open(&home, &endpoint, Default::default()).unwrap();
+            host.use_sandbox_helper(std::env::var_os("ComSpec").unwrap().into());
+            let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
+            let saved = std::collections::HashMap::from([
+                (
+                    SANDBOX_REQUEST_ENV.to_string(),
+                    SANDBOX_REQUEST_PANEFLOW.to_string(),
+                ),
+                (
+                    SANDBOX_FOLDER_ENV.to_string(),
+                    real(&root.path().join("worktree")).display().to_string(),
+                ),
+            ]);
+            let reported = root.path().join(reported);
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::attach_restored(
+                    1,
+                    Some(reported),
+                    Some(saved),
+                    SessionId::new(),
+                    cx,
+                );
+                view.recover_when_restored();
+                view
+            });
+            Self {
+                root,
+                host,
+                server,
+                view,
+            }
+        }
+
+        fn launched(&self, count: usize, cx: &mut gpui::TestAppContext) -> std::path::PathBuf {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                cx.run_until_parked();
+                let mut known = self.host.list(None);
+                known.sort_by_key(|summary| summary.manifest.created_at_ms);
+                let link = self
+                    .view
+                    .read_with(cx, |view, _| view.terminal.host_link.clone());
+                assert!(
+                    !matches!(link, HostLinkState::Unavailable(_)),
+                    "the pane does not come back: {link:?}"
+                );
+                if known.len() == count && link == HostLinkState::Attached {
+                    let launched = known.pop().unwrap().manifest;
+                    assert!(launched.launch.sandbox, "the pane left its sandbox");
+                    return real(std::path::Path::new(&launched.cwd));
+                }
+                assert!(std::time::Instant::now() < deadline, "{link:?}: {known:?}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
+        fn folder(&self, name: &str) -> std::path::PathBuf {
+            real(&self.root.path().join(name))
+        }
+
+        fn close(self, cx: &mut gpui::TestAppContext) {
+            drop(self.view);
+            cx.run_until_parked();
+            let _ = self.host.request_shutdown(true);
+            self.server.stop().unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    fn real(folder: &std::path::Path) -> std::path::PathBuf {
+        paneflow_launch::cwd::strip_verbatim_prefix(folder.canonicalize().unwrap())
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_saved_sandboxed_pane_ignores_a_reported_folder_outside_its_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (reported, expected) in [("repository", "worktree"), ("worktree/src", "worktree/src")] {
+            let pane = SavedSandboxedPane::restore(reported, cx);
+            assert_eq!(pane.launched(1, cx), pane.folder(expected));
+            pane.close(cx);
+        }
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_sandboxed_pane_moves_to_the_repository_when_the_user_removes_its_worktree(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let pane = SavedSandboxedPane::restore("worktree", cx);
+        pane.launched(1, cx);
+        let repository = pane.folder("repository");
+        pane.view
+            .update(cx, |view, cx| view.relaunch_in(repository.clone(), cx));
+        let session = pane
+            .view
+            .read_with(cx, |view, _| view.terminal.session_id.clone());
+        pane.host.stop(&session, None).unwrap();
+        assert_eq!(pane.launched(2, cx), repository);
+        pane.close(cx);
     }
 
     #[test]

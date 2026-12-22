@@ -93,6 +93,7 @@ pub struct CompletedRecord {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeNotice {
+    SandboxFolderOpened(PathBuf),
     ChildStarting,
     ChildStarted(paneflow_peer::PaneLeader),
     Title(String, Option<crate::pane_facts::ProcessRef>),
@@ -1277,7 +1278,7 @@ fn start(
     let cell = spec.cell.unwrap_or(DEFAULT_CELL);
     let pair = crate::pty::open(pty_size(spec.cols, spec.rows, cell))
         .map_err(|e| format!("failed to open a native PTY: {e}"))?;
-    let (program, args, sandbox_env) = match &spec.sandbox {
+    let (program, args, sandbox_env, cwd) = match &spec.sandbox {
         Some(plan) => {
             let wrapped = plan.wrap(&spec.shell, &spec.args)?;
             log::debug!(
@@ -1285,13 +1286,24 @@ fn start(
                 plan.session,
                 plan.describe()
             );
-            (wrapped.program, wrapped.args, wrapped.env)
+            observer(RuntimeNotice::SandboxFolderOpened(wrapped.folder.clone()));
+            let cwd = if cfg!(unix) {
+                wrapped.folder
+            } else {
+                spec.cwd.clone()
+            };
+            (wrapped.program, wrapped.args, wrapped.env, cwd)
         }
-        None => (spec.shell.clone(), spec.args.clone(), Vec::new()),
+        None => (
+            spec.shell.clone(),
+            spec.args.clone(),
+            Vec::new(),
+            spec.cwd.clone(),
+        ),
     };
     let mut command = CommandBuilder::new(&program);
     command.args(&args);
-    command.cwd(&spec.cwd);
+    command.cwd(&cwd);
     for key in crate::env::inherited_env_keys_to_strip() {
         command.env_remove(&key);
     }

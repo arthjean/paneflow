@@ -259,9 +259,30 @@ pub fn inherit_sandbox(
         .get(key)
         .is_some_and(|asked| asked == paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE);
     if !stronger {
-        env.insert(key.to_string(), inherited.request_value().to_string());
+        env.insert(
+            key.to_string(),
+            inherited.profile.request_value().to_string(),
+        );
     }
+    env.insert(
+        paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
+        inherited.folder_request(),
+    );
     Some(env)
+}
+
+fn cwd_or_sandbox_folder(
+    worker: &Worker,
+    principal: &paneflow_api::Principal,
+    cwd: Option<String>,
+) -> Option<String> {
+    cwd.filter(|cwd| !cwd.trim().is_empty()).or_else(|| {
+        worker
+            .core
+            .host()
+            .sandbox_inherited_from(principal)?
+            .default_cwd()
+    })
 }
 
 fn inherit_sandbox_in_layout(
@@ -289,6 +310,7 @@ fn inherit_sandbox_in_layout(
                         }
                         SurfaceDefinition {
                             env: inherit_sandbox(worker, principal, definition.env.clone()),
+                            cwd: cwd_or_sandbox_folder(worker, principal, definition.cwd.clone()),
                             ..definition
                         }
                     })
@@ -498,7 +520,7 @@ fn split(
     };
     let split_cwd = match &created {
         Some((_, cwd)) => Some(cwd.display().to_string()),
-        None => params.cwd.clone(),
+        None => cwd_or_sandbox_folder(worker, &authority.principal, params.cwd.clone()),
     };
     let tabs: Vec<(TabId, Option<PathBuf>)> = ws
         .tabs
@@ -1071,7 +1093,10 @@ pub(crate) fn workspace_create(
     }
     let layout =
         layout.map(|layout| inherit_sandbox_in_layout(worker, &call.authority.principal, layout));
-    let cwd = params.cwd.as_deref().map(canonical_cwd).transpose()?;
+    let cwd = cwd_or_sandbox_folder(worker, &call.authority.principal, params.cwd)
+        .as_deref()
+        .map(canonical_cwd)
+        .transpose()?;
     let config = load_config(worker);
     let state = worker.layout.current_state();
     let space = target_space(
@@ -1267,8 +1292,7 @@ pub(crate) fn workspace_up(
                 .clone()
                 .map(|request| crate::worktrees::request_of(request, spec.cwd.clone())),
         );
-        let cwd = spec
-            .cwd
+        let cwd = cwd_or_sandbox_folder(worker, &call.authority.principal, spec.cwd)
             .as_deref()
             .filter(|_| spec.worktree.is_none())
             .map(canonical_cwd)

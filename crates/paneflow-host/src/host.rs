@@ -929,6 +929,7 @@ impl SessionHost {
                     Path::new(&manifest.cwd),
                     [],
                 )
+                .staying_in(manifest.launch.sandbox_folder.clone())
                 .record_admitted_folder()
             {
                 log::warn!(
@@ -1297,11 +1298,14 @@ impl SessionHost {
     pub fn sandbox_inherited_from(
         &self,
         caller: &paneflow_api::Principal,
-    ) -> Option<paneflow_config::schema::ProfileSandbox> {
+    ) -> Option<InheritedSandbox> {
         let paneflow_api::Principal::Pane { session, .. } = caller else {
             return None;
         };
-        let strictest = paneflow_config::schema::ProfileSandbox { unix_scope: true };
+        let strictest = InheritedSandbox {
+            profile: paneflow_config::schema::ProfileSandbox { unix_scope: true },
+            folder: None,
+        };
         let Ok(session) = SessionId::parse(session) else {
             return Some(strictest);
         };
@@ -1313,12 +1317,12 @@ impl SessionHost {
             .manifest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        manifest
-            .launch
-            .sandbox
-            .then_some(paneflow_config::schema::ProfileSandbox {
+        manifest.launch.sandbox.then(|| InheritedSandbox {
+            profile: paneflow_config::schema::ProfileSandbox {
                 unix_scope: manifest.launch.sandbox_unix_scope,
-            })
+            },
+            folder: manifest.launch.sandbox_folder.clone(),
+        })
     }
 
     pub fn confined_as(
@@ -1328,7 +1332,18 @@ impl SessionHost {
     ) -> CreateSession {
         if let Some(inherited) = self.sandbox_inherited_from(caller) {
             request.sandbox = true;
-            request.sandbox_unix_scope |= inherited.unix_scope;
+            request.sandbox_unix_scope |= inherited.profile.unix_scope;
+            if request
+                .cwd
+                .as_deref()
+                .is_none_or(|cwd| cwd.trim().is_empty())
+            {
+                request.cwd = inherited.default_cwd();
+            }
+            request.env.insert(
+                paneflow_config::schema::SANDBOX_FOLDER_ENV.into(),
+                inherited.folder_request(),
+            );
         }
         request
     }
@@ -1339,6 +1354,19 @@ impl SessionHost {
         request: CreateSession,
     ) -> Result<SessionSummary, HostError> {
         self.create(self.confined_as(caller, request))
+    }
+
+    pub fn restart_for(
+        &self,
+        caller: &paneflow_api::Principal,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        resume: Option<&ResumeRequest>,
+    ) -> Result<SessionSummary, HostError> {
+        let asked_from = self
+            .sandbox_inherited_from(caller)
+            .map(|inherited| PathBuf::from(inherited.folder_request()));
+        self.restart_staying_in(session, generation, resume, asked_from)
     }
 
     pub fn use_sandbox_helper(&self, helper: PathBuf) {
@@ -1694,6 +1722,11 @@ impl SessionHost {
             request.sandbox = true;
             request.sandbox_unix_scope |= sandbox.unix_scope;
         }
+        let sandbox_folder = request
+            .env
+            .remove(paneflow_config::schema::SANDBOX_FOLDER_ENV)
+            .map(PathBuf::from)
+            .filter(|_| request.sandbox);
         if request.args.len() > MAX_LAUNCH_ARGS {
             return Err(HostError::InvalidRequest(format!(
                 "at most {MAX_LAUNCH_ARGS} launch arguments are accepted"
@@ -1737,6 +1770,7 @@ impl SessionHost {
         let sandbox = request.sandbox.then(|| {
             self.sandbox_plan(&session, &cwd, &request.env)
                 .with_pathname_unix_scope(request.sandbox_unix_scope)
+                .staying_in(sandbox_folder.clone())
         });
         let launch = SessionLaunch {
             shell: shell.clone(),
@@ -1752,6 +1786,7 @@ impl SessionHost {
             rows,
             sandbox: request.sandbox,
             sandbox_unix_scope: request.sandbox && request.sandbox_unix_scope,
+            sandbox_folder,
         };
         let created = now_ms();
         let manifest = Arc::new(Mutex::new(SessionManifest {
@@ -1971,6 +2006,16 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         resume: Option<&ResumeRequest>,
     ) -> Result<SessionSummary, HostError> {
+        self.restart_staying_in(session, generation, resume, None)
+    }
+
+    fn restart_staying_in(
+        &self,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+        resume: Option<&ResumeRequest>,
+        asked_from: Option<PathBuf>,
+    ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
         let write_by = requested + self.timings.launch_write_window();
@@ -2179,6 +2224,8 @@ impl SessionHost {
             let sandbox = guard.launch.sandbox.then(|| {
                 self.sandbox_plan(&guard.session, &cwd, &guard.launch.env)
                     .with_pathname_unix_scope(guard.launch.sandbox_unix_scope)
+                    .staying_in(guard.launch.sandbox_folder.clone())
+                    .staying_in(asked_from)
             });
             let mut env = env;
             let mut args = kept_args.clone();
@@ -4043,6 +4090,16 @@ impl SessionHost {
                     host.record_launch_child(&manifest, generation, LaunchChild::Started(leader));
                     return;
                 }
+                RuntimeNotice::SandboxFolderOpened(folder) => {
+                    host.commit(
+                        &manifest,
+                        &durability,
+                        Some(generation),
+                        WriteClass::Critical,
+                        |guard| guard.launch.sandbox_folder = Some(folder),
+                    );
+                    return;
+                }
                 _ => {}
             }
             let session = manifest
@@ -4081,7 +4138,8 @@ impl SessionHost {
                     RuntimeNotice::Unverified(reason) => {
                         guard.lifecycle = SessionLifecycle::Unverified { reason };
                     }
-                    RuntimeNotice::ChildStarting
+                    RuntimeNotice::SandboxFolderOpened(_)
+                    | RuntimeNotice::ChildStarting
                     | RuntimeNotice::ChildStarted(_)
                     | RuntimeNotice::Completed(_)
                     | RuntimeNotice::ProgramResume(_) => {}

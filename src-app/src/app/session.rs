@@ -1873,25 +1873,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_sandboxed_terminal_keeps_only_its_sandbox_request_in_the_layout(
+    fn a_sandboxed_terminal_keeps_only_its_sandbox_and_its_folder_in_the_layout(
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::AppContext;
 
         let cx = cx.add_empty_window();
-        let key = paneflow_config::schema::SANDBOX_REQUEST_ENV;
+        let kept = std::collections::HashMap::from([
+            (
+                paneflow_config::schema::SANDBOX_REQUEST_ENV.to_string(),
+                paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE.to_string(),
+            ),
+            (
+                paneflow_config::schema::SANDBOX_FOLDER_ENV.to_string(),
+                "/work/app".to_string(),
+            ),
+        ]);
         let terminal = cx.new(|cx| {
             let mut view = crate::terminal::TerminalView::display_only_for_test(1, cx);
-            view.launched_with_env_for_test(std::collections::HashMap::from([
-                (
-                    key.to_string(),
-                    paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE.to_string(),
-                ),
-                (
-                    "AGENT_TOKEN".to_string(),
-                    "kept-out-of-session-json".to_string(),
-                ),
-            ]));
+            let mut launched = kept.clone();
+            launched.insert(
+                "AGENT_TOKEN".to_string(),
+                "kept-out-of-session-json".to_string(),
+            );
+            view.launched_with_env_for_test(launched);
             view
         });
         let pane = cx.new(|cx| Pane::new(terminal, 1, cx));
@@ -1902,11 +1907,8 @@ mod tests {
         };
         assert_eq!(
             surfaces[0].env,
-            Some(std::collections::HashMap::from([(
-                key.to_string(),
-                paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE.to_string(),
-            )])),
-            "the restore relaunches the pane sandboxed, and no other launch variable reaches the disk"
+            Some(kept),
+            "the restore relaunches the pane sandboxed in its folder, and no other launch variable reaches the disk"
         );
     }
 

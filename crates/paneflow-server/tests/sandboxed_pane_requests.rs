@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
+use paneflow_config::schema::{SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
 use paneflow_host::protocol::ClientHello;
+use paneflow_host::tmux_compat::TEAM_ENV;
 use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::{Value, json};
@@ -18,6 +19,8 @@ const RAN: &str = "ran-by-the-action";
 const REFUSED: &str = "not available to a sandboxed pane";
 const WRITE_FROM_INSIDE: &str = "write a file from inside the sandbox";
 const PROBED: &str = "folders-claude-was-started-for";
+const OUTSIDE_ITS_FOLDER: &str = "the folder this pane has to stay in";
+const TEAM: &str = "sandboxed-team";
 
 fn shell() -> &'static str {
     if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }
@@ -44,6 +47,67 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn real(folder: &Path) -> PathBuf {
+    folder.canonicalize().unwrap()
+}
+
+fn session_bound_to(view: &Value, surface: u64) -> Option<String> {
+    match view {
+        Value::Object(fields) => {
+            if fields.get("id").and_then(Value::as_u64) == Some(surface)
+                && let Some(session) = view["definition"]["session"].as_str()
+            {
+                return Some(session.to_string());
+            }
+            fields
+                .values()
+                .find_map(|value| session_bound_to(value, surface))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|value| session_bound_to(value, surface)),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn link_folder(link: &Path, target: &Path) {
+    let made = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([link, target])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(unix)]
+fn link_folder(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn unlink_folder(link: &Path) {
+    std::fs::remove_dir(link).unwrap();
+}
+
+#[cfg(unix)]
+fn unlink_folder(link: &Path) {
+    std::fs::remove_file(link).unwrap();
+}
+
+#[cfg(windows)]
+fn rights_were_granted_on(folder: &Path) -> bool {
+    let listed = Command::new("icacls.exe").arg(folder).output().unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    String::from_utf8_lossy(&listed.stdout).contains(paneflow_home::SANDBOX_SID_PREFIX)
+}
+
+#[cfg(unix)]
+fn rights_were_granted_on(_folder: &Path) -> bool {
+    false
 }
 
 fn relay_command() -> String {
@@ -108,7 +172,7 @@ fn relay_from_inside_the_sandbox() {
 }
 
 struct Bench {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     pane_dir: tempfile::TempDir,
     outside: tempfile::TempDir,
     _tools: tempfile::TempDir,
@@ -173,7 +237,7 @@ impl Bench {
         })
         .0;
         let bench = Self {
-            _home: home,
+            home,
             pane_dir,
             outside,
             _tools: tools,
@@ -235,6 +299,7 @@ impl Bench {
                     "env": {
                         SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW,
                         PROBE_DIR: text_of(self.pane_dir.path()),
+                        TEAM_ENV: TEAM,
                     },
                 }]},
             }),
@@ -312,12 +377,51 @@ impl Bench {
         inspected["launch"]["sandbox"] == true
     }
 
+    fn folders_opened_to_sandboxes(&self) -> Vec<PathBuf> {
+        paneflow_home::sandboxed_folders_in(self.home.path()).unwrap()
+    }
+
+    fn launch_folder(&self, session: &str) -> PathBuf {
+        let inspected = self.as_window("session.inspect", json!({"session": session}));
+        real(Path::new(inspected["cwd"].as_str().unwrap()))
+    }
+
+    fn session_of(&self, surface: u64) -> String {
+        let view = self.as_window("layout.view", json!({}));
+        session_bound_to(&view, surface).unwrap_or_else(|| panic!("{surface} has none: {view}"))
+    }
+
+    fn show_a_workspace_with_one_pane(&self) {
+        let front = self.as_window(
+            "workspace.create",
+            json!({"name": "front", "cwd": self.outside.path()}),
+        );
+        self.as_window("workspace.select", json!({"index": front["index"]}));
+    }
+
+    fn end(&self, session: &str) {
+        self.as_window("session.stop", json!({"session": session}));
+        wait_for("the end of the session", || {
+            let inspected = self.as_window("session.inspect", json!({"session": session}));
+            (inspected["live"] == false).then_some(())
+        });
+    }
+
     fn titled(&self, title: &str) -> Vec<String> {
         self.as_window("session.list", json!({}))["sessions"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|row| row["title"] == title)
+            .map(|row| row["session"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn sessions(&self) -> std::collections::BTreeSet<String> {
+        self.as_window("session.list", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|row| row["session"].as_str().unwrap().to_string())
             .collect()
     }
@@ -402,7 +506,7 @@ fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_a
         return;
     }
     let pane = bench.open_sandboxed_pane();
-    let cwd = text_of(bench.outside.path());
+    let cwd = text_of(bench.pane_dir.path());
     let named = json!({"cwd": cwd, "shell": shell(), "title": "by name"});
     let created = pane.call("session.create", named);
     assert!(created["result"].is_object(), "{created}");
@@ -463,6 +567,200 @@ fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program
         "the user's own key on the sandboxed pane still reaches the action"
     );
     assert_eq!(ran(), 1);
+}
+
+fn every_way_to_open_a_pane(folder: Option<&Path>, surface: u64) -> Vec<(&'static str, Value)> {
+    let cwd = json!(folder);
+    let one_pane = json!({"type": "pane", "surfaces": [{"cwd": cwd}]});
+    vec![
+        (
+            "surface.split",
+            json!({"direction": "vertical", "surface_id": surface, "cwd": cwd}),
+        ),
+        (
+            "surface.split",
+            json!({"direction": "vertical", "surface_id": surface, "cwd": cwd, "command": "echo", "env": {
+                SANDBOX_FOLDER_ENV: folder.map_or_else(String::new, text_of),
+            }}),
+        ),
+        ("workspace.create", json!({"name": "child", "cwd": cwd})),
+        (
+            "workspace.create",
+            json!({"name": "child", "layout": one_pane}),
+        ),
+        (
+            "workspace.up",
+            json!({"name": "child", "panes": [{"cwd": cwd}]}),
+        ),
+        (
+            "workspace.restore_layout",
+            json!({"layout": {
+                "type": "split", "direction": "vertical", "children": [one_pane, one_pane]
+            }}),
+        ),
+        ("session.create", json!({"cwd": cwd, "shell": shell()})),
+        #[cfg(unix)]
+        ("tmux.compat", {
+            let mut argv = vec!["split-window".to_string(), "-h".to_string()];
+            if let Some(folder) = folder {
+                argv.extend(["-c".to_string(), text_of(folder)]);
+            }
+            argv.push("echo".to_string());
+            json!({"team": TEAM, "surface_id": surface, "argv": argv})
+        }),
+    ]
+}
+
+fn said(answer: &Value) -> String {
+    let refused = answer["refused"].as_str().unwrap_or_default();
+    let printed = answer["result"]["stderr"].as_str().unwrap_or_default();
+    format!("{refused}{printed}")
+}
+
+#[test]
+fn a_sandboxed_pane_opens_panes_only_in_its_own_folder_and_the_user_opens_them_anywhere() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let keys = bench.outside.path().join("keys");
+    std::fs::create_dir(&keys).unwrap();
+    let link = bench.pane_dir.path().join("link");
+    link_folder(&link, &keys);
+
+    let mut opened = Vec::new();
+    for folder in [&keys, &link] {
+        for (method, params) in every_way_to_open_a_pane(Some(folder), pane.surface) {
+            bench.show_a_workspace_with_one_pane();
+            let answer = pane.call(method, params);
+            if !said(&answer).contains(OUTSIDE_ITS_FOLDER) {
+                opened.push(format!("{method} in {}: {answer}", folder.display()));
+            }
+        }
+    }
+    assert_eq!(
+        (
+            bench.folders_opened_to_sandboxes(),
+            rights_were_granted_on(&keys)
+        ),
+        (vec![real(bench.pane_dir.path())], false),
+        "a sandboxed pane opened a folder outside its own: {opened:#?}"
+    );
+    assert!(opened.is_empty(), "{opened:#?}");
+
+    let inside = bench.pane_dir.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    for (folder, expected) in [
+        (Some(inside.as_path()), inside.as_path()),
+        (None, bench.pane_dir.path()),
+    ] {
+        for (method, params) in every_way_to_open_a_pane(folder, pane.surface) {
+            bench.show_a_workspace_with_one_pane();
+            let before = bench.sessions();
+            let answer = pane.call(method, params);
+            assert!(said(&answer).is_empty(), "{method} in {folder:?}: {answer}");
+            let started: Vec<String> = bench.sessions().difference(&before).cloned().collect();
+            let [child] = started.as_slice() else {
+                panic!("{method} in {folder:?} starts one pane, not {started:?}: {answer}");
+            };
+            assert_eq!(bench.launch_folder(child), real(expected), "{method}");
+            assert!(bench.launched_sandboxed(child), "{method}");
+        }
+    }
+
+    bench.as_window(
+        "session.create",
+        json!({"shell": shell(), "cwd": keys, "sandbox": true}),
+    );
+    assert!(bench.folders_opened_to_sandboxes().contains(&real(&keys)));
+}
+
+#[test]
+fn a_sandboxed_pane_never_comes_back_in_a_folder_that_was_swapped_for_a_link() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let keys = bench.outside.path().join("keys");
+    std::fs::create_dir(&keys).unwrap();
+    let folder = bench.pane_dir.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    let split = pane.call(
+        "surface.split",
+        json!({"direction": "vertical", "surface_id": pane.surface, "cwd": folder}),
+    );
+    let by_the_pane = bench.session_of(
+        split["result"]["surface_id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{split}")),
+    );
+    let by_the_user = bench.as_window(
+        "session.create",
+        json!({"shell": shell(), "cwd": folder, "sandbox": true}),
+    )["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for session in [&by_the_pane, &by_the_user] {
+        bench.end(session);
+    }
+    std::fs::remove_dir(&folder).unwrap();
+    link_folder(&folder, &keys);
+
+    let mut answers = Vec::new();
+    for session in [&by_the_pane, &by_the_user] {
+        let asked = json!({"session": session});
+        answers.push(said(&pane.call("session.restart", asked.clone())));
+        answers.push(
+            bench
+                .try_as_window("session.restart", asked)
+                .err()
+                .unwrap_or_default(),
+        );
+    }
+    assert!(
+        !bench.folders_opened_to_sandboxes().contains(&real(&keys))
+            && !rights_were_granted_on(&keys),
+        "a restart opened what the link leads to: {answers:#?}"
+    );
+    for answer in &answers {
+        assert!(answer.contains(OUTSIDE_ITS_FOLDER), "{answers:#?}");
+    }
+
+    unlink_folder(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    for session in [&by_the_pane, &by_the_user] {
+        bench.as_window("session.restart", json!({"session": session}));
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_sandboxed_pane_comes_back_in_a_folder_the_user_renamed_only_by_case() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let folder = bench.outside.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    let created = bench.as_window(
+        "session.create",
+        json!({"shell": shell(), "cwd": folder, "sandbox": true}),
+    );
+    let session = created["session"].as_str().unwrap();
+    bench.end(session);
+    std::fs::rename(&folder, bench.outside.path().join("App")).unwrap();
+
+    let restarted = bench.try_as_window("session.restart", json!({"session": session}));
+
+    assert!(
+        restarted
+            .as_ref()
+            .is_ok_and(|summary| summary["live"] == true),
+        "{restarted:?}"
+    );
 }
 
 fn git(dir: &Path, args: &[&str]) {

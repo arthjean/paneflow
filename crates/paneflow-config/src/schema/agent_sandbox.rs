@@ -8,6 +8,8 @@ pub const SANDBOX_PANEFLOW: &str = "paneflow";
 
 pub const SANDBOX_REQUEST_ENV: &str = "PANEFLOW_SANDBOX";
 
+pub const SANDBOX_FOLDER_ENV: &str = "PANEFLOW_SANDBOX_FOLDER";
+
 pub const SANDBOX_REQUEST_PANEFLOW: &str = "paneflow";
 
 pub const SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE: &str = "paneflow+unix-scope";

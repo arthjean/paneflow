@@ -393,6 +393,7 @@ fn finished_manifest(
             rows: 24,
             sandbox: false,
             sandbox_unix_scope: false,
+            sandbox_folder: None,
         },
         lifecycle,
         process: None,
@@ -436,6 +437,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
                 rows: 24,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                sandbox_folder: None,
             },
             lifecycle: if live {
                 SessionLifecycle::Running
@@ -1555,6 +1557,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
             rows: 24,
             sandbox: false,
             sandbox_unix_scope: false,
+            sandbox_folder: None,
         },
         lifecycle: SessionLifecycle::Unverified {
             reason: reason.to_string(),
@@ -1916,6 +1919,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
             rows: 24,
             sandbox: false,
             sandbox_unix_scope: false,
+            sandbox_folder: None,
         },
         lifecycle: SessionLifecycle::Starting,
         process: None,

@@ -1064,16 +1064,25 @@ impl TerminalView {
             .and_then(|env| env.get(key).cloned())
             .or_else(|| {
                 crate::sandbox_panes::sandbox_request_of(self.terminal.session_id.as_str())
-                    .map(str::to_string)
+                    .map(|request| request.profile.to_string())
             })
+    }
+
+    fn sandbox_folder(&self) -> Option<String> {
+        crate::sandbox_panes::sandbox_request_of(self.terminal.session_id.as_str())
+            .and_then(|request| request.folder)
+            .or_else(|| self.launch.saved_sandbox_folder().cloned())
     }
 
     pub(crate) fn persisted_env(&self) -> Option<std::collections::HashMap<String, String>> {
         self.sandbox_request().map(|request| {
-            std::collections::HashMap::from([(
-                paneflow_config::schema::SANDBOX_REQUEST_ENV.to_string(),
-                request,
-            )])
+            let folder = self
+                .sandbox_folder()
+                .map(|folder| (paneflow_config::schema::SANDBOX_FOLDER_ENV, folder));
+            std::iter::once((paneflow_config::schema::SANDBOX_REQUEST_ENV, request))
+                .chain(folder)
+                .map(|(key, value)| (key.to_string(), value))
+                .collect()
         })
     }
 
@@ -1142,6 +1151,18 @@ struct HostedLaunch {
 }
 
 impl HostedLaunch {
+    fn saved_sandbox_folder(&self) -> Option<&String> {
+        self.user_env
+            .as_ref()?
+            .get(paneflow_config::schema::SANDBOX_FOLDER_ENV)
+    }
+
+    fn forget_sandbox_folder(&mut self) {
+        if let Some(saved) = &mut self.user_env {
+            saved.remove(paneflow_config::schema::SANDBOX_FOLDER_ENV);
+        }
+    }
+
     fn spawn_params(
         &self,
         surface_id: u64,

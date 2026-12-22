@@ -1277,7 +1277,8 @@ fn dispatch(
             let session = param_session(params)?;
             let generation = param_generation(params)?;
             let resume = param_resume(params, Some("resume"))?;
-            Ok(to_value(&host.restart_with(
+            Ok(to_value(&host.restart_for(
+                caller,
                 &session,
                 generation,
                 resume.as_ref(),

@@ -9,7 +9,17 @@ struct Place {
     name: &'static str,
     refused_whole: bool,
     refused_inside: bool,
-    opened_below: Option<PathBuf>,
+    worktrees_inside: Option<PathBuf>,
+}
+
+const NAMES_OF_A_WORKTREE: usize = 2;
+
+pub(super) fn worktree_holding(home: &Path, folder: &Path) -> Option<PathBuf> {
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let worktrees = paneflow_home::worktrees_dir_in(&home);
+    let below = folder.strip_prefix(&worktrees).ok()?;
+    let names: PathBuf = below.components().take(NAMES_OF_A_WORKTREE).collect();
+    (names.components().count() == NAMES_OF_A_WORKTREE).then(|| worktrees.join(names))
 }
 
 impl Place {
@@ -20,7 +30,7 @@ impl Place {
             name,
             refused_whole: true,
             refused_inside: false,
-            opened_below: None,
+            worktrees_inside: None,
         }
     }
 
@@ -38,7 +48,7 @@ impl Place {
             name: "Paneflow's own folder",
             refused_whole: cfg!(windows),
             refused_inside: true,
-            opened_below: Some(paneflow_home::worktrees_dir_in(home)),
+            worktrees_inside: Some(paneflow_home::worktrees_dir_in(home)),
         }
     }
 
@@ -55,11 +65,11 @@ impl Place {
         if !self.refused_inside || !folder.is_below(&place) {
             return None;
         }
-        let opened = self
-            .opened_below
-            .as_deref()
-            .is_some_and(|opened| folder.is_below(&Spelling::resolved(opened)));
-        (!opened).then(|| format!("it is inside {} ({})", self.name, self.path.display()))
+        let in_a_worktree = self.worktrees_inside.as_deref().is_some_and(|worktrees| {
+            let worktrees = Spelling::resolved(worktrees);
+            folder.is_below(&worktrees) && folder.0.len() >= worktrees.0.len() + NAMES_OF_A_WORKTREE
+        });
+        (!in_a_worktree).then(|| format!("it is inside {} ({})", self.name, self.path.display()))
     }
 }
 
@@ -130,6 +140,60 @@ fn refusal(resolved: &Path, places: &[Place]) -> Option<String> {
     places.iter().find_map(|place| place.refusal(&folder))
 }
 
+pub(super) fn without_verbatim_prefix(resolved: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        if let Some(Component::Prefix(prefix)) = resolved.components().next()
+            && let Prefix::VerbatimDisk(letter) = prefix.kind()
+        {
+            let mut plain = PathBuf::from(format!("{}:\\", char::from(letter)));
+            plain.extend(resolved.components().skip(2));
+            return plain;
+        }
+    }
+    resolved.to_path_buf()
+}
+
+fn is_in(resolved: &Path, folder: &Path) -> bool {
+    if resolved.starts_with(folder) {
+        return true;
+    }
+    let (inside, kept) = (Spelling::of(resolved), Spelling::of(folder));
+    (inside == kept || inside.is_below(&kept))
+        && std::fs::canonicalize(folder)
+            .is_ok_and(|now| resolved.starts_with(without_verbatim_prefix(&now)))
+}
+
+fn leaves_its_folder(asked: &Path, resolved: &Path, stays_in: &[PathBuf]) -> Option<String> {
+    const OPEN_IT_YOURSELF: &str = "open a new pane yourself in the Paneflow window";
+    let resolved = without_verbatim_prefix(resolved);
+    let folder = stays_in
+        .iter()
+        .find(|folder| folder.as_os_str().is_empty() || !is_in(&resolved, folder))?;
+    Some(if folder.as_os_str().is_empty() {
+        format!(
+            "a sandboxed pane cannot open in {}: Paneflow does not know the folder of the pane that asked for it. To work there, {OPEN_IT_YOURSELF}",
+            asked.display()
+        )
+    } else {
+        format!(
+            "a sandboxed pane cannot open in {}: it leads to {}, outside {}, the folder this pane has to stay in. Choose that folder or one inside it. To work elsewhere, {OPEN_IT_YOURSELF}",
+            asked.display(),
+            resolved.display(),
+            folder.display()
+        )
+    })
+}
+
+pub(super) fn admit(plan: &SandboxPlan) -> Result<Workdir, String> {
+    let workdir = resolve(plan)?;
+    match leaves_its_folder(&plan.cwd, workdir.path(), &plan.stays_in) {
+        Some(why) => Err(why),
+        None => Ok(workdir),
+    }
+}
+
 fn refused(asked: &Path, why: &str) -> String {
     let consequence = if cfg!(windows) {
         "everything in the folder of a sandboxed pane is open to its programs"
@@ -150,7 +214,9 @@ fn unopened(asked: &Path, error: &std::io::Error) -> String {
 }
 
 #[cfg(windows)]
-pub(super) use pinned::{Workdir, admit};
+pub(super) use pinned::Workdir;
+#[cfg(windows)]
+use pinned::resolve;
 
 #[cfg(unix)]
 pub(super) struct Workdir(PathBuf);
@@ -163,7 +229,7 @@ impl Workdir {
 }
 
 #[cfg(unix)]
-pub(super) fn admit(plan: &SandboxPlan) -> Result<Workdir, String> {
+fn resolve(plan: &SandboxPlan) -> Result<Workdir, String> {
     let resolved = std::fs::canonicalize(&plan.cwd).map_err(|error| unopened(&plan.cwd, &error))?;
     match refusal(&resolved, &[Place::state_home(&plan.home)]) {
         Some(why) => Err(refused(&plan.cwd, &why)),
@@ -211,7 +277,7 @@ mod pinned {
         }
     }
 
-    pub(in crate::sandbox) fn admit(plan: &SandboxPlan) -> Result<Workdir, String> {
+    pub(super) fn resolve(plan: &SandboxPlan) -> Result<Workdir, String> {
         admit_outside(&plan.cwd, &places(&plan.home)?)
     }
 
@@ -355,12 +421,13 @@ mod tests {
     fn paneflows_own_folder_is_refused_except_for_the_worktrees_in_it() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("state");
-        let worktree = home.join("worktrees").join("app").join("w");
+        let project = home.join("worktrees").join("app");
+        let worktree = project.join("w");
         let scripts = home.join("lua");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::create_dir_all(&scripts).unwrap();
         let admitted = |cwd: &Path| admit(&SandboxPlan::new(&home, "s-1", cwd, [])).err();
-        for refused in [scripts.clone(), home.join("worktrees")] {
+        for refused in [scripts.clone(), home.join("worktrees"), project] {
             let reason = admitted(&refused).unwrap();
             assert!(
                 reason.contains("it is inside Paneflow's own folder"),
@@ -376,6 +443,37 @@ mod tests {
             std::os::unix::fs::symlink(&scripts, &link).unwrap();
             assert!(admitted(&link).is_some());
         }
+    }
+
+    #[test]
+    fn a_pane_kept_in_a_folder_opens_only_there_and_nowhere_when_the_folder_is_unknown() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("state");
+        let folder = root.path().join("app");
+        let inside = folder.join("src");
+        let beside = root.path().join("app-two");
+        for made in [&home, &inside, &beside] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let real = |folder: &Path| without_verbatim_prefix(&folder.canonicalize().unwrap());
+        let reason = |cwd: &Path, stays_in: &[PathBuf]| {
+            let plan = SandboxPlan {
+                stays_in: stays_in.to_vec(),
+                ..SandboxPlan::new(&home, "s-1", cwd, [])
+            };
+            admit(&plan).err()
+        };
+        let kept = real(&folder);
+        assert_eq!(reason(&folder, std::slice::from_ref(&kept)), None);
+        assert_eq!(reason(&inside, std::slice::from_ref(&kept)), None);
+        let refused = reason(&beside, std::slice::from_ref(&kept)).unwrap();
+        assert!(
+            refused.contains("the folder this pane has to stay in"),
+            "{refused}"
+        );
+        assert!(reason(&folder, &[kept, real(&inside)]).is_some());
+        let unknown = reason(&folder, &[PathBuf::new()]).unwrap();
+        assert!(unknown.contains("does not know the folder"), "{unknown}");
     }
 
     #[cfg(windows)]

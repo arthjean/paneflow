@@ -9,17 +9,23 @@ const RECONCILE_INTERVAL: Duration = Duration::from_millis(500);
 
 const PANES_CLIENT: &str = "paneflow-window-panes";
 
-type SandboxRequests = std::collections::BTreeMap<String, &'static str>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SandboxRequest {
+    pub(crate) profile: &'static str,
+    pub(crate) folder: Option<String>,
+}
+
+type SandboxRequests = std::collections::BTreeMap<String, SandboxRequest>;
 
 static SANDBOXED: std::sync::RwLock<SandboxRequests> =
     std::sync::RwLock::new(std::collections::BTreeMap::new());
 
-pub(crate) fn sandbox_request_of(session: &str) -> Option<&'static str> {
+pub(crate) fn sandbox_request_of(session: &str) -> Option<SandboxRequest> {
     SANDBOXED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(session)
-        .copied()
+        .cloned()
 }
 
 fn remember_sandboxed(requests: SandboxRequests) {
@@ -62,10 +68,15 @@ fn requests_in(rows: Vec<SessionRow>) -> SandboxRequests {
     rows.into_iter()
         .filter(|row| row.sandboxed)
         .map(|row| {
-            let request = paneflow_config::schema::ProfileSandbox {
-                unix_scope: row.sandbox_unix_scope,
-            }
-            .request_value();
+            let request = SandboxRequest {
+                profile: paneflow_config::schema::ProfileSandbox {
+                    unix_scope: row.sandbox_unix_scope,
+                }
+                .request_value(),
+                folder: row
+                    .sandbox_folder
+                    .map(|folder| folder.display().to_string()),
+            };
             (row.session.to_string(), request)
         })
         .collect()
@@ -117,7 +128,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::AppContext;
-        use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
+        use paneflow_config::schema::{
+            SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW,
+        };
 
         let cx = cx.add_empty_window();
         let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
@@ -128,6 +141,7 @@ mod tests {
             "cwd": "",
             "shell": "sh",
             "sandboxed": true,
+            "sandbox_folder": "/work/app",
             "lifecycle": {"state": "exited", "code": 0},
             "reconnection": {"state": "exited", "code": 0},
             "live": false,
@@ -145,10 +159,14 @@ mod tests {
             );
             assert_eq!(
                 view.persisted_env(),
-                Some(std::collections::HashMap::from([(
-                    SANDBOX_REQUEST_ENV.to_string(),
-                    SANDBOX_REQUEST_PANEFLOW.to_string()
-                )]))
+                Some(std::collections::HashMap::from([
+                    (
+                        SANDBOX_REQUEST_ENV.to_string(),
+                        SANDBOX_REQUEST_PANEFLOW.to_string()
+                    ),
+                    (SANDBOX_FOLDER_ENV.to_string(), "/work/app".to_string())
+                ])),
+                "a relaunch from the saved layout stays in the folder the pane had"
             );
         });
     }
@@ -200,7 +218,12 @@ mod tests {
                     rows,
                     SandboxRequests::from([(
                         session.clone(),
-                        paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE
+                        SandboxRequest {
+                            profile: paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE,
+                            folder: Some(
+                                tools.path().canonicalize().unwrap().display().to_string()
+                            ),
+                        }
                     )])
                 );
                 remember_sandboxed(rows);

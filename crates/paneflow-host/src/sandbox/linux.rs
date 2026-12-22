@@ -2,6 +2,7 @@ use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
+use super::workdir::worktree_holding;
 use super::{ExecArgs, SandboxPlan, Wrapped};
 
 const BWRAP: &str = "bwrap";
@@ -186,10 +187,6 @@ pub fn layout(plan: &SandboxPlan) -> Layout {
     Layout { hidden, reexposed }
 }
 
-fn strictly_under(path: &Path, base: &Path) -> bool {
-    path != base && path.starts_with(base)
-}
-
 pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String]) -> Vec<String> {
     let layout = layout(plan);
     let text = |path: &Path| path.display().to_string();
@@ -228,8 +225,8 @@ pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String
         text(&plan.session_data_dir),
         text(&plan.session_data_dir),
     ]);
-    if strictly_under(&plan.cwd, &plan.home) && !plan.cwd.starts_with(&panes) {
-        out.extend(["--bind".into(), text(&plan.cwd), text(&plan.cwd)]);
+    if let Some(worktree) = worktree_holding(&plan.home, &plan.cwd) {
+        out.extend(["--bind".into(), text(&worktree), text(&worktree)]);
     }
     out.extend(["--chdir".into(), text(&plan.cwd), "--".into(), text(helper)]);
     let mut unix_allow = vec![plan.pane_dir.clone()];
@@ -285,6 +282,7 @@ fn wrap_with(
         program: bwrap.display().to_string(),
         args: bwrap_args(plan, &helper, shell, args),
         env: Vec::new(),
+        folder: plan.cwd.clone(),
     })
 }
 
@@ -448,7 +446,7 @@ mod tests {
             ..SandboxPlan::new(
                 &home,
                 "s-1",
-                &home.join("worktrees").join("w"),
+                &home.join("worktrees").join("app").join("w"),
                 [
                     runtime.join("paneflow-host-1.sock"),
                     runtime.join("paneflow-dev").join("paneflow-dev.sock"),
@@ -564,6 +562,36 @@ mod tests {
         assert!(
             ro < pane,
             "the pane directory must be bound over the read-only home"
+        );
+    }
+
+    #[test]
+    fn a_pane_inside_a_worktree_binds_the_worktree_and_never_a_path_its_programs_can_swap() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let worktree = root.join("home").join("worktrees").join("app").join("w");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        let plan = SandboxPlan {
+            cwd: worktree.join("src"),
+            ..plan(&root)
+        };
+        let args = bwrap_args(&plan, Path::new("/opt/paneflow-server"), "/bin/sh", &[]);
+        let inside = worktree.join("src").display().to_string();
+        let worktree = worktree.display().to_string();
+        assert!(
+            args.windows(3)
+                .any(|bind| bind == ["--bind", worktree.as_str(), worktree.as_str()]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|change| change == ["--chdir", inside.as_str()]),
+            "{args:?}"
+        );
+        assert_eq!(
+            args.iter().filter(|arg| **arg == inside).count(),
+            1,
+            "{args:?}"
         );
     }
 

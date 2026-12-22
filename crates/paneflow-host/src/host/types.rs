@@ -49,6 +49,24 @@ pub fn validate_dimensions(cols: u16, rows: u16) -> Result<(), HostError> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritedSandbox {
+    pub profile: paneflow_config::schema::ProfileSandbox,
+    pub folder: Option<PathBuf>,
+}
+
+impl InheritedSandbox {
+    pub fn default_cwd(&self) -> Option<String> {
+        self.folder
+            .as_ref()
+            .map(|folder| folder.display().to_string())
+    }
+
+    pub fn folder_request(&self) -> String {
+        self.default_cwd().unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -465,6 +483,8 @@ pub struct SessionRow {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_unix_scope: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_folder: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     pub lifecycle: SessionLifecycle,
     pub reconnection: SessionReconnection,
@@ -495,6 +515,7 @@ impl SessionRow {
             agent: manifest.last_hook.map(|hook| hook.tool),
             sandboxed: manifest.launch.sandbox,
             sandbox_unix_scope: manifest.launch.sandbox && manifest.launch.sandbox_unix_scope,
+            sandbox_folder: manifest.launch.sandbox_folder,
             shell: manifest.launch.shell,
             pid: manifest.process.map(|process| process.pid),
             lifecycle: manifest.lifecycle,
