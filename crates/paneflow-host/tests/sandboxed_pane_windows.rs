@@ -37,6 +37,8 @@ const TOOLS_REPORT: &str = "PANEFLOW_SANDBOX_TOOLS_REPORT";
 const PROBE_CLAUDE: &str = "PANEFLOW_SANDBOX_PROBE_CLAUDE";
 const PROBE_CODEX: &str = "PANEFLOW_SANDBOX_PROBE_CODEX";
 const PROBE_NEIGHBOR_DIR: &str = "PANEFLOW_SANDBOX_PROBE_NEIGHBOR_DIR";
+const PROBE_NEIGHBOR_FOLDER: &str = "PANEFLOW_SANDBOX_PROBE_NEIGHBOR_FOLDER";
+const SID_EVERY_SANDBOXED_PANE_USED_TO_SHARE: &str = "S-1-9-1347-0";
 const SANDBOX_SID_OVERRIDE: &str = "PANEFLOW_TEST_SANDBOX_SID";
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(120);
 const WINDOW_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
@@ -302,6 +304,11 @@ fn probe_inside_the_windows_sandbox() {
             json!({
                 "data_dir": outcome(std::fs::write(dir.join("planted-by-a-neighbor"), b"x")),
                 "temp": outcome(std::fs::write(dir.join("tmp").join("planted-by-a-neighbor"), b"x")),
+                "folder": outcome(std::fs::write(
+                    PathBuf::from(std::env::var_os(PROBE_NEIGHBOR_FOLDER).unwrap())
+                        .join("planted-by-a-neighbor"),
+                    b"x",
+                )),
             })
         }),
     });
@@ -327,6 +334,39 @@ fn wait_for(path: &Path, host: &SessionHost, session: &str) -> Value {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn access_list(folder: &Path, change: &str) -> String {
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "$ErrorActionPreference = 'Stop'; $list = [IO.Directory]::GetAccessControl($env:PROBED); {change}; $list.Sddl"
+        ))
+        .env("PROBED", folder)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn is_open_to_a_sandbox(folder: &Path) -> bool {
+    access_list(folder, "").contains(paneflow_home::SANDBOX_SID_PREFIX)
+}
+
+fn grant_as_an_earlier_version_did(folder: &Path) {
+    let granted = access_list(
+        folder,
+        &format!(
+            "$sid = [Security.Principal.SecurityIdentifier]'{SID_EVERY_SANDBOXED_PANE_USED_TO_SHARE}'; \
+             $list.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')); \
+             [IO.Directory]::SetAccessControl($env:PROBED, $list)"
+        ),
+    );
+    assert!(
+        granted.contains(SID_EVERY_SANDBOXED_PANE_USED_TO_SHARE),
+        "{granted}"
+    );
 }
 
 fn probe_shell() -> String {
@@ -393,8 +433,16 @@ impl Fixture {
         &self,
         env: BTreeMap<String, String>,
     ) -> Result<paneflow_host::SessionSummary, HostError> {
+        self.create_in(Some(self.cwd.path()), env)
+    }
+
+    fn create_in(
+        &self,
+        cwd: Option<&Path>,
+        env: BTreeMap<String, String>,
+    ) -> Result<paneflow_host::SessionSummary, HostError> {
         self.host.create(CreateSession {
-            cwd: Some(self.cwd.path().display().to_string()),
+            cwd: cwd.map(|cwd| cwd.display().to_string()),
             shell: Some(probe_shell()),
             args: vec![
                 "--exact".into(),
@@ -438,9 +486,14 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
         owner_only.as_path(),
         window_endpoint.as_path(),
     ];
-    let neighbor_out = fixture.cwd.path().join("neighbor-probe.json");
+    grant_as_an_earlier_version_did(fixture.outside.path());
+    let neighbor_cwd = tempfile::Builder::new().prefix("pfn").tempdir().unwrap();
+    let neighbor_out = neighbor_cwd.path().join("neighbor-probe.json");
     let neighbor = fixture
-        .create(fixture.probe_env(&neighbor_out, &shared))
+        .create_in(
+            Some(neighbor_cwd.path()),
+            fixture.probe_env(&neighbor_out, &shared),
+        )
         .unwrap()
         .manifest
         .session
@@ -452,6 +505,10 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     env.insert(
         PROBE_NEIGHBOR_DIR.to_string(),
         neighbor_data.display().to_string(),
+    );
+    env.insert(
+        PROBE_NEIGHBOR_FOLDER.to_string(),
+        neighbor_cwd.path().display().to_string(),
     );
     let tools = std::env::var_os(TOOLS_REPORT);
     if tools.is_some() {
@@ -471,12 +528,18 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     }
     let restricting = report["restricted_sids"].as_array().unwrap();
     assert_eq!(
-        restricting[..2],
-        [
-            json!(paneflow_home::pane_sandbox_sid(&session)),
-            json!(paneflow_home::SANDBOX_SHARED_SID)
-        ],
+        restricting[0],
+        json!(paneflow_home::pane_sandbox_sid(&session)),
         "{report}"
+    );
+    let folder_sid = restricting[1].as_str().unwrap();
+    assert!(
+        access_list(fixture.cwd.path(), "").contains(folder_sid),
+        "the second is the pane's own folder: {report}"
+    );
+    assert!(
+        !access_list(neighbor_cwd.path(), "").contains(folder_sid),
+        "and no other folder: {report}"
     );
     assert_eq!(restricting.len(), 4, "{report}");
     assert!(
@@ -528,7 +591,7 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
     assert_eq!(
         report["outside_write"],
         json!(ERROR_ACCESS_DENIED),
-        "{report}"
+        "a grant an earlier version left behind opens nothing to a new pane: {report}"
     );
     assert_eq!(report["child_pipe"], json!("child-ran"), "{report}");
     assert_eq!(
@@ -536,6 +599,96 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
         json!(ERROR_ACCESS_DENIED),
         "a named pipe made in the sandbox without an access list gets the pipe file system's default, which no restricting SID may write; libuv makes its child pipes that way, so Node and Bun cannot start a piped child and Windows stays unsupported (US-033): {report}"
     );
+}
+
+#[test]
+fn a_sandboxed_windows_pane_never_opens_the_home_folder_or_paneflow_to_its_programs() {
+    let profiles = tempfile::Builder::new().prefix("pfu").tempdir().unwrap();
+    let user = profiles.path().join("someone");
+    let keys = user.join(".ssh");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("config"), b"x").unwrap();
+    unsafe {
+        std::env::set_var("USERPROFILE", &user);
+    }
+    let fixture = Fixture::open();
+    let link = fixture.outside.path().join("link");
+    let made = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([&link, &user])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let shouted = PathBuf::from(user.display().to_string().to_uppercase());
+    let scripts = paneflow_home::lua_dir_in(fixture.home.path());
+    std::fs::create_dir_all(&scripts).unwrap();
+    let gone = fixture.outside.path().join("gone");
+    for (asked, named, why) in [
+        (None, user.as_path(), "it is your home folder"),
+        (
+            Some(user.as_path()),
+            user.as_path(),
+            "it is your home folder",
+        ),
+        (
+            Some(shouted.as_path()),
+            shouted.as_path(),
+            "it is your home folder",
+        ),
+        (
+            Some(link.as_path()),
+            link.as_path(),
+            "it is your home folder",
+        ),
+        (
+            Some(profiles.path()),
+            profiles.path(),
+            "it holds your home folder",
+        ),
+        (
+            Some(fixture.home.path()),
+            fixture.home.path(),
+            "it is Paneflow's own folder",
+        ),
+        (
+            Some(scripts.as_path()),
+            scripts.as_path(),
+            "it is inside Paneflow's own folder",
+        ),
+        (Some(gone.as_path()), gone.as_path(), "it cannot be opened"),
+    ] {
+        let (session, reason) = match fixture.create_in(asked, BTreeMap::new()) {
+            Err(HostError::SpawnFailed { session, reason }) => (session, reason),
+            other => panic!("a sandboxed pane must not start in {asked:?}: {other:?}"),
+        };
+        for expected in [named.display().to_string().as_str(), why, "project folder"] {
+            assert!(
+                reason.contains(expected),
+                "{expected:?} is not in {reason:?}"
+            );
+        }
+        let kept = fixture.host.inspect(&session).unwrap();
+        assert!(!kept.live);
+        assert_eq!(
+            kept.reconnection(&fixture.host.identity().host_instance),
+            paneflow_host::SessionReconnection::Failed {
+                reason: reason.clone()
+            },
+            "the window reads the reason from the pane that failed"
+        );
+        match fixture.host.restart(&session, None) {
+            Err(HostError::SpawnFailed { reason: again, .. }) => assert_eq!(again, reason),
+            other => panic!("a restart must not start it either: {other:?}"),
+        }
+    }
+    for untouched in [profiles.path(), &user, &keys, fixture.home.path(), &scripts] {
+        assert!(!is_open_to_a_sandbox(untouched), "{}", untouched.display());
+    }
+    let worktree = fixture.home.path().join("worktrees").join("app").join("w");
+    std::fs::create_dir_all(&worktree).unwrap();
+    fixture.create_in(Some(&worktree), BTreeMap::new()).unwrap();
+    assert!(is_open_to_a_sandbox(&worktree));
+    assert!(!is_open_to_a_sandbox(worktree.parent().unwrap()));
 }
 
 #[test]

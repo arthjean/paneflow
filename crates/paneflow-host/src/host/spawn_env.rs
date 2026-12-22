@@ -13,6 +13,16 @@ pub(super) fn resolve_cwd(requested: Option<&str>) -> PathBuf {
     dirs_home().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+pub(super) fn launch_cwd(requested: Option<&str>, sandboxed: bool) -> PathBuf {
+    if cfg!(windows)
+        && sandboxed
+        && let Some(asked) = requested.map(str::trim).filter(|asked| !asked.is_empty())
+    {
+        return PathBuf::from(asked);
+    }
+    resolve_cwd(requested)
+}
+
 fn dirs_home() -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = std::env::var_os("USERPROFILE");

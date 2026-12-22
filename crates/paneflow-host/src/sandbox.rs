@@ -6,6 +6,7 @@ mod linux;
 mod macos;
 #[cfg(windows)]
 mod windows;
+mod workdir;
 
 pub const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
 
@@ -64,15 +65,17 @@ impl SandboxPlan {
     pub fn wrap(&self, shell: &str, args: &[String]) -> Result<Wrapped, String> {
         #[cfg(target_os = "linux")]
         {
+            workdir::admit(self)?;
             linux::wrap(self, shell, args)
         }
         #[cfg(target_os = "macos")]
         {
+            workdir::admit(self)?;
             macos::wrap(self, shell, args)
         }
         #[cfg(windows)]
         {
-            windows::wrap(self, shell, args)
+            windows::wrap(self, &workdir::admit(self)?, shell, args)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
@@ -190,6 +193,7 @@ pub struct ExecArgs {
     pub scope_pathname_unix: bool,
     pub unix_allow: Vec<PathBuf>,
     pub session: Option<String>,
+    pub folder_sid: Option<String>,
     pub command: Vec<std::ffi::OsString>,
 }
 
@@ -209,6 +213,13 @@ impl ExecArgs {
                         .and_then(|value| value.into_string().ok())
                         .ok_or("--session needs a session id")?;
                     parsed.session = Some(session);
+                }
+                Some("--folder-sid") => {
+                    let sid = args
+                        .next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or("--folder-sid needs a SID")?;
+                    parsed.folder_sid = Some(sid);
                 }
                 Some("--") => {
                     parsed.command = args.collect();
@@ -236,6 +247,10 @@ impl ExecArgs {
             args.push("--session".into());
             args.push(session.clone());
         }
+        if let Some(sid) = &self.folder_sid {
+            args.push("--folder-sid".into());
+            args.push(sid.clone());
+        }
         args.push("--".into());
         args.extend(
             self.command
@@ -256,6 +271,7 @@ mod tests {
             scope_pathname_unix: true,
             unix_allow: vec![PathBuf::from("/a/b")],
             session: Some("s-1".into()),
+            folder_sid: Some("S-1-9-1347-2-1".into()),
             command: vec!["/bin/sh".into(), "-l".into()],
         };
         let rendered: Vec<std::ffi::OsString> =

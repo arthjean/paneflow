@@ -1638,7 +1638,7 @@ impl SessionHost {
             return Err(HostError::ShuttingDown);
         }
         let session = request.session.clone().unwrap_or_default();
-        let cwd = resolve_cwd(request.cwd.as_deref());
+        let cwd = launch_cwd(request.cwd.as_deref(), request.sandbox);
         let shell = match request
             .shell
             .as_deref()

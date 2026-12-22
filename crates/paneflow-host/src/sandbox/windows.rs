@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
+use super::workdir::Workdir;
 use super::{ExecArgs, SandboxPlan, Wrapped};
 
 const JOB_WAIT: Duration = Duration::from_secs(5);
@@ -122,7 +123,7 @@ fn grants_sandbox_access(acl: *const ACL, sid: PSID) -> bool {
     })
 }
 
-pub fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
+fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
     let sid = LocalSid::parse(sid)?;
     let name = wide(dir.as_os_str());
     let mut current: *mut ACL = std::ptr::null_mut();
@@ -199,10 +200,15 @@ pub fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
     outcome
 }
 
-pub fn wrap(plan: &SandboxPlan, shell: &str, args: &[String]) -> Result<Wrapped, String> {
+pub(super) fn wrap(
+    plan: &SandboxPlan,
+    workdir: &Workdir,
+    shell: &str,
+    args: &[String],
+) -> Result<Wrapped, String> {
     let helper = plan.helper.clone()?;
-    restricted_token(&plan.pane_sid)?;
-    grant_sandbox_access(&plan.cwd, paneflow_home::SANDBOX_SHARED_SID)?;
+    restricted_token(&plan.pane_sid, workdir.sid())?;
+    grant_sandbox_access(workdir.path(), workdir.sid())?;
     let temp = plan.session_data_dir.join(PANE_TEMP_DIR_NAME);
     std::fs::create_dir_all(&temp)
         .map_err(|error| format!("cannot prepare {} for the sandbox: {error}", temp.display()))?;
@@ -211,6 +217,7 @@ pub fn wrap(plan: &SandboxPlan, shell: &str, args: &[String]) -> Result<Wrapped,
         scope_pathname_unix: false,
         unix_allow: Vec::new(),
         session: Some(plan.session.clone()),
+        folder_sid: Some(workdir.sid().to_string()),
         command: std::iter::once(OsString::from(shell))
             .chain(args.iter().map(OsString::from))
             .collect(),
@@ -390,17 +397,17 @@ fn pane_default_dacl(user: PSID, pane: PSID) -> Result<Vec<u64>, String> {
     Ok(acl)
 }
 
-fn restricted_token(pane_sid: &str) -> Result<OwnedHandle, String> {
+fn restricted_token(pane_sid: &str, folder_sid: &str) -> Result<OwnedHandle, String> {
     let own = open_own_token(
         TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT,
     )?;
     let pane = LocalSid::parse(pane_sid)?;
-    let shared = LocalSid::parse(paneflow_home::SANDBOX_SHARED_SID)?;
+    let folder = LocalSid::parse(folder_sid)?;
     let user = TokenInformation::user(own.0)?;
     let logon = TokenInformation::logon(own.0)?;
     let everyone = LocalSid::parse(EVERYONE_SID)?;
     let restricting =
-        [pane.0, shared.0, logon.first_group_sid(), everyone.0].map(|sid| SID_AND_ATTRIBUTES {
+        [pane.0, folder.0, logon.first_group_sid(), everyone.0].map(|sid| SID_AND_ATTRIBUTES {
             Sid: sid,
             Attributes: 0,
         });
@@ -447,8 +454,12 @@ fn run(args: &ExecArgs) -> Result<u32, String> {
         .session
         .as_deref()
         .ok_or("the sandbox helper needs --session")?;
+    let folder_sid = args
+        .folder_sid
+        .as_deref()
+        .ok_or("the sandbox helper needs --folder-sid")?;
     wait_until_contained()?;
-    let token = restricted_token(&paneflow_home::pane_sandbox_sid(session))?;
+    let token = restricted_token(&paneflow_home::pane_sandbox_sid(session), folder_sid)?;
     if unsafe { SetConsoleCtrlHandler(Some(leave_console_events_to_the_shell), 1) } == 0 {
         return Err(last_error("cannot leave console events to the shell"));
     }
@@ -508,11 +519,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let nested = root.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
-        let shared = paneflow_home::SANDBOX_SHARED_SID;
-        assert_eq!(grant_sandbox_access(root.path(), shared), Ok(true));
-        assert_eq!(grant_sandbox_access(root.path(), shared), Ok(false));
+        let folder = &paneflow_home::folder_sandbox_sid(b"folder");
+        assert_eq!(grant_sandbox_access(root.path(), folder), Ok(true));
+        assert_eq!(grant_sandbox_access(root.path(), folder), Ok(false));
         assert_eq!(
-            grant_sandbox_access(&nested, shared),
+            grant_sandbox_access(&nested, folder),
             Ok(false),
             "a directory inheriting the grant needs no rewrite of its tree"
         );
@@ -520,7 +531,9 @@ mod tests {
 
     #[test]
     fn a_token_with_an_invalid_pane_sid_is_refused_with_the_os_error() {
-        let refused = restricted_token("S-1-not-a-sid").err().unwrap();
+        let refused = restricted_token("S-1-not-a-sid", "S-1-9-1347-2-1")
+            .err()
+            .unwrap();
         assert!(refused.contains("S-1-not-a-sid"), "{refused}");
         assert!(
             refused.contains(&std::io::Error::from_raw_os_error(1337).to_string()),

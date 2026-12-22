@@ -14,8 +14,8 @@ pub use endpoint::{
 };
 
 pub use pane::{
-    PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SHARED_SID,
-    SANDBOX_SID_PREFIX, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
+    PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SID_PREFIX,
+    folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,
     pane_endpoint_from, pane_endpoint_path, pane_sandbox_sid, panes_dir_in,
 };
 pub use read::{
@@ -139,8 +139,12 @@ pub fn kept_worktrees_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("kept-worktrees.json"))
 }
 
+pub fn worktrees_dir_in(home: &Path) -> PathBuf {
+    home.join("worktrees")
+}
+
 pub fn worktrees_dir() -> Option<PathBuf> {
-    paneflow_home().map(|home| home.join("worktrees"))
+    paneflow_home().map(|home| worktrees_dir_in(&home))
 }
 
 pub fn space_avatars_dir() -> Option<PathBuf> {

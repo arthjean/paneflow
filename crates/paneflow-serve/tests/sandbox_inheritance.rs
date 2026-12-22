@@ -300,6 +300,55 @@ fn a_sandboxed_pane_resumed_by_a_new_server_still_starts_only_sandboxed_panes() 
     bench.assert_refused_as_sandboxed(&parent);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_saved_sandboxed_pane_in_the_home_folder_says_why_it_does_not_start_and_keeps_its_place() {
+    let user = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("USERPROFILE", user.path());
+    }
+    let mut bench = Bench::new();
+    bench.open_worker_with_a_plain_workspace();
+    let before = bench.sessions();
+    bench
+        .call(
+            &Principal::Window,
+            "surface.split",
+            json!({
+                "direction": "vertical",
+                "cwd": bench.tools.path(),
+                "env": {SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW}
+            }),
+        )
+        .unwrap();
+    let pane = bench.sessions().difference(&before).next().unwrap().clone();
+    let placed = |bench: &Bench| {
+        bench
+            .call(&Principal::Window, "layout.view", json!({}))
+            .unwrap()
+            .to_string()
+            .contains(pane.as_str())
+    };
+    assert!(placed(&bench));
+    bench.close_core();
+    let path = paneflow_host::manifest::manifest_path(bench.home.path(), &pane);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["cwd"] = json!(user.path());
+    std::fs::write(&path, saved.to_string()).unwrap();
+    for _ in 0..2 {
+        bench.open_core();
+        bench.open_worker();
+        match bench.core().restart(&pane, None) {
+            Err(HostError::SpawnFailed { reason, .. }) => {
+                assert!(reason.contains("it is your home folder"), "{reason}");
+            }
+            other => panic!("a sandboxed pane must not start in the home folder: {other:?}"),
+        }
+        assert!(placed(&bench), "the refused pane left the layout");
+        bench.close_core();
+    }
+}
+
 #[test]
 fn a_pane_the_server_no_longer_knows_counts_as_sandboxed() {
     let mut bench = Bench::new();

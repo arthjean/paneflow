@@ -27,8 +27,6 @@ pub const PANE_CONTEXT_ENV: &[&str] = &[
 
 pub const SANDBOX_SID_PREFIX: &str = "S-1-9-1347";
 
-pub const SANDBOX_SHARED_SID: &str = "S-1-9-1347-0";
-
 pub fn panes_dir_in(home: &Path) -> PathBuf {
     home.join(PANES_DIR_NAME)
 }
@@ -37,8 +35,8 @@ pub fn pane_dir_in(home: &Path, session: &str) -> PathBuf {
     panes_dir_in(home).join(pane_dir_name(session))
 }
 
-fn session_digest(session: &str) -> u128 {
-    Sha256::digest(session.as_bytes())
+fn leading_digest_bits(identity: &[u8]) -> u128 {
+    Sha256::digest(identity)
         .iter()
         .take(16)
         .fold(0, |bits, byte| bits << 8 | u128::from(*byte))
@@ -46,7 +44,7 @@ fn session_digest(session: &str) -> u128 {
 
 fn pane_dir_name(session: &str) -> String {
     const CASE_INSENSITIVE_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let digest = session_digest(session);
+    let digest = leading_digest_bits(session.as_bytes());
     (1..=16)
         .map(|letter| digest >> (128 - 5 * letter) & 31)
         .map(|index| char::from(CASE_INSENSITIVE_ALPHABET[index as usize]))
@@ -139,9 +137,17 @@ pub fn pane_endpoint_for_current_home() -> Option<PathBuf> {
 }
 
 pub fn pane_sandbox_sid(session: &str) -> String {
-    let digest = session_digest(session);
+    sandbox_sid(1, session.as_bytes())
+}
+
+pub fn folder_sandbox_sid(identity: &[u8]) -> String {
+    sandbox_sid(2, identity)
+}
+
+fn sandbox_sid(kind: u32, identity: &[u8]) -> String {
+    let digest = leading_digest_bits(identity);
     let [a, b, c, d] = [96, 64, 32, 0].map(|shift| (digest >> shift) as u32);
-    format!("{SANDBOX_SID_PREFIX}-1-{a}-{b}-{c}-{d}")
+    format!("{SANDBOX_SID_PREFIX}-{kind}-{a}-{b}-{c}-{d}")
 }
 
 #[cfg(test)]
@@ -268,6 +274,6 @@ mod tests {
         );
         assert_eq!(sid, pane_sandbox_sid(SESSION));
         assert_ne!(sid, pane_sandbox_sid("another-session"));
-        assert_ne!(sid, SANDBOX_SHARED_SID);
+        assert_ne!(sid, folder_sandbox_sid(SESSION.as_bytes()));
     }
 }

@@ -246,6 +246,7 @@ pub fn bwrap_args(plan: &SandboxPlan, helper: &Path, shell: &str, args: &[String
         scope_pathname_unix: plan.scope_pathname_unix,
         unix_allow,
         session: Some(plan.session.clone()),
+        folder_sid: None,
         command: std::iter::once(OsString::from(shell))
             .chain(args.iter().map(OsString::from))
             .collect(),

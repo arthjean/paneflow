@@ -477,6 +477,9 @@ pub(super) fn close_unlaunched_attempt(
 }
 
 pub(super) fn restart_cwd(prior: &SessionManifest) -> PathBuf {
+    if prior.launch.sandbox {
+        return super::launch_cwd(Some(&prior.cwd), true);
+    }
     let resumed = prior
         .current_cwd
         .as_deref()

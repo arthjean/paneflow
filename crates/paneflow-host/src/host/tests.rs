@@ -3988,6 +3988,37 @@ fn a_launch_that_fails_after_its_session_was_removed_closes_the_pane_endpoint() 
     assert!(!host.pane_endpoint_open(&removed));
 }
 
+#[test]
+fn a_sandboxed_pane_restarts_in_the_folder_it_was_launched_in_whatever_it_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let launched_in = tempfile::tempdir().unwrap();
+    let reported = tempfile::tempdir().unwrap();
+    let exited = SessionLifecycle::Exited {
+        code: 0,
+        signal: None,
+    };
+    let session = finished_manifest(home.path(), &WorkspaceId::new(), exited, now_ms());
+    let path = crate::manifest::manifest_path(home.path(), &session);
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["launch"]["sandbox"] = json!(true);
+    stored["cwd"] = json!(launched_in.path());
+    stored["current_cwd"] = json!(reported.path());
+    std::fs::write(&path, stored.to_string()).unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    #[cfg(windows)]
+    host.use_sandbox_helper(std::env::var_os("ComSpec").unwrap().into());
+
+    let _ = host.restart(&session, None);
+
+    assert_eq!(
+        host.inspect(&session).unwrap().manifest.cwd,
+        launched_in.path().display().to_string(),
+        "a program in the pane chooses what it reports, so a report must not choose what the sandbox opens"
+    );
+    let _ = host.request_shutdown(true);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_sandboxed_pane_restarted_while_its_endpoint_closes_on_a_connected_client_gets_it_back() {
