@@ -18,6 +18,7 @@ mod sandboxed_pane_endpoint;
 mod worker_agent_actions;
 mod worker_agent_prompts;
 mod worker_agent_status;
+mod worker_batch_launch;
 mod worker_config;
 mod worker_follow;
 mod worker_launch;

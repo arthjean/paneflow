@@ -72,9 +72,33 @@ struct Core {
     logged_causes: HashSet<String>,
     host_work: VecDeque<HostWork>,
     launching: HashMap<SessionId, Instant>,
+    unplaced: HashSet<SessionId>,
     writes: u64,
     closed: bool,
     views: crate::workspace_views::ViewBook,
+}
+
+impl Core {
+    fn sessions_to_keep(&mut self) -> HashSet<SessionId> {
+        let mut kept = layout_sessions(self.model.state());
+        self.launching.retain(|session, started| {
+            !kept.contains(session) && started.elapsed() < LAUNCH_BIND_GRACE
+        });
+        kept.extend(self.launching.keys().cloned());
+        kept.extend(self.unplaced.iter().cloned());
+        kept.extend(self.model.undo_history().held_sessions());
+        kept
+    }
+
+    fn settle_launch(&mut self, session: &SessionId) {
+        self.launching.remove(session);
+        self.unplaced.remove(session);
+    }
+}
+
+pub struct SessionPlaces {
+    pub shown: HashMap<String, (u64, u64)>,
+    pub awaited: HashSet<String>,
 }
 
 pub struct LayoutAuthority {
@@ -92,9 +116,10 @@ pub struct LayoutAuthority {
 
 pub struct ApplyOutcome {
     pub applied: AppliedOp,
-    pub events: Vec<PublishedEvent>,
     pub launch_error: Option<ServeError>,
 }
+
+pub type LogEvents<'a> = &'a dyn Fn(&[PublishedEvent]);
 
 pub const PLACEHOLDER_FLOOR: u64 = 1 << 52;
 
@@ -137,35 +162,214 @@ struct Attempt<'a> {
     launches_here: bool,
 }
 
+#[derive(Clone)]
+struct Launch {
+    surface: SurfaceId,
+    named: Option<SessionId>,
+    inputs: LaunchInputs,
+}
+
+fn launches_of(
+    state: &paneflow_layout::State,
+    spawns: &[SurfaceId],
+    detached_worktrees: &HashMap<SurfaceId, Option<String>>,
+) -> Vec<Launch> {
+    spawns
+        .iter()
+        .filter_map(|surface| {
+            let known = state.surface(*surface)?;
+            let inputs = crate::launcher::inputs_from_model(state, *surface).or_else(|| {
+                let worktree = detached_worktrees.get(surface)?;
+                let location = state.find_surface(*surface)?;
+                Some(crate::launcher::inputs_for_surface(
+                    &state.workspaces[location.workspace_index],
+                    worktree.as_deref(),
+                    &known.definition,
+                ))
+            })?;
+            Some(Launch {
+                surface: *surface,
+                named: known.session().cloned(),
+                inputs,
+            })
+        })
+        .collect()
+}
+
+fn workspace_of(
+    state: &paneflow_layout::State,
+    surface: SurfaceId,
+) -> Option<paneflow_layout::WorkspaceId> {
+    Some(state.find_surface(surface)?.workspace)
+}
+
 struct AheadSession {
     surface: SurfaceId,
+    workspace: Option<paneflow_layout::WorkspaceId>,
     session: SessionId,
     binds: bool,
 }
 
 #[derive(Default)]
-struct StartedAhead {
+struct LaunchesAhead {
+    link: Option<Box<dyn SessionLink>>,
     started: Vec<AheadSession>,
-    failed: Vec<SurfaceId>,
-    error: Option<ServeError>,
+    failed: Vec<(SurfaceId, ServeError)>,
 }
 
-impl StartedAhead {
-    fn take(&mut self, surface: SurfaceId) -> Option<AheadSession> {
+impl LaunchesAhead {
+    fn unattempted(&self, launches: &[Launch]) -> Vec<Launch> {
+        launches
+            .iter()
+            .filter(|launch| {
+                let surface = launch.surface;
+                !self.started.iter().any(|known| known.surface == surface)
+                    && !self.failed.iter().any(|(known, _)| *known == surface)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn take_started(&mut self, surface: SurfaceId) -> Option<AheadSession> {
         let index = self
             .started
             .iter()
             .position(|started| started.surface == surface)?;
         Some(self.started.swap_remove(index))
     }
+
+    fn take_failure(&mut self, surface: SurfaceId) -> Option<(SurfaceId, ServeError)> {
+        let index = self
+            .failed
+            .iter()
+            .position(|(known, _)| *known == surface)?;
+        Some(self.failed.swap_remove(index))
+    }
 }
 
-struct Committed {
+#[derive(Default)]
+struct BoundAhead {
     events: Vec<PublishedEvent>,
-    revision: u64,
-    late: Vec<SurfaceId>,
-    state: Option<paneflow_layout::State>,
+    sessions: Vec<(SurfaceId, SessionId)>,
     launch_error: Option<ServeError>,
+}
+
+fn not_started(failed: Vec<(SurfaceId, ServeError)>) -> Option<ServeError> {
+    let message = failed
+        .iter()
+        .map(|(surface, error)| {
+            format!(
+                "terminal {} did not start: {}",
+                surface.get(),
+                error.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let surface_ids: Vec<u64> = failed.iter().map(|(surface, _)| surface.get()).collect();
+    let (_, mut error) = failed.into_iter().next()?;
+    error.message = message;
+    if let Some(Value::Object(data)) = error.data.as_mut() {
+        data.insert("surface_ids".to_string(), json!(surface_ids));
+    }
+    Some(error)
+}
+
+struct BatchOp {
+    kind: String,
+    op: Op,
+}
+
+fn resolve_batch(
+    ops: Vec<Value>,
+    mut allocate: impl FnMut() -> u64,
+) -> Result<(Vec<BatchOp>, BTreeMap<u64, u64>), ServeError> {
+    let mut assigned = BTreeMap::new();
+    let mut resolved = Vec::with_capacity(ops.len());
+    for mut raw in ops {
+        let kind = op_kind(&raw);
+        let decode = |raw: Value| {
+            serde_json::from_value::<Op>(raw).map_err(|error| {
+                invalid_params(format!("the op {kind} is not a layout op: {error}"))
+            })
+        };
+        remap_placeholders(&mut raw, &assigned);
+        for id in decode(raw.clone())?.new_ids() {
+            if id < PLACEHOLDER_FLOOR || assigned.contains_key(&id) {
+                return Err(op_refused(
+                    &kind,
+                    OpError::Invalid,
+                    Some(format!(
+                        "new id {id} is not an unused placeholder; the server assigns every new id, so name each new element with its own id from {PLACEHOLDER_FLOOR} up"
+                    )),
+                ));
+            }
+            assigned.insert(id, allocate());
+        }
+        remap_placeholders(&mut raw, &assigned);
+        let op = decode(raw)?;
+        resolved.push(BatchOp { kind, op });
+    }
+    Ok((resolved, assigned))
+}
+
+struct BatchTrial {
+    model: Model,
+    applied: Vec<paneflow_layout::Applied>,
+    launches: Vec<Launch>,
+}
+
+fn try_batch(
+    core: &Core,
+    connection: ConnectionId,
+    ops: &[BatchOp],
+    assigned: &BTreeMap<u64, u64>,
+    now_ms: u64,
+    may_spawn: bool,
+) -> Result<BatchTrial, ServeError> {
+    let mut trial = core.model.clone();
+    for id in assigned.values() {
+        if !trial.reserve_exact(*id) {
+            return Err(refused(
+                OpError::Invalid.reason(),
+                format!("id {id} is already in use"),
+            ));
+        }
+    }
+    let mut applied_ops = Vec::with_capacity(ops.len());
+    let mut spawns = Vec::new();
+    let mut detached_worktrees = HashMap::new();
+    for BatchOp { kind, op } in ops {
+        if let Op::DetachPane { pane } = op
+            && let Some((workspace, tab)) = trial.state().find_placed_pane(*pane)
+            && let Some(pane) = trial.state().pane(*pane)
+        {
+            let worktree = &trial.state().workspaces[workspace].tabs[tab].worktree;
+            for surface in pane
+                .surfaces
+                .iter()
+                .filter(|surface| spawns.contains(&surface.id))
+            {
+                detached_worktrees.insert(surface.id, worktree.clone());
+            }
+        }
+        let applied = trial
+            .apply(op.clone(), now_ms)
+            .map_err(|error| op_refused(kind, error, refusal_cause(trial.state(), op, error)))?;
+        keeps_unsaved(core, connection, core.model.state(), trial.state())?;
+        spawns.extend(spawned_surfaces(&applied.effects));
+        applied_ops.push(applied);
+    }
+    if !may_spawn && held_layout(&trial).changes_what_launches_from(held_layout(&core.model)) {
+        return Err(orchestration_refused("layout.apply"));
+    }
+    let mut launches = launches_of(trial.state(), &spawns, &detached_worktrees);
+    launches.retain(|launch| launch.named.is_none());
+    Ok(BatchTrial {
+        model: trial,
+        applied: applied_ops,
+        launches,
+    })
 }
 
 fn refused(reason: &str, message: impl Into<String>) -> ServeError {
@@ -260,10 +464,6 @@ fn op_kind(op: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string()
-}
-
-fn encoded_kind(op: &Op) -> String {
-    serde_json::to_value(op).map_or_else(|_| "unknown".to_string(), |value| op_kind(&value))
 }
 
 fn refusal_cause(state: &paneflow_layout::State, op: &Op, error: OpError) -> Option<String> {
@@ -501,6 +701,7 @@ impl LayoutAuthority {
                 logged_causes: HashSet::new(),
                 host_work: VecDeque::new(),
                 launching: HashMap::new(),
+                unplaced: HashSet::new(),
                 writes: 0,
                 closed: false,
                 views,
@@ -755,6 +956,7 @@ impl LayoutAuthority {
         ids_from: Option<u64>,
         now_ms: u64,
         may_spawn: bool,
+        log_events: LogEvents<'_>,
     ) -> Result<ApplyOutcome, ServeError> {
         let kind = op_kind(&op);
         let op: Op = serde_json::from_value(op)
@@ -763,9 +965,8 @@ impl LayoutAuthority {
             self.forget_ended_holds();
         }
         let launches_here = connection == ConnectionId::INTERNAL || !self.is_attached(connection);
-        let mut link: Option<Box<dyn SessionLink>> = None;
-        let mut ahead: Option<StartedAhead> = None;
-        let committed: Result<Committed, ServeError> = loop {
+        let mut ahead = LaunchesAhead::default();
+        let committed = loop {
             let mut core = self.lock();
             let tried = self.try_op(
                 &mut core,
@@ -791,20 +992,13 @@ impl LayoutAuthority {
             {
                 break Err(orchestration_refused("layout.apply"));
             }
-            if !spawns.is_empty() {
-                let Some(open) = link.as_mut() else {
-                    drop(core);
-                    match self.starter.connect() {
-                        Ok(connected) => link = Some(connected),
-                        Err(error) => break Err(launch_refused(&error)),
-                    }
-                    continue;
-                };
-                if ahead.is_none() {
-                    let state = trial.state().clone();
-                    drop(core);
-                    ahead = Some(self.start_ahead(open.as_mut(), &state, &spawns));
-                    continue;
+            let launches = launches_of(trial.state(), &spawns, &HashMap::new());
+            let unattempted = ahead.unattempted(&launches);
+            if !unattempted.is_empty() {
+                drop(core);
+                match self.start_ahead(trial.state(), unattempted, &mut ahead) {
+                    Ok(()) => continue,
+                    Err(error) => break Err(error),
                 }
             }
             core.model = trial;
@@ -812,115 +1006,26 @@ impl LayoutAuthority {
                 Self::queue_effect(&mut core, effect);
             }
             let mut events = published_events(&applied.events, &applied.scopes, applied.revision);
-            let mut revision = applied.revision;
-            let mut late = Vec::new();
-            let mut launch_error = None;
-            if let Some(ahead) = ahead.as_mut() {
-                launch_error = ahead.error.take();
-                for surface in &spawns {
-                    match ahead.take(*surface) {
-                        Some(started) => {
-                            core.launching.remove(&started.session);
-                            if !started.binds {
-                                continue;
-                            }
-                            let bind = Op::BindSession {
-                                surface: *surface,
-                                session: started.session.clone(),
-                            };
-                            match core.model.apply(bind.clone(), now_ms) {
-                                Ok(bound) => {
-                                    for effect in &bound.effects {
-                                        Self::queue_effect(&mut core, effect);
-                                    }
-                                    revision = bound.revision;
-                                    events.extend(published_events(
-                                        &bound.events,
-                                        &bound.scopes,
-                                        bound.revision,
-                                    ));
-                                }
-                                Err(error) => {
-                                    let cause = refusal_cause(core.model.state(), &bind, error);
-                                    core.host_work.push_back(HostWork::Stop(started.session));
-                                    launch_error = Some(op_refused("bind_session", error, cause));
-                                }
-                            }
-                        }
-                        None if ahead.failed.contains(surface) => {}
-                        None => late.push(*surface),
-                    }
-                }
-                for unused in ahead.started.drain(..) {
-                    core.launching.remove(&unused.session);
-                    if unused.binds {
-                        core.host_work.push_back(HostWork::Stop(unused.session));
-                    }
-                }
-            }
+            let bound = Self::bind_ahead(&mut core, &launches, &mut ahead, now_ms);
+            events.extend(bound.events);
             Self::mark_dirty(&mut core);
             events.extend(Self::settle_views(&mut core));
-            let state = (!late.is_empty()).then(|| core.model.state().clone());
-            break Ok(Committed {
-                events,
-                revision,
-                late,
-                state,
-                launch_error,
+            log_events(&events);
+            break Ok(ApplyOutcome {
+                applied: AppliedOp {
+                    revision: core.model.revision(),
+                    events,
+                    revisions: None,
+                    ids: None,
+                },
+                launch_error: bound.launch_error,
             });
         };
-        let committed = match committed {
-            Ok(committed) => committed,
-            Err(error) => {
-                if let Some(ahead) = ahead {
-                    self.abandon(ahead);
-                }
-                return Err(error);
-            }
-        };
-        self.wake.notify_all();
-        let Committed {
-            mut events,
-            mut revision,
-            late,
-            state,
-            mut launch_error,
-        } = committed;
-        if let (Some(state), Some(link)) = (state, link.as_mut()) {
-            for surface in late {
-                let Some(inputs) = crate::launcher::inputs_from_model(&state, surface) else {
-                    continue;
-                };
-                let named = state
-                    .surface(surface)
-                    .and_then(|known| known.session().cloned());
-                let binds = named.is_none();
-                match self.start_session(
-                    link.as_mut(),
-                    &state,
-                    surface,
-                    named.unwrap_or_else(SessionId::new),
-                    inputs,
-                    binds,
-                ) {
-                    Ok(started) => {
-                        revision = started.revision;
-                        events.extend(started.events);
-                    }
-                    Err(error) => launch_error = Some(error),
-                }
-            }
+        if committed.is_err() {
+            Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
-        Ok(ApplyOutcome {
-            applied: AppliedOp {
-                revision,
-                events: events.clone(),
-                revisions: None,
-                ids: None,
-            },
-            events,
-            launch_error,
-        })
+        self.wake.notify_all();
+        committed
     }
 
     fn try_op(
@@ -995,45 +1100,107 @@ impl LayoutAuthority {
 
     fn start_ahead(
         &self,
-        link: &mut dyn SessionLink,
         state: &paneflow_layout::State,
-        spawns: &[SurfaceId],
-    ) -> StartedAhead {
-        let mut ahead = StartedAhead::default();
-        for surface in spawns {
-            let Some(inputs) = crate::launcher::inputs_from_model(state, *surface) else {
-                continue;
-            };
-            let named = state
-                .surface(*surface)
-                .and_then(|known| known.session().cloned());
+        launches: Vec<Launch>,
+        ahead: &mut LaunchesAhead,
+    ) -> Result<(), ServeError> {
+        let link = match &mut ahead.link {
+            Some(link) => link,
+            unopened => unopened.insert(
+                self.starter
+                    .connect()
+                    .map_err(|error| launch_refused(&error))?,
+            ),
+        };
+        for Launch {
+            surface,
+            named,
+            inputs,
+        } in launches
+        {
             let binds = named.is_none();
             let session = named.unwrap_or_default();
-            match self.create_session(link, state, *surface, session.clone(), inputs) {
+            self.lock().unplaced.insert(session.clone());
+            match self.create_session(link.as_mut(), state, surface, session.clone(), inputs) {
                 Ok(_) => ahead.started.push(AheadSession {
-                    surface: *surface,
+                    surface,
+                    workspace: workspace_of(state, surface),
                     session,
                     binds,
                 }),
                 Err(error) => {
-                    ahead.failed.push(*surface);
-                    ahead.error = Some(error);
+                    let mut core = self.lock();
+                    core.settle_launch(&session);
+                    if binds {
+                        core.host_work.push_back(HostWork::Stop(session));
+                    }
+                    ahead.failed.push((surface, error));
                 }
             }
         }
-        ahead
+        Ok(())
     }
 
-    fn abandon(&self, ahead: StartedAhead) {
-        let mut core = self.lock();
-        for unused in ahead.started {
-            core.launching.remove(&unused.session);
+    fn bind_ahead(
+        core: &mut Core,
+        launches: &[Launch],
+        ahead: &mut LaunchesAhead,
+        now_ms: u64,
+    ) -> BoundAhead {
+        let mut bound = BoundAhead::default();
+        let mut failed = Vec::new();
+        for Launch { surface, .. } in launches {
+            let Some(started) = ahead.take_started(*surface) else {
+                failed.extend(ahead.take_failure(*surface));
+                continue;
+            };
+            core.settle_launch(&started.session);
+            let workspace = workspace_of(core.model.state(), *surface);
+            if let Some(workspace) = workspace.filter(|_| workspace != started.workspace) {
+                let moved = Effect::Rehome {
+                    session: started.session.clone(),
+                    workspace,
+                };
+                Self::queue_effect(core, &moved);
+            }
+            if !started.binds {
+                continue;
+            }
+            let bind = Op::BindSession {
+                surface: *surface,
+                session: started.session.clone(),
+            };
+            match core.model.apply(bind.clone(), now_ms) {
+                Ok(applied) => {
+                    for effect in &applied.effects {
+                        Self::queue_effect(core, effect);
+                    }
+                    bound.events.extend(published_events(
+                        &applied.events,
+                        &applied.scopes,
+                        applied.revision,
+                    ));
+                    bound.sessions.push((*surface, started.session));
+                }
+                Err(error) => {
+                    let cause = refusal_cause(core.model.state(), &bind, error);
+                    core.host_work.push_back(HostWork::Stop(started.session));
+                    failed.push((*surface, op_refused("bind_session", error, cause)));
+                }
+            }
+        }
+        Self::discard_ahead(core, ahead);
+        bound.launch_error = not_started(failed);
+        bound
+    }
+
+    fn discard_ahead(core: &mut Core, ahead: &mut LaunchesAhead) {
+        for unused in ahead.started.drain(..) {
+            core.settle_launch(&unused.session);
             if unused.binds {
                 core.host_work.push_back(HostWork::Stop(unused.session));
             }
         }
-        drop(core);
-        self.wake.notify_all();
     }
 
     fn create_session(
@@ -1077,72 +1244,6 @@ impl LayoutAuthority {
             return Err(error);
         }
         Ok(prepared.notices)
-    }
-
-    fn start_session(
-        &self,
-        link: &mut dyn SessionLink,
-        state: &paneflow_layout::State,
-        surface: SurfaceId,
-        session: SessionId,
-        inputs: LaunchInputs,
-        bind: bool,
-    ) -> Result<Launched, ServeError> {
-        let notices = self.create_session(link, state, surface, session.clone(), inputs)?;
-        if !bind {
-            return Ok(Launched {
-                revision: self.lock().model.revision(),
-                events: Vec::new(),
-                notices,
-            });
-        }
-        let bound = self.apply_internal(Op::BindSession {
-            surface,
-            session: session.clone(),
-        });
-        {
-            let mut core = self.lock();
-            core.launching.remove(&session);
-            if bound.is_err() {
-                core.host_work.push_back(HostWork::Stop(session));
-            }
-        }
-        self.wake.notify_all();
-        let (applied, events) = bound?;
-        Ok(Launched {
-            revision: applied.revision,
-            events,
-            notices,
-        })
-    }
-
-    fn apply_internal(&self, op: Op) -> Result<(AppliedOp, Vec<PublishedEvent>), ServeError> {
-        let mut core = self.lock();
-        let kind = encoded_kind(&op);
-        let applied = match core.model.apply(op.clone(), crate::state::now_ms()) {
-            Ok(applied) => applied,
-            Err(error) => {
-                let cause = refusal_cause(core.model.state(), &op, error);
-                return Err(op_refused(&kind, error, cause));
-            }
-        };
-        for effect in &applied.effects {
-            Self::queue_effect(&mut core, effect);
-        }
-        Self::mark_dirty(&mut core);
-        let mut events = published_events(&applied.events, &applied.scopes, applied.revision);
-        events.extend(Self::settle_views(&mut core));
-        drop(core);
-        self.wake.notify_all();
-        Ok((
-            AppliedOp {
-                revision: applied.revision,
-                events: events.clone(),
-                revisions: None,
-                ids: None,
-            },
-            events,
-        ))
     }
 
     pub fn launch(
@@ -1204,7 +1305,12 @@ impl LayoutAuthority {
             .starter
             .connect()
             .map_err(|error| launch_refused(&error))?;
-        self.start_session(link.as_mut(), &state, surface, session, inputs, false)
+        let notices = self.create_session(link.as_mut(), &state, surface, session, inputs)?;
+        Ok(Launched {
+            revision: self.revision(),
+            events: Vec::new(),
+            notices,
+        })
     }
 
     pub fn sweep(
@@ -1244,12 +1350,7 @@ impl LayoutAuthority {
             .collect();
         let (held, sweep_live) = {
             let mut core = self.lock();
-            let mut held = layout_sessions(core.model.state());
-            core.launching.retain(|session, started| {
-                !held.contains(session) && started.elapsed() < LAUNCH_BIND_GRACE
-            });
-            held.extend(core.launching.keys().cloned());
-            held.extend(core.model.undo_history().held_sessions());
+            let held = core.sessions_to_keep();
             let sweep_live =
                 params.live && core.live_sweep_due && !matches!(core.loaded, Loaded::Unreadable(_));
             if sweep_live {
@@ -1419,6 +1520,14 @@ impl LayoutAuthority {
         (view, events)
     }
 
+    pub fn session_places(&self) -> SessionPlaces {
+        let core = self.lock();
+        SessionPlaces {
+            shown: crate::workspace_views::session_bindings(core.model.state()),
+            awaited: core.unplaced.iter().map(ToString::to_string).collect(),
+        }
+    }
+
     pub fn detached_inventory(
         &self,
         workspace_id: u64,
@@ -1503,6 +1612,7 @@ impl LayoutAuthority {
         ops: Vec<Value>,
         now_ms: u64,
         may_spawn: bool,
+        log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
         if ops.is_empty() {
             return Err(invalid_params("ops must hold at least one layout op"));
@@ -1510,64 +1620,43 @@ impl LayoutAuthority {
         if ops.iter().any(|op| op_kind(op) == "undo_close") {
             self.forget_ended_holds();
         }
-        let mut assigned: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut ahead = LaunchesAhead::default();
+        let committed =
+            self.commit_batch(connection, ops, now_ms, may_spawn, &mut ahead, log_events);
+        if committed.is_err() {
+            Self::discard_ahead(&mut self.lock(), &mut ahead);
+        }
+        self.wake.notify_all();
+        committed
+    }
+
+    fn commit_batch(
+        &self,
+        connection: ConnectionId,
+        ops: Vec<Value>,
+        now_ms: u64,
+        may_spawn: bool,
+        ahead: &mut LaunchesAhead,
+        log_events: LogEvents<'_>,
+    ) -> Result<BatchOutcome, ServeError> {
         let mut core = self.lock();
         self.reload_if_rewritten_unattached(&mut core);
-        let mut trial = core.model.clone();
-        let mut applied_ops = Vec::new();
-        let mut spawns = Vec::new();
-        let mut detached_worktrees = HashMap::new();
-        for mut raw in ops {
-            let kind = op_kind(&raw);
-            remap_placeholders(&mut raw, &assigned);
-            let named: Op = serde_json::from_value(raw.clone()).map_err(|error| {
-                invalid_params(format!("the op {kind} is not a layout op: {error}"))
-            })?;
-            for id in named.new_ids() {
-                if id < PLACEHOLDER_FLOOR || assigned.contains_key(&id) {
-                    return Err(op_refused(
-                        &kind,
-                        OpError::Invalid,
-                        Some(format!(
-                            "new id {id} is not an unused placeholder; the server assigns every new id, so name each new element with its own id from {PLACEHOLDER_FLOOR} up"
-                        )),
-                    ));
-                }
-                assigned.insert(id, trial.reserve());
+        let source = core.model.ids();
+        let (ops, assigned) = resolve_batch(ops, || source.allocate())?;
+        let trial = loop {
+            let trial = try_batch(&core, connection, &ops, &assigned, now_ms, may_spawn)?;
+            let unattempted = ahead.unattempted(&trial.launches);
+            if unattempted.is_empty() {
+                break trial;
             }
-            remap_placeholders(&mut raw, &assigned);
-            let op: Op = serde_json::from_value(raw).map_err(|error| {
-                invalid_params(format!("the op {kind} is not a layout op: {error}"))
-            })?;
-            if let Op::DetachPane { pane } = &op
-                && let Some((workspace, tab)) = trial.state().find_placed_pane(*pane)
-                && let Some(pane) = trial.state().pane(*pane)
-            {
-                let worktree = &trial.state().workspaces[workspace].tabs[tab].worktree;
-                for surface in pane
-                    .surfaces
-                    .iter()
-                    .filter(|surface| spawns.contains(&surface.id))
-                {
-                    detached_worktrees.insert(surface.id, worktree.clone());
-                }
-            }
-            let ids = trial.ids();
-            let applied = trial
-                .apply_with_ids(op.clone(), now_ms, &ids)
-                .map_err(|error| {
-                    op_refused(&kind, error, refusal_cause(trial.state(), &op, error))
-                })?;
-            keeps_unsaved(&core, connection, core.model.state(), trial.state())?;
-            spawns.extend(spawned_surfaces(&applied.effects));
-            applied_ops.push(applied);
-        }
-        if !may_spawn && held_layout(&trial).changes_what_launches_from(held_layout(&core.model)) {
-            return Err(orchestration_refused("layout.apply"));
-        }
-        core.model = trial;
+            drop(core);
+            self.start_ahead(trial.model.state(), unattempted, ahead)?;
+            core = self.lock();
+            self.reload_if_rewritten_unattached(&mut core);
+        };
+        core.model = trial.model;
         let mut events = Vec::new();
-        for applied in &applied_ops {
+        for applied in &trial.applied {
             for effect in &applied.effects {
                 Self::queue_effect(&mut core, effect);
             }
@@ -1577,62 +1666,23 @@ impl LayoutAuthority {
                 applied.revision,
             ));
         }
+        let bound = Self::bind_ahead(&mut core, &trial.launches, ahead, now_ms);
+        events.extend(bound.events);
         Self::mark_dirty(&mut core);
         events.extend(Self::settle_views(&mut core));
-        let state = core.model.state().clone();
-        drop(core);
-        self.wake.notify_all();
-        let launches: Vec<_> = spawns
+        log_events(&events);
+        let to_type = bound
+            .sessions
             .into_iter()
-            .filter_map(|surface| {
-                let known = state
-                    .surface(surface)
-                    .filter(|known| known.session().is_none())?;
-                let inputs = crate::launcher::inputs_from_model(&state, surface).or_else(|| {
-                    let worktree = detached_worktrees.remove(&surface)?;
-                    let location = state.find_surface(surface)?;
-                    Some(crate::launcher::inputs_for_surface(
-                        &state.workspaces[location.workspace_index],
-                        worktree.as_deref(),
-                        &known.definition,
-                    ))
-                })?;
-                Some((surface, inputs))
+            .filter_map(|(surface, session)| {
+                let known = core.model.state().surface(surface)?;
+                Typed::from_definition(session, &known.definition)
             })
             .collect();
-        let mut to_type = Vec::new();
-        let mut launch_error = None;
-        if !launches.is_empty() {
-            match self.starter.connect() {
-                Ok(mut link) => {
-                    for (surface, inputs) in launches {
-                        let session = SessionId::new();
-                        match self.start_session(
-                            link.as_mut(),
-                            &state,
-                            surface,
-                            session.clone(),
-                            inputs,
-                            true,
-                        ) {
-                            Ok(started) => {
-                                events.extend(started.events);
-                                to_type.extend(state.surface(surface).and_then(|known| {
-                                    Typed::from_definition(session, &known.definition)
-                                }));
-                            }
-                            Err(error) => launch_error = Some(error),
-                        }
-                    }
-                }
-                Err(error) => launch_error = Some(launch_refused(&error)),
-            }
-        }
-        let touched: std::collections::BTreeSet<u64> = events
+        let touched: BTreeSet<u64> = events
             .iter()
             .filter_map(|event| event.ids.workspace_id)
             .collect();
-        let core = self.lock();
         let revisions = touched
             .into_iter()
             .filter_map(|workspace| {
@@ -1641,13 +1691,19 @@ impl LayoutAuthority {
                     .map(|revision| (workspace.to_string(), revision))
             })
             .collect();
-        drop(core);
+        let ids: BTreeMap<String, u64> = assigned
+            .into_iter()
+            .map(|(placeholder, id)| (placeholder.to_string(), id))
+            .collect();
+        let mut launch_error = bound.launch_error;
+        if let Some(Value::Object(data)) =
+            launch_error.as_mut().and_then(|error| error.data.as_mut())
+        {
+            data.insert("ids".to_string(), json!(ids));
+        }
         Ok(BatchOutcome {
             revisions,
-            ids: assigned
-                .into_iter()
-                .map(|(placeholder, id)| (placeholder.to_string(), id))
-                .collect(),
+            ids,
             events,
             to_type,
             launch_error,
@@ -1898,5 +1954,82 @@ pub fn owner_lock_held(home: &Path) -> std::io::Result<bool> {
         Ok(()) => Ok(false),
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{OnceLock, Weak};
+
+    use paneflow_host::CreateSession;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct SlowStarter {
+        authority: Arc<OnceLock<Weak<LayoutAuthority>>>,
+        started: Arc<Mutex<Vec<SessionId>>>,
+    }
+
+    impl SessionStarter for SlowStarter {
+        fn connect(&self) -> Result<Box<dyn SessionLink>, LaunchError> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    impl SessionLink for SlowStarter {
+        fn exists(&mut self, _session: &SessionId) -> Result<bool, LaunchError> {
+            Ok(false)
+        }
+
+        fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
+            let authority = self.authority.get().and_then(Weak::upgrade);
+            let authority = authority.expect("the authority is up");
+            let mut core = authority.lock();
+            core.launching.clear();
+            let kept = core.sessions_to_keep();
+            let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(
+                started.iter().all(|session| kept.contains(session)),
+                "a sweep would stop a terminal that waits for the others"
+            );
+            started.extend(request.session.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_outwaits_the_launch_grace_is_kept_from_the_sweep_until_the_others_start() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let starter = SlowStarter::default();
+        let authority = Arc::new(LayoutAuthority::open_with(
+            home.path(),
+            crate::core::Core::new(crate::test_host::host(home.path())),
+            "epoch".to_string(),
+            LaunchSupport::default(),
+            Arc::new(starter.clone()),
+        ));
+        assert!(starter.authority.set(Arc::downgrade(&authority)).is_ok());
+        let [workspace, tab, pane, first, second] = std::array::from_fn(|_| authority.reserve_id());
+        let terminal = |id: u64| json!({"id": id, "definition": {"surface_type": "terminal"}});
+        let outcome = authority.apply(
+            ConnectionId::INTERNAL,
+            json!({"op": "create_workspace", "select": true, "workspace": {
+                "id": workspace, "title": "slow", "cwd": home.path(), "active_tab": 0,
+                "custom_buttons": [], "managed_worktrees": [],
+                "tabs": [{"id": tab, "root": {"kind": "pane", "id": pane, "active": 0,
+                    "surfaces": [terminal(first), terminal(second)]}}]}}),
+            None,
+            0,
+            true,
+            &|_| {},
+        );
+        assert!(outcome.is_ok_and(|outcome| outcome.launch_error.is_none()));
+        let started = starter
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(started.len(), 2);
+        assert!(authority.lock().unplaced.is_empty());
     }
 }

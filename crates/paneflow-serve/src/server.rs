@@ -18,6 +18,8 @@ use crate::usage::probe::{self, ProbeSlots};
 use paneflow_agent_config::usage::accounts::UsageAgent;
 use paneflow_api::Principal;
 
+use crate::session_reports::{HeldReports, SessionReport};
+
 pub const MIN_FOLLOW_KEEPALIVE: Duration = Duration::from_millis(10);
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -38,6 +40,7 @@ pub struct Worker {
     pub usage: Mutex<Usage>,
     pub probe_slots: ProbeSlots,
     pub events: EventLog,
+    pub(crate) held_reports: Mutex<HeldReports>,
     pub config: Arc<crate::config_runtime::ConfigRuntime>,
     pub prompts: crate::prompts::PromptBroker,
     pub agent_limit: crate::agent_asks::AgentRateLimit,
@@ -409,37 +412,87 @@ impl Worker {
     }
 
     pub fn absorb_state_events(&self) {
-        let bindings = self.layout.session_bindings();
         let mut state = self.lock_state();
         let events = state.drain_events();
-        if events.is_empty() {
-            return;
-        }
         for event in &events {
             if event.kind == crate::state::TERMINAL_EXITED {
                 self.prompts.cancel_asked_by(&event.session.to_string());
             }
         }
-        self.events
-            .append_all(
-                crate::state::newest_of_each_kind(events)
-                    .into_iter()
-                    .map(|event| {
-                        let session = event.session.to_string();
-                        let bound = bindings.get(&session).copied();
-                        (
-                            event.kind.to_string(),
-                            paneflow_api::methods::events::EventIds {
-                                workspace_id: bound.map(|(workspace, _)| workspace),
-                                surface_id: bound.map(|(_, surface)| surface),
-                                session: Some(session),
-                                ..Default::default()
-                            },
-                            event.data,
-                        )
-                    }),
-            );
+        self.report(
+            crate::state::newest_of_each_kind(events)
+                .into_iter()
+                .map(|event| SessionReport {
+                    kind: event.kind.to_string(),
+                    session: event.session.to_string(),
+                    data: event.data,
+                })
+                .collect(),
+        );
         drop(state);
+    }
+
+    fn report(&self, reports: Vec<SessionReport>) {
+        let mut held = self
+            .held_reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.is_empty() && reports.is_empty() {
+            return;
+        }
+        let ready = held.settle(reports, &self.layout.session_places());
+        self.events.append_all(ready.into_iter().map(|placed| {
+            (
+                placed.report.kind,
+                paneflow_api::methods::events::EventIds {
+                    workspace_id: placed.place.map(|(workspace, _)| workspace),
+                    surface_id: placed.place.map(|(_, surface)| surface),
+                    session: Some(placed.report.session),
+                    ..Default::default()
+                },
+                placed.report.data,
+            )
+        }));
+    }
+
+    pub(crate) fn apply_layout_op(
+        &self,
+        connection: ConnectionId,
+        op: Value,
+        ids_from: Option<u64>,
+        may_spawn: bool,
+    ) -> Result<crate::layout_authority::ApplyOutcome, ServeError> {
+        let outcome = self.layout.apply(
+            connection,
+            op,
+            ids_from,
+            crate::state::now_ms(),
+            may_spawn,
+            &|events| self.log_layout_events(events),
+        );
+        self.report(Vec::new());
+        outcome
+    }
+
+    fn apply_layout_batch(
+        &self,
+        connection: ConnectionId,
+        ops: Vec<Value>,
+        may_spawn: bool,
+    ) -> Result<crate::layout_authority::BatchOutcome, ServeError> {
+        let outcome = self.layout.apply_batch(
+            connection,
+            ops,
+            crate::state::now_ms(),
+            may_spawn,
+            &|events| self.log_layout_events(events),
+        );
+        self.report(Vec::new());
+        outcome
+    }
+
+    fn log_layout_events(&self, events: &[paneflow_api::methods::events::PublishedEvent]) {
+        self.append_layout_events(events.to_vec());
     }
 
     pub fn identity_value(&self) -> Value {
@@ -569,20 +622,11 @@ impl Worker {
                 .map(crate::notifications::Notification::to_value),
         });
         self.bus.broadcast(&frame);
-        let session = frame["session"].as_str().map(str::to_string);
-        let bound = session
-            .as_ref()
-            .and_then(|session| self.layout.session_bindings().get(session).copied());
-        self.events.append_all([(
-            paneflow_api::methods::events::AGENT_PROJECTION.to_string(),
-            paneflow_api::methods::events::EventIds {
-                workspace_id: bound.map(|(workspace, _)| workspace),
-                surface_id: bound.map(|(_, surface)| surface),
-                session,
-                ..Default::default()
-            },
-            frame.as_object().cloned().unwrap_or_default(),
-        )]);
+        self.report(vec![SessionReport {
+            kind: paneflow_api::methods::events::AGENT_PROJECTION.to_string(),
+            session: frame["session"].as_str().unwrap_or_default().to_string(),
+            data: frame.as_object().cloned().unwrap_or_default(),
+        }]);
     }
 }
 
@@ -709,15 +753,13 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                         "ops is exclusive with op and ids_from",
                     ));
                 }
-                let outcome = worker.layout.apply_batch(
+                let outcome = worker.apply_layout_batch(
                     call.connection,
                     ops.into_iter()
                         .map(|op| serde_json::Value::Object(op.0))
                         .collect(),
-                    crate::state::now_ms(),
                     call.authority.may_spawn(),
                 )?;
-                worker.append_layout_events(outcome.events.clone());
                 for typed in outcome.to_type {
                     crate::typing::type_when_settled(worker.core.clone(), typed);
                 }
@@ -743,14 +785,12 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                 Some(_) => crate::structural::created_ids(&op),
                 None => Vec::new(),
             };
-            let outcome = worker.layout.apply(
+            let outcome = worker.apply_layout_op(
                 call.connection,
                 op,
                 call.params.ids_from,
-                crate::state::now_ms(),
                 call.authority.may_spawn(),
             )?;
-            worker.append_layout_events(outcome.events);
             if let Some(parent) = spawner.as_deref()
                 && outcome.launch_error.is_none()
             {

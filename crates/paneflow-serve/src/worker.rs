@@ -207,6 +207,7 @@ pub(crate) fn assemble(
         usage: Mutex::new(crate::usage::Usage::open(home, now_ms())),
         probe_slots: crate::usage::probe::ProbeSlots::default(),
         events: crate::event_log::EventLog::new(epoch),
+        held_reports: Mutex::default(),
         config: Arc::new(crate::config_runtime::ConfigRuntime::new(
             home,
             launching.reload_settle,

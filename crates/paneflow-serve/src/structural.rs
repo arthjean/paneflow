@@ -333,14 +333,12 @@ fn index_out_of_bounds(index: usize, len: usize) -> ServeError {
 fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     let value = serde_json::to_value(&op)
         .map_err(|error| ServeError::internal(format!("the op does not encode: {error}")))?;
-    let outcome = worker.layout.apply(
+    let outcome = worker.apply_layout_op(
         crate::layout_authority::ConnectionId::INTERNAL,
         value,
         None,
-        crate::state::now_ms(),
         true,
     )?;
-    worker.append_layout_events(outcome.events);
     Ok(Built {
         state: worker.layout.current_state(),
         launch_error: outcome.launch_error,

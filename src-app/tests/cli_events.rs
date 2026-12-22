@@ -122,7 +122,10 @@ fn paneflow_events_prints_filtered_events_from_the_server() {
 fn paneflow_events_prints_restarted_when_the_server_restarts_and_keeps_following() {
     let home = tempfile::tempdir().unwrap();
     let server = ServerProcess::start(home.path());
-    let follower = Follower::spawn(home.path(), &["--json", "--types", "workspace.created"]);
+    let follower = Follower::spawn(
+        home.path(),
+        &["--json", "--types", "workspace.created", "--since", "0"],
+    );
     let created = |name: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_paneflow"))
             .args(["new", "--name", name])

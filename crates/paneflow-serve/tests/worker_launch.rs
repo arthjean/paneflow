@@ -557,6 +557,7 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
             None,
             0,
             true,
+            &|_| {},
         )
         .expect("the split applies");
 
