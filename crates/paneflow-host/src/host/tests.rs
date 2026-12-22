@@ -1834,6 +1834,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
             cancel: Some(handle.canceller()),
             cancelled: false,
             fallback_owner: None,
+            early_start: None,
         });
     }
     host.fail_launch_owner_spawn.store(true, Ordering::Release);
@@ -1908,6 +1909,7 @@ fn hold_unresolved_launches(host: &SessionHost, count: usize) -> Vec<(SessionId,
                 cancel: None,
                 cancelled: false,
                 fallback_owner: None,
+                early_start: None,
             });
             sessions.insert(session.clone(), record);
             (session, operation)

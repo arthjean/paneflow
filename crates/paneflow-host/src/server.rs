@@ -687,6 +687,42 @@ fn resume_attempt(
             "session.resume_attempt names another session than the calling pane's".to_string(),
         ));
     }
+    let (attempt, outcome) = reported_attempt(params)?;
+    let report = host.resume_attempt(&session, &attempt, outcome)?;
+    Ok(to_value(&report))
+}
+
+fn resume_start_from_unplaced_caller(
+    host: &SessionHost,
+    principal: &Principal,
+    peer: Option<&paneflow_peer::PeerIdentity>,
+    params: &Value,
+) -> Option<Value> {
+    if !matches!(principal, Principal::Unverified { .. }) {
+        return None;
+    }
+    let caller = paneflow_program_resume::ProcessStamp {
+        pid: peer?.pid(),
+        started_at: peer?.started_at(),
+    };
+    let session = SessionId::parse(params.get("session")?.as_str()?).ok()?;
+    let (attempt, crate::host::ReportedAttempt::Started { pid }) = reported_attempt(params).ok()?
+    else {
+        return None;
+    };
+    host.resume_start_from_unplaced_caller(&session, &attempt, pid, caller)
+        .map(|report| to_value(&report))
+}
+
+fn reported_attempt(
+    params: &Value,
+) -> Result<
+    (
+        paneflow_program_resume::AttemptId,
+        crate::host::ReportedAttempt,
+    ),
+    DispatchError,
+> {
     let attempt = params
         .get("attempt")
         .and_then(Value::as_str)
@@ -717,8 +753,7 @@ fn resume_attempt(
             ));
         }
     };
-    let report = host.resume_attempt(&session, &attempt, outcome)?;
-    Ok(to_value(&report))
+    Ok((attempt, outcome))
 }
 
 fn param_resume(params: &Value, key: Option<&str>) -> Result<Option<ResumeRequest>, DispatchError> {

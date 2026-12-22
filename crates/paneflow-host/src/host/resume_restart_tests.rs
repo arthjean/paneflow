@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use paneflow_program_resume::rules::{Fact, OwnerFacts, ParentKind};
 use paneflow_program_resume::{
-    Action, Admission, CwdSource, Outcome, ProcessStamp, RecordCwd, Report,
+    Action, Admission, AttemptId, CwdSource, Outcome, ProcessStamp, RecordCwd, Report,
 };
 
 use super::*;
@@ -41,9 +41,21 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+fn endpoint(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!(
+            r"\\.\pipe\paneflow-resume-restart-{}-{}",
+            std::process::id(),
+            home.file_name().unwrap().to_string_lossy()
+        ))
+    } else {
+        home.join("host.sock")
+    }
+}
+
 fn open_host(home: &Path, timings: HostTimings) -> Arc<SessionHost> {
     let host = wait_for("the home being free for a host", || {
-        SessionHost::open(home, &home.join("host.sock"), timings).ok()
+        SessionHost::open(home, &endpoint(home), timings).ok()
     });
     host.elevated.store(false, Ordering::Release);
     host
@@ -115,15 +127,24 @@ impl Pane {
         for stem in ["paneflow-ai-hook", "paneflow-resume"] {
             let helper = helpers.join(crate::helpers::file_name(stem));
             #[cfg(windows)]
-            std::fs::copy(
-                PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\hostname.exe"),
-                helper,
-            )
-            .unwrap();
+            {
+                let system = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+                let prints_the_file_it_is_given = system.join("sort.exe");
+                let stand_in = if stem == "paneflow-resume" {
+                    prints_the_file_it_is_given
+                } else {
+                    system.join("hostname.exe")
+                };
+                std::fs::copy(stand_in, helper).unwrap();
+            }
             #[cfg(unix)]
             std::fs::write(helper, b"").unwrap();
         }
-        std::fs::write(home.path().join("stub-bashrc"), b"").unwrap();
+        std::fs::write(
+            home.path().join("stub-bashrc"),
+            b"[ -z \"$PANEFLOW_RESUME_HANDOFF\" ] || cat \"$PANEFLOW_RESUME_HANDOFF\"\n",
+        )
+        .unwrap();
         std::fs::write(home.path().join("paneflow.json"), rules()).unwrap();
         let host = open_host(home.path(), timings);
         #[cfg(windows)]
@@ -261,9 +282,67 @@ impl Pane {
 
     fn resumed_by_the_next_host(&mut self) -> Option<Vec<String>> {
         self.lose_its_host();
-        crate::resume_launch::remove_handoffs(&self.host().session_data_dir(&self.session));
+        crate::resume_launch::remove_handoffs_except(
+            &self.host().session_data_dir(&self.session),
+            None,
+        );
         self.restart().unwrap();
         self.command_the_launcher_receives()
+    }
+
+    fn launcher_prints(&self, word: &str) -> bool {
+        let handoff = paneflow_resume_handoff::encode(&paneflow_resume_handoff::Handoff {
+            attempt: String::new(),
+            cwd: String::new(),
+            cwd_source: paneflow_resume_handoff::CwdSource::Owner,
+            program_path: None,
+            argv: argv(word),
+        });
+        let printed = handoff.lines().last().unwrap();
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        loop {
+            let screen = self
+                .host()
+                .text(&self.session)
+                .map(|text| text.text)
+                .unwrap_or_default();
+            if screen.lines().any(|line| line.trim() == printed) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                eprintln!("the pane shows:\n{screen}");
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn type_a_key(&self) {
+        self.host()
+            .input(&self.session, None, b" ".to_vec())
+            .unwrap();
+    }
+
+    fn restart_with_a_step_before_its_commit<T: Send + 'static>(
+        &self,
+        step: impl Fn(&Arc<SessionHost>, &SessionId, &AttemptId) -> T + Send + Sync + 'static,
+    ) -> T {
+        let seen = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&seen);
+        let host = Arc::downgrade(self.host());
+        let session = self.session.clone();
+        self.host().set_barrier(Arc::new(move |point| {
+            if point == Barrier::LaunchCommit {
+                let host = host.upgrade().unwrap();
+                let attempt = host.inspect(&session).unwrap().resume_attempt.unwrap();
+                let stepped = step(&host, &session, &attempt.attempt.unwrap());
+                *kept.lock().unwrap() = Some(stepped);
+            }
+        }));
+        self.restart().unwrap();
+        self.host().set_barrier(Arc::new(|_| {}));
+        let stepped = seen.lock().unwrap().take();
+        stepped.unwrap()
     }
 
     fn handoffs(&self) -> Vec<PathBuf> {
@@ -475,4 +554,308 @@ fn a_relaunch_drops_the_attempt_no_launcher_can_close_so_a_later_program_is_resu
         (pane.resumed_by_the_next_host(), on_disk),
         (command("third"), SavedWords::new())
     );
+}
+
+#[test]
+fn of_two_restarts_checked_together_the_refused_one_leaves_the_other_its_program() {
+    let mut pane = Pane::that_ran("first");
+    pane.change(|manifest| {
+        manifest
+            .launch
+            .env
+            .insert("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "1500".into());
+    });
+    let request = pane.restart_request().unwrap();
+    let before = pane.summary().manifest.generation;
+    let other = Arc::new(Mutex::new(None));
+    let started = Arc::clone(&other);
+    let host = Arc::downgrade(pane.host());
+    let session = pane.session.clone();
+    let once = AtomicBool::new(false);
+    pane.host().set_barrier(Arc::new(move |point| {
+        if point != Barrier::RestartChecked || once.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = host.upgrade().unwrap();
+        let restart = {
+            let (host, session, request) = (Arc::clone(&host), session.clone(), request.clone());
+            std::thread::spawn(move || host.restart_with(&session, None, Some(&request)))
+        };
+        wait_for("the other restart being recorded", || {
+            (host.inspect(&session).unwrap().manifest.generation != before).then_some(())
+        });
+        *started.lock().unwrap() = Some(restart);
+    }));
+    let refused = pane.restart();
+    assert!(
+        matches!(refused, Err(HostError::GenerationMismatch { .. })),
+        "{refused:?}"
+    );
+    let other = other.lock().unwrap().take().unwrap();
+    let accepted = other.join().unwrap().unwrap();
+    pane.host().set_barrier(Arc::new(|_| {}));
+    let program_came_back = pane.launcher_prints("first");
+    let attempt = accepted.resume_attempt.unwrap().attempt.unwrap();
+    let own_file =
+        crate::resume_launch::handoff_path(&pane.host().session_data_dir(&pane.session), &attempt);
+    assert_eq!((program_came_back, pane.handoffs()), (true, vec![own_file]));
+    pane.launcher_reports_start();
+    pane.type_a_key();
+    assert_eq!(pane.resumed_by_the_next_host(), command("first"));
+}
+
+#[test]
+fn a_restart_refused_after_its_plan_removes_its_file_and_the_next_one_resumes_the_program() {
+    let pane = Pane::with_timings(
+        "first",
+        HostTimings {
+            launch_admission_deadline: Duration::ZERO,
+            ..HostTimings::DEFAULT
+        },
+    );
+    let stuck = fill_every_launch_slot(pane.host());
+    let refused = pane.restart();
+    assert!(matches!(refused, Err(HostError::Busy(_))), "{refused:?}");
+    let left_behind = pane.handoffs();
+    pane.host()
+        .lock_sessions()
+        .retain(|session, _| !stuck.contains(session));
+    pane.restart().unwrap();
+    assert_eq!(
+        (pane.launcher_prints("first"), left_behind),
+        (true, Vec::new())
+    );
+}
+
+#[test]
+fn a_start_notice_before_the_launch_is_recorded_is_what_the_next_host_resumes() {
+    let mut pane = Pane::that_ran("first");
+    let notice = pane.restart_with_a_step_before_its_commit(|host, session, attempt| {
+        host.resume_attempt(
+            session,
+            attempt,
+            ReportedAttempt::Started {
+                pid: pane_shell().pid,
+            },
+        )
+        .map(|report| report.outcome)
+    });
+    let attempt = pane.summary().resume_attempt.unwrap();
+    let started = pane.started_program().pid;
+    pane.type_a_key();
+    let on_disk = pane.words_on_disk();
+    assert_eq!(
+        (pane.resumed_by_the_next_host(), on_disk),
+        (command("first"), saved("first", true)),
+        "the notice was answered {notice:?}"
+    );
+    assert_eq!(
+        (attempt.outcome, attempt.pid),
+        (AttemptOutcome::Started, Some(started))
+    );
+    assert_eq!(notice.unwrap(), AttemptOutcome::Prepared);
+}
+
+#[test]
+fn an_early_start_notice_gives_a_pane_only_what_a_later_one_would() {
+    let placed = |pid: u32| {
+        move |host: &Arc<SessionHost>, session: &SessionId, attempt: &AttemptId, _| {
+            host.resume_attempt(session, attempt, ReportedAttempt::Started { pid })
+                .is_ok()
+        }
+    };
+    let unplaced = |pid: Option<u32>, caller: Option<ProcessStamp>| {
+        move |host: &Arc<SessionHost>,
+              session: &SessionId,
+              attempt: &AttemptId,
+              shell: ProcessStamp| {
+            host.resume_start_from_unplaced_caller(
+                session,
+                attempt,
+                pid.unwrap_or(shell.pid),
+                caller.unwrap_or(shell),
+            )
+            .is_some()
+        }
+    };
+    type Notice =
+        Box<dyn Fn(&Arc<SessionHost>, &SessionId, &AttemptId, ProcessStamp) -> bool + Send + Sync>;
+    let outsider = Program::start();
+    let reused = ProcessStamp {
+        started_at: outsider.stamp.started_at + 1,
+        ..outsider.stamp
+    };
+    let cases: [(&str, Notice, AttemptOutcome); 5] = [
+        (
+            "a pane names a process outside of it",
+            Box::new(placed(outsider.stamp.pid)),
+            AttemptOutcome::Prepared,
+        ),
+        (
+            "an unplaced caller outside of the pane names its shell",
+            Box::new(unplaced(None, Some(outsider.stamp))),
+            AttemptOutcome::Prepared,
+        ),
+        (
+            "an unplaced caller whose process number was reused names the shell",
+            Box::new(unplaced(None, Some(reused))),
+            AttemptOutcome::Prepared,
+        ),
+        (
+            "an unplaced caller of the pane names a process outside of it",
+            Box::new(unplaced(Some(outsider.stamp.pid), None)),
+            AttemptOutcome::Prepared,
+        ),
+        (
+            "an unplaced caller of the pane names its shell",
+            Box::new(unplaced(None, None)),
+            AttemptOutcome::Started,
+        ),
+    ];
+    for (case, notice, outcome) in cases {
+        let pane = Pane::that_ran("first");
+        let held = pane.restart_with_a_step_before_its_commit(move |host, session, attempt| {
+            let shell = pane_shell();
+            let unknown = AttemptId::from_bytes([9; 16]);
+            assert!(!notice(host, session, &unknown, shell));
+            notice(host, session, attempt, shell)
+        });
+        let seen = pane.summary();
+        assert_eq!(
+            (held, seen.resume_attempt.unwrap().outcome),
+            (true, outcome),
+            "{case}"
+        );
+        assert_eq!(
+            seen.manifest.program_resume.records()[0].owner == pane.started_program(),
+            outcome == AttemptOutcome::Started,
+            "{case}"
+        );
+        if outcome == AttemptOutcome::Prepared {
+            pane.launcher_reports_start();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_notice_sent_long_before_the_launch_is_recorded_is_what_the_next_host_resumes() {
+    let mut pane = Pane::that_ran("first");
+    let launcher = pane.home.path().join("launcher.ps1");
+    std::fs::write(&launcher, LAUNCHER_THAT_LEAVES_BEFORE_ITS_ANSWER).unwrap();
+    let powershell = PathBuf::from(std::env::var("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    pane.change(|manifest| {
+        manifest.launch.shell = powershell.display().to_string();
+        let script = format!(
+            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) '{}' 'first'",
+            launcher.display(),
+            tool()
+        );
+        manifest.launch.args = ["-NoLogo", "-NoExit", "-Command", &script]
+            .map(str::to_owned)
+            .to_vec();
+    });
+    let server =
+        crate::server::ServerHandle::spawn(Arc::clone(pane.host()), endpoint(pane.home.path()))
+            .unwrap();
+    let held = pane.restart_with_a_step_before_its_commit(|host, session, _| {
+        let deadline = Instant::now() + OUTCOME_DEADLINE;
+        loop {
+            let held = host.lock_sessions()[session]
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.early_start.is_some());
+            if held || Instant::now() >= deadline {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
+    let attempt = pane.summary().resume_attempt.unwrap();
+    pane.type_a_key();
+    let on_disk = pane.words_on_disk();
+    drop(server);
+    assert_eq!(
+        (pane.resumed_by_the_next_host(), on_disk),
+        (command("first"), saved("first", true)),
+        "the notice was held: {held}"
+    );
+    assert_eq!(attempt.outcome, AttemptOutcome::Started);
+}
+
+#[cfg(windows)]
+const LAUNCHER_THAT_LEAVES_BEFORE_ITS_ANSWER: &str = r#"param($tool, $word)
+$start = New-Object Diagnostics.ProcessStartInfo($tool, $word)
+$start.UseShellExecute = $false
+$program = [Diagnostics.Process]::Start($start)
+$handoff = Get-ChildItem $env:PANEFLOW_SESSION_DIR -Filter 'resume-*.handoff'
+$attempt = $handoff.BaseName.Substring(7)
+$body = @{ method = 'session.resume_attempt'; payload = @{ session = $env:PANEFLOW_SESSION_ID; attempt = $attempt; outcome = 'started'; pid = $program.Id } } | ConvertTo-Json -Compress
+$request = "POST /api/call HTTP/1.1`r`nHost: paneflow`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+$pipe = New-Object IO.Pipes.NamedPipeClientStream('.', $env:PANEFLOW_HOST_ENDPOINT.Substring(9), 'InOut')
+$pipe.Connect(20000)
+$bytes = [Text.Encoding]::ASCII.GetBytes($request)
+$pipe.Write($bytes, 0, $bytes.Length)
+$pipe.Flush()
+Start-Sleep -Milliseconds 350
+$pipe.Dispose()
+"#;
+
+fn fill_every_launch_slot(host: &SessionHost) -> Vec<SessionId> {
+    let mut sessions = host.lock_sessions();
+    let settled = sessions
+        .values()
+        .next()
+        .unwrap()
+        .manifest
+        .lock()
+        .unwrap()
+        .clone();
+    (0..MAX_PENDING_LAUNCHES)
+        .map(|index| {
+            let session = SessionId::new();
+            let mut manifest = settled.clone();
+            manifest.session = session.clone();
+            let mut record = SessionRecord::fresh(Arc::new(Mutex::new(manifest)));
+            record.launch = Some(PendingLaunch {
+                operation: u64::MAX - index as u64,
+                generation: SessionGeneration::FIRST,
+                cancel: None,
+                cancelled: false,
+                fallback_owner: None,
+                early_start: None,
+            });
+            sessions.insert(session.clone(), record);
+            session
+        })
+        .collect()
+}
+
+fn pane_shell() -> ProcessStamp {
+    #[cfg(windows)]
+    let shells: Vec<u32> = crate::process::windows_process_entries_named()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.parent_pid == std::process::id())
+        .filter(|entry| entry.name.eq_ignore_ascii_case("cmd.exe"))
+        .map(|entry| entry.pid)
+        .collect();
+    #[cfg(unix)]
+    let shells: Vec<u32> = crate::process::unix_process_entries()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, parent, _)| *parent == std::process::id())
+        .map(|(process, _, _)| process.pid)
+        .collect();
+    shells
+        .into_iter()
+        .filter_map(|pid| {
+            Some(ProcessStamp {
+                pid,
+                started_at: paneflow_peer::process_start_time(pid)?,
+            })
+        })
+        .max_by_key(|shell| shell.started_at)
+        .unwrap()
 }

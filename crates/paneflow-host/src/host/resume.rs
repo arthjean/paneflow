@@ -17,7 +17,7 @@ use super::{
 use crate::manifest::now_ms;
 use crate::persistence::WriteClass;
 use crate::program_resume::{self, OwnerExit, PaneToken, ReportSequence};
-use crate::resume_launch::Delivery;
+use crate::resume_launch::{AttemptFiles, Delivery};
 use crate::runtime_observer::ForegroundCommand;
 
 pub(super) type OwnerKey = (SessionId, ProcessStamp);
@@ -393,6 +393,12 @@ fn settle_reported_attempt(attempt: &mut Option<ResumeAttemptReport>, pid: u32, 
         report.outcome = AttemptOutcome::Settled;
         report.pid = Some(pid);
     }
+}
+
+pub(super) struct EarlyStart {
+    attempt: AttemptId,
+    program: ProcessStamp,
+    unplaced_caller: Option<ProcessStamp>,
 }
 
 pub(super) struct ShellView<'a> {
@@ -804,10 +810,10 @@ impl SessionHost {
         &self,
         session: &SessionId,
         plan: &ResumePlan,
-    ) -> Result<PathBuf, ResumeRefusal> {
+    ) -> Result<AttemptFiles, ResumeRefusal> {
         let dir = self.session_data_dir(session);
-        crate::resume_launch::remove_handoffs(&dir);
-        let handoff = crate::resume_launch::write_handoff(&dir, &plan.handoff, &plan.attempt)
+        let files = crate::resume_launch::write_handoff(&dir, &plan.handoff, &plan.attempt)
+            .map(AttemptFiles::removed_unless_left)
             .map_err(|error| {
                 log::warn!(
                     "paneflow-host: session {session}: the resume handoff could not be written: {error}"
@@ -815,15 +821,15 @@ impl SessionHost {
                 ResumeRefusal::HandoffUnwritable
             })?;
         if plan.delivery == Delivery::CmdScript
-            && let Err(error) = crate::resume_launch::write_cmd_script(&plan.launcher, &handoff)
+            && let Err(error) =
+                crate::resume_launch::write_cmd_script(&plan.launcher, files.handoff())
         {
             log::warn!(
                 "paneflow-host: session {session}: the cmd resume script could not be written: {error}"
             );
-            crate::resume_launch::remove_attempt_files(&handoff);
             return Err(ResumeRefusal::HandoffUnwritable);
         }
-        Ok(handoff)
+        Ok(files)
     }
 
     pub(super) fn resume_candidate(
@@ -901,7 +907,7 @@ impl SessionHost {
         let plan = self
             .plan_resume(&ShellView::of(&snapshot), &snapshot, request, true)
             .map_err(|refusal| self.refuse_resume(session, refusal, request.record))?;
-        let handoff = self
+        let files = self
             .write_resume_handoff(session, &plan)
             .map_err(|refusal| self.refuse_resume(session, refusal, request.record))?;
         if let Some((id, revision)) = plan.record {
@@ -927,18 +933,19 @@ impl SessionHost {
                 },
             );
             if !bound {
-                crate::resume_launch::remove_attempt_files(&handoff);
                 return Err(self.refuse_resume(session, ResumeRefusal::UnknownRecord, Some(id)));
             }
         } else {
             self.note_resume_attempt(session, plan.report(AttemptOutcome::Prepared));
         }
-        Ok(PreparedResume {
+        let prepared = PreparedResume {
             attempt: plan.attempt.clone(),
             launcher: plan.launcher.display().to_string(),
-            handoff: handoff.display().to_string(),
+            handoff: files.handoff().display().to_string(),
             record: plan.record.map(|(id, _)| id),
-        })
+        };
+        files.leave_to_the_launcher();
+        Ok(prepared)
     }
 
     fn refuse_resume(
@@ -991,6 +998,93 @@ impl SessionHost {
         attempt: &AttemptId,
         outcome: ReportedAttempt,
     ) -> Result<ResumeAttemptReport, HostError> {
+        if let ReportedAttempt::Started { pid } = outcome
+            && let Some(held) = self.hold_early_start(session, attempt, pid, None)
+        {
+            return Ok(held);
+        }
+        self.record_attempt(session, attempt, outcome, None)
+    }
+
+    pub fn resume_start_from_unplaced_caller(
+        &self,
+        session: &SessionId,
+        attempt: &AttemptId,
+        pid: u32,
+        caller: ProcessStamp,
+    ) -> Option<ResumeAttemptReport> {
+        if let Some(held) = self.hold_early_start(session, attempt, pid, Some(caller)) {
+            return Some(held);
+        }
+        if !self.runs_in_pane(session, caller) {
+            return None;
+        }
+        self.record_attempt(session, attempt, ReportedAttempt::Started { pid }, None)
+            .ok()
+    }
+
+    fn hold_early_start(
+        &self,
+        session: &SessionId,
+        attempt: &AttemptId,
+        pid: u32,
+        unplaced_caller: Option<ProcessStamp>,
+    ) -> Option<ResumeAttemptReport> {
+        let started_at = paneflow_peer::process_start_time(pid)?;
+        let mut sessions = self.lock_sessions();
+        let record = sessions.get_mut(session)?;
+        let report = record.resume_attempt.as_ref().filter(|report| {
+            report.attempt.as_ref() == Some(attempt) && report.outcome == AttemptOutcome::Prepared
+        })?;
+        let launch = record
+            .launch
+            .as_mut()
+            .filter(|launch| launch.early_start.is_none())?;
+        launch.early_start = Some(EarlyStart {
+            attempt: attempt.clone(),
+            program: ProcessStamp { pid, started_at },
+            unplaced_caller,
+        });
+        Some(report.clone())
+    }
+
+    pub(super) fn settle_early_start(&self, session: &SessionId, early: EarlyStart) {
+        let EarlyStart {
+            attempt,
+            program,
+            unplaced_caller,
+        } = early;
+        let settled = if unplaced_caller.is_none_or(|caller| self.runs_in_pane(session, caller)) {
+            self.record_attempt(
+                session,
+                &attempt,
+                ReportedAttempt::Started { pid: program.pid },
+                Some(program.started_at),
+            )
+        } else {
+            Err(HostError::ResumeRefused(ResumeRefusal::NotInPane))
+        };
+        if let Err(error) = settled {
+            log::warn!(
+                "paneflow-host: session {session}: the start notice of resume attempt {attempt}, received before its launch was recorded, is refused: {error}"
+            );
+        }
+    }
+
+    fn runs_in_pane(&self, session: &SessionId, process: ProcessStamp) -> bool {
+        matches!(
+            paneflow_peer::classify(process.pid, process.started_at, &self.pane_leaders()),
+            paneflow_peer::Membership::Pane { session: found, .. } if found == session.as_str()
+        )
+    }
+
+    fn record_attempt(
+        &self,
+        session: &SessionId,
+        attempt: &AttemptId,
+        outcome: ReportedAttempt,
+        expected_start: Option<u64>,
+    ) -> Result<ResumeAttemptReport, HostError> {
         let (manifest, durability, runtime, pending) = {
             let sessions = self.lock_sessions();
             let record = sessions
@@ -1036,6 +1130,9 @@ impl SessionHost {
                     .and_then(|runtime| pane_origin(runtime, spawn_cwd, helper_dir))
                     .ok_or(HostError::ResumeRefused(ResumeRefusal::NotInPane))?;
                 let admission = crate::program_resume::admit_pid(pid, &origin)
+                    .filter(|admission| {
+                        expected_start.is_none_or(|expected| expected == admission.started_at)
+                    })
                     .ok_or(HostError::ResumeRefused(ResumeRefusal::NotInPane))?;
                 let owner = ProcessStamp {
                     pid,

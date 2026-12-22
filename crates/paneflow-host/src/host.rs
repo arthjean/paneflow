@@ -89,6 +89,7 @@ struct PendingLaunch {
     cancel: Option<LaunchCancel>,
     cancelled: bool,
     fallback_owner: Option<crate::runtime::LaunchHandle>,
+    early_start: Option<resume::EarlyStart>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +230,7 @@ fn with_launch_binding(
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Barrier {
+    RestartChecked,
     RestartPersist,
     LaunchCommit,
     StopCommit,
@@ -1667,6 +1669,7 @@ impl SessionHost {
                 cancel: None,
                 cancelled: false,
                 fallback_owner: None,
+                early_start: None,
             });
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
@@ -1718,17 +1721,18 @@ impl SessionHost {
                 .plan_resume(&view, &snapshot, resume, false)
                 .and_then(|plan| {
                     self.write_resume_handoff(&session, &plan)
-                        .map(|handoff| (plan, handoff))
+                        .map(|files| (plan, files))
                 });
             match planned {
-                Ok((plan, handoff)) => {
+                Ok((plan, files)) => {
                     crate::resume_launch::deliver(
                         plan.delivery,
                         &plan.launcher,
-                        &handoff,
+                        files.handoff(),
                         &mut args,
                         &mut env,
                     );
+                    files.leave_to_the_launcher();
                     if sandbox.is_none()
                         && let Some(resumed) = plan.shell_cwd.clone()
                     {
@@ -1853,6 +1857,8 @@ impl SessionHost {
             self.refuse_replacement(session, record, &current)?;
             current
         };
+        #[cfg(test)]
+        self.barrier(Barrier::RestartChecked);
         let cwd = resume::restart_cwd(&prior);
         let next = prior.generation.next();
         let operation = self.next_operation();
@@ -1889,12 +1895,12 @@ impl SessionHost {
             self.plan_resume(&view, &prior, request, false)
                 .and_then(|plan| {
                     self.write_resume_handoff(session, &plan)
-                        .map(|handoff| (plan, handoff))
+                        .map(|files| (plan, files))
                 })
                 .map_err(|refusal| (refusal, request.record))
         });
         let xt_checksum = self.current_xt_checksum();
-        let (manifest, spec, durability, written_handoff, prior_attempt) = {
+        let (manifest, spec, durability, attempt_files, prior_attempt) = {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
                 requested + self.timings.launch_admission_deadline,
@@ -1944,7 +1950,7 @@ impl SessionHost {
             let prior_attempt = record.resume_attempt.take();
             let mut refused_cwd = None;
             let resumed = match planned {
-                Some(Ok((plan, handoff))) => {
+                Some(Ok((plan, files))) => {
                     let bound = match plan.record {
                         Some((id, revision)) => {
                             guard
@@ -1972,9 +1978,8 @@ impl SessionHost {
                                 .map_or_else(String::new, |rule| format!(" under rule {rule}"))
                         );
                         record.resume_attempt = Some(plan.report(AttemptOutcome::Prepared));
-                        Some((plan, handoff))
+                        Some((plan, files))
                     } else {
-                        crate::resume_launch::remove_attempt_files(&handoff);
                         record.resume_attempt = Some(resume::refused_report(
                             ResumeRefusal::UnknownRecord,
                             plan.record.map(|(id, _)| id),
@@ -2034,16 +2039,16 @@ impl SessionHost {
             });
             let mut env = env;
             let mut args = kept_args.clone();
-            if let Some((plan, handoff)) = &resumed {
+            if let Some((plan, files)) = &resumed {
                 crate::resume_launch::deliver(
                     plan.delivery,
                     &plan.launcher,
-                    handoff,
+                    files.handoff(),
                     &mut args,
                     &mut env,
                 );
             }
-            let written_handoff = resumed.map(|(_, handoff)| handoff);
+            let attempt_files = resumed.map(|(_, files)| files);
             let spec = SpawnSpec {
                 shell: guard.launch.shell.clone(),
                 args,
@@ -2067,6 +2072,7 @@ impl SessionHost {
                 cancel: None,
                 cancelled: false,
                 fallback_owner: None,
+                early_start: None,
             });
             record.durability.clear_error();
             self.persistence.reserve_final(&record.durability);
@@ -2074,7 +2080,7 @@ impl SessionHost {
                 manifest,
                 spec,
                 Arc::clone(&record.durability),
-                written_handoff,
+                attempt_files,
                 prior_attempt,
             )
         };
@@ -2100,12 +2106,18 @@ impl SessionHost {
                 self.launch_slots.notify_all();
                 self.persist_final(&manifest, &durability);
             }
-            if let Some(handoff) = &written_handoff {
-                crate::resume_launch::remove_attempt_files(handoff);
-            }
             return Err(HostError::Storage(format!(
                 "cannot write the restart of {session}; the previous state is kept: {error}"
             )));
+        }
+        crate::resume_launch::remove_handoffs_except(
+            &session_dir,
+            attempt_files
+                .as_ref()
+                .map(crate::resume_launch::AttemptFiles::handoff),
+        );
+        if let Some(files) = attempt_files {
+            files.leave_to_the_launcher();
         }
         ledger.receipts.clear();
         drop(ledger);
@@ -2490,7 +2502,7 @@ impl SessionHost {
         self.barrier(());
         let process = runtime.process();
         let runtime = Arc::new(runtime);
-        let cancelled = {
+        let (cancelled, early_start) = {
             let mut sessions = self.lock_sessions();
             let record = sessions
                 .get_mut(session)
@@ -2545,13 +2557,16 @@ impl SessionHost {
                 *queued = None;
             }
             drop(queued);
-            record.launch = None;
-            cancelled
+            let early_start = record.launch.take().and_then(|launch| launch.early_start);
+            (cancelled, early_start)
         };
         self.release_retired_runtime(session, runtime.generation());
         self.launch_slots.notify_all();
         if cancelled {
             return self.stop(session, Some(runtime.generation()));
+        }
+        if let Some(early) = early_start {
+            self.settle_early_start(session, early);
         }
         if let Err(error) = self.persist_record(session, WriteClass::Critical) {
             log::warn!("paneflow-host: launch of {session} is not durable yet: {error}");

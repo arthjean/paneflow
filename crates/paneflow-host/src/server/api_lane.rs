@@ -37,7 +37,7 @@ use super::{
     METHOD_RESUME_ATTEMPT, METHOD_WHOAMI, SessionHost, agent_event_envelope, answer_request,
     authorize_request, classify_for, classify_read, closed_gate_refusal, decide_approval,
     error_envelope, error_to_envelope, handshake, refuse_resume_from_outside, result_envelope,
-    resume_attempt, shutdown_envelope, stop_serving,
+    resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
@@ -1644,6 +1644,16 @@ impl Service for HostApi {
         let mut params = std::mem::take(&mut call.payload);
         if matches!(method, "surface.own" | "terminal.resize" | "session.resize") {
             return self.size_control(&call, params);
+        }
+        if method == METHOD_RESUME_ATTEMPT
+            && let Some(report) = resume_start_from_unplaced_caller(
+                host,
+                principal,
+                call.principal.peer.as_ref(),
+                &params,
+            )
+        {
+            return Ok(report);
         }
         let permissions = authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;

@@ -143,6 +143,36 @@ pub fn remove_attempt_files(handoff: &Path) {
     let _ = std::fs::remove_file(cmd_script_path(handoff));
 }
 
+pub struct AttemptFiles {
+    handoff: PathBuf,
+    left_to_the_launcher: bool,
+}
+
+impl AttemptFiles {
+    pub fn removed_unless_left(handoff: PathBuf) -> Self {
+        Self {
+            handoff,
+            left_to_the_launcher: false,
+        }
+    }
+
+    pub fn handoff(&self) -> &Path {
+        &self.handoff
+    }
+
+    pub fn leave_to_the_launcher(mut self) {
+        self.left_to_the_launcher = true;
+    }
+}
+
+impl Drop for AttemptFiles {
+    fn drop(&mut self) {
+        if !self.left_to_the_launcher {
+            remove_attempt_files(&self.handoff);
+        }
+    }
+}
+
 pub fn powershell_invocation(launcher: &Path, handoff: &Path) -> String {
     format!(
         "; & {} {}",
@@ -219,7 +249,8 @@ fn create_private(path: &Path) -> io::Result<std::fs::File> {
         .open(path)
 }
 
-pub fn remove_handoffs(session_dir: &Path) {
+pub fn remove_handoffs_except(session_dir: &Path, kept: Option<&Path>) {
+    let kept_script = kept.map(cmd_script_path);
     let Ok(entries) = std::fs::read_dir(session_dir) else {
         return;
     };
@@ -228,6 +259,8 @@ pub fn remove_handoffs(session_dir: &Path) {
             .file_name()
             .to_str()
             .is_some_and(|name| is_handoff_file(name) || is_cmd_script_file(name))
+            && Some(entry.path().as_path()) != kept
+            && Some(entry.path()) != kept_script
         {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -448,7 +481,7 @@ mod tests {
         ));
         assert!(write_cmd_script(&launcher, &handoff).is_err());
         std::fs::write(&handoff, b"h").unwrap();
-        remove_handoffs(dir.path());
+        remove_handoffs_except(dir.path(), None);
         assert!(!script.exists());
         assert!(!handoff.exists());
 
