@@ -1334,7 +1334,6 @@ pub(super) fn run_attached_runtime(
     );
 
     loop {
-        count_runtime_loop_iteration(&inner);
         advance_selection_autoscroll(
             &inner,
             &mut terminal,
@@ -5366,26 +5365,20 @@ paneflow.bind('y','broken')
             .expect("attached mirror");
         mirror.promote();
 
-        let settle = idle.recompression_after + idle.quiet_after;
-        let give_up = Instant::now() + Duration::from_secs(20);
-        let mut last_change = Instant::now();
-        let mut last_bytes = mirror.processed_output_bytes_for_test();
-        while last_change.elapsed() < settle && Instant::now() < give_up {
-            std::thread::sleep(Duration::from_millis(20));
-            let bytes = mirror.processed_output_bytes_for_test();
-            if bytes != last_bytes {
-                last_bytes = bytes;
-                last_change = Instant::now();
-            }
-        }
-        std::thread::sleep(Duration::from_millis(250));
-        let before = mirror.runtime_iterations_for_test();
-        std::thread::sleep(Duration::from_secs(1));
-        let woke = mirror.runtime_iterations_for_test() - before;
-        assert!(
-            woke <= 1,
-            "an idle attached mirror wakes at most once a second, woke {woke} times in 1 s"
-        );
+        host.input(
+            &session,
+            Some(generation),
+            prints_once("PF_SHELL_IS_QUIET").into_bytes(),
+        )
+        .expect("the shell reads a command");
+        eventually("the mirror never showed the shell's last output", || {
+            mirror
+                .screen_text()
+                .is_some_and(|screen| screen.contains("PF_SHELL_IS_QUIET"))
+        });
+        eventually("a mirror with nothing to do still wakes on a timer", || {
+            mirror.inner.mailbox.only_a_message_can_wake_the_runtime()
+        });
 
         mirror.shutdown();
         let deadline = Instant::now() + Duration::from_secs(5);

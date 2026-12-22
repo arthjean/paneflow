@@ -113,15 +113,6 @@ impl Default for RuntimeTimings {
 }
 const DISPLAY_RUNTIME_TICK: Duration = Duration::from_secs(1);
 
-#[cfg(test)]
-fn count_runtime_loop_iteration(inner: &SessionInner) {
-    inner.runtime_iterations.fetch_add(1, Ordering::Relaxed);
-}
-
-#[cfg(not(test))]
-#[inline(always)]
-fn count_runtime_loop_iteration(_inner: &SessionInner) {}
-
 static CONTENT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn next_content_generation() -> u64 {
@@ -256,11 +247,7 @@ struct SessionInner {
     #[cfg(test)]
     scroll_sends: [AtomicUsize; 2],
     #[cfg(test)]
-    processed_output_bytes: AtomicUsize,
-    #[cfg(test)]
     published_frames: AtomicUsize,
-    #[cfg(test)]
-    runtime_iterations: AtomicUsize,
     resize: Mutex<ResizeState>,
     gesture: Mutex<GestureUpdateState>,
     marks: SharedMarkRing,
@@ -335,11 +322,7 @@ impl GhosttySession {
                 #[cfg(test)]
                 scroll_sends: [AtomicUsize::new(0), AtomicUsize::new(0)],
                 #[cfg(test)]
-                processed_output_bytes: AtomicUsize::new(0),
-                #[cfg(test)]
                 published_frames: AtomicUsize::new(0),
-                #[cfg(test)]
-                runtime_iterations: AtomicUsize::new(0),
                 resize: Mutex::new(ResizeState {
                     requested: size,
                     submitted: None,
@@ -700,16 +683,6 @@ impl GhosttySession {
 
     pub(super) fn recent_output_lines(&self) -> Arc<[String]> {
         self.inner.recent_output_lines.read().clone()
-    }
-
-    #[cfg(test)]
-    pub(super) fn processed_output_bytes_for_test(&self) -> usize {
-        self.inner.processed_output_bytes.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub(super) fn runtime_iterations_for_test(&self) -> usize {
-        self.inner.runtime_iterations.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]

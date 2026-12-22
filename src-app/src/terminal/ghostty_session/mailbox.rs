@@ -104,6 +104,8 @@ struct MailboxState {
     accepting_input: bool,
     accepting_output: bool,
     closed: bool,
+    #[cfg(test)]
+    waiting_without_deadline: bool,
 }
 
 pub(super) struct RuntimeMailbox {
@@ -275,10 +277,18 @@ impl RuntimeMailbox {
                 return Err(MailboxRecvError::Disconnected);
             }
             let Some(deadline) = deadline else {
+                #[cfg(test)]
+                {
+                    state.waiting_without_deadline = true;
+                }
                 state = self
                     .ready
                     .wait(state)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(test)]
+                {
+                    state.waiting_without_deadline = false;
+                }
                 continue;
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -378,6 +388,15 @@ impl RuntimeMailbox {
         } else {
             Err(std::sync::mpsc::TryRecvError::Empty)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn only_a_message_can_wake_the_runtime(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.waiting_without_deadline && state.queue.is_empty() && !state.closed
     }
 
     #[cfg(test)]

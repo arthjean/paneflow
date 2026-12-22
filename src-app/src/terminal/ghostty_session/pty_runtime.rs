@@ -59,10 +59,6 @@ pub(super) fn process_output_batch(
                 forget_command_marks(inner);
                 gate.note_program_reset();
             }
-            #[cfg(test)]
-            inner
-                .processed_output_bytes
-                .fetch_add(bytes.len(), Ordering::AcqRel);
 
             if emitted_mark
                 || inner.shutdown_sent.load(Ordering::Acquire)
