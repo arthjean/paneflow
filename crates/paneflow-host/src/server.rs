@@ -38,6 +38,8 @@ pub(crate) mod api_lane;
 pub use api_lane::{RemoteAccess, remote_front_door};
 pub(crate) mod in_process;
 #[cfg(windows)]
+pub(crate) mod open_pipes;
+#[cfg(windows)]
 pub(crate) mod pipe_accept;
 mod tcp;
 
@@ -105,7 +107,22 @@ impl ServerHandle {
         let control = host.control_shared();
         let thread = std::thread::Builder::new()
             .name("paneflow-host-accept".into())
-            .spawn(move || accept_loop(listener, &retired, host, flag, counter))?;
+            .spawn(move || {
+                #[cfg(windows)]
+                let mut open_pipes = open_pipes::OpenPipes::default();
+                accept_loop(
+                    listener,
+                    &retired,
+                    host,
+                    flag,
+                    counter,
+                    #[cfg(windows)]
+                    &mut open_pipes,
+                )?;
+                #[cfg(windows)]
+                open_pipes.close();
+                Ok(())
+            })?;
         Ok(Self {
             control,
             endpoint,
@@ -231,6 +248,8 @@ pub fn serve(
         host,
         shutdown.clone(),
         Arc::new(AtomicUsize::new(0)),
+        #[cfg(windows)]
+        &mut open_pipes::OpenPipes::default(),
     );
     shutdown.store(true, Ordering::Release);
     shared.pairing.stop();
@@ -348,12 +367,20 @@ fn accept_loop(
     host: Arc<SessionHost>,
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
+    #[cfg(windows)] open_pipes: &mut open_pipes::OpenPipes,
 ) -> io::Result<()> {
     #[cfg(windows)]
     let control = host.control_shared();
     #[cfg(windows)]
     let _running = control.pipe_accept.enter();
-    serve_connections(&listener, host, shutdown, active);
+    serve_connections(
+        &listener,
+        host,
+        shutdown,
+        active,
+        #[cfg(windows)]
+        open_pipes,
+    );
     retire_listener(listener, endpoint);
     Ok(())
 }
@@ -413,6 +440,7 @@ fn serve_connections(
     host: Arc<SessionHost>,
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
+    #[cfg(windows)] open_pipes: &mut open_pipes::OpenPipes,
 ) {
     if shutdown.load(Ordering::Acquire) {
         return;
@@ -439,17 +467,21 @@ fn serve_connections(
             reject_busy(stream);
             continue;
         };
+        let duplex = match paneflow_wire::Duplex::accepted(stream, Vec::new()) {
+            Ok(duplex) => duplex,
+            Err(error) => {
+                log::debug!("paneflow-host: API connection setup failed: {error}");
+                continue;
+            }
+        };
+        #[cfg(windows)]
+        open_pipes.track(&duplex);
         let front_door = front_door.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-host-conn".into())
             .spawn(move || {
                 let _guard = guard;
-                match paneflow_wire::Duplex::accepted(stream, Vec::new()) {
-                    Ok(duplex) => front_door.serve(duplex),
-                    Err(error) => {
-                        log::debug!("paneflow-host: API connection setup failed: {error}")
-                    }
-                }
+                front_door.serve(duplex);
             });
         if let Err(error) = spawned {
             log::warn!("paneflow-host: cannot start a connection thread: {error}");
@@ -504,11 +536,12 @@ fn reject_busy(stream: Stream) {
     }
 }
 
-pub fn serve_pane_stream(host: Arc<SessionHost>, stream: Stream, principal: Principal) {
-    match paneflow_wire::Duplex::accepted(stream, Vec::new()) {
-        Ok(duplex) => api_lane::pane_front_door(host, principal).serve(duplex),
-        Err(error) => log::debug!("paneflow-host: pane API connection setup failed: {error}"),
-    }
+pub fn serve_pane_connection(
+    host: Arc<SessionHost>,
+    connection: paneflow_wire::Duplex,
+    principal: Principal,
+) {
+    api_lane::pane_front_door(host, principal).serve(connection);
 }
 
 fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
@@ -2298,18 +2331,28 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_second_shutdown_wakeup_is_bounded_when_an_accepted_pipe_outlives_its_listener() {
-        let (_home, host, server) = start();
-        let connected =
-            Stream::connect(server.endpoint().to_fs_name::<GenericFilePath>().unwrap()).unwrap();
-        while server.active_connections() == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        stop_serving(&host, &server.shutdown);
-        while !server.thread.as_ref().unwrap().is_finished() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (serving, stopping) = (Arc::clone(&host), Arc::clone(&shutdown));
+        let served = endpoint.clone();
+        let (ready, is_ready) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            serve(serving, &served, shutdown, || {
+                ready.send(()).map_err(io::Error::other)
+            })
+        });
+        is_ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        let connected = open_control(&endpoint);
+        stop_serving(&host, &stopping);
+        server.join().unwrap().unwrap();
+        let held = bind_owner_only(&endpoint, "paneflow-host")
+            .expect_err("the accepted pipe outlives its listener");
+        assert_eq!(held.kind(), io::ErrorKind::AddrInUse, "{held}");
         let started = Instant::now();
-        server.stop().unwrap();
+        wake_accept_loop(&host.control_shared(), &endpoint);
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(connected);
     }
@@ -2362,6 +2405,72 @@ mod tests {
             server.join().unwrap().unwrap();
         });
         bind_owner_only(&endpoint, "paneflow-host").expect("a successor can serve the endpoint");
+    }
+
+    #[cfg(windows)]
+    mod a_stopped_server_opens_again_at_once {
+        use super::*;
+        use paneflow_wire::Duplex;
+
+        fn connect(server: &ServerHandle) -> Duplex {
+            let client = Duplex::connect(server.endpoint(), WRITE_DEADLINE).unwrap();
+            assert!(wait_until(Duration::from_secs(30), || server
+                .active_connections()
+                == 1));
+            client
+        }
+
+        fn stop_and_open_again(host: Arc<SessionHost>, server: ServerHandle) -> ServerHandle {
+            let endpoint = server.endpoint().to_path_buf();
+            server.stop().unwrap();
+            let reopened = ServerHandle::spawn(host, endpoint)
+                .unwrap_or_else(|error| panic!("the stop left the endpoint held: {error}"));
+            HostClient::connect(reopened.endpoint(), &ClientHello::local("reopened"))
+                .expect("the reopened server answers");
+            reopened
+        }
+
+        #[test]
+        fn while_a_client_is_connected_and_silent() {
+            let (_home, host, server) = start();
+            let client = connect(&server);
+            let reopened = stop_and_open_again(host, server);
+            let mut byte = [0];
+            let ended = client
+                .split()
+                .0
+                .recv(&mut byte, Instant::now() + Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(ended, 0, "the stopped server ended its connection");
+            reopened.stop().unwrap();
+        }
+
+        #[test]
+        fn while_a_client_has_not_read_its_answer() {
+            let (_home, host, server) = start();
+            let (mut recv, mut send) = connect(&server).split();
+            let request = b"POST /api/call HTTP/1.1\r\nContent-Length: 1\r\n\r\n{";
+            send.send_all(request, WRITE_DEADLINE).unwrap();
+            assert!(wait_until(Duration::from_secs(30), || server
+                .active_connections()
+                == 0));
+            let reopened = stop_and_open_again(host, server);
+            let mut answer = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let read = recv
+                    .recv(&mut chunk, Instant::now() + Duration::from_secs(30))
+                    .unwrap();
+                if read == 0 {
+                    break;
+                }
+                answer.extend_from_slice(&chunk[..read]);
+            }
+            let answer = String::from_utf8(answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+            assert!(answer.contains("the body is not JSON"), "{answer}");
+            reopened.stop().unwrap();
+        }
     }
 
     #[test]
@@ -5328,9 +5437,10 @@ mod tests {
             .manifest
             .session;
         let served = Arc::clone(&host);
-        let serve: crate::pane_endpoint::ServeStream = Arc::new(move |stream, principal| {
-            serve_pane_stream(Arc::clone(&served), stream, principal);
-        });
+        let serve: crate::pane_endpoint::ServeConnection =
+            Arc::new(move |connection, principal| {
+                serve_pane_connection(Arc::clone(&served), connection, principal);
+            });
         let listener = crate::pane_endpoint::PaneListener::open(
             home.path(),
             crate::pane_endpoint::PaneIdentity {
@@ -5376,9 +5486,10 @@ mod tests {
             .manifest
             .session;
         let served = Arc::clone(&host);
-        let serve: crate::pane_endpoint::ServeStream = Arc::new(move |stream, principal| {
-            serve_pane_stream(Arc::clone(&served), stream, principal);
-        });
+        let serve: crate::pane_endpoint::ServeConnection =
+            Arc::new(move |connection, principal| {
+                serve_pane_connection(Arc::clone(&served), connection, principal);
+            });
         let listener = crate::pane_endpoint::PaneListener::open(
             home.path(),
             crate::pane_endpoint::PaneIdentity {

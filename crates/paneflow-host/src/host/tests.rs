@@ -3858,3 +3858,56 @@ fn a_launch_that_fails_after_its_session_was_removed_closes_the_pane_endpoint() 
     host.fail_launch(&removed, host.next_operation(), "removed".into());
     assert!(!host.pane_endpoint_open(&removed));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_sandboxed_pane_restarted_while_its_endpoint_closes_on_a_connected_client_gets_it_back() {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let main_endpoint = paneflow_home::host_endpoint_path(home.path());
+    let host = SessionHost::open(home.path(), &main_endpoint, HostTimings::default()).unwrap();
+    let shell_ignoring_the_sandbox_arguments = std::env::var_os("ComSpec").unwrap();
+    host.use_sandbox_helper(shell_ignoring_the_sandbox_arguments.into());
+    let server =
+        crate::server::ServerHandle::spawn(Arc::clone(&host), main_endpoint.clone()).unwrap();
+    let mut request = shell_request(80, 24);
+    request.sandbox = true;
+    request.cwd = Some(cwd.path().display().to_string());
+    let session = host.create(request).unwrap().manifest.session;
+    let endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
+    let whoami = || {
+        let hello = crate::protocol::ClientHello::control("pane-client");
+        let mut client = crate::HostClient::connect(&endpoint, &hello).unwrap();
+        let answer = client.call("system.whoami", json!({})).unwrap();
+        assert_eq!(answer["session"], session.as_str(), "{answer}");
+        client
+    };
+    let still_connected = whoami();
+
+    let (progress, progressed) = std::sync::mpsc::channel();
+    let finish_closing = host.pane_endpoints.hold_next_close(progress.clone());
+    let stopping = {
+        let (host, session) = (Arc::clone(&host), session.clone());
+        std::thread::spawn(move || host.stop(&session, None))
+    };
+    assert!(wait_until(PATIENCE, || !host.pane_endpoint_open(&session)));
+    let restarting = {
+        let (host, session) = (Arc::clone(&host), session.clone());
+        std::thread::spawn(move || {
+            let restarted = host.restart(&session, None);
+            let _ = progress.send(());
+            restarted
+        })
+    };
+    progressed.recv_timeout(PATIENCE).unwrap();
+    finish_closing.send(()).unwrap();
+    let restarted = restarting.join().unwrap().unwrap();
+    assert!(restarted.manifest.launch.sandbox);
+    stopping.join().unwrap().unwrap();
+    drop(whoami());
+
+    drop(still_connected);
+    host.stop(&session, None).unwrap();
+    server.stop().unwrap();
+}

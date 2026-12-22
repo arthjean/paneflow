@@ -317,7 +317,7 @@ fn exercise(remote: bool) {
     let (observed, requests) = channel();
     let serve = Arc::new(move |mut duplex: Duplex| {
         #[cfg(windows)]
-        let local = duplex.peer().pipe_handle().is_some();
+        let local = duplex.peer().with_pipe_handle(|_| ()).is_some();
         #[cfg(unix)]
         let local = duplex.peer().socket_fd().is_some();
         assert_eq!(local, !remote);

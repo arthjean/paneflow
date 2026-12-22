@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{Listener, Stream};
 use paneflow_api::Principal;
+use paneflow_wire::Duplex;
 
 use crate::server::ConnectionGuard;
 
@@ -19,7 +20,7 @@ const PANE_ENDPOINT_LABEL: &str = "host";
 
 const PREVIOUS_CLOSE_DEADLINE: Duration = Duration::from_secs(10);
 
-pub type ServeStream = Arc<dyn Fn(Stream, Principal) + Send + Sync>;
+pub type ServeConnection = Arc<dyn Fn(Duplex, Principal) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneIdentity {
@@ -90,12 +91,16 @@ impl Drop for PaneDir {
 }
 
 impl PaneListener {
-    pub fn open(home: &Path, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
+    pub fn open(home: &Path, identity: PaneIdentity, serve: ServeConnection) -> io::Result<Self> {
         let endpoint = paneflow_home::pane_endpoint_path(home, &identity.session);
         Self::open_at(endpoint, identity, serve)
     }
 
-    fn open_at(endpoint: PathBuf, identity: PaneIdentity, serve: ServeStream) -> io::Result<Self> {
+    fn open_at(
+        endpoint: PathBuf,
+        identity: PaneIdentity,
+        serve: ServeConnection,
+    ) -> io::Result<Self> {
         refuse_unusable(&endpoint, &identity.session)?;
         let dir = pane_dir_of(&endpoint).map(PaneDir::create).transpose()?;
         let listener = bind_pane_endpoint(&identity.session, &endpoint)?;
@@ -108,8 +113,19 @@ impl PaneListener {
             .spawn(move || {
                 #[cfg(windows)]
                 let _running = flag.pipe_accept.enter();
-                accept_pane_connections(&listener, &flag, &principal, &serve);
+                #[cfg(windows)]
+                let mut open_pipes = crate::server::open_pipes::OpenPipes::default();
+                accept_pane_connections(
+                    &listener,
+                    &flag,
+                    &principal,
+                    &serve,
+                    #[cfg(windows)]
+                    &mut open_pipes,
+                );
                 crate::server::retire_listener(listener, &retired);
+                #[cfg(windows)]
+                open_pipes.close();
             })?;
         log::debug!(
             "paneflow: the endpoint of sandboxed pane {} listens on {}",
@@ -212,7 +228,8 @@ fn accept_pane_connections(
     listener: &Listener,
     shutdown: &PaneShutdown,
     principal: &Principal,
-    serve: &ServeStream,
+    serve: &ServeConnection,
+    #[cfg(windows)] open_pipes: &mut crate::server::open_pipes::OpenPipes,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
     while let Some(connection) = next_stream(listener, shutdown) {
@@ -230,13 +247,22 @@ fn accept_pane_connections(
             log::debug!("paneflow: a pane endpoint refused a connection over its limit");
             continue;
         };
+        let connection = match Duplex::accepted(stream, Vec::new()) {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::debug!("paneflow: a pane API connection setup failed: {error}");
+                continue;
+            }
+        };
+        #[cfg(windows)]
+        open_pipes.track(&connection);
         let serve = Arc::clone(serve);
         let principal = principal.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-pane-conn".into())
             .spawn(move || {
                 let _guard = guard;
-                serve(stream, principal);
+                serve(connection, principal);
             });
         if let Err(error) = spawned {
             log::warn!("paneflow: cannot start a pane connection thread: {error}");
@@ -305,6 +331,10 @@ pub struct PaneEndpoints {
     closed: Condvar,
     #[cfg(test)]
     shared: Mutex<Option<PathBuf>>,
+    #[cfg(test)]
+    held_close: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    #[cfg(test)]
+    reopen_waits: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 struct Closing<'a> {
@@ -327,6 +357,17 @@ impl PaneEndpoints {
     #[cfg(test)]
     pub(crate) fn share_one_endpoint(&self, endpoint: PathBuf) {
         *self.shared.lock().unwrap() = Some(endpoint);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn hold_next_close(
+        &self,
+        reopen_waits: std::sync::mpsc::Sender<()>,
+    ) -> std::sync::mpsc::Sender<()> {
+        let (finish, held) = std::sync::mpsc::channel();
+        *self.held_close.lock().unwrap() = Some(held);
+        *self.reopen_waits.lock().unwrap() = Some(reopen_waits);
+        finish
     }
 
     fn endpoint_for(&self, home: &Path, session: &str) -> PathBuf {
@@ -356,6 +397,10 @@ impl PaneEndpoints {
         retired
             .into_iter()
             .map(|(session, listener, mark)| {
+                #[cfg(test)]
+                if let Some(held) = self.held_close.lock().unwrap().take() {
+                    let _ = held.recv();
+                }
                 drop(listener);
                 drop(mark);
                 session
@@ -375,7 +420,7 @@ impl PaneEndpoints {
         &self,
         home: &Path,
         identity: PaneIdentity,
-        serve: &ServeStream,
+        serve: &ServeConnection,
     ) -> io::Result<()> {
         let endpoint = self.endpoint_for(home, &identity.session);
         refuse_unusable(&endpoint, &identity.session)?;
@@ -400,6 +445,10 @@ impl PaneEndpoints {
                             io::ErrorKind::AddrInUse,
                             format!("{} is still closing", endpoint.display()),
                         ));
+                    }
+                    #[cfg(test)]
+                    if let Some(waits) = self.reopen_waits.lock().unwrap().take() {
+                        let _ = waits.send(());
                     }
                     state = self
                         .closed
@@ -473,11 +522,12 @@ fn remove_dir(dir: &Path) {
 mod tests {
     use super::*;
 
-    fn serve_whoami() -> ServeStream {
-        Arc::new(|stream: Stream, principal: Principal| {
-            use std::io::Write as _;
-            let mut stream = stream;
-            let _ = writeln!(stream, "{}", principal.kind());
+    fn serve_whoami() -> ServeConnection {
+        Arc::new(|mut connection: Duplex, principal: Principal| {
+            let line = format!("{}\n", principal.kind());
+            let _ = connection
+                .send_half()
+                .send_all(line.as_bytes(), std::time::Duration::from_secs(30));
         })
     }
 
@@ -745,7 +795,7 @@ mod tests {
     #[cfg(windows)]
     mod closing_a_pane_endpoint_returns {
         use super::*;
-        use crate::server::pipe_accept::accept_order::{NextAccept, assert_returns};
+        use crate::server::pipe_accept::accept_order::assert_returns;
         use interprocess::local_socket::{GenericFilePath, prelude::*};
 
         fn connect(endpoint: &Path) -> Stream {
@@ -759,17 +809,18 @@ mod tests {
             }
         }
 
-        fn hold_next_accept_after_a_client_left(
-            pane: &PaneListener,
-            endpoint: &Path,
-        ) -> NextAccept {
+        fn hold_the_accept_of_a_client_that_left(pane: &PaneListener, endpoint: &Path) {
             let accept = pane
                 .shutdown
                 .pipe_accept
                 .order
                 .hold_next_accept_until_a_cancel();
-            drop(connect(endpoint));
-            accept
+            let accepted = connect(endpoint);
+            accept.wait_until_held();
+            drop(accepted);
+            let second_unless_the_first_still_occupies_the_pipe =
+                Duplex::connect(endpoint, std::time::Duration::ZERO);
+            drop(second_unless_the_first_still_occupies_the_pipe);
         }
 
         #[test]
@@ -777,10 +828,34 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
             let pane = PaneListener::open(home.path(), identity(), serve_whoami()).unwrap();
-            hold_next_accept_after_a_client_left(&pane, &endpoint).wait_until_held();
+            hold_the_accept_of_a_client_that_left(&pane, &endpoint);
             assert_returns("closing the pane endpoint", move || drop(pane));
             PaneListener::open(home.path(), identity(), serve_whoami())
                 .expect("a closed pane endpoint can be opened again");
+        }
+
+        #[test]
+        fn and_frees_its_name_while_a_request_is_still_being_answered() {
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
+            let (served, serving) = std::sync::mpsc::channel();
+            let (answer, answered) = std::sync::mpsc::channel::<()>();
+            let answered = Mutex::new(answered);
+            let serve: ServeConnection = Arc::new(move |connection, _| {
+                let _ = served.send(());
+                let _ = answered.lock().unwrap().recv();
+                drop(connection);
+            });
+            let pane = PaneListener::open(home.path(), identity(), serve).unwrap();
+            let client = connect(&endpoint);
+            serving
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the client is served");
+            drop(pane);
+            PaneListener::open(home.path(), identity(), serve_whoami())
+                .expect("a closed pane endpoint can be opened again");
+            drop(answer);
+            drop(client);
         }
 
         #[test]
@@ -788,10 +863,10 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
             let (served, serving) = std::sync::mpsc::channel();
-            let serve: ServeStream = Arc::new(move |stream: Stream, _| {
-                use std::io::Read as _;
+            let serve: ServeConnection = Arc::new(move |mut connection: Duplex, _| {
                 let _ = served.send(());
-                let _ = (&stream).read(&mut [0]);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                let _ = connection.recv_half().recv(&mut [0], deadline);
             });
             let pane = PaneListener::open(home.path(), identity(), serve).unwrap();
             let clients: Vec<Stream> = (0..CONNECTIONS_PER_PANE_ENDPOINT)
@@ -803,7 +878,7 @@ mod tests {
                     client
                 })
                 .collect();
-            hold_next_accept_after_a_client_left(&pane, &endpoint).wait_until_held();
+            hold_the_accept_of_a_client_that_left(&pane, &endpoint);
             assert_returns("closing the pane endpoint", move || drop(pane));
             drop(clients);
         }
@@ -842,8 +917,8 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let endpoint = paneflow_home::pane_endpoint_path(home.path(), "a-session");
             let (served, serving) = std::sync::mpsc::channel();
-            let serve: ServeStream = Arc::new(move |stream: Stream, _| {
-                let _ = served.send(stream);
+            let serve: ServeConnection = Arc::new(move |connection, _| {
+                let _ = served.send(connection);
             });
             let pane = PaneListener::open(home.path(), identity(), serve).unwrap();
             let foreign: Vec<_> = (0..4)

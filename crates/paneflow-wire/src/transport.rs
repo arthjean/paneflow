@@ -2,6 +2,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::{PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Stream;
@@ -13,17 +15,101 @@ const READ_CHUNK: usize = 64 * 1024;
 const SHORTEST_WAIT: Duration = Duration::from_millis(1);
 
 #[cfg(windows)]
+type PipeStream = DuplexPipeStream<pipe_mode::Bytes>;
+
+#[cfg(windows)]
+const CLOSE_RETRY: Duration = Duration::from_millis(1);
+
+#[cfg(windows)]
+struct ClosablePipe {
+    closing: AtomicBool,
+    stream: RwLock<Option<Stream>>,
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct AcceptedPipe(Arc<ClosablePipe>);
+
+#[cfg(windows)]
+impl AcceptedPipe {
+    fn new(stream: Stream) -> Self {
+        Self(Arc::new(ClosablePipe {
+            closing: AtomicBool::new(false),
+            stream: RwLock::new(Some(stream)),
+        }))
+    }
+
+    fn with<R>(&self, using: impl FnOnce(&PipeStream) -> R) -> Option<R> {
+        if self.0.closing.load(Ordering::Acquire) {
+            return None;
+        }
+        let stream = self.0.stream.read().unwrap_or_else(PoisonError::into_inner);
+        stream
+            .as_ref()
+            .map(|Stream::NamedPipe(stream)| using(stream.inner()))
+    }
+
+    fn cancel_io(&self) {
+        let stream = self.0.stream.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Stream::NamedPipe(stream)) = stream.as_ref() {
+            cancel_io(stream.inner());
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        match self.0.stream.try_read() {
+            Ok(stream) => stream.is_none(),
+            Err(TryLockError::Poisoned(stream)) => stream.into_inner().is_none(),
+            Err(TryLockError::WouldBlock) => false,
+        }
+    }
+
+    pub fn close(&self) {
+        self.0.closing.store(true, Ordering::Release);
+        let mut stream = loop {
+            match self.0.stream.try_write() {
+                Ok(stream) => break stream,
+                Err(TryLockError::Poisoned(stream)) => break stream.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    self.cancel_io();
+                    std::thread::sleep(CLOSE_RETRY);
+                }
+            }
+        };
+        if let Some(Stream::NamedPipe(stream)) = stream.take() {
+            stream.inner().assume_flushed();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn cancel_io(pipe: &PipeStream) {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    let handle = pipe.as_handle().as_raw_handle();
+    unsafe {
+        windows_sys::Win32::System::IO::CancelIoEx(handle, std::ptr::null());
+    }
+}
+
+#[cfg(windows)]
 enum Pipe {
-    Accepted(Stream),
-    Connected(DuplexPipeStream<pipe_mode::Bytes>),
+    Accepted(AcceptedPipe),
+    Connected(PipeStream),
 }
 
 #[cfg(windows)]
 impl Pipe {
-    fn get(&self) -> &DuplexPipeStream<pipe_mode::Bytes> {
+    fn with<R>(&self, using: impl FnOnce(&PipeStream) -> R) -> Option<R> {
         match self {
-            Self::Accepted(Stream::NamedPipe(stream)) => stream.inner(),
-            Self::Connected(stream) => stream,
+            Self::Accepted(pipe) => pipe.with(using),
+            Self::Connected(stream) => Some(using(stream)),
+        }
+    }
+
+    fn cancel_io(&self) {
+        match self {
+            Self::Accepted(pipe) => pipe.cancel_io(),
+            Self::Connected(stream) => cancel_io(stream),
         }
     }
 }
@@ -122,10 +208,12 @@ struct Shared {
 #[cfg(windows)]
 impl Drop for Shared {
     fn drop(&mut self) {
-        if *self.broken.get_mut()
-            && let Transport::Local(Pipe::Connected(pipe)) = &self.transport
-        {
-            pipe.assume_flushed();
+        match &self.transport {
+            Transport::Local(Pipe::Accepted(pipe)) => pipe.close(),
+            Transport::Local(Pipe::Connected(pipe)) if *self.broken.get_mut() => {
+                pipe.assume_flushed();
+            }
+            Transport::Local(Pipe::Connected(_)) | Transport::Remote(_) => {}
         }
     }
 }
@@ -138,13 +226,7 @@ impl Shared {
         match &self.transport {
             Transport::Remote(remote) => remote.break_off(),
             #[cfg(windows)]
-            Transport::Local(pipe) => {
-                use std::os::windows::io::{AsHandle, AsRawHandle};
-                let handle = pipe.get().as_handle().as_raw_handle();
-                unsafe {
-                    windows_sys::Win32::System::IO::CancelIoEx(handle, std::ptr::null());
-                }
-            }
+            Transport::Local(pipe) => pipe.cancel_io(),
             #[cfg(not(windows))]
             Transport::Local { socket, .. } => {
                 use std::os::fd::{AsFd, AsRawFd};
@@ -162,10 +244,13 @@ pub struct Peer(Arc<Shared>);
 
 impl Peer {
     #[cfg(windows)]
-    pub fn pipe_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+    pub fn with_pipe_handle<R>(
+        &self,
+        using: impl FnOnce(std::os::windows::io::BorrowedHandle<'_>) -> R,
+    ) -> Option<R> {
         use std::os::windows::io::AsHandle;
         match &self.0.transport {
-            Transport::Local(pipe) => Some(pipe.get().as_handle()),
+            Transport::Local(pipe) => pipe.with(|stream| using(stream.as_handle())),
             Transport::Remote(_) => None,
         }
     }
@@ -251,7 +336,7 @@ pub fn is_timeout(error: &io::Error) -> bool {
 impl Duplex {
     pub fn accepted(stream: Stream, consumed: Vec<u8>) -> io::Result<Self> {
         #[cfg(windows)]
-        let transport = Transport::Local(Pipe::Accepted(stream));
+        let transport = Transport::Local(Pipe::Accepted(AcceptedPipe::new(stream)));
         #[cfg(not(windows))]
         let transport = {
             use interprocess::TryClone;
@@ -311,6 +396,14 @@ impl Duplex {
 
     pub fn peer(&self) -> Peer {
         Peer(Arc::clone(&self.send.shared))
+    }
+
+    #[cfg(windows)]
+    pub fn accepted_pipe(&self) -> Option<AcceptedPipe> {
+        match &self.send.shared.transport {
+            Transport::Local(Pipe::Accepted(pipe)) => Some(pipe.clone()),
+            Transport::Local(Pipe::Connected(_)) | Transport::Remote(_) => None,
+        }
     }
 
     pub fn split(self) -> (RecvHalf, SendHalf) {
@@ -387,9 +480,11 @@ impl RecvHalf {
         match &self.shared.transport {
             Transport::Remote(remote) => remote.recv(buffer, timeout),
             #[cfg(windows)]
-            Transport::Local(pipe) => {
-                paneflow_ipc_client::windows_pipe::read_some(pipe.get(), buffer, timeout)
-            }
+            Transport::Local(pipe) => pipe
+                .with(|stream| {
+                    paneflow_ipc_client::windows_pipe::read_some(stream, buffer, timeout)
+                })
+                .unwrap_or(Ok(0)),
             #[cfg(not(windows))]
             Transport::Local { recv, .. } => {
                 nonblocking::read_some(recv, buffer, timeout, |left| {
@@ -436,13 +531,14 @@ impl SendHalf {
                 .send_all(payload, timeout)
                 .map_err(SendFailure::maybe_sent),
             #[cfg(windows)]
-            Transport::Local(pipe) => {
-                let pipe = pipe.get();
-                paneflow_ipc_client::windows_pipe::write_all(pipe, payload, timeout)
-                    .map_err(SendFailure::maybe_sent)?;
-                pipe.mark_dirty();
-                Ok(())
-            }
+            Transport::Local(pipe) => pipe
+                .with(|stream| {
+                    paneflow_ipc_client::windows_pipe::write_all(stream, payload, timeout)?;
+                    stream.mark_dirty();
+                    Ok(())
+                })
+                .unwrap_or_else(|| Err(broken_off()))
+                .map_err(SendFailure::maybe_sent),
             #[cfg(not(windows))]
             Transport::Local { send, .. } => {
                 nonblocking::write_all(send, payload, timeout, |left| {

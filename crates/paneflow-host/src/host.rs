@@ -1248,10 +1248,10 @@ impl SessionHost {
         workspace: Option<&WorkspaceId>,
     ) -> std::io::Result<()> {
         let weak = self.weak_self();
-        let serve: crate::pane_endpoint::ServeStream =
-            std::sync::Arc::new(move |stream, principal| {
+        let serve: crate::pane_endpoint::ServeConnection =
+            std::sync::Arc::new(move |connection, principal| {
                 if let Some(host) = weak.upgrade() {
-                    crate::server::serve_pane_stream(host, stream, principal);
+                    crate::server::serve_pane_connection(host, connection, principal);
                 }
             });
         self.pane_endpoints.ensure(

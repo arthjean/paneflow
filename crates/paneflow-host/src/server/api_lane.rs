@@ -556,8 +556,8 @@ fn remote_peer() -> PeerRead {
 
 #[cfg(windows)]
 fn read_peer(peer: &Peer) -> PeerRead {
-    peer.pipe_handle()
-        .map_or_else(remote_peer, paneflow_peer::read_pipe_peer)
+    peer.with_pipe_handle(paneflow_peer::read_pipe_peer)
+        .unwrap_or_else(remote_peer)
 }
 
 #[cfg(unix)]
