@@ -258,6 +258,7 @@ pub(crate) enum Barrier {
     ManifestPersist,
     HookPublish,
     RowPublish,
+    ExitSettled,
 }
 
 #[cfg(test)]
@@ -1178,8 +1179,7 @@ impl SessionHost {
                     None => without_launch_environment(summary),
                 };
                 let [output_changed_at_ms, bell_at_ms, input_at_ms] = terminal_signals;
-                let sandboxed = summary.manifest.launch.sandbox
-                    && self.pane_endpoint_open(&summary.manifest.session);
+                let sandboxed = summary.manifest.launch.sandbox;
                 AgentSnapshotEntry {
                     read_order,
                     sandboxed,
@@ -1262,22 +1262,42 @@ impl SessionHost {
         plan
     }
 
-    pub fn confine_spawn(&self, caller: &paneflow_api::Principal, params: &mut serde_json::Value) {
+    pub fn sandbox_inherited_from(
+        &self,
+        caller: &paneflow_api::Principal,
+    ) -> Option<paneflow_config::schema::ProfileSandbox> {
         let paneflow_api::Principal::Pane { session, .. } = caller else {
+            return None;
+        };
+        let strictest = paneflow_config::schema::ProfileSandbox { unix_scope: true };
+        let Ok(session) = SessionId::parse(session) else {
+            return Some(strictest);
+        };
+        let sessions = self.lock_sessions();
+        let Some(record) = sessions.get(&session) else {
+            return Some(strictest);
+        };
+        let manifest = record
+            .manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        manifest
+            .launch
+            .sandbox
+            .then_some(paneflow_config::schema::ProfileSandbox {
+                unix_scope: manifest.launch.sandbox_unix_scope,
+            })
+    }
+
+    pub fn confine_spawn(&self, caller: &paneflow_api::Principal, params: &mut serde_json::Value) {
+        let Some(inherited) = self.sandbox_inherited_from(caller) else {
             return;
         };
-        let Ok(parent) = SessionId::parse(session) else {
-            return;
-        };
-        let Ok(summary) = self.inspect(&parent) else {
-            return;
-        };
-        let launched = &summary.manifest.launch;
-        let Some(object) = params.as_object_mut().filter(|_| launched.sandbox) else {
+        let Some(object) = params.as_object_mut() else {
             return;
         };
         object.insert("sandbox".into(), serde_json::Value::Bool(true));
-        if launched.sandbox_unix_scope {
+        if inherited.unix_scope {
             object.insert("sandbox_unix_scope".into(), serde_json::Value::Bool(true));
         }
     }
@@ -1298,6 +1318,7 @@ impl SessionHost {
         &self,
         session: &SessionId,
         workspace: Option<&WorkspaceId>,
+        operation: OperationId,
     ) -> std::io::Result<()> {
         let weak = self.weak_self();
         let serve: crate::pane_endpoint::ServeConnection =
@@ -1312,6 +1333,7 @@ impl SessionHost {
                 session: session.to_string(),
                 workspace: workspace.map(ToString::to_string),
             },
+            operation,
             &serve,
         )
     }
@@ -2243,7 +2265,7 @@ impl SessionHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .workspace
                 .clone();
-            if let Err(error) = self.open_pane_endpoint(&session, workspace.as_ref()) {
+            if let Err(error) = self.open_pane_endpoint(&session, workspace.as_ref(), operation) {
                 return Err(self.refuse_launch(
                     &session,
                     operation,
@@ -2261,7 +2283,13 @@ impl SessionHost {
         .then(crate::program_resume::PaneToken::generate)
         .flatten();
         spec.program_resume.clone_from(&token);
-        let observer = self.observer_for(Arc::clone(&manifest), durability, generation, token);
+        let observer = self.observer_for(
+            Arc::clone(&manifest),
+            durability,
+            generation,
+            operation,
+            token,
+        );
         let handle = match SessionRuntime::launch(spec, generation, observer) {
             Ok(handle) => handle,
             Err(error) => {
@@ -2509,15 +2537,8 @@ impl SessionHost {
         operation: OperationId,
         reason: &str,
     ) -> Option<(Arc<Mutex<SessionManifest>>, Durability)> {
-        let replaced = self.lock_sessions().get(session).is_some_and(|record| {
-            record
-                .launch
-                .as_ref()
-                .is_none_or(|launch| launch.operation != operation)
-        });
-        if !replaced {
-            self.close_pane_endpoint(session);
-        }
+        self.pane_endpoints
+            .close_held_by(session.as_str(), operation);
         let snapshot = {
             let mut sessions = self.lock_sessions();
             let record = sessions.get_mut(session)?;
@@ -2799,7 +2820,7 @@ impl SessionHost {
     }
 
     pub fn remove(&self, session: &SessionId) -> Result<SessionManifest, HostError> {
-        let (removed, seed, durability) = {
+        let (removed, seed, durability, endpoint_holder) = {
             let mut sessions = self.lock_sessions();
             let record = sessions
                 .get(session)
@@ -2833,13 +2854,16 @@ impl SessionHost {
             let seed = Arc::clone(&record.seed);
             let durability = Arc::clone(&record.durability);
             sessions.remove(session);
-            (manifest, seed, durability)
+            let endpoint_holder = self.pane_endpoints.holder(session.as_str());
+            (manifest, seed, durability, endpoint_holder)
         };
         self.launch_slots.notify_all();
         seed.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removed = true;
-        self.close_pane_endpoint(session);
+        if let Some(holder) = endpoint_holder {
+            self.pane_endpoints.close_held_by(session.as_str(), holder);
+        }
         self.agent_bus
             .broadcast(&json!({"type": "session_removed", "session": session}));
         self.persistence.remove_and_wait(
@@ -3833,6 +3857,7 @@ impl SessionHost {
         manifest: Arc<Mutex<SessionManifest>>,
         durability: Durability,
         generation: SessionGeneration,
+        operation: OperationId,
         token: Option<crate::program_resume::PaneToken>,
     ) -> RuntimeObserver {
         let host = self.weak_self();
@@ -3905,7 +3930,10 @@ impl SessionHost {
             );
             if lifecycle_settled {
                 host.release_retired_runtime(&session, generation);
-                host.close_pane_endpoint(&session);
+                host.pane_endpoints
+                    .close_held_by(session.as_str(), operation);
+                #[cfg(test)]
+                host.barrier(Barrier::ExitSettled);
             }
         })
     }

@@ -249,10 +249,7 @@ pub fn inherit_sandbox(
     principal: &paneflow_api::Principal,
     env: Option<HashMap<String, String>>,
 ) -> Option<HashMap<String, String>> {
-    let paneflow_api::Principal::Pane { session, .. } = principal else {
-        return env;
-    };
-    let Some(parent) = worker.lock_state().sandbox_request_of(session) else {
+    let Some(inherited) = worker.core.host().sandbox_inherited_from(principal) else {
         return env;
     };
     let mut env = env.unwrap_or_default();
@@ -261,7 +258,7 @@ pub fn inherit_sandbox(
         .get(key)
         .is_some_and(|asked| asked == paneflow_config::schema::SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE);
     if !stronger {
-        env.insert(key.to_string(), parent.to_string());
+        env.insert(key.to_string(), inherited.request_value().to_string());
     }
     Some(env)
 }

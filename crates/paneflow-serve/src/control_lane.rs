@@ -403,13 +403,18 @@ mod tests {
         "grants_unsynced",
     ];
 
-    fn table_principal(kind: &str) -> Principal {
+    fn start_calling_pane(host: &paneflow_host::SessionHost, cwd: &std::path::Path) -> Principal {
+        let workspace = paneflow_config::schema::WorkspaceId::new();
+        Principal::Pane {
+            session: crate::test_host::start_plain_pane(host, &workspace, cwd).to_string(),
+            workspace: Some(workspace.to_string()),
+        }
+    }
+
+    fn table_principal(kind: &str, pane: &Principal) -> Principal {
         match kind {
             "window" => Principal::Window,
-            "pane" => Principal::Pane {
-                session: "s-caller".into(),
-                workspace: Some("w-caller".into()),
-            },
+            "pane" => pane.clone(),
             "external" => Principal::External,
             "unverified" => Principal::Unverified {
                 reason: "the peer exited".into(),
@@ -449,7 +454,9 @@ mod tests {
         let running = crate::open_with(&host, crate::Launching::default()).unwrap();
         let lane = running.control_lane();
         assert!(host.serve_worker_lane(Arc::clone(&lane)));
-        let server = ServerHandle::spawn(host, endpoint.clone()).unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let calling_pane = start_calling_pane(&host, cwd.path());
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
         let mut cli =
             HostClient::connect(&endpoint, &ClientHello::control("classification-test")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -468,7 +475,7 @@ mod tests {
             lane.call(
                 &LaneCaller {
                     client_id: kind,
-                    principal: &table_principal(kind),
+                    principal: &table_principal(kind, &calling_pane),
                     peer: None,
                 },
                 "action.invoke",
@@ -506,6 +513,7 @@ mod tests {
         assert_eq!(action["result"], direct);
         drop(cli);
         running.stop();
+        host.request_shutdown(true).unwrap();
         server.stop().unwrap();
     }
     #[test]
@@ -523,7 +531,9 @@ mod tests {
         let before = worker.layout.revision();
         let caller = LaneCaller {
             client_id: "unverified",
-            principal: &table_principal("unverified"),
+            principal: &Principal::Unverified {
+                reason: "the peer exited".into(),
+            },
             peer: None,
         };
         let refused = lane
@@ -567,6 +577,9 @@ mod tests {
         let home = tempfile::tempdir().expect("a temporary home");
         let config = home.path().join("paneflow.json");
         let running = crate::test_host::open_worker(home.path(), Default::default());
+        let host = Arc::clone(running.worker().core.host());
+        let cwd = tempfile::tempdir().expect("a temporary directory");
+        let calling_pane = start_calling_pane(&host, cwd.path());
         let lane = ControlLane::new(running.worker());
         let mut rows: Vec<Vec<&str>> = DECISION_TABLE
             .lines()
@@ -587,8 +600,12 @@ mod tests {
                 if method == "worker.shutdown" && column == 3 {
                     continue;
                 }
-                let principal = table_principal(kind);
+                let principal = table_principal(kind, &calling_pane);
                 let client_id = format!("{kind}-{column}");
+                let mut params = json!({"scope_session": "s-claimed"});
+                if ["surface.split", "workspace.create"].contains(&method) {
+                    params["cwd"] = json!(cwd.path());
+                }
                 let answer = lane.call(
                     &LaneCaller {
                         client_id: &client_id,
@@ -596,7 +613,7 @@ mod tests {
                         peer: None,
                     },
                     method,
-                    json!({"scope_session": "s-claimed"}),
+                    params,
                 );
                 let expected = if fields[column].starts_with("allowed") {
                     "allowed"
@@ -612,6 +629,14 @@ mod tests {
             }
         }
         assert!(checked >= 2 * 4 * 30, "{checked}");
+        for opened in host.list(None) {
+            assert_eq!(
+                std::fs::canonicalize(&opened.manifest.cwd).unwrap(),
+                std::fs::canonicalize(cwd.path()).unwrap()
+            );
+            assert!(!opened.manifest.launch.sandbox);
+        }
         running.stop();
+        host.request_shutdown(true).unwrap();
     }
 }

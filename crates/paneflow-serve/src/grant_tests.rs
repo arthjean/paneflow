@@ -125,7 +125,9 @@ fn a_live_grant_opens_the_spawn_gate_of_a_layout_op_and_a_restarted_holder_loses
     let home = tempfile::tempdir().unwrap();
     let running = open(home.path(), CLOSED);
     let worker = running.worker();
-    let (session, workspace) = (SessionId::new(), WorkspaceId::new());
+    let workspace = WorkspaceId::new();
+    let cwd = tempfile::tempdir().unwrap();
+    let session = crate::test_host::start_plain_pane(worker.core.host(), &workspace, cwd.path());
     snapshot(worker, vec![row(&session, 1, &workspace)]);
     let caller = pane(&session, &workspace);
     let descriptor = paneflow_api::Descriptor::of::<paneflow_api::methods::layout::Apply>();
@@ -546,18 +548,20 @@ fn a_split_the_window_makes_for_a_pane_is_recorded_as_spawned_by_that_pane_only_
     let state = worker.layout.current_state();
     let (anchor, parent) = first_surface(&state, state.workspaces.len() - 1);
     let workspace = WorkspaceId::new();
+    let ordinary = crate::test_host::start_plain_pane(worker.core.host(), &workspace, cwd.path());
 
     let forged = SessionId::new();
-    for caller in [Principal::External, pane(&parent, &workspace)] {
+    for caller in [Principal::External, pane(&ordinary, &workspace)] {
         let refused = call(
             worker,
             "layout.apply",
             json!({"op": split_beside(worker, anchor, &forged), "spawned_by": parent}),
             &caller,
         );
-        assert!(
-            refused.is_err(),
-            "{caller:?} named the spawner: {refused:?}"
+        assert_eq!(
+            refused.unwrap_err()["message"],
+            "spawned_by is accepted only from the attached Paneflow window",
+            "{caller:?} named the spawner"
         );
     }
     assert_eq!(worker.pane_grants.spawned_by(forged.as_str()), None);

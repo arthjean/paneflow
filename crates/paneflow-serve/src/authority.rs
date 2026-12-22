@@ -90,13 +90,10 @@ pub(crate) fn refusal_error(method: &str, principal: &Principal, refusal: Refusa
 pub const REFUSED_IN_SANDBOX: &[&str] = &["layout.apply", "layout.adopt", "action.invoke"];
 
 fn refused_in_sandbox(worker: &Worker, principal: &Principal, method: &str) -> Option<ServeError> {
-    let Principal::Pane { session, .. } = principal else {
-        return None;
-    };
     if !REFUSED_IN_SANDBOX.contains(&method) {
         return None;
     }
-    worker.lock_state().sandbox_request_of(session)?;
+    worker.core.host().sandbox_inherited_from(principal)?;
     Some(ServeError {
         code: ERR_PRINCIPAL_REFUSED,
         message: format!(

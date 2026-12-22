@@ -1,0 +1,349 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use paneflow_api::Principal;
+use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW, SessionId};
+use paneflow_host::manifest::SessionLaunch;
+use paneflow_host::worker_lane::LaneCaller;
+use paneflow_host::{CreateSession, HostError, HostTimings, SessionHost};
+use serde_json::{Value, json};
+
+pub fn stand_in_helper(dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let (name, script) = (
+        "paneflow-server.cmd",
+        "@echo off\r\n:next\r\nif \"%~1\"==\"--\" goto run\r\nshift\r\ngoto next\r\n:run\r\nshift\r\n%1 %2 %3 %4\r\n",
+    );
+    #[cfg(unix)]
+    let (name, script) = (
+        "paneflow-server",
+        "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
+    );
+    let helper = dir.join(name);
+    std::fs::write(&helper, script).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    helper
+}
+
+struct Bench {
+    home: tempfile::TempDir,
+    tools: tempfile::TempDir,
+    core: Option<Arc<SessionHost>>,
+    server: Option<support::Server>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let home = tempfile::Builder::new().prefix("pfi").tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({"default_shell": shell, "shell_integration": false}).to_string(),
+        )
+        .unwrap();
+        let mut bench = Self {
+            home,
+            tools: tempfile::tempdir().unwrap(),
+            core: None,
+            server: None,
+        };
+        bench.open_core();
+        bench
+    }
+
+    fn open_core(&mut self) {
+        let core = SessionHost::open(
+            self.home.path(),
+            &paneflow_home::host_endpoint_path(self.home.path()),
+            HostTimings::default(),
+        )
+        .unwrap();
+        core.use_sandbox_helper(stand_in_helper(self.tools.path()));
+        self.core = Some(core);
+    }
+
+    fn close_core(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.stop();
+        }
+        if let Some(core) = self.core.take() {
+            let _ = core.request_shutdown(true);
+        }
+    }
+
+    fn core(&self) -> &Arc<SessionHost> {
+        self.core.as_ref().unwrap()
+    }
+
+    fn open_worker(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.stop();
+        }
+        self.server = Some(support::Server::running(
+            paneflow_serve::open_with(self.core(), Default::default()).unwrap(),
+        ));
+    }
+
+    fn call(&self, principal: &Principal, method: &str, params: Value) -> Result<Value, String> {
+        self.server
+            .as_ref()
+            .unwrap()
+            .lane()
+            .call(
+                &LaneCaller {
+                    client_id: "sandbox-inheritance",
+                    principal,
+                    peer: None,
+                },
+                method,
+                params,
+            )
+            .map_err(|error| error.message)
+    }
+
+    fn open_worker_with_a_plain_workspace(&mut self) {
+        self.open_worker();
+        self.call(
+            &Principal::Window,
+            "workspace.create",
+            json!({"name": "plain", "cwd": self.tools.path()}),
+        )
+        .unwrap();
+    }
+
+    fn launch(&self, sandbox: bool, unix_scope: bool) -> SessionId {
+        self.launch_as(SessionId::new(), sandbox, unix_scope)
+    }
+
+    fn launch_as(&self, session: SessionId, sandbox: bool, unix_scope: bool) -> SessionId {
+        let launched = self.core().create(CreateSession {
+            session: Some(session.clone()),
+            cwd: Some(self.tools.path().display().to_string()),
+            shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+            sandbox,
+            sandbox_unix_scope: unix_scope,
+            ..CreateSession::default()
+        });
+        match launched {
+            Ok(_) => {}
+            Err(HostError::SpawnFailed { reason, .. }) if sandbox => {
+                eprintln!("the sandboxed pane is recorded but did not start here: {reason}");
+            }
+            Err(error) => panic!("unexpected launch error: {error}"),
+        }
+        assert_eq!(self.launched_with(&session).sandbox, sandbox);
+        session
+    }
+
+    fn launched_with(&self, session: &SessionId) -> SessionLaunch {
+        self.core().inspect(session).unwrap().manifest.launch
+    }
+
+    fn sessions(&self) -> BTreeSet<SessionId> {
+        self.core()
+            .list(None)
+            .into_iter()
+            .map(|summary| summary.manifest.session)
+            .collect()
+    }
+
+    fn pane_split_by(&self, parent: &SessionId) -> SessionLaunch {
+        let before = self.sessions();
+        let answer = self.call(
+            &pane(parent),
+            "surface.split",
+            json!({"direction": "vertical", "cwd": self.tools.path()}),
+        );
+        let started: Vec<SessionId> = self.sessions().difference(&before).cloned().collect();
+        let [child] = started.as_slice() else {
+            panic!("the split starts one pane, not {started:?}: {answer:?}");
+        };
+        self.launched_with(child)
+    }
+
+    fn assert_refused_as_sandboxed(&self, parent: &SessionId) {
+        for method in ["layout.apply", "layout.adopt", "action.invoke"] {
+            let answer = self.call(&pane(parent), method, json!({}));
+            assert!(
+                answer
+                    .as_ref()
+                    .is_err_and(|refused| refused.contains("not available to a sandboxed pane")),
+                "{method}: {answer:?}"
+            );
+        }
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        self.close_core();
+    }
+}
+
+fn pane(session: &SessionId) -> Principal {
+    Principal::Pane {
+        session: session.to_string(),
+        workspace: None,
+    }
+}
+
+#[test]
+fn a_sandboxed_pane_whose_endpoint_is_closed_still_starts_only_sandboxed_panes() {
+    let mut bench = Bench::new();
+    for unix_scope in [false, true] {
+        let parent = bench.launch(true, unix_scope);
+        bench.core().close_pane_endpoint(&parent);
+        bench.open_worker_with_a_plain_workspace();
+        let child = bench.pane_split_by(&parent);
+        assert_eq!(
+            (child.sandbox, child.sandbox_unix_scope),
+            (true, unix_scope),
+            "the split pane keeps the confinement its parent was launched with"
+        );
+        let announced = bench.core().agent_snapshot();
+        let announced = announced
+            .iter()
+            .find(|entry| entry.session == parent)
+            .unwrap();
+        assert_eq!(
+            (announced.sandboxed, announced.sandbox_unix_scope),
+            (true, unix_scope)
+        );
+        bench.assert_refused_as_sandboxed(&parent);
+    }
+}
+
+#[test]
+fn a_sandboxed_pane_whose_endpoint_never_opened_still_starts_only_sandboxed_panes() {
+    let mut bench = Bench::new();
+    let session = SessionId::new();
+    let endpoint = paneflow_home::pane_endpoint_path(bench.home.path(), session.as_str());
+    #[cfg(windows)]
+    let occupied = paneflow_host::server::bind_owner_only(&endpoint, "occupied").unwrap();
+    #[cfg(unix)]
+    let occupied = {
+        let panes = endpoint.parent().and_then(Path::parent).unwrap();
+        std::fs::write(panes, b"").unwrap();
+        panes.to_path_buf()
+    };
+    let parent = bench.launch_as(session, true, false);
+    let failed = bench.core().inspect(&parent).unwrap();
+    assert!(!failed.live, "{:?}", failed.manifest.lifecycle);
+    #[cfg(windows)]
+    drop(occupied);
+    #[cfg(unix)]
+    std::fs::remove_file(occupied).unwrap();
+    bench.open_worker_with_a_plain_workspace();
+    assert!(bench.pane_split_by(&parent).sandbox);
+    bench.assert_refused_as_sandboxed(&parent);
+}
+
+#[test]
+fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_panes() {
+    let mut bench = Bench::new();
+    bench.open_worker_with_a_plain_workspace();
+    let before = bench.sessions();
+    let _ = bench.call(
+        &Principal::Window,
+        "surface.split",
+        json!({
+            "direction": "vertical",
+            "cwd": bench.tools.path(),
+            "env": {SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW}
+        }),
+    );
+    let parent = bench.sessions().difference(&before).next().unwrap().clone();
+    assert!(bench.launched_with(&parent).sandbox);
+    let view = bench
+        .call(&Principal::Window, "layout.view", json!({}))
+        .unwrap();
+    let panes = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["children"];
+    let held = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| &child["node"])
+        .find(|node| node["surfaces"][0]["definition"]["session"] == parent.as_str())
+        .unwrap_or_else(|| panic!("the sandboxed pane is in {view}"));
+    bench
+        .call(
+            &Principal::Window,
+            "layout.apply",
+            json!({"ops": [{"op": "detach_pane", "pane": held["id"]}]}),
+        )
+        .unwrap();
+    bench.core().close_pane_endpoint(&parent);
+    bench.open_worker();
+    assert!(bench.pane_split_by(&parent).sandbox);
+    bench.assert_refused_as_sandboxed(&parent);
+}
+
+#[test]
+fn a_sandboxed_pane_resumed_by_a_new_server_still_starts_only_sandboxed_panes() {
+    let mut bench = Bench::new();
+    let parent = bench.launch(true, true);
+    bench.close_core();
+    bench.open_core();
+    bench.open_worker_with_a_plain_workspace();
+    let before_the_resume = bench.pane_split_by(&parent);
+    assert!(before_the_resume.sandbox && before_the_resume.sandbox_unix_scope);
+    let _ = bench.core().restart(&parent, None);
+    let resumed = bench.launched_with(&parent);
+    assert!(resumed.sandbox && resumed.sandbox_unix_scope);
+    assert!(bench.pane_split_by(&parent).sandbox);
+    bench.assert_refused_as_sandboxed(&parent);
+}
+
+#[test]
+fn a_pane_the_server_no_longer_knows_counts_as_sandboxed() {
+    let mut bench = Bench::new();
+    bench.open_worker_with_a_plain_workspace();
+    let removed = SessionId::new();
+    let child = bench.pane_split_by(&removed);
+    assert!(
+        child.sandbox && child.sandbox_unix_scope,
+        "nothing says how the caller was confined, so its pane gets the strictest sandbox"
+    );
+    bench.assert_refused_as_sandboxed(&removed);
+    let mut created = json!({"shell": "cmd.exe", "sandbox": false});
+    bench.core().confine_spawn(&pane(&removed), &mut created);
+    assert_eq!(created["sandbox"], true, "{created}");
+}
+
+#[test]
+fn a_pane_stored_by_the_release_that_had_no_sandbox_starts_plain_panes() {
+    let mut bench = Bench::new();
+    bench.close_core();
+    let session = SessionId::new();
+    let stored = json!({
+        "schema": 1,
+        "session": session,
+        "generation": 1,
+        "host_instance": paneflow_config::schema::HostInstanceToken::new(),
+        "cwd": bench.tools.path(),
+        "launch": {
+            "shell": if cfg!(windows) { "cmd.exe" } else { "/bin/sh" },
+            "cols": 80,
+            "rows": 24
+        },
+        "lifecycle": {"state": "lost"},
+        "host_protocol_version": 1,
+        "created_at_ms": paneflow_serve::state::now_ms(),
+        "updated_at_ms": paneflow_serve::state::now_ms()
+    });
+    let path = paneflow_host::manifest::manifest_path(bench.home.path(), &session);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, stored.to_string()).unwrap();
+    bench.open_core();
+    bench.open_worker_with_a_plain_workspace();
+    assert!(!bench.pane_split_by(&session).sandbox);
+    bench.core().restart(&session, None).unwrap();
+    assert!(!bench.launched_with(&session).sandbox);
+    assert!(!bench.pane_split_by(&session).sandbox);
+}

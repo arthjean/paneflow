@@ -14,6 +14,7 @@ mod pane_authorization;
 mod pane_grants;
 mod prompt_conformance;
 mod prompt_tokens;
+mod sandbox_inheritance;
 mod sandboxed_pane_endpoint;
 mod worker_agent_actions;
 mod worker_agent_prompts;

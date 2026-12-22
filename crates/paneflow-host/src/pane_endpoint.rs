@@ -20,6 +20,8 @@ const PANE_ENDPOINT_LABEL: &str = "host";
 
 const PREVIOUS_CLOSE_DEADLINE: Duration = Duration::from_secs(10);
 
+pub type LaunchId = u64;
+
 pub type ServeConnection = Arc<dyn Fn(Duplex, Principal) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,9 +321,14 @@ pub fn pane_pipe_sddl(session: &str) -> Result<String, String> {
     ))
 }
 
+struct OpenEndpoint {
+    listener: PaneListener,
+    launch: LaunchId,
+}
+
 #[derive(Default)]
 struct Endpoints {
-    open: HashMap<String, PaneListener>,
+    open: HashMap<String, OpenEndpoint>,
     closing: HashSet<PathBuf>,
 }
 
@@ -378,12 +385,12 @@ impl PaneEndpoints {
         paneflow_home::pane_endpoint_path(home, session)
     }
 
-    fn release(&self, ended: impl Fn(&str, &PaneListener) -> bool) -> Vec<String> {
+    fn release(&self, ended: impl Fn(&str, &OpenEndpoint) -> bool) -> Vec<String> {
         let retired: Vec<(String, PaneListener, Closing<'_>)> = {
             let mut state = self.lock();
             let Endpoints { open, closing } = &mut *state;
-            open.extract_if(|session, listener| ended(session, listener))
-                .map(|(session, listener)| {
+            open.extract_if(|session, held| ended(session, held))
+                .map(|(session, OpenEndpoint { listener, .. })| {
                     let endpoint = listener.endpoint.clone();
                     closing.insert(endpoint.clone());
                     let mark = Closing {
@@ -420,6 +427,7 @@ impl PaneEndpoints {
         &self,
         home: &Path,
         identity: PaneIdentity,
+        launch: LaunchId,
         serve: &ServeConnection,
     ) -> io::Result<()> {
         let endpoint = self.endpoint_for(home, &identity.session);
@@ -429,12 +437,19 @@ impl PaneEndpoints {
         let deadline = Instant::now() + PREVIOUS_CLOSE_DEADLINE;
         let mut state = self.lock();
         loop {
-            match state.open.get(&identity.session).map(current) {
+            let reusable = state.open.get_mut(&identity.session).map(|held| {
+                let reusable = current(&held.listener);
+                if reusable {
+                    held.launch = launch;
+                }
+                reusable
+            });
+            match reusable {
                 Some(true) => return Ok(()),
                 Some(false) => {
                     drop(state);
-                    self.release(|session, listener| {
-                        session == identity.session && !current(listener)
+                    self.release(|session, held| {
+                        session == identity.session && !current(&held.listener)
                     });
                     state = self.lock();
                 }
@@ -462,7 +477,7 @@ impl PaneEndpoints {
         if state
             .open
             .values()
-            .any(|listener| listener.endpoint == endpoint)
+            .any(|held| held.listener.endpoint == endpoint)
         {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
@@ -474,8 +489,20 @@ impl PaneEndpoints {
         }
         let session = identity.session.clone();
         let listener = PaneListener::open_at(endpoint, identity, Arc::clone(serve))?;
-        state.open.insert(session, listener);
+        state
+            .open
+            .insert(session, OpenEndpoint { listener, launch });
         Ok(())
+    }
+
+    pub fn holder(&self, session: &str) -> Option<LaunchId> {
+        self.lock().open.get(session).map(|held| held.launch)
+    }
+
+    pub fn close_held_by(&self, session: &str, launch: LaunchId) -> bool {
+        !self
+            .release(|open, held| open == session && held.launch == launch)
+            .is_empty()
     }
 
     pub fn close(&self, session: &str) -> bool {
@@ -522,6 +549,8 @@ fn remove_dir(dir: &Path) {
 mod tests {
     use super::*;
 
+    const FIRST_LAUNCH: LaunchId = 1;
+
     fn serve_whoami() -> ServeConnection {
         Arc::new(|mut connection: Duplex, principal: Principal| {
             let line = format!("{}\n", principal.kind());
@@ -542,7 +571,7 @@ mod tests {
             workspace: Some("w".into()),
         };
         endpoints
-            .ensure(home.path(), identity, &serve_whoami())
+            .ensure(home.path(), identity, FIRST_LAUNCH, &serve_whoami())
             .unwrap();
         let path = paneflow_home::pane_endpoint_path(home.path(), "a-session");
         let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
@@ -571,6 +600,7 @@ mod tests {
                     session: "a-session".into(),
                     workspace: None,
                 },
+                FIRST_LAUNCH,
                 &serve_whoami(),
             )
             .unwrap();
@@ -600,7 +630,7 @@ mod tests {
                 session: "a-session".into(),
                 workspace: None,
             };
-            endpoints.ensure(home.path(), identity, &serve_whoami())
+            endpoints.ensure(home.path(), identity, FIRST_LAUNCH, &serve_whoami())
         };
         let refused = open();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -633,6 +663,7 @@ mod tests {
                     session: session.clone(),
                     workspace: None,
                 },
+                FIRST_LAUNCH,
                 &serve_whoami(),
             )
             .unwrap();
@@ -665,6 +696,7 @@ mod tests {
                     session: "a-session".into(),
                     workspace: None,
                 },
+                FIRST_LAUNCH,
                 &serve_whoami(),
             )
             .unwrap_err();
@@ -705,7 +737,7 @@ mod tests {
             };
             let (done, outcome) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let opened = endpoints.ensure(home.path(), identity, &serve_whoami());
+                let opened = endpoints.ensure(home.path(), identity, FIRST_LAUNCH, &serve_whoami());
                 let _ = done.send(opened);
             });
             outcome
@@ -714,7 +746,7 @@ mod tests {
         let (finish, finished) = std::sync::mpsc::channel::<()>();
         {
             let mut state = endpoints.lock();
-            let listener = state.open.get_mut("stuck").unwrap();
+            let listener = &mut state.open.get_mut("stuck").unwrap().listener;
             let accepting = listener.thread.take().unwrap();
             listener.thread = Some(std::thread::spawn(move || {
                 let _ = finished.recv();
@@ -787,6 +819,7 @@ mod tests {
                 session: "../escape".into(),
                 workspace: None,
             },
+            FIRST_LAUNCH,
             &serve_whoami(),
         );
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);

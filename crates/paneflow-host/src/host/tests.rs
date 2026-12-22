@@ -3963,8 +3963,9 @@ fn a_late_launch_that_no_longer_owns_its_session_leaves_the_open_pane_endpoint()
     )
     .unwrap();
     let session = host.create(shell_request(80, 24)).unwrap().manifest.session;
-    host.open_pane_endpoint(&session, None).unwrap();
     let superseded = host.next_operation();
+    host.open_pane_endpoint(&session, None, host.next_operation())
+        .unwrap();
     host.fail_launch(&session, superseded, "the shell did not start".into());
     assert!(host.pane_endpoint_open(&session));
     host.close_pane_endpoint(&session);
@@ -3981,8 +3982,9 @@ fn a_launch_that_fails_after_its_session_was_removed_closes_the_pane_endpoint() 
     )
     .unwrap();
     let removed = SessionId::new();
-    host.open_pane_endpoint(&removed, None).unwrap();
-    host.fail_launch(&removed, host.next_operation(), "removed".into());
+    let launch = host.next_operation();
+    host.open_pane_endpoint(&removed, None, launch).unwrap();
+    host.fail_launch(&removed, launch, "removed".into());
     assert!(!host.pane_endpoint_open(&removed));
 }
 

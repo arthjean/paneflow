@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use paneflow_config::schema::SessionId;
-use paneflow_host::SessionHost;
+use paneflow_config::schema::{SessionId, WorkspaceId};
+use paneflow_host::{CreateSession, SessionHost};
 use serde_json::json;
 
 use crate::worker::{Launching, RunningWorker};
@@ -86,4 +86,20 @@ pub(crate) fn declare_status(host: &SessionHost, session: &SessionId, home: &Pat
         assert!(Instant::now() < deadline, "{state}: {:?}", declared());
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+pub(crate) fn start_plain_pane(
+    host: &SessionHost,
+    workspace: &WorkspaceId,
+    cwd: &Path,
+) -> SessionId {
+    host.create(CreateSession {
+        workspace: Some(workspace.clone()),
+        cwd: Some(cwd.display().to_string()),
+        shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+        ..CreateSession::default()
+    })
+    .expect("a plain pane starts")
+    .manifest
+    .session
 }

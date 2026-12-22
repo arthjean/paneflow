@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use paneflow_host::SessionRow;
 use paneflow_host::client::HostClient;
 use paneflow_host::protocol::ClientHello;
 
@@ -44,10 +45,15 @@ pub(crate) fn start() {
 }
 
 fn sandboxed_rows(client: &mut HostClient) -> Result<SandboxRequests, String> {
-    let rows = client.list(None).map_err(|error| error.to_string())?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| row.sandboxed && row.live)
+    client
+        .list(None)
+        .map(requests_in)
+        .map_err(|error| error.to_string())
+}
+
+fn requests_in(rows: Vec<SessionRow>) -> SandboxRequests {
+    rows.into_iter()
+        .filter(|row| row.sandboxed)
         .map(|row| {
             let request = paneflow_config::schema::ProfileSandbox {
                 unix_scope: row.sandbox_unix_scope,
@@ -55,7 +61,7 @@ fn sandboxed_rows(client: &mut HostClient) -> Result<SandboxRequests, String> {
             .request_value();
             (row.session.to_string(), request)
         })
-        .collect())
+        .collect()
 }
 
 fn track_loop(host: &Path) {
@@ -77,12 +83,52 @@ fn track_loop(host: &Path) {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
+    #[gpui::test]
+    fn an_ended_sandboxed_pane_keeps_its_sandbox_in_the_tab_and_the_saved_layout(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+        use paneflow_config::schema::{SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
+
+        let cx = cx.add_empty_window();
+        let terminal = cx.new(|cx| crate::terminal::TerminalView::display_only_for_test(1, cx));
+        let session = terminal.read_with(cx, |view, _| view.terminal.session_id.clone());
+        let ended: SessionRow = serde_json::from_value(serde_json::json!({
+            "session": session,
+            "generation": 1,
+            "cwd": "",
+            "shell": "sh",
+            "sandboxed": true,
+            "lifecycle": {"state": "exited", "code": 0},
+            "reconnection": {"state": "exited", "code": 0},
+            "live": false,
+            "owned": false,
+            "updated_at_ms": 0
+        }))
+        .unwrap();
+
+        remember_sandboxed(requests_in(vec![ended]));
+
+        terminal.read_with(cx, |view, _| {
+            assert_eq!(
+                view.sandbox_request().as_deref(),
+                Some(SANDBOX_REQUEST_PANEFLOW)
+            );
+            assert_eq!(
+                view.persisted_env(),
+                Some(std::collections::HashMap::from([(
+                    SANDBOX_REQUEST_ENV.to_string(),
+                    SANDBOX_REQUEST_PANEFLOW.to_string()
+                )]))
+            );
+        });
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_window_learns_which_panes_run_sandboxed_from_the_host_list() {
         let home = tempfile::Builder::new().prefix("pfp").tempdir().unwrap();
@@ -109,7 +155,8 @@ mod tests {
         .unwrap();
         host.use_sandbox_helper(helper);
         let server =
-            paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
         let created = host.create(paneflow_host::CreateSession {
             cwd: Some(tools.path().display().to_string()),
             shell: Some("/bin/sh".into()),

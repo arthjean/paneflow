@@ -251,8 +251,6 @@ pub struct SessionEntry {
     pub program_status_capable: bool,
     pub program_status_reported: bool,
     pub pane_facts: paneflow_host::pane_facts::PaneFacts,
-    pub sandboxed: bool,
-    pub sandbox_unix_scope: bool,
     pub observed_runtime: Option<RuntimeObservation>,
     pub foreground_runtime: Option<&'static str>,
     pub account_env: BTreeMap<String, String>,
@@ -277,12 +275,6 @@ impl ReportedEndings {
             errors: declared.errors,
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxedPane {
-    pub session: String,
-    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -352,8 +344,6 @@ impl SessionEntry {
             program_status_capable: manifest.program_status_capable,
             program_status_reported: manifest.program_status_reported,
             pane_facts: manifest.facts,
-            sandboxed: false,
-            sandbox_unix_scope: false,
             foreground_runtime: foreground_runtime_id(observed_runtime.as_ref()),
             observed_runtime,
             account_env: paneflow_host::agent::account_env(&manifest.launch.env),
@@ -738,28 +728,6 @@ impl WorkerState {
 
     pub fn drain_turn_signals(&mut self) -> Vec<TurnSignal> {
         std::mem::take(&mut self.turn_signals)
-    }
-
-    pub fn sandbox_request_of(&self, session: &str) -> Option<&'static str> {
-        let session = SessionId::parse(session).ok()?;
-        let entry = self.sessions.get(&session)?;
-        entry.sandboxed.then(|| {
-            paneflow_config::schema::ProfileSandbox {
-                unix_scope: entry.sandbox_unix_scope,
-            }
-            .request_value()
-        })
-    }
-
-    pub fn sandboxed_panes(&self) -> Vec<SandboxedPane> {
-        self.sessions
-            .values()
-            .filter(|entry| entry.sandboxed && entry.lifecycle.is_running())
-            .map(|entry| SandboxedPane {
-                session: entry.session.to_string(),
-                workspace: entry.workspace.as_ref().map(ToString::to_string),
-            })
-            .collect()
     }
 
     pub fn grant_holders(&self) -> Vec<GrantHolderFacts> {
@@ -1333,8 +1301,6 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         program_status_capable: raw["program_status_capable"].as_bool().unwrap_or(false),
         program_status_reported: raw["program_status_reported"].as_bool().unwrap_or(false),
         pane_facts: serde_json::from_value(raw["facts"].clone()).unwrap_or_default(),
-        sandboxed: raw["sandboxed"].as_bool().unwrap_or(false),
-        sandbox_unix_scope: raw["sandbox_unix_scope"].as_bool().unwrap_or(false),
         foreground_runtime: foreground_runtime_id(current_observation.as_ref()),
         observed_runtime: current_observation.or_else(|| {
             held.as_ref()

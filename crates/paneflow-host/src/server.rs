@@ -5699,11 +5699,13 @@ mod tests {
         let aimed = crate::SessionId::parse("d4e3cc6a-bf33-727d-6682-21932bf2f92b").unwrap();
         let endpoint = paneflow_home::pane_endpoint_path(home.path(), live.as_str());
         host.share_one_pane_endpoint(endpoint.clone());
-        host.open_pane_endpoint(&live, None).unwrap();
+        host.open_pane_endpoint(&live, None, 0).unwrap();
         let not_created_by_the_launch = paneflow_home::pane_dir_in(home.path(), aimed.as_str());
         std::fs::create_dir_all(&not_created_by_the_launch).unwrap();
+        let cwd = tempfile::tempdir().unwrap();
         for attempt in 0..2 {
             let mut request = shell_create_params();
+            request["cwd"] = json!(cwd.path());
             request["session"] = json!(aimed);
             request["sandbox"] = json!(true);
             let refused = if attempt == 0 {
@@ -5725,6 +5727,187 @@ mod tests {
             assert!(not_created_by_the_launch.exists());
         }
         host.close_pane_endpoint(&live);
+        server.stop().unwrap();
+    }
+
+    fn sandbox_stand_in_helper(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        let (name, script) = (
+            "paneflow-server.cmd",
+            "@echo off\r\n:next\r\nif \"%~1\"==\"--\" goto run\r\nshift\r\ngoto next\r\n:run\r\nshift\r\n%1 %2 %3 %4\r\n",
+        );
+        #[cfg(unix)]
+        let (name, script) = (
+            "paneflow-server",
+            "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
+        );
+        let helper = dir.join(name);
+        std::fs::write(&helper, script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        helper
+    }
+
+    #[derive(Debug, Default)]
+    struct ExitNotice {
+        held: bool,
+        released: bool,
+        settled: bool,
+    }
+
+    #[derive(Default)]
+    struct HeldExitNotice {
+        state: std::sync::Mutex<ExitNotice>,
+        changed: std::sync::Condvar,
+    }
+
+    impl HeldExitNotice {
+        fn hold_the_exit_of(self: &Arc<Self>, host: &Arc<SessionHost>, session: &SessionId) {
+            let gate = Arc::clone(self);
+            let weak = Arc::downgrade(host);
+            let session = session.clone();
+            host.set_barrier(Arc::new(move |point| match point {
+                crate::host::Barrier::ManifestPersist => {
+                    let exited = weak
+                        .upgrade()
+                        .and_then(|host| host.inspect(&session).ok())
+                        .is_some_and(|summary| {
+                            matches!(summary.manifest.lifecycle, SessionLifecycle::Exited { .. })
+                        });
+                    if exited {
+                        gate.wait_for(|state| {
+                            state.held = true;
+                            state.released
+                        });
+                    }
+                }
+                crate::host::Barrier::ExitSettled => {
+                    gate.wait_for(|state| {
+                        state.settled = true;
+                        true
+                    });
+                }
+                _ => {}
+            }));
+        }
+
+        fn wait_for(&self, mut ready: impl FnMut(&mut ExitNotice) -> bool) {
+            let mut state = self.state.lock().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let done = ready(&mut state);
+                self.changed.notify_all();
+                if done {
+                    return;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "the exit notice never moved: {state:?}");
+                state = self.changed.wait_timeout(state, left).unwrap().0;
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_exit_notice_leaves_a_restarted_pane_its_endpoint_and_its_sandbox() {
+        replace_a_sandboxed_pane_while_its_exit_notice_is_held(|host, request| {
+            host.restart(request.session.as_ref().unwrap(), None)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_late_exit_notice_leaves_a_pane_created_again_under_its_id_its_endpoint_and_its_sandbox() {
+        replace_a_sandboxed_pane_while_its_exit_notice_is_held(|host, request| {
+            host.remove(request.session.as_ref().unwrap()).unwrap();
+            host.create(request.clone()).unwrap();
+        });
+    }
+
+    fn replace_a_sandboxed_pane_while_its_exit_notice_is_held(
+        replace: impl Fn(&SessionHost, &crate::CreateSession),
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("paneflow.json"),
+            json!({"shell_integration": false, "ipc": {"orchestration": true}}).to_string(),
+        )
+        .unwrap();
+        let endpoint = test_endpoint(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let server = ServerHandle::spawn(Arc::clone(&host), endpoint).unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        host.use_sandbox_helper(sandbox_stand_in_helper(tools.path()));
+        let session = crate::SessionId::new();
+        let mut request = shell_in(&WorkspaceId::new());
+        request["session"] = json!(session);
+        request["sandbox"] = json!(true);
+        request["cwd"] = json!(tools.path());
+        let request: crate::CreateSession = serde_json::from_value(request).unwrap();
+        match host.create(request.clone()) {
+            Ok(_) => {}
+            Err(crate::HostError::SpawnFailed { reason, .. }) if cfg!(target_os = "linux") => {
+                assert!(
+                    std::env::var_os("PANEFLOW_SANDBOX_REQUIRED")
+                        .is_none_or(|required| required != "1"),
+                    "PANEFLOW_SANDBOX_REQUIRED=1 and the sandbox did not start: {reason}"
+                );
+                assert!(reason.contains("bwrap"), "{reason}");
+                eprintln!("skipped: bwrap could not start the sandbox here: {reason}");
+                server.stop().unwrap();
+                return;
+            }
+            Err(error) => panic!("unexpected launch error: {error}"),
+        }
+        let gate = Arc::new(HeldExitNotice::default());
+        gate.hold_the_exit_of(&host, &session);
+        host.input(&session, None, b"exit\r\n".to_vec()).unwrap();
+        gate.wait_for(|state| state.held);
+
+        replace(&host, &request);
+        gate.wait_for(|state| {
+            state.released = true;
+            state.settled
+        });
+
+        assert!(host.inspect(&session).unwrap().live);
+        assert!(
+            host.pane_endpoint_open(&session),
+            "the notice of the launch that ended closed the endpoint of the one that replaced it"
+        );
+        let pane_endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
+        let mut pane = pane_control(&pane_endpoint);
+        let created = pane
+            .call(
+                "session.create",
+                json!({
+                    "shell": request.shell,
+                    "args": request.args,
+                    "cwd": request.cwd,
+                    "sandbox": false
+                }),
+            )
+            .unwrap();
+        let child = crate::SessionId::parse(
+            created["payload"]["session"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{created}")),
+        )
+        .unwrap();
+        assert!(
+            host.inspect(&child).unwrap().manifest.launch.sandbox,
+            "{created}"
+        );
+
+        host.set_barrier(Arc::new(|_| {}));
+        host.stop(&child, None).unwrap();
+        host.stop(&session, None).unwrap();
+        assert!(
+            wait_until(Duration::from_secs(60), || !host
+                .pane_endpoint_open(&session)),
+            "the endpoint closes with the launch that holds it"
+        );
         server.stop().unwrap();
     }
 

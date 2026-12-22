@@ -2218,6 +2218,18 @@ mod tests {
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
         };
+        let cwd = tempfile::tempdir().unwrap();
+        let workspace = paneflow_config::schema::WorkspaceId::new();
+        let calling_pane = host
+            .create(crate::CreateSession {
+                workspace: Some(workspace.clone()),
+                cwd: Some(cwd.path().display().to_string()),
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+                ..crate::CreateSession::default()
+            })
+            .unwrap()
+            .manifest
+            .session;
         let mut rows: Vec<Vec<&str>> = DECISION_TABLE
             .lines()
             .skip(1)
@@ -2235,17 +2247,27 @@ mod tests {
                     continue;
                 }
                 let caller = Caller {
-                    principal: table_principal(kind).expect("a known principal"),
+                    principal: match kind {
+                        "pane" => Principal::Pane {
+                            session: calling_pane.to_string(),
+                            workspace: Some(workspace.to_string()),
+                        },
+                        _ => table_principal(kind).expect("a known principal"),
+                    },
                     client: "decision-table".to_string(),
                     peer: None,
                     _control: None,
                     doubt: None,
                 };
+                let mut payload = serde_json::json!({"scope_session": "s-claimed"});
+                if method == "session.create" {
+                    payload["cwd"] = serde_json::json!(cwd.path());
+                }
                 let answer = api.call(Call {
                     client_id: "decision-table",
                     principal: &caller,
                     method,
-                    payload: serde_json::json!({"scope_session": "s-claimed"}),
+                    payload,
                     revision: 1,
                 });
                 let expected = if !open && STRICTER_THAN_THE_TABLE.contains(&(method, kind)) {
@@ -2265,6 +2287,10 @@ mod tests {
             }
         }
         assert!(checked >= 2 * 4 * 2, "{checked}");
+        for opened in host.list(None) {
+            assert_eq!(opened.manifest.cwd, cwd.path().display().to_string());
+            assert!(!opened.manifest.launch.sandbox);
+        }
         let _ = host.request_shutdown(true);
     }
 

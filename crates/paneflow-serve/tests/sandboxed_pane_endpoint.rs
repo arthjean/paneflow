@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
 
+use crate::sandbox_inheritance::stand_in_helper;
 use crate::support;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,17 +19,6 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn stand_in_helper(dir: &Path) -> PathBuf {
-    let helper = dir.join("paneflow-server");
-    std::fs::write(
-        &helper,
-        "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    helper
 }
 
 #[test]
@@ -77,14 +66,7 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         Err(other) => panic!("unexpected launch error: {other}"),
     };
     let endpoint = paneflow_home::pane_endpoint_path(home.path(), session.as_str());
-    wait_until("the server never registered the sandboxed pane", || {
-        endpoint.exists()
-            && worker
-                .worker()
-                .lock_state()
-                .sandbox_request_of(session.as_str())
-                .is_some()
-    });
+    assert!(endpoint.exists());
     let mut pane = HostControl::connect(&endpoint, "sandboxed-pane").unwrap();
     assert_eq!(
         pane.request("system.whoami", json!({})).unwrap(),
