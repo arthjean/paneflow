@@ -7,4 +7,3 @@ rules:
   unpinned-images:
     ignore:
       - release.yml
-      - libghostty-linux.yml

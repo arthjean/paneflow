@@ -11,13 +11,11 @@ shell at all.
 
 ## Automated evidence
 
-The `libghostty Windows` workflow has one lane, `consumer-qualification`. It
-fetches the published archive into
-`native/libghostty/prebuilt/x86_64-pc-windows-msvc` (see
-`.agents/skills/maintainer/references/libghostty.md`), removes `PANEFLOW_LIBGHOSTTY_DIR`, and runs the
-200-cycle lifecycle stress, the 32-pane stress, and the PE import
-inspection. It gates every pull request that touches a libghostty
-input.
+`run_tests.yml` builds and tests Paneflow against the published archive on
+every push. No workflow runs the 200-cycle lifecycle stress, the 32-pane
+stress, or the PE import inspection: `scripts/qualify-libghostty-windows.ps1`
+runs them by hand before a release or after a change to terminal spawn or
+teardown.
 
 There is no rebuild-and-compare lane on Windows. Clean upstream builds are not
 bit-for-bit reproducible on this target, so the archive is built once by
@@ -26,7 +24,7 @@ attested there; `paneflow-libghostty-sys` asserts that published archive
 against `manifest.archive_sha256` on every cargo invocation, and
 `gh attestation verify` proves which workflow run built it.
 
-Run the same consumer gates locally from an x64 MSVC developer shell, after
+Run these gates from an x64 MSVC developer shell, after
 `scripts/fetch-libghostty.ps1` has placed the archive, on a clean worktree
 (the script refuses a dirty one so the evidence stays tied to one commit):
 

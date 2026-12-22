@@ -1,13 +1,9 @@
 name: libghostty recipe
 
 on:
+  workflow_dispatch: {}
   workflow_call:
     inputs:
-      targets:
-        description: "Which archives to rebuild: linux, macos or all"
-        required: false
-        type: string
-        default: all
       allow_hash_drift:
         description: "Accept an archive whose hash differs from the manifest, and skip the comparison with the published archive"
         required: false
@@ -37,7 +33,6 @@ env:
 jobs:
   linux:
     name: Rebuild ${{ matrix.target }}
-    if: inputs.targets != 'macos'
     runs-on: ${{ matrix.runs-on }}
     container:
       image: ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
@@ -122,14 +117,13 @@ jobs:
       - name: Upload the rebuilt tree
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.artifact_prefix }}-${{ matrix.target }}
+          name: ${{ inputs.artifact_prefix || 'libghostty-recipe' }}-${{ matrix.target }}
           path: target/libghostty/${{ matrix.target }}
           retention-days: 14
           if-no-files-found: error
 
   macos:
     name: Rebuild aarch64-apple-darwin (Linux host)
-    if: inputs.targets != 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     env:
@@ -199,7 +193,7 @@ jobs:
       - name: Upload the rebuilt tree
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.artifact_prefix }}-aarch64-apple-darwin
+          name: ${{ inputs.artifact_prefix || 'libghostty-recipe' }}-aarch64-apple-darwin
           path: target/libghostty/aarch64-apple-darwin
           retention-days: 14
           if-no-files-found: error

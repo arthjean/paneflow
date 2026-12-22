@@ -235,7 +235,8 @@ the archives at the current pin after a build recipe change, under a
 bump release). It stages the manifest onto the
 target commit, regenerates the bindings, rebuilds all four reviewed targets
 with `--allow-hash-drift` (Linux and macOS additionally with
-`--verify-reproducible`), writes the hashes those builds produced, attests the
+`--verify-reproducible`), writes the hashes those builds produced, runs the
+`parser` and `snapshot` fuzz targets against the new Linux archive, attests the
 four archives with `actions/attest-build-provenance`, publishes them as the
 `libghostty-vt-<sha>` pre-release, and opens a pull request carrying the
 manifest, bindings, headers, and metadata. Nothing merges on its own. A bump
@@ -251,11 +252,9 @@ bump resolves the version once, writes it to `lib_version` (and its
 unless the linked library reports exactly these two values.
 
 The Linux and macOS rebuilds exist once, in
-`.github/workflows/libghostty-recipe.yml`, a reusable workflow with three
-callers. `libghostty-linux.yml` calls it for the two Linux targets when the
-recipe changes, every night and on demand; `libghostty-macos.yml` calls it
-for `aarch64-apple-darwin` every night and on demand; the bump calls it for
-all three with its staged manifest and `allow_hash_drift`. Each target is
+`.github/workflows/libghostty-recipe.yml`. The bump calls it with its staged
+manifest and `allow_hash_drift`. A manual dispatch of the recipe workflow
+checks the archives of the current pin instead. Each target is
 built twice from clean trees. Without `allow_hash_drift` the job fails,
 naming the target and both hashes, when the archive differs from
 `archive_sha256` in the manifest or from the published release asset
@@ -264,12 +263,10 @@ naming the target and both hashes, when the archive differs from
 system `ar` and `eu-strip`, and the published archives were normalized by
 the Ubuntu 22.04 ones.
 
-The ruleset `main: required CI` requires four contexts: `tests_pass`,
-`libghostty validation`, `libghostty macOS validation` and
-`libghostty Windows validation`. They are the aggregator jobs of the calling
-workflows, which kept their names when the rebuilds moved into the recipe
-workflow, and no job of `libghostty-recipe.yml` is a required context: the
-ruleset needs no change. To check it:
+No workflow validates libghostty on a schedule or on a push. `run_tests.yml`
+builds and tests Paneflow against the published archives on every target, and
+the ruleset `main: required CI` requires only its `tests_pass` context. To
+check it:
 
 ```bash
 gh api repos/arthjean/paneflow/rulesets/21711572 \

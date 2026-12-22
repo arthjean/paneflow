@@ -261,7 +261,6 @@ jobs:
     needs: [resolve, bindings]
     uses: ./.github/workflows/libghostty-recipe.yml
     with:
-      targets: all
       allow_hash_drift: true
       manifest_artifact: libghostty-bump-staged
       artifact_prefix: libghostty-bump
@@ -436,9 +435,57 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           git --no-pager diff --stat
 
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [parser, snapshot]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Replace the tree with the re-pinned one
+        run: rm -rf native/libghostty
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libghostty-repinned-tree
+          path: native/libghostty
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libghostty-release-assets
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Place the rebuilt archive
+        env:
+          RELEASE_ASSETS: ${{ runner.temp }}/release-assets
+        run: |
+          install -D -m 644 \
+            "$RELEASE_ASSETS/x86_64-unknown-linux-gnu-libghostty-vt.a" \
+            native/libghostty/prebuilt/x86_64-unknown-linux-gnu/lib/libghostty-vt.a
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: nightly-2026-11-20
+
+      - name: Install pinned cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.12.0 --locked
+
+      - name: Fuzz the rebuilt engine
+        env:
+          FUZZ_SECONDS: "600"
+          RUSTUP_TOOLCHAIN: nightly-2026-11-20
+        run: cargo fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECONDS"
+
   publish:
     name: Publish the archives, attest them, and open the pull request
-    needs: [resolve, assemble]
+    needs: [resolve, assemble, fuzz]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -551,9 +598,9 @@ jobs:
             echo "opened this pull request and published as the pre-release"
             echo "\`$RELEASE_TAG\` with a build-provenance attestation."
             echo "Linux and macOS were additionally proven reproducible with two clean"
-            echo "builds; Windows is built once. The libghostty lanes below only check a"
-            echo "published archive against its manifest hash, and a bump commit writes"
-            echo "that hash itself, so this run is the provenance evidence."
+            echo "builds; Windows is built once. The checks below only compare a published"
+            echo "archive with its manifest hash, and a bump commit writes that hash"
+            echo "itself, so this run is the provenance evidence."
             echo
             echo "Before merging:"
             echo

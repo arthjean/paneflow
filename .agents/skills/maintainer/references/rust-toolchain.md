@@ -19,7 +19,7 @@ Two steps are deliberately exempt:
   recorded as `macos_llvm_version` in `native/libghostty/manifest.toml`. It
   moves only with a fresh `archive_sha256`, never with a workspace bump. See
   [macos-libghostty.md](libghostty-macos.md).
-- The `fuzz` job in `libghostty-linux.yml`, which installs
+- The `fuzz` job in `libghostty-bump.yml`, which installs
   `nightly-2026-11-20` because `cargo-fuzz` needs a nightly compiler. It
   moves with `cargo-fuzz`, not with the workspace pin.
 

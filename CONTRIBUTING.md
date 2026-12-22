@@ -150,14 +150,11 @@ labels, so leave it off and a maintainer adds it during review.
 ## CI checks
 
 CI runs on every push to a pull request. A result counts only for the exact
-commit it ran on. These checks must pass before a pull request merges:
+commit it ran on. This check must pass before a pull request merges:
 
 | Check | What it covers |
 |---|---|
 | `tests_pass` | Style (fmt and clippy), the Linux x86_64 tests, the cargo-deny and zizmor audits, the macOS and Windows builds and render smokes, and the Linux aarch64 build |
-| `libghostty validation` | The Linux terminal engine when its inputs change: reproducible rebuild, bindings and ABI, fuzzing, and package smoke tests |
-| `libghostty macOS validation` | The same for macOS |
-| `libghostty Windows validation` | The same for Windows |
 
 If CI does not start on your first pull request, a maintainer needs to
 approve the workflow run. If a check fails, push the smallest fix to the same

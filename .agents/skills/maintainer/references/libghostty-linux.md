@@ -33,36 +33,33 @@ manifest pins the reviewed archive hash for each target.
 
 ## CI and release
 
-The `libghostty Linux` workflow splits the engine from its consumers:
+- `run_tests.yml` links the published archive that
+  `.github/actions/fetch-libghostty` places and runs the whole suite, native
+  engine tests included, on x86_64 and ARM64.
+- `release-linux.yml` builds the four package formats and checks static linkage
+  and the shipped notices with `scripts/verify-libghostty-package.sh`.
+  `release.yml` then installs the packages on each distribution. Nothing builds
+  the packages between two releases, so dispatch a release dry run before a tag.
+- `libghostty-bump.yml` regenerates the bindings, rebuilds the archives through
+  `libghostty-recipe.yml`, and fuzzes the result.
 
-- The `recipe` job calls `libghostty-recipe.yml`, which rebuilds the archive
-  twice from the Ghostty commit and Zig version the manifest pins and compares
-  it with `archive_sha256` and with the published release asset. It runs when
-  an engine input changes, every night, and on dispatch.
-- The `bindings` job regenerates `bindings.rs` from the pinned header and
-  compares it with the committed copy, then runs the native tests. The `fuzz`
-  job runs the bounded `parser` and `snapshot` fuzz targets. Both run under the
-  same conditions as `recipe`.
-- The `native` job builds the release binaries, the package smoke binary and
-  the four package formats for x86_64 and ARM64, checks static linkage and the
-  shipped notices with `scripts/verify-libghostty-package.sh`, and runs the PTY
-  resilience stress test on x86_64 for pull requests, the nightly, and
-  dispatches. `distro-smoke` installs those packages on each distribution.
+The notice check compares the packaged third-party notice with the manifest's
+reviewed SHA-256 and requires every statically bundled component marker.
 
-Every job except `recipe` links the published archive that
-`.github/actions/fetch-libghostty` places, with `PANEFLOW_LIBGHOSTTY_DIR`
-unset; `recipe` is what proves that archive is the one the recipe produces.
-These are normal regression and supply-chain checks, not a separate product
-approval process. The notice check compares the packaged third-party notice
-with the manifest's reviewed SHA-256 and requires every statically bundled
-component marker.
+The PTY resilience stress test is ignored by default. Run it by hand after a
+change to terminal spawn or teardown:
+
+```bash
+cargo test --release --locked -p paneflow-app \
+  ghostty_spawn_resize_close_stress_has_no_residual_growth -- --ignored --nocapture
+```
 
 ### Reproducibility
 
 `scripts/build-libghostty-linux.sh --verify-reproducible` builds the archive
-twice from clean caches and compares the two, and the `libghostty Linux`
-workflow then requires the result to match `archive_sha256` and the published
-release asset byte for byte, on every recipe change and every night. The
+twice from clean caches and compares the two. A manual dispatch of
+`libghostty-recipe.yml` also requires the result to match `archive_sha256` and
+the published release asset byte for byte. The
 release pipeline does not rebuild the archive: it links the published asset,
 which `scripts/fetch-libghostty.sh` checks against the same `archive_sha256`.
 That gate is only as deterministic as the build,

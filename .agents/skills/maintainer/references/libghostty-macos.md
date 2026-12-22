@@ -217,9 +217,8 @@ manifest key is the only pin, and it sets `RUSTUP_TOOLCHAIN` so the root
 `rust-toolchain.toml` cannot outrank it in `rustc --print sysroot`.
 Re-normalize on purpose, as its own change: move `macos_llvm_version`, then
 re-pin the archives with `recipe_repin` (see
-[Re-pinning the archive](#re-pinning-the-archive)). The macOS reproducibility
-job of `libghostty-macos.yml` runs only nightly and on dispatch, so a pull
-request does not rebuild the macOS archive.
+[Re-pinning the archive](#re-pinning-the-archive)). A pull request never
+rebuilds the macOS archive.
 
 ## Pinned inputs and required tools
 
@@ -378,11 +377,13 @@ together, because the Linux, macOS, and Windows trees share `source_sha`,
 4. **Assemble.** The `assemble` job copies the reviewed files into each
    `native/libghostty/prebuilt/<target>/`, writes each target's
    `archive_sha256` (and, for Windows, its normalization and metadata
-   hashes), and builds `paneflow-libghostty-sys` against the result.
+   hashes), and builds `paneflow-libghostty-sys` against the result. The
+   `fuzz` job then runs the `parser` and `snapshot` targets for ten minutes
+   each against the new Linux x86_64 archive.
 5. **Publish.** The `publish` job attests the four archives, publishes them as
    the `libghostty-vt-<sha>` pre-release, and opens a pull request against
-   `main` with the re-pinned tree. That pull request goes through the
-   ordinary `libghostty-*` gates.
+   `main` with the re-pinned tree. That pull request goes through
+   `run_tests.yml` like any other.
 
 The workflow does not touch `native/libghostty/THIRD_PARTY_NOTICES.md`, which
 lists every target's archive fingerprint, or `notice_sha256`. Update both in
