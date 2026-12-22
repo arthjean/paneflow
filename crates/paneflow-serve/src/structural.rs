@@ -35,11 +35,9 @@ fn env_has_strings(env: Option<&paneflow_api::methods::EnvMap>) -> bool {
 }
 
 fn definition_needs_orchestration(definition: &SurfaceDefinition) -> bool {
-    definition.env.as_ref().is_some_and(|env| !env.is_empty())
+    crate::launcher::surface_needs_orchestration(definition)
         || definition.session.is_some()
         || non_empty(definition.scrollback.as_ref())
-        || non_empty(definition.command.as_ref())
-        || non_empty(definition.prompt.as_ref())
 }
 
 fn layout_needs_orchestration(node: &LayoutNode) -> bool {

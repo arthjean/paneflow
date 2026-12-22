@@ -16,7 +16,9 @@ use paneflow_layout::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
+use crate::launcher::{
+    HeldLayout, LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter,
+};
 use crate::registry::ServeError;
 
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -232,6 +234,13 @@ fn keeps_unsaved(
         ),
         data: Some(json!({"reason": UNSAVED, "tab_ids": tabs, "files": files})),
     })
+}
+
+fn held_layout(model: &Model) -> HeldLayout<'_> {
+    HeldLayout {
+        state: model.state(),
+        undo: model.undo_history(),
+    }
 }
 
 fn drops_held_tab(core: &Core, model: &Model) -> bool {
@@ -775,16 +784,12 @@ impl LayoutAuthority {
             {
                 break Err(error);
             }
+            if !may_spawn
+                && held_layout(&trial).changes_what_launches_from(held_layout(&core.model))
+            {
+                break Err(orchestration_refused("layout.apply"));
+            }
             if !spawns.is_empty() {
-                let gated = !may_spawn
-                    && spawns.iter().any(|surface| {
-                        trial.state().surface(*surface).is_some_and(|known| {
-                            crate::launcher::surface_needs_orchestration(&known.definition)
-                        })
-                    });
-                if gated {
-                    break Err(orchestration_refused("layout.apply"));
-                }
                 let Some(open) = link.as_mut() else {
                     drop(core);
                     match self.starter.connect() {
@@ -1324,6 +1329,7 @@ impl LayoutAuthority {
         connection: ConnectionId,
         view: LayoutSnapshot,
         acknowledged: u64,
+        may_spawn: bool,
     ) -> Result<(Adopted, Vec<PublishedEvent>), ServeError> {
         self.adopt_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1347,6 +1353,13 @@ impl LayoutAuthority {
             ));
         }
         keeps_unsaved(&core, connection, core.model.state(), &snapshot.state)?;
+        let adopted = HeldLayout {
+            state: &snapshot.state,
+            undo: &snapshot.undo,
+        };
+        if !may_spawn && adopted.changes_what_launches_from(held_layout(&core.model)) {
+            return Err(orchestration_refused("layout.adopt"));
+        }
         core.reload_before_next = false;
         let before = core.model.state().clone();
         let previous = session_sessions(&core.model);
@@ -1547,13 +1560,7 @@ impl LayoutAuthority {
             spawns.extend(spawned_surfaces(&applied.effects));
             applied_ops.push(applied);
         }
-        let gated = !may_spawn
-            && spawns.iter().any(|surface| {
-                trial.state().surface(*surface).is_some_and(|known| {
-                    crate::launcher::surface_needs_orchestration(&known.definition)
-                })
-            });
-        if gated {
+        if !may_spawn && held_layout(&trial).changes_what_launches_from(held_layout(&core.model)) {
             return Err(orchestration_refused("layout.apply"));
         }
         core.model = trial;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use paneflow_config::schema::{SessionId, SurfaceDefinition, WorkspaceId};
 use paneflow_host::protocol::{ClientHello, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND};
 use paneflow_host::{CellSize, CreateSession, HostClient, SessionAppearance};
 use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
-use paneflow_layout::{State, SurfaceId, SurfaceKind, Workspace};
+use paneflow_layout::{ClosedRecord, State, SurfaceId, SurfaceKind, UndoHistory, Workspace};
 
 const HOST_CLIENT: &str = "paneflow-serve-launch";
 const NO_HELPERS: &str = "this process carries no helper binaries";
@@ -109,11 +109,76 @@ impl SessionLink for HostLink {
     }
 }
 
+#[derive(Default, PartialEq)]
+struct LaunchFields<'a> {
+    env: Option<&'a HashMap<String, String>>,
+    command: Option<&'a str>,
+    prompt: Option<&'a str>,
+}
+
+impl<'a> LaunchFields<'a> {
+    fn of(definition: &'a SurfaceDefinition) -> Self {
+        let non_empty =
+            |value: &'a Option<String>| value.as_deref().filter(|text| !text.is_empty());
+        Self {
+            env: definition.env.as_ref().filter(|env| !env.is_empty()),
+            command: non_empty(&definition.command),
+            prompt: non_empty(&definition.prompt),
+        }
+    }
+}
+
 pub fn surface_needs_orchestration(definition: &SurfaceDefinition) -> bool {
-    let non_empty = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
-    definition.env.as_ref().is_some_and(|env| !env.is_empty())
-        || non_empty(&definition.command)
-        || non_empty(&definition.prompt)
+    LaunchFields::of(definition) != LaunchFields::default()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HeldLayout<'a> {
+    pub(crate) state: &'a State,
+    pub(crate) undo: &'a UndoHistory,
+}
+
+impl<'a> HeldLayout<'a> {
+    fn launch_fields(self) -> impl Iterator<Item = (SurfaceId, LaunchFields<'a>)> {
+        self.state
+            .workspaces
+            .iter()
+            .flat_map(Workspace::panes)
+            .chain(self.undo.records().flat_map(ClosedRecord::panes))
+            .flat_map(|pane| &pane.surfaces)
+            .map(|surface| (surface.id, LaunchFields::of(&surface.definition)))
+    }
+
+    fn button_commands(self) -> impl Iterator<Item = (u64, &'a str, &'a str)> {
+        let shown = self.state.workspaces.iter().map(|ws| (ws.id, &ws.extras));
+        let closed = self.undo.records().filter_map(|record| match record {
+            ClosedRecord::Tab(tab) => tab
+                .removed_workspace
+                .as_ref()
+                .map(|shell| (tab.workspace, &shell.extras)),
+            ClosedRecord::Pane(_) => None,
+        });
+        shown.chain(closed).flat_map(|(workspace, extras)| {
+            extras
+                .custom_buttons
+                .iter()
+                .map(move |button| (workspace.get(), button.id.as_str(), button.command.as_str()))
+        })
+    }
+
+    pub(crate) fn changes_what_launches_from(self, before: Self) -> bool {
+        let known: HashMap<SurfaceId, LaunchFields<'_>> = before.launch_fields().collect();
+        let unset = LaunchFields::default();
+        if self
+            .launch_fields()
+            .any(|(surface, fields)| fields != *known.get(&surface).unwrap_or(&unset))
+        {
+            return true;
+        }
+        let known: HashSet<(u64, &str, &str)> = before.button_commands().collect();
+        self.button_commands()
+            .any(|button| !button.2.is_empty() && !known.contains(&button))
+    }
 }
 
 pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInputs> {

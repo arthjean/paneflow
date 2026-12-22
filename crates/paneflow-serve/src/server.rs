@@ -797,10 +797,12 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             )
         })
         .ready::<layout::Adopt>(|worker, call| {
-            let (adopted, events) =
-                worker
-                    .layout
-                    .adopt(call.connection, call.params.view, call.params.acknowledged)?;
+            let (adopted, events) = worker.layout.adopt(
+                call.connection,
+                call.params.view,
+                call.params.acknowledged,
+                call.authority.may_spawn(),
+            )?;
             worker.append_layout_events(events);
             to_value(adopted)
         })

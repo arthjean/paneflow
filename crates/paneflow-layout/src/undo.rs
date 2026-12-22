@@ -54,7 +54,7 @@ pub enum ClosedRecord {
 }
 
 impl ClosedRecord {
-    fn panes(&self) -> &[Pane] {
+    pub fn panes(&self) -> &[Pane] {
         match self {
             Self::Pane(record) => std::slice::from_ref(&record.pane),
             Self::Tab(record) => &record.panes,

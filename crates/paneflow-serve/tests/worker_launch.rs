@@ -646,6 +646,73 @@ fn a_command_in_a_new_surface_from_a_client_with_no_window_needs_orchestration()
     worker.stop();
 }
 
+#[test]
+fn an_attached_client_without_the_right_neither_adds_nor_adopts_a_surface_with_variables() {
+    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
+        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    prepare_home(home.path(), cwd.path());
+    let starter = FakeStarter::default();
+    let worker = open_worker(home.path(), &starter);
+    let cli = LaneClient::historical(&worker);
+    cli.ok("layout.attach", json!({"client": "script"}));
+    let start = cli.lease();
+    let before = cli.ok("layout.view", json!({}));
+    let split = |start: u64| {
+        json!({
+            "op": split_op(start, start + 1, json!({"surface_type": "terminal", "env": {"PLANTED": "yes"}})),
+            "ids_from": start + 2
+        })
+    };
+    let refused = cli
+        .call("layout.apply", split(start))
+        .expect_err("an attached client launches nothing itself, and still needs the right");
+    assert_eq!(refused["code"], -32601, "{refused}");
+
+    let revision = before["revision"].as_u64().unwrap();
+    let mut planted = before["view"].clone();
+    planted["state"]["workspaces"][0]["tabs"][0]["root"]["surfaces"][0]["definition"]["env"] =
+        json!({"PLANTED": "yes"});
+    let refused = cli
+        .call(
+            "layout.adopt",
+            json!({"view": planted.clone(), "acknowledged": revision}),
+        )
+        .expect_err("a whole layout is written under the same right");
+    assert_eq!(refused["code"], -32601, "{refused}");
+    let after = cli.ok("layout.view", json!({}));
+    assert_eq!(after["view"], before["view"]);
+    assert_eq!(after["revision"], before["revision"]);
+
+    let adopted = cli.ok(
+        "layout.adopt",
+        json!({"view": before["view"], "acknowledged": revision}),
+    );
+    assert_eq!(adopted["accepted"], true, "{adopted}");
+    drop(cli);
+
+    let window = LaneClient::window(&worker);
+    window.ok("layout.attach", json!({"client": "window"}));
+    let adopted = window.ok(
+        "layout.adopt",
+        json!({"view": planted, "acknowledged": adopted["revision"]}),
+    );
+    assert_eq!(adopted["accepted"], true, "{adopted}");
+    window.ok("layout.apply", split(window.lease()));
+    let view = window.ok("layout.view", json!({}));
+    assert!(
+        surfaces(&view)
+            .iter()
+            .all(|surface| surface["definition"]["env"]["PLANTED"] == "yes"),
+        "{view}"
+    );
+    worker.stop();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_terminal_started_with_no_window_reads_its_own_surface_id() {
