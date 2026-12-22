@@ -82,8 +82,12 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
         })
         .map_err(|error| CliError::runtime(error.to_string()))?;
     } else {
-        paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint)
-            .map_err(CliError::runtime)?;
+        announcing_a_wait(&home, || {
+            paneflow_host::bootstrap::stop_incompatible_host(&home, &endpoint, |step| {
+                eprintln!("paneflow: the server is still {step}.");
+            })
+        })
+        .map_err(CliError::runtime)?;
     }
     Ok(EXIT_OK)
 }

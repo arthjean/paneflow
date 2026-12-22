@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Focusable, TestAppContext};
+use gpui::{AppContext as _, Context, Focusable, TestAppContext};
 use paneflow_host::{HostClient, protocol::ClientHello};
 use paneflow_layout::{Node, Op, Snapshot};
 use serde_json::{Value, json};
@@ -2173,4 +2173,92 @@ fn pin_a_confirmed_detach_clears_zoom_and_focuses_the_remaining_pane(cx: &mut Te
     );
     assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
     finish(&mut rig, server);
+}
+
+fn leave_no_pane_to_stop(rig: &mut Rig<'_>) {
+    rig.act(|app, _, cx| {
+        for stand_in in app.attached_terminals(cx) {
+            stand_in.update(cx, |view, _| {
+                view.terminal.host_link = crate::terminal::host_link::HostLinkState::Unavailable(
+                    "no session behind it".into(),
+                );
+            });
+        }
+    });
+}
+
+fn stop_everything_and_quit(rig: &mut Rig<'_>) {
+    rig.act(|app, _, cx| {
+        app.cached_config.on_quit = Some(paneflow_config::schema::OnQuit::Stop);
+        app.request_quit_checked(cx);
+    });
+}
+
+fn quit_was_given_up(app: &PaneFlowApp) -> bool {
+    app.quit_dialog.is_some() && !app.session_exit_pending
+}
+
+fn a_reconnecting_pane_starts_a_server() -> bool {
+    use crate::terminal::host_link;
+    let target = host_link::host_endpoint().expect("the isolated home");
+    let started = std::cell::Cell::new(false);
+    let joined = host_link::connect_or(&target, || {
+        started.set(true);
+        Ok(())
+    });
+    assert!(joined.is_err(), "no server is left to join");
+    started.get()
+}
+
+#[gpui::test]
+fn pin_quitting_after_stopping_everything_starts_no_server_until_the_quit_ends(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_quitting_after_stopping_everything_starts_no_server_until_the_quit_ends,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let mut server = open_alpha(&home);
+    attach(&mut rig);
+    leave_no_pane_to_stop(&mut rig);
+    let (settings_saved, saving) = smol::channel::bounded::<()>(1);
+    rig.act(|app, _, cx| {
+        app.quit_choice_write =
+            Some(cx.background_spawn(async move { saving.recv().await.is_ok() }));
+    });
+    stop_everything_and_quit(&mut rig);
+    pump(&mut rig, "the quit waiting for its last write", |app| {
+        assert!(!quit_was_given_up(app), "the stop failed");
+        app.quit_choice_write.is_none()
+    });
+    server.shut();
+    let while_saving = a_reconnecting_pane_starts_a_server();
+    settings_saved.send_blocking(()).unwrap();
+    rig.cx.run_until_parked();
+    let once_quit = a_reconnecting_pane_starts_a_server();
+    assert_eq!((while_saving, once_quit), (false, false));
+}
+
+#[gpui::test]
+fn pin_a_quit_that_could_not_stop_everything_lets_panes_start_a_server_again(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_quit_that_could_not_stop_everything_lets_panes_start_a_server_again,
+    ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let mut server = open_alpha(&home);
+    attach(&mut rig);
+    stop_everything_and_quit(&mut rig);
+    pump(
+        &mut rig,
+        "the unreachable pane failing the stop",
+        quit_was_given_up,
+    );
+    server.shut();
+    assert!(a_reconnecting_pane_starts_a_server());
 }

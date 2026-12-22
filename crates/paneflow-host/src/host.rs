@@ -119,7 +119,7 @@ struct PendingLaunch {
     operation: OperationId,
     generation: SessionGeneration,
     cancel: Option<LaunchCancel>,
-    cancelled: bool,
+    cancelled: Option<SavedPrograms>,
     fallback_owner: Option<crate::runtime::LaunchHandle>,
     early_start: Option<resume::EarlyStart>,
     child: LaunchChild,
@@ -277,6 +277,8 @@ pub(crate) enum Barrier {
     HookPublish,
     RowPublish,
     ExitSettled,
+    ShutdownSave,
+    FinalOutput,
 }
 
 #[cfg(test)]
@@ -315,6 +317,8 @@ pub struct SessionHost {
     elevated: AtomicBool,
     next_operation: AtomicU64,
     shutting_down: AtomicBool,
+    shutdown_turn: Mutex<()>,
+    shutdown_step: Mutex<Option<String>>,
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
     shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
     timings: HostTimings,
@@ -499,6 +503,8 @@ impl SessionHost {
             elevated: AtomicBool::new(elevated),
             next_operation: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+            shutdown_turn: Mutex::new(()),
+            shutdown_step: Mutex::new(None),
             resume_watches: Mutex::new(std::collections::HashSet::new()),
             shared_folder_records: Mutex::new(Vec::new()),
             timings,
@@ -904,6 +910,7 @@ impl SessionHost {
         };
         let mut adopted = Vec::new();
         let mut rewrites = Vec::new();
+        let mut untaken = Vec::new();
         for path in paths {
             let mut manifest = match read_manifest(&path) {
                 Ok(manifest) => manifest,
@@ -953,6 +960,10 @@ impl SessionHost {
                 manifest.host_build_id = build_id;
                 rewrite = true;
             }
+            let session_dir = self.session_data_dir(&manifest.session);
+            let closed = resume::close_untaken_attempts(&mut manifest, &session_dir);
+            rewrite |= !closed.is_empty();
+            untaken.extend(closed);
             if rewrite {
                 rewrites.push(manifest.clone());
             }
@@ -973,7 +984,11 @@ impl SessionHost {
                     "paneflow-host: cannot record the adopted session {}: {error}",
                     manifest.session
                 );
+                untaken.retain(|closed| closed.session != manifest.session);
             }
+        }
+        for closed in &untaken {
+            self.withdraw_untaken_handoff(closed);
         }
     }
 
@@ -1840,7 +1855,7 @@ impl SessionHost {
                 operation,
                 generation: SessionGeneration::FIRST,
                 cancel: None,
-                cancelled: false,
+                cancelled: None,
                 fallback_owner: None,
                 early_start: None,
                 child: LaunchChild::NotStarted,
@@ -2260,7 +2275,7 @@ impl SessionHost {
                 operation,
                 generation: next,
                 cancel: None,
-                cancelled: false,
+                cancelled: None,
                 fallback_owner: None,
                 early_start: None,
                 child: LaunchChild::NotStarted,
@@ -2429,7 +2444,7 @@ impl SessionHost {
             }) {
                 Some(launch) => {
                     launch.cancel = Some(handle.canceller());
-                    if launch.cancelled {
+                    if launch.cancelled.is_some() {
                         handle.cancel();
                     }
                 }
@@ -2741,7 +2756,7 @@ impl SessionHost {
             guard.runtime = with_launch_binding(guard.runtime.take(), binding);
             guard.process = Some(process);
             guard.process_session = runtime.process_session();
-            guard.lifecycle = if cancelled {
+            guard.lifecycle = if cancelled.is_some() {
                 SessionLifecycle::Unverified {
                     reason: "the cancelled launch is being stopped".into(),
                 }
@@ -2786,8 +2801,14 @@ impl SessionHost {
         };
         self.release_retired_runtime(session, runtime.generation());
         self.launch_slots.notify_all();
-        if cancelled {
-            return self.stop_before(session, Some(runtime.generation()), respond_by);
+        if let Some(programs) = cancelled {
+            if let Some(early) = early_start {
+                crate::resume_launch::remove_attempt_files(&crate::resume_launch::handoff_path(
+                    &self.session_data_dir(session),
+                    &early.attempt,
+                ));
+            }
+            return self.stop_before(session, Some(runtime.generation()), respond_by, programs);
         }
         if let Some(early) = early_start {
             self.settle_early_start(session, early);
@@ -2804,7 +2825,7 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
     ) -> Result<SessionSummary, HostError> {
         let respond_by = Instant::now() + self.timings.stop_response_window();
-        self.stop_before(session, generation, respond_by)
+        self.stop_before(session, generation, respond_by, SavedPrograms::Discard)
     }
 
     fn stop_before(
@@ -2812,8 +2833,12 @@ impl SessionHost {
         session: &SessionId,
         generation: Option<SessionGeneration>,
         respond_by: Instant,
+        programs: SavedPrograms,
     ) -> Result<SessionSummary, HostError> {
-        let (manifest, durability) = self.end_for_good_before(session, generation, respond_by)?;
+        let (manifest, durability) = self.end_before(session, generation, respond_by, programs)?;
+        if programs == SavedPrograms::Keep {
+            self.close_attempt_never_taken(session);
+        }
         if let Err(unsaved) = self.persist_final_before(&manifest, &durability, respond_by) {
             log::warn!("paneflow-host: the stop of session {session} is not saved yet: {unsaved}");
         }
@@ -2867,11 +2892,12 @@ impl SessionHost {
         })
     }
 
-    fn end_for_good_before(
+    fn end_before(
         &self,
         session: &SessionId,
         generation: Option<SessionGeneration>,
         respond_by: Instant,
+        programs: SavedPrograms,
     ) -> Result<EndedRecord, HostError> {
         let deadline = Instant::now() + self.timings.stop_action_budget;
         let operation = self.next_operation();
@@ -2881,7 +2907,7 @@ impl SessionHost {
         std::thread::Builder::new()
             .name("paneflow-host-stop".into())
             .spawn(move || {
-                let ended = host.end_session(&named, generation, deadline, SavedPrograms::Discard);
+                let ended = host.end_session(&named, generation, deadline, programs);
                 if let Err(std::sync::mpsc::SendError(Ok((manifest, durability)))) =
                     sender.send(ended)
                 {
@@ -2914,8 +2940,41 @@ impl SessionHost {
     ) -> Result<SessionSummary, HostError> {
         let (manifest, durability) =
             self.end_session(session, generation, deadline, SavedPrograms::Keep)?;
+        self.close_attempt_never_taken(session);
         self.persist_final(&manifest, &durability);
         self.inspect(session)
+    }
+
+    fn close_attempt_never_taken(&self, session: &SessionId) {
+        let session_dir = self.session_data_dir(session);
+        let mut sessions = self.lock_sessions();
+        let Some(record) = sessions
+            .get_mut(session)
+            .filter(|record| record.launch.is_none())
+        else {
+            return;
+        };
+        let never_taken = record
+            .resume_attempt
+            .as_ref()
+            .filter(|report| report.outcome == AttemptOutcome::Prepared)
+            .and_then(|report| report.attempt.as_ref())
+            .is_some_and(|attempt| {
+                crate::resume_launch::handoff_path(&session_dir, attempt).is_file()
+            });
+        if !never_taken {
+            return;
+        }
+        let mut guard = record
+            .manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.lifecycle.holds_ownership() {
+            return;
+        }
+        let _ =
+            resume::close_unlaunched_attempt(&mut guard.program_resume, &mut record.resume_attempt);
+        guard.updated_at_ms = now_ms();
     }
 
     fn end_session(
@@ -2945,7 +3004,10 @@ impl SessionHost {
                 });
             }
             if let Some(launch) = record.launch.as_mut() {
-                launch.cancelled = true;
+                launch.cancelled = Some(match launch.cancelled {
+                    Some(SavedPrograms::Discard) => SavedPrograms::Discard,
+                    Some(SavedPrograms::Keep) | None => programs,
+                });
                 if let Some(cancel) = launch.cancel.as_ref() {
                     cancel.cancel();
                 }
@@ -3649,45 +3711,122 @@ impl SessionHost {
             .collect()
     }
 
-    pub fn save_for_shutdown(&self) -> Result<(), HostError> {
-        if let Some(worker) = self.worker_lane() {
-            worker.save_layout().map_err(HostError::Storage)?;
+    fn enter_shutdown_step(&self, step: Option<String>) {
+        *self
+            .shutdown_step
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = step;
+    }
+
+    pub fn shutdown_step(&self) -> Option<String> {
+        self.shutdown_step
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn save_before_stopping(&self, deadline: Instant) -> Result<(), HostError> {
+        self.enter_shutdown_step(Some("saving the workspace layout".into()));
+        #[cfg(test)]
+        self.barrier(Barrier::ShutdownSave);
+        if let Some(worker) = self.worker_lane().map(Arc::clone) {
+            let (sender, saved) = std::sync::mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("paneflow-host-shutdown-save".into())
+                .spawn(move || {
+                    let _ = sender.send(worker.save_layout());
+                })
+                .map_err(|error| HostError::Storage(format!("cannot start the save: {error}")))?;
+            saved
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| self.nothing_stopped("the workspace layout is still being saved"))?
+                .map_err(|reason| self.nothing_stopped(&reason))?;
         }
         for summary in self.owned_sessions() {
             let session = summary.manifest.session;
-            self.persist_record(&session, WriteClass::Critical)
-                .map_err(|error| HostError::Storage(format!("cannot save {session}: {error}")))?;
+            self.enter_shutdown_step(Some(format!("saving the record of session {session}")));
+            let target = self
+                .lock_sessions()
+                .get(&session)
+                .map(|record| (Arc::clone(&record.manifest), Arc::clone(&record.durability)));
+            let Some((manifest, durability)) = target else {
+                continue;
+            };
+            self.persist_awaited(&manifest, &durability, WriteClass::Critical, deadline)
+                .map_err(|error| {
+                    self.nothing_stopped(&format!("cannot save {session}: {error}"))
+                })?;
+        }
+        if Instant::now() >= deadline {
+            return Err(self.nothing_stopped("the save took too long"));
         }
         Ok(())
     }
 
+    fn nothing_stopped(&self, reason: &str) -> HostError {
+        HostError::Storage(format!(
+            "{reason}. Nothing was stopped, and the server is still running. Check {} and its disk, then stop the server again",
+            self.home.display()
+        ))
+    }
+
     pub fn request_shutdown(&self, force: bool) -> Result<ShutdownReport, HostError> {
-        let deadline = Instant::now() + self.timings.stop_action_budget;
-        let operation = self.next_operation();
-        let host = self.weak_self().upgrade().ok_or(HostError::ShuttingDown)?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(0);
-        std::thread::Builder::new()
-            .name("paneflow-host-shutdown".into())
-            .spawn(move || {
-                let result = host.shutdown_until(force, deadline);
-                if sender.send(result).is_err() {
-                    host.shutting_down.store(false, Ordering::Release);
-                }
-            })
-            .map_err(|error| HostError::Storage(format!("cannot start shutdown: {error}")))?;
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_else(|_| {
-                let sessions = self.owned_sessions().into_iter().map(|summary| UnresolvedSession {
-                    session: summary.manifest.session,
-                    reason: format!("shutdown operation {operation} exceeded its deadline; generation {} remains owned (launch operation: {:?})", summary.manifest.generation, summary.launch_operation),
-                }).collect::<Vec<_>>();
-                if sessions.is_empty() {
-                    Err(HostError::Storage("shutdown persistence deadline expired; final state remains pending".into()))
-                } else {
-                    Err(HostError::SessionsUnresolved { sessions })
-                }
-            })
+        self.shut_down(force, false)
+    }
+
+    pub fn shut_down(&self, force: bool, save_first: bool) -> Result<ShutdownReport, HostError> {
+        let _turn = self
+            .shutdown_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_shutting_down() {
+            return Ok(ShutdownReport {
+                ended: Vec::new(),
+                unresolved: Vec::new(),
+            });
+        }
+        let limit = || Instant::now() + self.timings.shutdown_budget;
+        let saved = if save_first {
+            self.save_before_stopping(limit())
+        } else {
+            Ok(())
+        };
+        let outcome = saved.and_then(|()| self.shutdown_until(force, limit()));
+        if outcome.is_err() {
+            self.enter_shutdown_step(None);
+        }
+        outcome
+    }
+
+    fn stop_for_shutdown(
+        &self,
+        session: &SessionId,
+        generation: SessionGeneration,
+        deadline: Instant,
+    ) -> Result<SessionSummary, HostError> {
+        loop {
+            match self.stop_until(session, Some(generation), deadline) {
+                Err(HostError::LaunchPending(_)) if self.launch_settles(session, deadline) => {}
+                outcome => return outcome,
+            }
+        }
+    }
+
+    fn launch_settles(&self, session: &SessionId, deadline: Instant) -> bool {
+        let (sessions, waited) = self
+            .launch_slots
+            .wait_timeout_while(
+                self.lock_sessions(),
+                deadline.saturating_duration_since(Instant::now()),
+                |sessions| {
+                    sessions
+                        .get(session)
+                        .is_some_and(|record| record.launch.is_some())
+                },
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(sessions);
+        !waited.timed_out()
     }
 
     fn shutdown_until(&self, force: bool, deadline: Instant) -> Result<ShutdownReport, HostError> {
@@ -3718,6 +3857,7 @@ impl SessionHost {
         let mut pending = Vec::new();
         for summary in owned {
             let session = summary.manifest.session;
+            let process = summary.manifest.process.map(|process| process.pid);
             let host = self.weak_self().upgrade().ok_or(HostError::ShuttingDown)?;
             let sender = sender.clone();
             let named = session.clone();
@@ -3725,7 +3865,7 @@ impl SessionHost {
             let spawned = std::thread::Builder::new()
                 .name("paneflow-host-shutdown-stop".into())
                 .spawn(move || {
-                    let result = host.stop_until(&named, Some(generation), deadline);
+                    let result = host.stop_for_shutdown(&named, generation, deadline);
                     let _ = sender.send((named, result));
                 });
             if let Err(error) = spawned {
@@ -3734,17 +3874,21 @@ impl SessionHost {
                     reason: error.to_string(),
                 });
             } else {
-                pending.push(session);
+                pending.push((session, process));
             }
         }
         drop(sender);
         while !pending.is_empty() {
+            self.enter_shutdown_step(Some(format!(
+                "waiting for {} to end",
+                named_sessions(&pending)
+            )));
             let Ok((session, result)) =
                 receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             else {
                 break;
             };
-            pending.retain(|id| *id != session);
+            pending.retain(|(id, _)| *id != session);
             match result {
                 Ok(stopped) if stopped.descendants_unresolved > 0 => {
                     unresolved.push(UnresolvedSession {
@@ -3763,10 +3907,17 @@ impl SessionHost {
                 }),
             }
         }
-        unresolved.extend(pending.into_iter().map(|session| UnresolvedSession {
-            session,
-            reason: "shutdown deadline expired; the stop operation remains owned".into(),
-        }));
+        unresolved.extend(
+            pending
+                .into_iter()
+                .map(|(session, process)| UnresolvedSession {
+                    session,
+                    reason: match process {
+                        Some(pid) => format!("process {pid} did not end in time"),
+                        None => "its program did not end in time".into(),
+                    },
+                }),
+        );
         if !unresolved.is_empty() {
             self.shutting_down.store(false, Ordering::Release);
             return Err(HostError::SessionsUnresolved {
@@ -3790,12 +3941,16 @@ impl SessionHost {
                 self.shutting_down.store(false, Ordering::Release);
                 return Err(error);
             }
+            self.enter_shutdown_step(Some("writing the last session records".into()));
             let budget = deadline.saturating_duration_since(Instant::now());
             match self.persistence.drain(budget) {
-                Ok(()) => Ok(ShutdownReport { ended, unresolved }),
+                Ok(()) => {
+                    self.enter_shutdown_step(Some("closing the server".into()));
+                    Ok(ShutdownReport { ended, unresolved })
+                }
                 Err(failures) => {
                     self.shutting_down.store(false, Ordering::Release);
-                    Err(HostError::Storage(failures.join("; ")))
+                    Err(unrecorded_end(&failures))
                 }
             }
         } else {
@@ -3933,10 +4088,20 @@ impl SessionHost {
         durability: &Durability,
         respond_by: Instant,
     ) -> Result<(), PersistError> {
+        self.persist_awaited(manifest, durability, WriteClass::Final, respond_by)
+    }
+
+    fn persist_awaited(
+        &self,
+        manifest: &Arc<Mutex<SessionManifest>>,
+        durability: &Durability,
+        class: WriteClass,
+        write_by: Instant,
+    ) -> Result<(), PersistError> {
         self.announce_manifest(manifest);
-        let record = self.next_manifest_revision(manifest, durability, WriteClass::Final)?;
+        let record = self.next_manifest_revision(manifest, durability, class)?;
         self.persistence
-            .submit_and_wait(record, respond_by.saturating_duration_since(Instant::now()))
+            .submit_and_wait(record, write_by.saturating_duration_since(Instant::now()))
     }
 
     fn persist_record(&self, session: &SessionId, class: WriteClass) -> Result<(), PersistError> {
@@ -4162,6 +4327,8 @@ impl SessionHost {
         durability: &Durability,
         record: CompletedRecord,
     ) {
+        #[cfg(test)]
+        self.barrier(Barrier::FinalOutput);
         let queued_slot = {
             let sessions = self.lock_sessions();
             sessions
@@ -4284,9 +4451,13 @@ impl SessionHost {
             if pending.is_empty() {
                 return Ok(());
             }
+            self.enter_shutdown_step(Some(format!(
+                "saving the final output of {} session(s)",
+                pending.len()
+            )));
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(HostError::Storage(pending.join("; ")));
+                return Err(unrecorded_end(&pending));
             }
             sessions = self
                 .completed_records
@@ -4436,6 +4607,24 @@ fn read_spawn_settings(home: &Path) -> Option<SpawnSettings> {
     }
 }
 
+fn named_sessions(sessions: &[(SessionId, Option<u32>)]) -> String {
+    let names: Vec<_> = sessions
+        .iter()
+        .map(|(session, process)| match process {
+            Some(pid) => format!("session {session} (process {pid})"),
+            None => format!("session {session}"),
+        })
+        .collect();
+    names.join(", ")
+}
+
+fn unrecorded_end(reasons: &[String]) -> HostError {
+    HostError::Storage(format!(
+        "{}. Every program ended, and the server is still running to keep these records. Stop it again to retry",
+        reasons.join("; ")
+    ))
+}
+
 fn leaders_of(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<paneflow_peer::PaneLeader> {
     sessions
         .iter()
@@ -4501,5 +4690,7 @@ mod resume_launch_tests;
 mod resume_restart_tests;
 #[cfg(test)]
 mod resume_tests;
+#[cfg(test)]
+mod shutdown_tests;
 #[cfg(test)]
 mod tests;

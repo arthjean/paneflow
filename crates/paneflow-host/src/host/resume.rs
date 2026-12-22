@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_program_resume::rules::{Fact, ParentKind, PathStyle, UntrustedReason, Verdict};
 use paneflow_program_resume::{
-    AttemptFailure, AttemptId, CwdSource, ProcessStamp, Record, RecordId, RecordSource,
-    RecordStore, SandboxStamp,
+    AttemptFailure, AttemptId, AttemptPhase, CwdSource, ProcessStamp, Record, RecordId,
+    RecordSource, RecordStore, SandboxStamp,
 };
 use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
@@ -388,7 +388,7 @@ fn settle_reported_attempt(attempt: &mut Option<ResumeAttemptReport>, pid: u32, 
 }
 
 pub(super) struct EarlyStart {
-    attempt: AttemptId,
+    pub(super) attempt: AttemptId,
     program: ProcessStamp,
     unplaced_caller: Option<ProcessStamp>,
 }
@@ -453,6 +453,43 @@ pub(super) fn refused_report(
         program: None,
         pid: None,
     }
+}
+
+pub(super) struct UntakenAttempt {
+    pub(super) session: SessionId,
+    record: RecordId,
+    attempt: AttemptId,
+    handoff: std::path::PathBuf,
+}
+
+pub(super) fn close_untaken_attempts(
+    manifest: &mut SessionManifest,
+    session_dir: &std::path::Path,
+) -> Vec<UntakenAttempt> {
+    let untaken: Vec<_> = manifest
+        .program_resume
+        .records()
+        .iter()
+        .filter_map(|record| {
+            let attempt = record
+                .attempt
+                .as_ref()
+                .filter(|attempt| attempt.phase == AttemptPhase::Prepared)?;
+            let handoff = crate::resume_launch::handoff_path(session_dir, &attempt.id);
+            handoff.is_file().then(|| UntakenAttempt {
+                session: manifest.session.clone(),
+                record: record.id,
+                attempt: attempt.id.clone(),
+                handoff,
+            })
+        })
+        .collect();
+    for closed in &untaken {
+        let _ = manifest
+            .program_resume
+            .attempt_failed(&closed.attempt, AttemptFailure::ShellNotStarted);
+    }
+    untaken
 }
 
 pub(super) fn close_unlaunched_attempt(
@@ -799,6 +836,32 @@ impl SessionHost {
             }
         }
         Ok(views)
+    }
+
+    pub(super) fn withdraw_untaken_handoff(&self, closed: &UntakenAttempt) {
+        let withdrawn = std::fs::remove_file(&closed.handoff);
+        crate::resume_launch::remove_attempt_files(&closed.handoff);
+        if !withdrawn.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            return;
+        }
+        let manifest = self
+            .lock_sessions()
+            .get(&closed.session)
+            .map(|record| Arc::clone(&record.manifest));
+        let Some(manifest) = manifest else {
+            return;
+        };
+        let _ = manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .program_resume
+            .begin_attempt(closed.record, closed.attempt.clone());
+        if let Err(error) = self.persist_record(&closed.session, WriteClass::Critical) {
+            log::warn!(
+                "paneflow-host: cannot record that session {} may have started its program: {error}",
+                closed.session
+            );
+        }
     }
 
     pub(super) fn write_resume_handoff(

@@ -2,14 +2,16 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
+use paneflow_config::schema::HostInstanceToken;
 use paneflow_ipc_client::host_control::{FIRST_ANSWER_WINDOW, SHORTEST_PROBE, answer_windows};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{HostClient, HostClientError};
 use crate::endpoint::host_endpoint_path;
-use crate::protocol::{ClientHello, HostIdentity};
+use crate::protocol::{ClientHello, HostIdentity, SHUTDOWN_REPLY_WAIT};
 
 pub const SERVER_EXECUTABLE_STEM: &str = "paneflow-server";
 pub const SERVER_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
@@ -29,13 +31,11 @@ pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 const RESTORE_WAIT: Duration = Duration::from_secs(120);
 pub const RESTORE_LAUNCH_DRAIN: Duration = Duration::from_secs(30);
-pub const RETIRE_WAIT: Duration = Duration::from_secs(10);
+const STOP_STEP_RECHECK: Duration = Duration::from_secs(1);
 pub const REPLACEMENT_WAIT: Duration = Duration::from_secs(60);
 const REPLACEMENT_RECHECK: Duration = Duration::from_millis(500);
-const BOOTSTRAP_LOCK_WAIT: Duration = Duration::from_secs(15);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 const STOPPING_CLIENT: &str = "paneflow-desktop-bootstrap";
-const STARTUP_POLL: Duration = Duration::from_millis(50);
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(25);
 pub const PROBE_PATIENCE: Duration = crate::protocol::REQUEST_DEADLINE;
 pub const MAX_INSTANCE_RECORD_BYTES: u64 = 64 * 1024;
@@ -88,7 +88,7 @@ impl BootstrapLock {
     fn acquire(home: &Path) -> Result<Self, BootstrapError> {
         let path = paneflow_home::host_dir_in(home).join(BOOTSTRAP_LOCK_FILE_NAME);
         let file = open_lock_file(&path).map_err(BootstrapError::Lock)?;
-        let deadline = Instant::now() + replacement_wait() + BOOTSTRAP_LOCK_WAIT;
+        let deadline = Instant::now() + longest_restart();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
@@ -472,6 +472,33 @@ impl<'a> PreviousServer<'a> {
         }
     }
 
+    fn joined_unless_ended(
+        mut self,
+        hello: &ClientHello,
+    ) -> Result<Option<HostClient>, BootstrapError> {
+        let stopped_by = Instant::now() + SHUTDOWN_REPLY_WAIT;
+        loop {
+            let Some(client) = self.answer_unless_ended(hello)? else {
+                return Ok(None);
+            };
+            if !client.found_stopping() {
+                return Ok(Some(client));
+            }
+            let pid = client.identity().pid;
+            drop(client);
+            if Instant::now() >= stopped_by {
+                return Err(BootstrapError::HomeStillHeld {
+                    home: self.home.to_path_buf(),
+                    pid: Some(pid),
+                    asked_to_stop: true,
+                    waited: SHUTDOWN_REPLY_WAIT,
+                });
+            }
+            std::thread::sleep(REPLACEMENT_RECHECK);
+            self = self.told_to_stop(pid);
+        }
+    }
+
     fn answer_unless_ended(
         &mut self,
         hello: &ClientHello,
@@ -551,22 +578,74 @@ impl<'a> PreviousServer<'a> {
 
     fn await_end(mut self) -> Result<(), BootstrapError> {
         self.ended_within(Duration::MAX)?;
-        while has_no_listener(self.endpoint) && Instant::now() < self.deadline {}
+        self.await_free_endpoint();
         Ok(())
+    }
+
+    fn await_end_of(mut self, instance: &HostInstanceToken) -> Result<(), BootstrapError> {
+        while !self.ended_within(REPLACEMENT_RECHECK)? {
+            if read_instance_record(self.home)
+                .is_some_and(|record| record.host_instance != *instance)
+            {
+                return Ok(());
+            }
+        }
+        self.await_free_endpoint();
+        Ok(())
+    }
+
+    fn await_free_endpoint(&self) {
+        while has_no_listener(self.endpoint) && Instant::now() < self.deadline {}
     }
 }
 
 fn request_shutdown(client: &mut HostClient) -> Result<(), String> {
-    client
-        .call(
-            "host.shutdown",
-            serde_json::json!({"force": true, "save": true}),
-        )
-        .map(drop)
-        .map_err(|error| format!("host.shutdown: {error}"))
+    match client.shut_down(serde_json::json!({"force": true, "save": true})) {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_unanswered() => Err(format!(
+            "the Paneflow server (process {}) is still stopping after {SHUTDOWN_REPLY_WAIT:?}. It was left running. Wait a moment, then try again",
+            client.identity().pid
+        )),
+        Err(error) if error.is_connection_loss() => {
+            log::info!("paneflow-host: the stopping server closed the connection: {error}");
+            Ok(())
+        }
+        Err(error) => Err(format!("host.shutdown: {error}")),
+    }
 }
 
-pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String> {
+pub fn report_stop_steps(endpoint: &Path, stopping: &Receiver<()>, report: impl Fn(&str)) {
+    let hello = ClientHello::control(STOPPING_CLIENT);
+    let mut client = None;
+    let mut reported = None;
+    while stopping.recv_timeout(STOP_STEP_RECHECK) == Err(RecvTimeoutError::Timeout) {
+        if client.is_none() {
+            client = HostClient::connect(endpoint, &hello).ok();
+        }
+        let status = client
+            .as_mut()
+            .map(|client| client.call("host.status", serde_json::json!({})));
+        let Some(Ok(status)) = status else {
+            client = None;
+            continue;
+        };
+        let step = status["stopping"].as_str().map(str::to_string);
+        if step.is_none() || step == reported {
+            continue;
+        }
+        if stopping.try_recv() == Err(TryRecvError::Disconnected) {
+            return;
+        }
+        step.as_deref().into_iter().for_each(&report);
+        reported = step;
+    }
+}
+
+pub fn stop_incompatible_host(
+    home: &Path,
+    endpoint: &Path,
+    report: fn(&str),
+) -> Result<(), String> {
     let hello = ClientHello::control(STOPPING_CLIENT);
     let mut client =
         HostClient::connect(endpoint, &hello).map_err(|error| format!("host.hello: {error}"))?;
@@ -575,27 +654,23 @@ pub fn stop_incompatible_host(home: &Path, endpoint: &Path) -> Result<(), String
     {
         return Err("the endpoint belongs to another state home; its host was left running".into());
     }
-    request_shutdown(&mut client)?;
-    drop(client);
-    let deadline = Instant::now() + RETIRE_WAIT;
-    loop {
-        let slice = deadline.min(Instant::now() + FIRST_ANSWER_WINDOW);
-        if has_no_listener(endpoint)
-            || matches!(
-                probe_within(home, endpoint, &hello, slice),
-                Probe::Unreachable(_)
-            )
-        {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "it still answers {} after {RETIRE_WAIT:?}",
-                endpoint.display()
-            ));
-        }
-        std::thread::sleep(STARTUP_POLL);
+    let stopped = client.identity().clone();
+    let (stopping, still_stopping) = std::sync::mpsc::channel();
+    let watched = endpoint.to_path_buf();
+    let reporter = std::thread::Builder::new()
+        .name("paneflow-stop-steps".into())
+        .spawn(move || report_stop_steps(&watched, &still_stopping, report));
+    if let Err(error) = reporter {
+        log::warn!("paneflow-host: the steps of this stop are not reported: {error}");
     }
+    let asked = request_shutdown(&mut client);
+    drop(stopping);
+    asked?;
+    drop(client);
+    PreviousServer::of(home, endpoint)
+        .told_to_stop(stopped.pid)
+        .await_end_of(&stopped.host_instance)
+        .map_err(|error| error.to_string())
 }
 
 pub fn preflight_replacement(controller: &Path, home: &Path) -> Result<PathBuf, String> {
@@ -630,7 +705,7 @@ pub fn preflight_replacement(controller: &Path, home: &Path) -> Result<PathBuf, 
 
 pub fn stop_for_replacement(controller: &Path, home: &Path, endpoint: &Path) -> Result<(), String> {
     preflight_replacement(controller, home)?;
-    stop_incompatible_host(home, endpoint)
+    stop_incompatible_host(home, endpoint, |_| {})
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -671,9 +746,9 @@ pub fn ensure_host_with(
 ) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
-    let mut previous = PreviousServer::of(home, &endpoint);
+    let previous = PreviousServer::of(home, &endpoint);
     let _lock = BootstrapLock::acquire(home)?;
-    match previous.answer_unless_ended(&hello)? {
+    match previous.joined_unless_ended(&hello)? {
         Some(client) => Ok(HostAdoption {
             identity: client.identity().clone(),
             started: false,
@@ -703,6 +778,17 @@ fn replacement_wait() -> Duration {
         return Duration::from_millis(ms);
     }
     REPLACEMENT_WAIT
+}
+
+fn restored_ready_wait() -> Duration {
+    STARTUP_WAIT
+        + restore_wait()
+        + RESTORE_LAUNCH_DRAIN
+        + crate::HostTimings::DEFAULT.shutdown_budget
+}
+
+fn longest_restart() -> Duration {
+    replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + restored_ready_wait() + PROBE_PATIENCE
 }
 
 fn legacy_client(home: &Path) -> Option<HostClient> {
@@ -739,10 +825,7 @@ pub fn migrate_legacy_host(
             )
         })?;
     let reply = client
-        .call(
-            "host.shutdown",
-            serde_json::json!({"force": true, "save": true}),
-        )
+        .shut_down(serde_json::json!({"force": true, "save": true}))
         .map_err(|error| BootstrapError::Prepare(format!("host.shutdown: {error}")))?;
     if reply["stopping"] != true || reply["host_instance"] != confirmed.host_instance.as_str() {
         return Err(BootstrapError::Prepare(
@@ -804,7 +887,7 @@ fn start_host(
     })?;
     let mut child = spawn_detached_host(&executable, home, &log, lifetime, writer, restore)?;
     let ready_wait = if restore {
-        STARTUP_WAIT + restore_wait() + RESTORE_LAUNCH_DRAIN + RETIRE_WAIT
+        restored_ready_wait()
     } else {
         STARTUP_WAIT
     };
@@ -1544,7 +1627,7 @@ mod tests {
             assert_eq!(current.manifest.process, identity);
             assert_eq!(current.manifest.generation, created.manifest.generation);
         }
-        assert!(stop_incompatible_host(package.path(), &endpoint).is_err());
+        assert!(stop_incompatible_host(package.path(), &endpoint, |_| {}).is_err());
         assert!(host.inspect(session).unwrap().live);
         host.stop(session, None).unwrap();
         server.stop().unwrap();
@@ -1584,22 +1667,49 @@ mod tests {
         let host =
             crate::host::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
                 .unwrap();
-        let server =
-            crate::server::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
-                .unwrap();
+        let server = crate::server::ServerHandle::spawn(host, endpoint.clone()).unwrap();
         let hello = ClientHello::control("retire-test");
         assert!(matches!(
             probe(home.path(), &endpoint, &hello),
             Probe::Running(_)
         ));
 
-        stop_incompatible_host(home.path(), &endpoint).unwrap();
+        stop_incompatible_host(home.path(), &endpoint, |_| {}).unwrap();
 
         assert!(matches!(
             probe(home.path(), &endpoint, &hello),
             Probe::Unreachable(_)
         ));
         let _ = server.stop();
+    }
+
+    #[test]
+    fn a_stop_is_over_once_another_server_took_the_home() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = host_endpoint_path(home.path());
+        let successor =
+            crate::SessionHost::open(home.path(), &endpoint, crate::HostTimings::default())
+                .unwrap();
+        let of_the_successor = successor.identity().host_instance.clone();
+
+        let ended = PreviousServer {
+            limit: Duration::from_secs(3),
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..PreviousServer::of(home.path(), &endpoint)
+        }
+        .await_end_of(&HostInstanceToken::new());
+        let held = PreviousServer {
+            limit: Duration::from_secs(3),
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..PreviousServer::of(home.path(), &endpoint)
+        }
+        .await_end_of(&of_the_successor);
+
+        assert!(ended.is_ok(), "{ended:?}");
+        assert!(
+            matches!(held, Err(BootstrapError::HomeStillHeld { .. })),
+            "{held:?}"
+        );
     }
 
     #[test]
@@ -1626,7 +1736,7 @@ mod tests {
             matches!(&outcome, Probe::Running(identity) if identity.host_instance == instance),
             "{outcome:?}"
         );
-        stop_incompatible_host(home.path(), &endpoint).unwrap();
+        stop_incompatible_host(home.path(), &endpoint, |_| {}).unwrap();
         server.join().unwrap().unwrap();
     }
 

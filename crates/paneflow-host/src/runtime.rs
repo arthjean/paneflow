@@ -29,8 +29,8 @@ const DESCENDANT_RECONCILE_MIN: Duration = Duration::from_millis(100);
 const DESCENDANT_RECONCILE_MAX: Duration = Duration::from_secs(1);
 pub const BELL_SIGNAL_INTERVAL_MS: u64 = 2_000;
 const UNATTENDED_STOP_RETRY: Duration = Duration::from_secs(1);
-#[cfg(unix)]
 const FORCE_SIGNAL_AFTER: Duration = Duration::from_millis(100);
+const FORCE_SIGNAL_AGAIN_AFTER: Duration = Duration::from_millis(250);
 #[cfg(windows)]
 const TREE_TERMINATE_WAIT: Duration = Duration::from_millis(250);
 pub const FINAL_TEXT_MAX_BYTES: usize = 512 * 1024;
@@ -220,6 +220,8 @@ enum Command {
     InjectPanic,
     #[cfg(test)]
     InjectStall(Duration),
+    #[cfg(all(test, windows))]
+    BeforeTermination(Box<dyn FnOnce() + Send>),
 }
 
 enum Message {
@@ -908,17 +910,17 @@ impl SessionRuntime {
             });
         }
         let (reply_tx, reply_rx) = sync_channel(1);
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let budget = deadline.saturating_duration_since(Instant::now());
         self.send_bounded(
             Message::Command(Command::Stop {
                 deadline,
                 reply: reply_tx,
             }),
-            remaining,
+            budget,
         )?;
         match reply_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(report) => Ok(report),
-            Err(RecvTimeoutError::Timeout) => Err(RuntimeError::Deadline(STOP_BUDGET)),
+            Err(RecvTimeoutError::Timeout) => Err(RuntimeError::Deadline(budget)),
             Err(RecvTimeoutError::Disconnected) => Err(RuntimeError::Gone),
         }
     }
@@ -932,6 +934,14 @@ impl SessionRuntime {
     pub(crate) fn inject_stall(&self, stall: Duration) {
         let _ = self.send_bounded(
             Message::Command(Command::InjectStall(stall)),
+            REQUEST_DEADLINE,
+        );
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn before_termination(&self, step: impl FnOnce() + Send + 'static) {
+        let _ = self.send_bounded(
+            Message::Command(Command::BeforeTermination(Box::new(step))),
             REQUEST_DEADLINE,
         );
     }
@@ -964,8 +974,7 @@ use crate::process::WindowsProcessTreeOwner as ProcessTreeOwner;
 struct PendingStop {
     deadline: Instant,
     replies: Vec<SyncSender<StopReport>>,
-    #[cfg(unix)]
-    force_at: Option<Instant>,
+    force_at: Instant,
 }
 
 enum GroundOp {
@@ -1575,13 +1584,9 @@ fn earliest(deadlines: impl IntoIterator<Item = Option<Instant>>) -> Option<Inst
 impl Session {
     fn next_deadline(&self) -> Option<Instant> {
         let stop = self.stop.as_ref().map(|stop| {
-            #[cfg(unix)]
-            let force = stop.force_at;
-            #[cfg(not(unix))]
-            let force = None;
             let poll = (self.exit.is_none() || self.descendants_unresolved > 0)
                 .then(|| Instant::now() + DESCENDANT_RECONCILE_MIN);
-            earliest([Some(stop.deadline), force, poll]).unwrap_or(stop.deadline)
+            earliest([Some(stop.deadline), Some(stop.force_at), poll]).unwrap_or(stop.deadline)
         });
         earliest([
             self.listing_check_at,
@@ -1884,6 +1889,11 @@ impl Session {
             std::thread::sleep(stall);
             return;
         }
+        #[cfg(all(test, windows))]
+        if let Command::BeforeTermination(step) = command {
+            self.process_tree.before_termination = Some(step);
+            return;
+        }
         if let Some(reason) = self.shared.unverified() {
             refuse(command, RuntimeError::Unverified(reason));
             return;
@@ -1968,6 +1978,8 @@ impl Session {
             Command::Stop { .. } => {}
             #[cfg(test)]
             Command::InjectPanic | Command::InjectStall(_) => {}
+            #[cfg(all(test, windows))]
+            Command::BeforeTermination(_) => {}
         }
     }
 
@@ -2329,8 +2341,7 @@ impl Session {
         self.stop = Some(PendingStop {
             deadline,
             replies: reply.into_iter().collect(),
-            #[cfg(unix)]
-            force_at: Some(Instant::now() + FORCE_SIGNAL_AFTER),
+            force_at: Instant::now() + FORCE_SIGNAL_AFTER,
         });
         self.signal_tree(false, deadline);
         self.advance_stop(Instant::now());
@@ -2354,18 +2365,9 @@ impl Session {
         let Some(deadline) = self.stop.as_ref().map(|stop| stop.deadline) else {
             return;
         };
-        #[cfg(unix)]
-        {
-            let force_due = self
-                .stop
-                .as_ref()
-                .is_some_and(|stop| stop.force_at.is_some_and(|at| now >= at));
-            if force_due {
-                if let Some(stop) = self.stop.as_mut() {
-                    stop.force_at = None;
-                }
-                self.signal_tree(true, deadline);
-            }
+        if let Some(stop) = self.stop.as_mut().filter(|stop| now >= stop.force_at) {
+            stop.force_at = now + FORCE_SIGNAL_AGAIN_AFTER;
+            self.signal_tree(true, deadline);
         }
         if self.exit.is_none() && self.waiter_failed {
             self.reconcile_unobserved_exit();
@@ -2415,8 +2417,7 @@ impl Session {
             self.stop = Some(PendingStop {
                 deadline: Instant::now() + UNATTENDED_STOP_RETRY + STOP_BUDGET,
                 replies: Vec::new(),
-                #[cfg(unix)]
-                force_at: Some(Instant::now() + UNATTENDED_STOP_RETRY),
+                force_at: Instant::now() + UNATTENDED_STOP_RETRY,
             });
         }
     }
@@ -2499,6 +2500,8 @@ fn refuse(command: Command, error: RuntimeError) {
         Command::Stop { .. } => {}
         #[cfg(test)]
         Command::InjectPanic | Command::InjectStall(_) => {}
+        #[cfg(all(test, windows))]
+        Command::BeforeTermination(_) => {}
     }
 }
 

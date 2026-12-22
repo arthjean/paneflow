@@ -432,6 +432,12 @@ impl Pane {
             .collect()
     }
 
+    fn launcher_takes_its_handoff(&self) {
+        let handoffs = self.handoffs();
+        assert_eq!(handoffs.len(), 1, "{handoffs:?}");
+        crate::resume_launch::remove_attempt_files(&handoffs[0]);
+    }
+
     fn launcher_reports_start(&self) {
         let summary = self.summary();
         let process = summary.manifest.process.unwrap();
@@ -566,6 +572,7 @@ fn a_program_detected_before_its_start_notice_keeps_the_command_it_reported() {
 fn a_host_lost_between_the_child_report_and_the_start_notice_resumes_only_the_child() {
     let mut pane = Pane::that_ran("first");
     pane.restart().unwrap();
+    pane.launcher_takes_its_handoff();
     let child = Program::start();
     pane.report(child.stamp, &[pane.started_program()], "second");
     assert_eq!(
@@ -1050,6 +1057,7 @@ fn a_relaunch_drops_the_attempt_no_launcher_can_close_so_a_later_program_is_resu
     let mut pane = Pane::that_ran("first");
     pane.restart().unwrap();
     assert_eq!(pane.words_on_disk(), saved("first", false));
+    pane.launcher_takes_its_handoff();
     assert_eq!(pane.resumed_by_the_next_host(), None);
     let on_disk = pane.words_on_disk();
     let later = Program::start();
@@ -1058,6 +1066,181 @@ fn a_relaunch_drops_the_attempt_no_launcher_can_close_so_a_later_program_is_resu
         (pane.resumed_by_the_next_host(), on_disk),
         (command("third"), SavedWords::new())
     );
+}
+
+fn resumed_after_a_stop_during_a_restart(
+    before_the_commit: impl Fn(&Arc<SessionHost>, &SessionId) + Send + Sync + 'static,
+    stop: impl FnOnce(Arc<SessionHost>, SessionId) + Send + 'static,
+) -> Resumed {
+    let mut pane = Pane::that_ran("first");
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let (watched, session) = (Arc::downgrade(pane.host()), pane.session.clone());
+    pane.host().set_barrier(Arc::new(move |point| {
+        if point == Barrier::LaunchCommit {
+            before_the_commit(&watched.upgrade().unwrap(), &session);
+            let _ = held.send(());
+            let _ = released.lock().unwrap().recv_timeout(OUTCOME_DEADLINE);
+        }
+    }));
+    let request = pane.restart_request();
+    let (host, session) = (Arc::clone(pane.host()), pane.session.clone());
+    let restart = std::thread::spawn(move || host.restart_with(&session, None, request.as_ref()));
+    reached.recv_timeout(OUTCOME_DEADLINE).unwrap();
+    let (host, session) = (Arc::clone(pane.host()), pane.session.clone());
+    let stopping = std::thread::spawn(move || stop(host, session));
+    wait_for("the server stop cancelling the launch", || {
+        let cancelled = pane
+            .host()
+            .lock_sessions()
+            .get(&pane.session)
+            .and_then(|record| record.launch.as_ref()?.cancelled);
+        (cancelled.is_some() && pane.host().is_shutting_down()).then_some(())
+    });
+    drop(release);
+    stopping.join().unwrap();
+    let _ = restart.join().unwrap();
+    pane.resumed_by_the_next_host()
+}
+
+fn stop_the_server(host: Arc<SessionHost>, _: SessionId) {
+    host.shut_down(true, true).unwrap();
+}
+
+#[test]
+fn a_server_stopped_while_a_pane_restarts_resumes_its_program_next_time() {
+    assert_eq!(
+        resumed_after_a_stop_during_a_restart(|_, _| {}, stop_the_server),
+        command("first")
+    );
+}
+
+#[test]
+fn a_server_stopped_before_a_restarted_pane_ran_its_program_resumes_it_next_time() {
+    let mut pane = Pane::that_ran("first");
+    pane.restart().unwrap();
+    pane.host().shut_down(true, true).unwrap();
+    assert_eq!(pane.resumed_by_the_next_host(), command("first"));
+}
+
+fn resumed_after_a_kill_before_the_stop_is_saved(launcher_ran: bool) -> Resumed {
+    let mut pane = Pane::that_ran("first");
+    pane.restart().unwrap();
+    if launcher_ran {
+        pane.launcher_takes_its_handoff();
+    }
+    let record = crate::manifest::manifest_path(pane.home.path(), &pane.session);
+    let session_dir = pane.host().session_data_dir(&pane.session);
+    let on_disk = move || {
+        let handoffs: Vec<_> = std::fs::read_dir(&session_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                crate::resume_launch::is_handoff_file(path.file_name().unwrap().to_str().unwrap())
+            })
+            .collect();
+        handoffs
+            .into_iter()
+            .chain([record.clone()])
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let killed_at = Arc::new(Mutex::new(None));
+    let (seen, host, session) = (
+        Arc::clone(&killed_at),
+        Arc::downgrade(pane.host()),
+        pane.session.clone(),
+    );
+    pane.host().set_barrier(Arc::new(move |point| {
+        let ended = || {
+            let host = host.upgrade().unwrap();
+            matches!(
+                host.inspect(&session).unwrap().manifest.lifecycle,
+                SessionLifecycle::Exited { .. }
+            )
+        };
+        if point == Barrier::ManifestPersist && ended() {
+            seen.lock().unwrap().get_or_insert_with(&on_disk);
+        }
+    }));
+    pane.host.take().unwrap().shut_down(true, true).unwrap();
+    for (path, bytes) in killed_at.lock().unwrap().take().unwrap() {
+        std::fs::write(path, bytes).unwrap();
+    }
+    pane.host = Some(open_host(pane.home.path(), pane.timings));
+    pane.restart().unwrap();
+    pane.command_the_launcher_receives()
+}
+
+#[test]
+fn a_server_killed_before_it_saves_a_stop_resumes_only_a_program_that_never_ran() {
+    assert_eq!(
+        (
+            resumed_after_a_kill_before_the_stop_is_saved(false),
+            resumed_after_a_kill_before_the_stop_is_saved(true)
+        ),
+        (command("first"), None)
+    );
+}
+
+#[test]
+fn a_launcher_that_takes_its_handoff_while_the_next_server_starts_is_not_run_twice() {
+    let mut pane = Pane::that_ran("first");
+    pane.restart().unwrap();
+    let mut manifest = pane.summary().manifest;
+    let session_dir = pane.host().session_data_dir(&pane.session);
+    let closed = super::resume::close_untaken_attempts(&mut manifest, &session_dir);
+    pane.change(|saved| saved.program_resume = manifest.program_resume.clone());
+    assert_eq!(pane.words_on_disk(), saved("first", true));
+    pane.launcher_takes_its_handoff();
+    for attempt in &closed {
+        pane.host().withdraw_untaken_handoff(attempt);
+    }
+    assert_eq!(pane.words_on_disk(), saved("first", false));
+    assert_eq!(pane.resumed_by_the_next_host(), None);
+}
+
+#[test]
+fn a_program_that_may_have_started_before_the_server_stopped_is_not_run_twice() {
+    let taken = {
+        let mut pane = Pane::that_ran("first");
+        pane.restart().unwrap();
+        pane.launcher_takes_its_handoff();
+        pane.host().shut_down(true, true).unwrap();
+        pane.resumed_by_the_next_host()
+    };
+    let announced = resumed_after_a_stop_during_a_restart(
+        |host, session| {
+            let attempt = host.inspect(session).unwrap().resume_attempt.unwrap();
+            host.resume_attempt(
+                session,
+                &attempt.attempt.unwrap(),
+                ReportedAttempt::Started {
+                    pid: pane_shell().pid,
+                },
+            )
+            .unwrap();
+        },
+        stop_the_server,
+    );
+    assert_eq!((taken, announced), (None, None));
+}
+
+#[test]
+fn a_pane_stopped_while_it_restarts_forgets_its_program_even_as_the_server_stops() {
+    let resumed = resumed_after_a_stop_during_a_restart(
+        |_, _| {},
+        |host, session| {
+            let asked = host.stop(&session, None);
+            assert!(
+                matches!(asked, Err(HostError::LaunchPending(_))),
+                "{asked:?}"
+            );
+            stop_the_server(host, session);
+        },
+    );
+    assert_eq!(resumed, None);
 }
 
 #[test]
@@ -1326,7 +1509,7 @@ fn fill_every_launch_slot(host: &SessionHost) -> Vec<SessionId> {
                 operation: u64::MAX - index as u64,
                 generation: SessionGeneration::FIRST,
                 cancel: None,
-                cancelled: false,
+                cancelled: None,
                 fallback_owner: None,
                 early_start: None,
                 child: LaunchChild::Starting,

@@ -31,7 +31,7 @@ pub fn probe(home: &Path, endpoint: &Path) -> Probe {
 }
 
 pub fn probe_within(home: &Path, endpoint: &Path, deadline: Instant) -> Probe {
-    probe_within_windows(home, endpoint, deadline, FIRST_ANSWER_WINDOW)
+    probe_within_windows(home, endpoint, deadline, FIRST_ANSWER_WINDOW, &mut false)
 }
 
 fn probe_within_windows(
@@ -39,6 +39,7 @@ fn probe_within_windows(
     endpoint: &Path,
     deadline: Instant,
     first_window: Duration,
+    stopping: &mut bool,
 ) -> Probe {
     match paneflow_host::bootstrap::probe_within_windows(
         home,
@@ -47,6 +48,7 @@ fn probe_within_windows(
         deadline,
         first_window,
         |mut client| {
+            *stopping = client.found_stopping();
             let timeout = deadline
                 .saturating_duration_since(Instant::now())
                 .max(SHORTEST_PROBE);
@@ -149,7 +151,15 @@ pub fn ensure_worker_with(
     start: impl FnOnce(&str) -> Result<paneflow_host::bootstrap::HostAdoption, BootstrapError>,
 ) -> Result<WorkerAdoption, WorkerBootstrapError> {
     let endpoint = paneflow_home::host_endpoint_path(home);
-    match probe(home, &endpoint) {
+    let mut stopping = false;
+    match probe_within_windows(
+        home,
+        &endpoint,
+        Instant::now() + PROBE_PATIENCE,
+        FIRST_ANSWER_WINDOW,
+        &mut stopping,
+    ) {
+        _ if stopping => {}
         Probe::Running(identity) => {
             return Ok(WorkerAdoption {
                 identity: *identity,
@@ -429,6 +439,7 @@ mod tests {
             &worker.endpoint,
             Instant::now() + PROBE_PATIENCE,
             Duration::from_millis(100),
+            &mut false,
         );
         let _ = release.send(());
         holder.join().unwrap();

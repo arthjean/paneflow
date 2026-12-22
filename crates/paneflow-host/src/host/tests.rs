@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 fn shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive() {
     let home = tempfile::tempdir().unwrap();
     let timings = HostTimings {
-        stop_action_budget: Duration::from_secs(1),
+        shutdown_budget: Duration::from_secs(1),
         ..HostTimings::DEFAULT
     };
     let host = SessionHost::open(home.path(), Path::new("shared-stop-deadline"), timings).unwrap();
@@ -48,7 +48,7 @@ fn shutdown_deadline_is_shared_by_stalled_stops_and_keeps_inspection_responsive(
         "a pending commit cannot acknowledge shutdown"
     );
     assert!(
-        elapsed < timings.stop_action_budget + Duration::from_secs(1),
+        elapsed < timings.shutdown_budget + Duration::from_secs(1),
         "{elapsed:?}"
     );
     assert!(wait_until(Duration::from_secs(3), || !host.is_shutting_down()));
@@ -1877,7 +1877,7 @@ fn launch_owner_thread_failure_is_reconciled_by_the_existing_scan() {
             operation: 99,
             generation: created.manifest.generation,
             cancel: Some(handle.canceller()),
-            cancelled: false,
+            cancelled: None,
             fallback_owner: None,
             early_start: None,
             child: LaunchChild::Starting,
@@ -1955,7 +1955,7 @@ fn hold_unresolved_launches(host: &SessionHost, count: usize) -> Vec<(SessionId,
                 operation,
                 generation: SessionGeneration::FIRST,
                 cancel: None,
-                cancelled: false,
+                cancelled: None,
                 fallback_owner: None,
                 early_start: None,
                 child: LaunchChild::Starting,

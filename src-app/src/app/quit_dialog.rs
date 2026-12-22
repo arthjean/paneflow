@@ -21,6 +21,7 @@ use crate::ui_primitives::{BODY, LABEL_SM};
 use crate::update;
 
 const DIALOG_WIDTH: Pixels = px(460.);
+const QUIET_STOP: std::time::Duration = std::time::Duration::from_secs(1);
 const CARD_RADIUS: Pixels = crate::app::constants::PANE_CARD_RADIUS;
 
 pub(crate) use crate::app::hosted_sessions::StopTarget;
@@ -96,6 +97,7 @@ pub(crate) struct QuitDialog {
     waiting: usize,
     remember: bool,
     stopping: bool,
+    stop_step: Option<String>,
     focused: bool,
     return_focus: crate::FocusReturn,
     failure: Option<StopAllOutcome>,
@@ -221,6 +223,7 @@ impl PaneFlowApp {
             waiting,
             remember: false,
             stopping: false,
+            stop_step: None,
             focused: false,
             return_focus: crate::FocusReturn::default(),
             failure: None,
@@ -230,12 +233,46 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    fn show_stop_step(&mut self, sessions: usize, step: String, cx: &mut Context<Self>) {
+        if self.quit_dialog.is_none() {
+            self.open_exit_dialog(sessions, cx);
+            if let Some(dialog) = self.quit_dialog.as_mut() {
+                dialog.stopping = true;
+            }
+        }
+        if let Some(dialog) = self.quit_dialog.as_mut().filter(|dialog| dialog.stopping) {
+            dialog.stop_step = Some(step);
+            cx.notify();
+        }
+    }
+
+    fn follow_stop_steps(
+        &self,
+        sessions: usize,
+        steps: smol::channel::Receiver<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            cx.background_executor().timer(QUIET_STOP).await;
+            while !steps.is_closed()
+                && let Ok(step) = steps.recv().await
+            {
+                let shown = this.update(cx, |app, cx| app.show_stop_step(sessions, step, cx));
+                if shown.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn report_stop_failure(&mut self, outcome: StopAllOutcome, cx: &mut Context<Self>) {
         log::warn!(
             "paneflow: the stop-everything exit could not be confirmed: {}",
             outcome.detail()
         );
         self.session_exit_pending = false;
+        self.stopping_everything = None;
         let sessions = self.live_session_targets(cx).len();
         let (working, waiting) = self.busy_agent_counts();
         let (remember, details_open, return_focus) = self.quit_dialog.as_ref().map_or(
@@ -254,6 +291,7 @@ impl PaneFlowApp {
             waiting,
             remember,
             stopping: false,
+            stop_step: None,
             focused: false,
             return_focus,
             failure: Some(outcome),
@@ -274,6 +312,7 @@ impl PaneFlowApp {
         {
             return;
         }
+        self.stopping_everything = Some(host_link::StoppingEverything::begin());
         self.finish_quit(cx);
     }
 
@@ -416,16 +455,24 @@ impl PaneFlowApp {
             let mut targets = app.live_session_targets(cx);
             let endpoint = host_link::host_endpoint().map(|target| target.endpoint);
             app.session_exit_pending = true;
+            app.stopping_everything = Some(host_link::StoppingEverything::begin());
             if let Some(dialog) = app.quit_dialog.as_mut() {
                 dialog.stopping = true;
+                dialog.stop_step = None;
                 dialog.sessions = targets.len();
             }
+            let (step, steps) = smol::channel::unbounded();
+            app.follow_stop_steps(targets.len(), steps, cx);
             targets.extend(app.release_undo_window_sessions());
             cx.notify();
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 let outcome = executor
-                    .spawn(async move { host_link::stop_sessions_and_shutdown(targets, endpoint) })
+                    .spawn(async move {
+                        host_link::stop_sessions_and_shutdown(targets, endpoint, move |shown| {
+                            let _ = step.try_send(shown);
+                        })
+                    })
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if !outcome.confirmed() {
@@ -437,6 +484,9 @@ impl PaneFlowApp {
                         app.session_exit_pending = true;
                         app.finish_quit(cx);
                     });
+                    if !app.session_exit_pending {
+                        app.stopping_everything = None;
+                    }
                 });
             })
             .detach();
@@ -459,6 +509,9 @@ impl PaneFlowApp {
             return;
         }
         self.emit_app_exited_and_flush();
+        if let Some(stopping) = self.stopping_everything.take() {
+            stopping.until_the_process_ends();
+        }
         cx.quit();
     }
 
@@ -570,6 +623,10 @@ impl PaneFlowApp {
             .as_ref()
             .is_some_and(StopAllOutcome::durability_only);
         let (question, explanation_text): (&str, String) = match &failure {
+            _ if stopping && dialog.stop_step.is_some() => (
+                "Quit Paneflow?",
+                dialog.stop_step.clone().unwrap_or_default(),
+            ),
             None => (
                 "Quit Paneflow?",
                 "Kept sessions come back the next time Paneflow opens. \
@@ -588,7 +645,9 @@ impl PaneFlowApp {
                 ),
             ),
         };
-        let summary = if stopping {
+        let summary = if stopping && dialog.sessions == 0 {
+            "Stopping the server...".to_string()
+        } else if stopping {
             format!(
                 "Stopping {}...",
                 super::plural(dialog.sessions, "session", "sessions")
@@ -920,6 +979,7 @@ mod tests {
             waiting: 0,
             remember: false,
             stopping,
+            stop_step: None,
             focused: false,
             return_focus: crate::FocusReturn::default(),
             failure,

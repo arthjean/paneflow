@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::protocol::{
-    ClientHello, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND,
-    ERR_SESSION_NOT_LIVE,
+    ClientHello, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING, ERR_OWNERSHIP_UNRESOLVED,
+    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE,
 };
 use paneflow_host::{
     BootstrapError, CellSize, CreateSession, HostClient, HostClientError, SessionAppearance,
@@ -93,6 +94,47 @@ pub(crate) fn connect(endpoint: &Path) -> Result<HostClient, HostClientError> {
 }
 
 pub(crate) fn connect_or_start(target: &HostEndpoint) -> Result<HostClient, HostLinkError> {
+    connect_or(target, || {
+        let controller = std::env::current_exe().map_err(|source| {
+            HostLinkError::Client(HostClientError::Unreachable {
+                endpoint: target.endpoint.display().to_string(),
+                source,
+            })
+        })?;
+        crate::host_bootstrap::ensure(&target.home, &controller, CLIENT_NAME)?;
+        Ok(())
+    })
+}
+
+static STOPPING_EVERYTHING: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct StoppingEverything;
+
+impl StoppingEverything {
+    pub(crate) fn begin() -> Self {
+        STOPPING_EVERYTHING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+
+    pub(crate) fn until_the_process_ends(self) {
+        std::mem::forget(self);
+    }
+
+    fn under_way() -> bool {
+        STOPPING_EVERYTHING.load(Ordering::Acquire) > 0
+    }
+}
+
+impl Drop for StoppingEverything {
+    fn drop(&mut self) {
+        STOPPING_EVERYTHING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn connect_or(
+    target: &HostEndpoint,
+    start: impl FnOnce() -> Result<(), HostLinkError>,
+) -> Result<HostClient, HostLinkError> {
     match connect(&target.endpoint) {
         Ok(client) => {
             if paneflow_home::home_fingerprint(Path::new(&client.identity().home))
@@ -104,20 +146,15 @@ pub(crate) fn connect_or_start(target: &HostEndpoint) -> Result<HostClient, Host
                 )
                 .into());
             }
-            Ok(client)
+            if !client.found_stopping() || StoppingEverything::under_way() {
+                return Ok(client);
+            }
         }
-        Err(error) if error.is_endpoint_absent() => {
-            let controller = std::env::current_exe().map_err(|source| {
-                HostLinkError::Client(HostClientError::Unreachable {
-                    endpoint: target.endpoint.display().to_string(),
-                    source,
-                })
-            })?;
-            crate::host_bootstrap::ensure(&target.home, &controller, CLIENT_NAME)?;
-            Ok(connect(&target.endpoint)?)
-        }
-        Err(error) => Err(error.into()),
+        Err(error) if error.is_endpoint_absent() && !StoppingEverything::under_way() => {}
+        Err(error) => return Err(error.into()),
     }
+    start()?;
+    Ok(connect(&target.endpoint)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -923,6 +960,32 @@ pub(crate) fn stop_session(
     connect(endpoint)?.stop(session, Some(generation))
 }
 
+fn stop_session_until(
+    endpoint: &Path,
+    session: &SessionId,
+    generation: SessionGeneration,
+    stop_by: std::time::Instant,
+) -> Result<SessionSummary, HostClientError> {
+    const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+    loop {
+        let answer = stop_session(endpoint, session, generation);
+        let still_ending = match &answer {
+            Ok(summary) => summary.owns_process(),
+            Err(error) => {
+                error.is_unanswered()
+                    || matches!(
+                        error.code(),
+                        Some(ERR_OWNERSHIP_UNRESOLVED | ERR_LAUNCH_PENDING)
+                    )
+            }
+        };
+        if !still_ending || std::time::Instant::now() >= stop_by {
+            return answer;
+        }
+        std::thread::sleep(ASK_AGAIN_AFTER);
+    }
+}
+
 fn window_endpoint() -> Result<PathBuf, String> {
     host_endpoint()
         .map(|target| target.endpoint)
@@ -946,7 +1009,7 @@ pub(crate) fn resume_attempt_at(
 }
 
 pub(crate) fn shutdown_host(endpoint: &Path) -> Result<(), HostClientError> {
-    connect(endpoint)?.call("host.shutdown", serde_json::json!({}))?;
+    connect(endpoint)?.shut_down(serde_json::json!({}))?;
     crate::control_link::forget(endpoint);
     Ok(())
 }
@@ -1025,6 +1088,15 @@ impl StopAllOutcome {
         unresolved.chain(unsaved).chain(host).collect()
     }
 
+    fn step(&self) -> Option<String> {
+        (!self.unresolved.is_empty()).then(|| {
+            format!(
+                "Waiting for {} to end.",
+                count_sessions(self.unresolved.len())
+            )
+        })
+    }
+
     pub(crate) fn detail(&self) -> String {
         self.detail_lines().join("; ")
     }
@@ -1041,9 +1113,25 @@ fn count_sessions(n: usize) -> String {
 pub(crate) fn stop_sessions_and_shutdown(
     targets: Vec<(PathBuf, SessionId, SessionGeneration)>,
     host: Option<PathBuf>,
+    report: impl Fn(String) + Send + Sync + 'static,
 ) -> StopAllOutcome {
     use std::time::Instant;
-    let deadline = Instant::now() + paneflow_host::HostTimings::DEFAULT.stop_action_budget;
+    let report = std::sync::Arc::new(report);
+    let (_stopping, still_stopping) = std::sync::mpsc::channel();
+    if let Some(endpoint) = host.clone() {
+        let report = std::sync::Arc::clone(&report);
+        let reporter = std::thread::Builder::new()
+            .name("paneflow-stop-steps".into())
+            .spawn(move || {
+                paneflow_host::bootstrap::report_stop_steps(&endpoint, &still_stopping, |step| {
+                    report(format!("The server is {step}."));
+                });
+            });
+        if let Err(error) = reporter {
+            log::warn!("paneflow: the steps of this stop are not shown: {error}");
+        }
+    }
+    let deadline = Instant::now() + paneflow_host::protocol::SHUTDOWN_REPLY_WAIT;
     let mut last = StopAllOutcome {
         unresolved: targets
             .iter()
@@ -1072,10 +1160,12 @@ pub(crate) fn stop_sessions_and_shutdown(
         if complete {
             return last;
         }
+        last.step().into_iter().for_each(|step| report(step));
     }
-    last.shutdown = Some(ShutdownOutcome::Refused(
-        "the five-second stop deadline expired; pending operations remain owned by the host".into(),
-    ));
+    last.shutdown = Some(ShutdownOutcome::Refused(format!(
+        "the server did not confirm the stop within {:?}; it is still running and keeps what is pending",
+        paneflow_host::protocol::SHUTDOWN_REPLY_WAIT
+    )));
     last
 }
 
@@ -1116,6 +1206,8 @@ fn stop_sessions_until(
     let _ = progress.send((false, outcome.clone()));
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut pending = 0;
+    let stop_by = deadline
+        .min(std::time::Instant::now() + paneflow_host::HostTimings::DEFAULT.shutdown_budget);
     for (endpoint, session, generation) in targets {
         if std::time::Instant::now() >= deadline {
             break;
@@ -1124,7 +1216,7 @@ fn stop_sessions_until(
         let spawned = std::thread::Builder::new()
             .name("paneflow-stop-session".into())
             .spawn(move || {
-                let result = stop_session(&endpoint, &session, generation);
+                let result = stop_session_until(&endpoint, &session, generation, stop_by);
                 let _ = sender.send((endpoint, session, result));
             });
         if spawned.is_ok() {
@@ -1801,7 +1893,7 @@ mod tests {
             paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
                 .unwrap();
 
-        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()));
+        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()), |_| {});
 
         assert!(outcome.confirmed(), "{}", outcome.detail());
         assert_eq!(outcome.stopped, 1);
@@ -1815,6 +1907,123 @@ mod tests {
         )
         .unwrap();
         assert!(reopened.list(None).is_empty(), "no record survives on disk");
+    }
+
+    #[test]
+    fn a_pane_opened_while_the_server_stops_joins_the_next_server() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let serve = || {
+            let host = paneflow_host::SessionHost::open(
+                home.path(),
+                &endpoint,
+                paneflow_host::HostTimings {
+                    owner_lock_wait: std::time::Duration::from_secs(30),
+                    ..paneflow_host::HostTimings::default()
+                },
+            )
+            .unwrap();
+            let server =
+                paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                    .unwrap();
+            (host, server)
+        };
+        let target = HostEndpoint {
+            home: home.path().to_path_buf(),
+            endpoint: endpoint.clone(),
+        };
+        let mut serving = Some(serve());
+        let connected = connect_or(&target, || panic!("a server runs")).unwrap();
+        let (host, _) = serving.as_ref().unwrap();
+        assert_eq!(connected.identity().host_instance, *host.instance());
+        host.request_shutdown(true).unwrap();
+        drop(connected);
+
+        let joined = connect_or(&target, || {
+            let (host, server) = serving.take().unwrap();
+            server.stop().unwrap();
+            host.retire();
+            drop(host);
+            serving = Some(serve());
+            Ok(())
+        })
+        .unwrap();
+
+        let (host, server) = serving.unwrap();
+        assert!(!host.is_shutting_down(), "the pane joined the stopping one");
+        assert_eq!(joined.identity().host_instance, *host.instance());
+        server.stop().unwrap();
+    }
+
+    #[test]
+    fn an_app_that_is_quitting_never_starts_a_server_for_a_pane() {
+        let home = tempfile::tempdir().unwrap();
+        let target = HostEndpoint {
+            home: home.path().to_path_buf(),
+            endpoint: paneflow_host::endpoint::host_endpoint_path(home.path()),
+        };
+        let started = std::cell::Cell::new(false);
+        let connect_now = || {
+            connect_or(&target, || {
+                started.set(true);
+                Ok(())
+            })
+        };
+        let quitting = StoppingEverything::begin();
+        assert!(connect_now().is_err());
+        assert!(!started.get(), "the quitting app started a server");
+        drop(quitting);
+        assert!(connect_now().is_err());
+        assert!(started.get(), "an app that stays starts its server");
+    }
+
+    #[test]
+    fn stop_everything_outlasts_panes_slower_to_end_than_a_single_stop_waits() {
+        const NO_STOP_ENDS_THIS_FAST: std::time::Duration = std::time::Duration::from_millis(1);
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
+        let host = paneflow_host::SessionHost::open(
+            home.path(),
+            &endpoint,
+            paneflow_host::HostTimings {
+                stop_action_budget: NO_STOP_ENDS_THIS_FAST,
+                ..paneflow_host::HostTimings::default()
+            },
+        )
+        .unwrap();
+        for _ in 0..2 {
+            host.create(CreateSession {
+                shell: Some(TEST_SHELL.into()),
+                cwd: Some(home.path().display().to_string()),
+                ..CreateSession::default()
+            })
+            .unwrap();
+        }
+        let server =
+            paneflow_host::ServerHandle::spawn(std::sync::Arc::clone(&host), endpoint.clone())
+                .unwrap();
+
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let steps = std::sync::Arc::clone(&shown);
+        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()), move |step| {
+            steps.lock().unwrap().push(step);
+        });
+        let left = host.list(None);
+        if !outcome.confirmed() {
+            let _ = host.request_shutdown(true);
+        }
+        let _ = server.stop();
+
+        assert!(outcome.confirmed(), "{}", outcome.detail());
+        assert_eq!(outcome.stopped, 2);
+        assert_eq!(outcome.shutdown, Some(ShutdownOutcome::Acknowledged));
+        assert!(left.is_empty(), "{left:?}");
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown[0], "Waiting for 2 sessions to end.");
+        assert!(
+            shown.contains(&"Waiting for 1 session to end.".to_string()),
+            "{shown:?}"
+        );
     }
 
     #[test]
@@ -2448,7 +2657,7 @@ mod tests {
         drop(control);
         assert_eq!(sessions.len(), 2);
 
-        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()));
+        let outcome = stop_sessions_and_shutdown(Vec::new(), Some(endpoint.clone()), |_| {});
         assert!(outcome.confirmed(), "{}", outcome.detail());
         assert_eq!(outcome.stopped, 2);
         server.stop().unwrap();

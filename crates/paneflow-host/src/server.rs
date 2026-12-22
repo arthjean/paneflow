@@ -549,12 +549,8 @@ fn shutdown_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value {
         .get("force")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let saved = if force && params.get("save").and_then(Value::as_bool) == Some(true) {
-        host.save_for_shutdown()
-    } else {
-        Ok(())
-    };
-    match saved.and_then(|()| host.request_shutdown(force)) {
+    let save_first = force && params.get("save").and_then(Value::as_bool) == Some(true);
+    match host.shut_down(force, save_first) {
         Ok(report) => result_envelope(
             id,
             json!({
@@ -1065,9 +1061,11 @@ fn handshake(host: &SessionHost, params: &Value) -> Result<(Value, ClientHello),
             hello.client
         );
     }
-    serde_json::to_value(identity)
-        .map(|identity| (identity, hello))
-        .map_err(|error| error.to_string())
+    let mut identity = serde_json::to_value(identity).map_err(|error| error.to_string())?;
+    if let Some(step) = host.shutdown_step() {
+        identity["stopping"] = Value::String(step);
+    }
+    Ok((identity, hello))
 }
 
 fn control_error_to_envelope(id: &Value, error: ControlError) -> Value {
@@ -1216,6 +1214,7 @@ fn dispatch(
         "host.status" => {
             let resources = host.resource_report();
             Ok(json!({
+                "stopping": host.shutdown_step(),
                 "helpers": {
                     "ai_hook_dir": host.helper_dir().map(|dir| dir.display().to_string()),
                 },
@@ -3213,12 +3212,21 @@ mod tests {
         read_until_marker(&mut output, "HOLD-READY", PATIENCE);
         let release = home.path().join("release");
         let released = home.path().join("released");
+        let holder = home.path().join("holder.cmd");
+        std::fs::write(
+            &holder,
+            format!(
+                "@for /l %%i in (1,1,120) do @(if exist \"{}\" exit) & ping -n 2 127.0.0.1 >nul\r\n",
+                release.display()
+            ),
+        )
+        .unwrap();
         control
             .input(
                 &session,
                 generation,
                 &shell_line(
-                    "start /b ping -n 120 127.0.0.1 >nul",
+                    &format!("start /b cmd /d /c \"{}\"", holder.display()),
                     &format!(
                         "(trap '' HUP; n=0; while [ -d '{home}' ] && [ ! -e '{release}' ] && [ $n -lt 1200 ]; do n=$((n+1)); sleep 0.1; done; [ -e '{release}' ] && : > '{released}') &",
                         home = home.path().display(),

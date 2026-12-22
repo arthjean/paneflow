@@ -17,6 +17,9 @@ pub const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_OUTPUT_TAIL_BYTES: usize = 8 * 1024 * 1024;
 
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+pub const SHUTDOWN_REPLY_WAIT: Duration = Duration::from_secs(
+    2 * crate::HostTimings::DEFAULT.shutdown_budget.as_secs() + REQUEST_DEADLINE.as_secs(),
+);
 
 pub const DATA_CHUNK_RAW_BYTES: usize = 32 * 1024;
 

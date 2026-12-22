@@ -682,6 +682,8 @@ pub(crate) struct WindowsProcessTreeOwner {
     unresolved: Vec<ProcessIdentity>,
     snapshot_failed: bool,
     inherited_links: Vec<(u32, u32)>,
+    #[cfg(test)]
+    pub(crate) before_termination: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[cfg(windows)]
@@ -693,6 +695,8 @@ impl WindowsProcessTreeOwner {
             unresolved: Vec::new(),
             snapshot_failed: false,
             inherited_links: Vec::new(),
+            #[cfg(test)]
+            before_termination: None,
         };
         owner.retain(root);
         if let Ok(entries) = windows_process_entries() {
@@ -850,6 +854,10 @@ impl WindowsProcessTreeOwner {
             if identity.verify() != ProcessVerdict::Gone && !identity.is_recycled() {
                 self.retain(identity);
             }
+        }
+        #[cfg(test)]
+        if let Some(step) = self.before_termination.take() {
+            step();
         }
         let mut result = WindowsProcessTreeTerminationResult::default();
         for process in self.handles.iter().rev() {

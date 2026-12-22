@@ -9,6 +9,7 @@ pub struct HostTimings {
     pub launch_admission_deadline: Duration,
     pub launch_response_budget: Duration,
     pub stop_action_budget: Duration,
+    pub shutdown_budget: Duration,
     pub checkpoint_admission_deadline: Duration,
     pub critical_write_deadline: Duration,
     pub final_drain_budget: Duration,
@@ -28,6 +29,7 @@ impl HostTimings {
         launch_admission_deadline: Duration::from_secs(5),
         launch_response_budget: Duration::from_secs(9),
         stop_action_budget: Duration::from_secs(5),
+        shutdown_budget: Duration::from_secs(60),
         checkpoint_admission_deadline: Duration::from_secs(5),
         critical_write_deadline: Duration::from_secs(5),
         final_drain_budget: Duration::from_secs(2),
@@ -84,13 +86,14 @@ impl HostTimings {
     }
 
     #[cfg(debug_assertions)]
-    fn named_fields(&mut self) -> [(&'static str, &mut Duration); 14] {
+    fn named_fields(&mut self) -> [(&'static str, &mut Duration); 15] {
         let Self {
             control_idle_slice,
             follow_keepalive,
             launch_admission_deadline,
             launch_response_budget,
             stop_action_budget,
+            shutdown_budget,
             checkpoint_admission_deadline,
             critical_write_deadline,
             final_drain_budget,
@@ -108,6 +111,7 @@ impl HostTimings {
             ("LAUNCH_ADMISSION_DEADLINE", launch_admission_deadline),
             ("LAUNCH_RESPONSE_BUDGET", launch_response_budget),
             ("STOP_ACTION_BUDGET", stop_action_budget),
+            ("SHUTDOWN_BUDGET", shutdown_budget),
             (
                 "CHECKPOINT_ADMISSION_DEADLINE",
                 checkpoint_admission_deadline,
@@ -145,6 +149,7 @@ mod tests {
             launch_admission_deadline: Duration::ZERO,
             launch_response_budget: Duration::ZERO,
             stop_action_budget: Duration::ZERO,
+            shutdown_budget: Duration::ZERO,
             checkpoint_admission_deadline: Duration::ZERO,
             critical_write_deadline: Duration::ZERO,
             final_drain_budget: Duration::ZERO,
@@ -172,6 +177,7 @@ mod tests {
         let production = HostTimings::default();
         assert!(production.launch_response_budget < crate::protocol::REQUEST_DEADLINE);
         assert!(production.stop_response_window() < crate::protocol::REQUEST_DEADLINE);
+        assert!(production.shutdown_budget * 2 < crate::protocol::SHUTDOWN_REPLY_WAIT);
     }
 
     #[test]
@@ -228,7 +234,7 @@ mod tests {
             .into_iter()
             .map(|(_, value)| *value)
             .collect();
-        let expected: Vec<Duration> = (1..=14).map(Duration::from_millis).collect();
+        let expected: Vec<Duration> = (1..=15).map(Duration::from_millis).collect();
         assert_eq!(values, expected);
     }
 

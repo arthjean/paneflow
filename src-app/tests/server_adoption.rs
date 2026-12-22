@@ -209,6 +209,31 @@ fn the_app_starts_one_server_then_adopts_its_public_endpoint_without_starting_a_
     assert_eq!(second.replaced, None);
 }
 
+#[test]
+fn an_app_opened_while_the_server_stops_joins_the_next_server() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let stopping = InProcessServer::start(home);
+    stopping
+        .host
+        .request_shutdown(true)
+        .expect("the server is told to stop");
+
+    let opened = std::thread::scope(|scope| {
+        let app = scope.spawn(|| {
+            paneflow_serve::ensure_worker_running(home, Path::new(env!("CARGO_BIN_EXE_paneflow")))
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        drop(stopping);
+        app.join().unwrap()
+    })
+    .expect("the app gets a server");
+
+    assert!(opened.started, "{opened:?}");
+    assert_ne!(opened.identity.pid, std::process::id());
+}
+
 struct StopsTheServer<'a>(&'a Path);
 
 impl Drop for StopsTheServer<'_> {
@@ -691,12 +716,48 @@ fn a_start_queued_behind_another_one_does_not_wait_a_second_full_limit() {
     assert!(stderr.contains("did not answer"), "{stderr}");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_queued_behind_a_long_restart_still_gets_its_server() {
+    const LONGER_THAN_A_START: Duration = Duration::from_secs(20);
+    let temp = isolated_home();
+    let home = temp.path();
+    let _stops = StopsTheServer(home);
+    let host_dir = paneflow_home::host_dir_in(home);
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let long_restart = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(host_dir.join(paneflow_host::bootstrap::BOOTSTRAP_LOCK_FILE_NAME))
+        .unwrap();
+    long_restart.lock().unwrap();
+
+    let mut queued = RunningCli::spawn(
+        Command::new(env!("CARGO_BIN_EXE_paneflow"))
+            .args(["host", "start"])
+            .env(paneflow_home::HOME_ENV, home)
+            .env("PANEFLOW_TEST_REPLACEMENT_WAIT_MS", "1000"),
+    );
+    queued.run_for(LONGER_THAN_A_START);
+    drop(long_restart);
+    let started = answer(&queued.finish());
+
+    assert_eq!(started["started"], true, "{started}");
+}
+
 #[test]
 fn a_stop_succeeds_while_a_client_stays_connected_to_the_stopping_server() {
     let temp = isolated_home();
     let home = temp.path();
-    let server = ServerStillRestoring::start(home);
-    server.restored.send(()).unwrap();
+    let _stops = StopsTheServer(home);
+    answer(&paneflow(home, &["host", "start"]));
+    let server = paneflow_host::bootstrap::read_instance_record(home).expect("a server runs");
+    let process = paneflow_host::process::ProcessIdentity::capture(server.pid);
+    assert_eq!(
+        process.verify(),
+        paneflow_host::process::ProcessVerdict::Live
+    );
     let client = paneflow_host::HostClient::connect(
         &paneflow_home::host_endpoint_path(home),
         &paneflow_host::ClientHello::local("lasting-client"),
@@ -711,7 +772,35 @@ fn a_stop_succeeds_while_a_client_stays_connected_to_the_stopping_server() {
         "{}",
         String::from_utf8_lossy(&stopped.stderr)
     );
-    server.serving.join().unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while process.verify() != paneflow_host::process::ProcessVerdict::Gone {
+        assert!(Instant::now() < deadline, "the stopped server still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_stop_ends_only_once_the_server_has_released_its_home() {
+    let temp = isolated_home();
+    let home = temp.path();
+    let mut held = ServerHeldWhileStopping::start(home);
+    let mut stop = RunningCli::start(home, &["server", "stop", "--yes"]);
+    held.await_told_to_stop();
+    stop.run_for(LONGER_THAN_A_NEW_SERVER_WAITS_FOR_THE_HOME);
+    let waited = stop.0.as_mut().unwrap().try_wait().unwrap().is_none();
+    held.finish_stopping();
+    let stopped = stop.finish();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+
+    assert!(
+        waited,
+        "the command ended while the server held its home: {stderr}"
+    );
+    assert!(stopped.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("waiting for the Paneflow server"),
+        "{stderr}"
+    );
 }
 
 #[test]

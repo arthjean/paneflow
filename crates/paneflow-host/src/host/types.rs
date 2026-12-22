@@ -405,6 +405,14 @@ pub struct UnresolvedSession {
     pub reason: String,
 }
 
+fn unresolved_reasons(sessions: &[UnresolvedSession]) -> String {
+    let reasons: Vec<_> = sessions
+        .iter()
+        .map(|entry| format!("session {}: {}", entry.session, entry.reason))
+        .collect();
+    reasons.join("; ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShutdownReport {
     pub ended: Vec<SessionSummary>,
@@ -430,7 +438,7 @@ pub enum HostError {
     SessionLive(SessionId),
     #[error("{count} live session(s) remain; stop them before stopping the host")]
     SessionsLive { count: usize },
-    #[error("{} session(s) could not be confirmed stopped; the host keeps owning them", .sessions.len())]
+    #[error("{} session(s) could not be confirmed stopped: {}. The server is still running and still owns them. End the named processes, then stop the server again", .sessions.len(), unresolved_reasons(.sessions))]
     SessionsUnresolved { sessions: Vec<UnresolvedSession> },
     #[error("session {0} is still starting; its process is being checked")]
     LaunchPending(SessionId),

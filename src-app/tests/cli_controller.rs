@@ -141,7 +141,8 @@ fn server_stop_reports_an_unreadable_layout_and_preserves_it() {
             std::panic::catch_unwind(|| server.stop()).expect_err("the public stop must fail");
         let message = failure.downcast_ref::<String>().unwrap();
         assert!(
-            message.contains("cannot replace the unreadable layout"),
+            message.contains("cannot replace the unreadable layout")
+                && message.contains("Nothing was stopped"),
             "{message}"
         );
         HostClient::connect(&paneflow_home::host_endpoint_path(home), &hello)

@@ -441,6 +441,7 @@ impl PaneFlowApp {
             pending_settings: std::collections::HashMap::new(),
             background_style_save_sequence: 0,
             quit_choice_write: None,
+            stopping_everything: None,
             shortcut_conflict: None,
             shortcut_search_input,
             shortcut_key_search: false,

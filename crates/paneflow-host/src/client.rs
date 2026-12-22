@@ -11,7 +11,8 @@ use crate::data_stream::{
 use crate::host::{CellSize, CreateSession, SessionAppearance, SessionSummary};
 use crate::protocol::{
     self, ClientHello, DATA_CHUNK_RAW_BYTES, HostIdentity, INPUT_ORIGIN_PROGRAM, Incompatibility,
-    InputOrigin, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE, encode_data, request,
+    InputOrigin, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE, SHUTDOWN_REPLY_WAIT, encode_data,
+    request,
 };
 use paneflow_ipc_client::host_control::SHORTEST_PROBE;
 use paneflow_ipc_client::line_wire::{LineRead, Wire};
@@ -127,6 +128,7 @@ pub struct HostClient {
     transport: Transport,
     next_id: u64,
     identity: HostIdentity,
+    stopping: Option<String>,
     until: Option<Instant>,
 }
 
@@ -269,6 +271,7 @@ impl HostClient {
                 endpoint: String::new(),
                 started_at_ms: 0,
             },
+            stopping: None,
         };
         let offered = match client.call_within("host.hello", to_value(hello)?, handshake_deadline) {
             Ok(value) => value,
@@ -284,6 +287,7 @@ impl HostClient {
             }
             Err(error) => return Err(error),
         };
+        client.stopping = offered["stopping"].as_str().map(str::to_string);
         let identity: HostIdentity = serde_json::from_value(offered)
             .map_err(|e| HostClientError::Protocol(format!("invalid host identity: {e}")))?;
         protocol::check_compatibility(
@@ -320,6 +324,10 @@ impl HostClient {
         &self.identity
     }
 
+    pub fn found_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, HostClientError> {
         if let (Some(until), Transport::Control(link)) = (self.until, &self.transport) {
             return link
@@ -327,6 +335,10 @@ impl HostClient {
                 .map_err(|error| control_error(link.endpoint(), error));
         }
         self.call_within(method, params, REQUEST_DEADLINE)
+    }
+
+    pub fn shut_down(&mut self, params: Value) -> Result<Value, HostClientError> {
+        self.call_within("host.shutdown", params, SHUTDOWN_REPLY_WAIT)
     }
 
     pub fn limit_calls_until(&mut self, until: Option<Instant>) {
