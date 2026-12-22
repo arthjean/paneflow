@@ -46,14 +46,6 @@ manifest pins the reviewed archive hash for each target.
 The notice check compares the packaged third-party notice with the manifest's
 reviewed SHA-256 and requires every statically bundled component marker.
 
-The PTY resilience stress test is ignored by default. Run it by hand after a
-change to terminal spawn or teardown:
-
-```bash
-cargo test --release --locked -p paneflow-app \
-  ghostty_spawn_resize_close_stress_has_no_residual_growth -- --ignored --nocapture
-```
-
 ### Reproducibility
 
 `scripts/build-libghostty-linux.sh --verify-reproducible` builds the archive

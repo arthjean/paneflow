@@ -17,6 +17,9 @@ cargo nextest run --locked -p <crate> <test name or module>
 
 - Run the tests that cover your change. One pass is enough: rerun a test only
   after changing the code it covers, or when the change is about a flaky test.
+- Name the test binary to link only one: `--bin paneflow` for the app's own
+  tests, `--test integration <module>` for a crate's `tests/` directory. Add a
+  new integration file as a module of that crate's `tests/main.rs`.
 - CI runs clippy and the full suite on the whole workspace. Run them locally
   only for a release or when the user asks. Do not wait for CI unless the user
   asks.
@@ -34,7 +37,7 @@ them.
 | Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.4) |
 | Dependencies change | `cargo deny check advisories licenses sources` (R5.2) |
 | `vendor/` changes | `cargo fmt --all --check` |
-| CI scripts change | `bash scripts/test-ci-scripts.sh` |
+| CI scripts change | `bash scripts/test-ci-scripts.sh` on Linux or macOS. On Windows it takes minutes: leave it to CI |
 | Build inputs or CI path filters change | `bash scripts/check-ci-filter-coverage.sh` |
 | `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (R4.5, set `GH_TOKEN` for online audits) |
 | `crates/paneflow-host/src/sandbox.rs` or its `sandbox/` directory changes | `bash scripts/sandbox-matrix.sh` |
@@ -115,8 +118,11 @@ in the inventory after a restart. A server restart ends running processes.
 - Keep code and configuration free of comments (R6.1). Read a vendored
   crate's manifest header before editing or updating it.
 - Reuse the profiles in `Cargo.toml`. A profile per run duplicates the build
-  tree. For isolated builds, use a temporary `CARGO_TARGET_DIR` outside the
-  repository and remove it afterward.
+  tree. Build the main checkout in the default target directory. A worktree
+  needs its own, because two checkouts sharing one reuse each other's crates:
+  set `CARGO_TARGET_DIR` to `$HOME/.cargo-worktrees/<worktree>` for every
+  command there, and delete it with the worktree. A new directory per command
+  recompiles every dependency.
 - Git ignores `tasks/`. Keep briefs, plans, and evidence there. When using a
   worktree, update task status in the main checkout (`C:\dev\paneflow` on
   Windows or `~/dev/paneflow` on Linux) before reporting completion.

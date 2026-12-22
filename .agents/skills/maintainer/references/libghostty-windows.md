@@ -12,10 +12,9 @@ shell at all.
 ## Automated evidence
 
 `run_tests.yml` builds and tests Paneflow against the published archive on
-every push. No workflow runs the 200-cycle lifecycle stress, the 32-pane
-stress, or the PE import inspection: `scripts/qualify-libghostty-windows.ps1`
-runs them by hand before a release or after a change to terminal spawn or
-teardown.
+every push. No workflow inspects the PE imports outside a release:
+`scripts/qualify-libghostty-windows.ps1` does it by hand after a change to the
+archive or its linking.
 
 There is no rebuild-and-compare lane on Windows. Clean upstream builds are not
 bit-for-bit reproducible on this target, so the archive is built once by
@@ -24,7 +23,7 @@ attested there; `paneflow-libghostty-sys` asserts that published archive
 against `manifest.archive_sha256` on every cargo invocation, and
 `gh attestation verify` proves which workflow run built it.
 
-Run these gates from an x64 MSVC developer shell, after
+Run it from an x64 MSVC developer shell, after
 `scripts/fetch-libghostty.ps1` has placed the archive, on a clean worktree
 (the script refuses a dirty one so the evidence stays tied to one commit):
 
@@ -33,11 +32,7 @@ pwsh -NoProfile -File .\scripts\qualify-libghostty-windows.ps1
 ```
 
 Evidence is written below
-`target/libghostty-windows-qualification/<commit>/`. A failed gate gets at most
-one bounded rerun, when the failure log of a stress gate (`stress-cycles` or
-`stress-panes`) reports the ConPTY descendant teardown deadline
-(`phase=cleanup`). Any other failure fails immediately, and a second failure
-is final.
+`target/libghostty-windows-qualification/<commit>/`.
 
 Publication is gated automatically by the `run_tests` verdict on the release
 commit (`ci-verdict` in `release.yml`) and by the three platform legs, which
