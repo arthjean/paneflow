@@ -6,7 +6,7 @@ use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_program_resume::rules::{Fact, ParentKind, PathStyle, UntrustedReason, Verdict};
 use paneflow_program_resume::{
     AttemptFailure, AttemptId, CwdSource, ProcessStamp, Record, RecordId, RecordSource,
-    SandboxStamp,
+    RecordStore, SandboxStamp,
 };
 use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
@@ -455,6 +455,19 @@ pub(super) fn refused_report(
         program: None,
         pid: None,
     }
+}
+
+pub(super) fn close_unlaunched_attempt(
+    store: &mut RecordStore,
+    report: &mut Option<ResumeAttemptReport>,
+) -> Option<AttemptId> {
+    let report = report.as_mut().filter(|report| report.outcome.is_open())?;
+    let attempt = report.attempt.clone()?;
+    let failure = AttemptFailure::ShellNotStarted;
+    let _ = store.attempt_failed(&attempt, failure);
+    report.outcome = AttemptOutcome::Failed;
+    report.reason = Some(attempt_failure_reason(failure).to_owned());
+    Some(attempt)
 }
 
 pub(super) fn restart_cwd(prior: &SessionManifest) -> PathBuf {
@@ -1028,6 +1041,7 @@ impl SessionHost {
                     pid,
                     started_at: admission.started_at,
                 };
+                let mut holder = owner;
                 self.commit_with_resume_attempt(
                     &manifest,
                     &durability,
@@ -1051,17 +1065,17 @@ impl SessionHost {
                             ) else {
                                 return;
                             };
-                            settled = current
-                                .program_resume
-                                .get(moved)
-                                .is_some_and(Record::settled);
+                            if let Some(record) = current.program_resume.get(moved) {
+                                settled = record.settled();
+                                holder = record.owner;
+                            }
                         }
                         report.outcome = if settled {
                             AttemptOutcome::Settled
                         } else {
                             AttemptOutcome::Started
                         };
-                        report.pid = Some(pid);
+                        report.pid = Some(holder.pid);
                         published = Some(report.clone());
                     },
                 );
@@ -1069,7 +1083,7 @@ impl SessionHost {
                     .as_ref()
                     .is_some_and(|report| report.record.is_some())
                 {
-                    self.watch_resume_owner(session, &manifest, &durability, owner);
+                    self.watch_resume_owner(session, &manifest, &durability, holder);
                 }
             }
             ReportedAttempt::Failed(failure) => {
@@ -1156,6 +1170,7 @@ pub fn attempt_failure_reason(failure: AttemptFailure) -> &'static str {
         AttemptFailure::NotExecutable => "not_executable",
         AttemptFailure::CwdMissing => "cwd_missing",
         AttemptFailure::HandoffInvalid => "handoff_invalid",
+        AttemptFailure::ShellNotStarted => "shell_not_started",
     }
 }
 

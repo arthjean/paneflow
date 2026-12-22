@@ -144,6 +144,7 @@ pub enum AttemptFailure {
     NotExecutable,
     CwdMissing,
     HandoffInvalid,
+    ShellNotStarted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,14 +521,9 @@ impl RecordStore {
             .prepared_attempt(attempt)
             .ok_or(AttemptError::UnknownAttempt)?;
         let id = self.records[index].id;
-        if let Some(reported) = self
-            .records
-            .iter()
-            .find(|record| record.id != id && record.owner == owner)
-            .map(|record| record.id)
-        {
+        if let Some(successor) = self.successor_recorded_early(index, owner) {
             self.records.retain(|record| record.id != id);
-            return Ok(reported);
+            return Ok(successor);
         }
         self.records
             .retain(|record| record.id == id || record.owner != owner);
@@ -569,7 +565,9 @@ impl RecordStore {
             .ok_or(AttemptError::UnknownAttempt)?;
         let id = self.records[index].id;
         match failure {
-            AttemptFailure::CwdMissing => self.records[index].attempt = None,
+            AttemptFailure::CwdMissing | AttemptFailure::ShellNotStarted => {
+                self.records[index].attempt = None;
+            }
             AttemptFailure::NotFound
             | AttemptFailure::NotExecutable
             | AttemptFailure::HandoffInvalid => {
@@ -577,6 +575,18 @@ impl RecordStore {
             }
         }
         Ok(id)
+    }
+
+    #[must_use]
+    pub fn drop_open_attempts_except(&mut self, current: Option<&AttemptId>) -> bool {
+        let before = self.records.len();
+        self.records.retain(|record| {
+            record
+                .attempt
+                .as_ref()
+                .is_none_or(|attempt| Some(&attempt.id) == current)
+        });
+        self.records.len() != before
     }
 
     #[must_use]
@@ -593,6 +603,22 @@ impl RecordStore {
             }
         }
         changed
+    }
+
+    fn successor_recorded_early(&self, resumed: usize, owner: ProcessStamp) -> Option<RecordId> {
+        let resumed = &self.records[resumed];
+        self.records
+            .iter()
+            .filter(|record| record.id != resumed.id)
+            .find(|record| match record.source {
+                RecordSource::Reported => {
+                    record.owner == owner || record.ancestors.contains(&owner)
+                }
+                RecordSource::Detected => {
+                    record.owner == owner && resumed.source == RecordSource::Detected
+                }
+            })
+            .map(|record| record.id)
     }
 
     fn prepared_attempt(&self, attempt: &AttemptId) -> Option<usize> {
@@ -1337,6 +1363,55 @@ mod tests {
     }
 
     #[test]
+    fn a_child_report_before_the_start_notice_leaves_the_records_it_leaves_after_it() {
+        for wrapper_reports in [false, true] {
+            let after = |child_first: bool| {
+                let mut store = RecordStore::new();
+                assert!(accept(&mut store, argv_report(4242, &["old"]), vec![]));
+                let id = store.records()[0].id;
+                store
+                    .begin_attempt(id, attempt_id(1))
+                    .expect("the record exists");
+                let start = |store: &mut RecordStore| {
+                    store
+                        .attempt_started(
+                            &attempt_id(1),
+                            stamp(5000),
+                            vec![stamp(100)],
+                            OwnerFacts::default(),
+                            Fact::Unreadable,
+                        )
+                        .expect("the attempt is prepared");
+                };
+                if !child_first {
+                    start(&mut store);
+                }
+                assert!(accept(
+                    &mut store,
+                    argv_report(5001, &["child"]),
+                    vec![stamp(5000), stamp(100)]
+                ));
+                if child_first {
+                    start(&mut store);
+                }
+                if wrapper_reports {
+                    assert!(accept(
+                        &mut store,
+                        argv_report(5000, &["wrapper"]),
+                        vec![stamp(100)]
+                    ));
+                }
+                assert!(store.records().iter().all(Record::settled));
+                let chosen = store.resume_input().expect("a program to resume").argv;
+                (argv_of(&store), chosen)
+            };
+            let (records, chosen) = after(true);
+            assert_eq!((records, chosen.clone()), after(false));
+            assert_eq!(chosen, [if wrapper_reports { "wrapper" } else { "child" }]);
+        }
+    }
+
+    #[test]
     fn a_child_report_keeps_the_record_of_an_ancestor_that_reported_itself() {
         let mut store = RecordStore::new();
         assert!(accept(
@@ -1427,6 +1502,7 @@ mod tests {
             (AttemptFailure::NotExecutable, false),
             (AttemptFailure::HandoffInvalid, false),
             (AttemptFailure::CwdMissing, true),
+            (AttemptFailure::ShellNotStarted, true),
         ] {
             let mut store = RecordStore::new();
             assert!(accept(&mut store, argv_report(4242, &["nvim"]), vec![]));

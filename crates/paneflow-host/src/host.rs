@@ -1881,7 +1881,7 @@ impl SessionHost {
                 .map_err(|refusal| (refusal, request.record))
         });
         let xt_checksum = self.current_xt_checksum();
-        let (manifest, spec, durability, written_handoff) = {
+        let (manifest, spec, durability, written_handoff, prior_attempt) = {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
                 requested + self.timings.launch_admission_deadline,
@@ -1928,6 +1928,7 @@ impl SessionHost {
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
             guard.launch.args.clone_from(&kept_args);
+            let prior_attempt = record.resume_attempt.take();
             let mut refused_cwd = None;
             let resumed = match planned {
                 Some(Ok((plan, handoff))) => {
@@ -1995,11 +1996,11 @@ impl SessionHost {
                     record.resume_attempt = Some(resume::refused_report(refusal, id));
                     None
                 }
-                None => {
-                    record.resume_attempt = None;
-                    None
-                }
+                None => None,
             };
+            let _ = guard
+                .program_resume
+                .drop_open_attempts_except(resumed.as_ref().map(|(plan, _)| &plan.attempt));
             let cwd = resumed
                 .as_ref()
                 .and_then(|(plan, _)| plan.shell_cwd.clone())
@@ -2061,6 +2062,7 @@ impl SessionHost {
                 spec,
                 Arc::clone(&record.durability),
                 written_handoff,
+                prior_attempt,
             )
         };
         #[cfg(test)]
@@ -2076,6 +2078,7 @@ impl SessionHost {
                     .is_some_and(|launch| launch.operation == operation)
             {
                 record.launch = None;
+                record.resume_attempt = prior_attempt;
                 *record
                     .manifest
                     .lock()
@@ -2425,13 +2428,27 @@ impl SessionHost {
                     reason: reason.clone(),
                 };
                 guard.updated_at_ms = now_ms();
-                Some((Arc::clone(&record.manifest), Arc::clone(&record.durability)))
+                let unlaunched = resume::close_unlaunched_attempt(
+                    &mut guard.program_resume,
+                    &mut record.resume_attempt,
+                );
+                Some((
+                    Arc::clone(&record.manifest),
+                    Arc::clone(&record.durability),
+                    unlaunched,
+                ))
             } else {
                 None
             }
         };
         self.launch_slots.notify_all();
-        if let Some((manifest, durability)) = snapshot {
+        if let Some((manifest, durability, unlaunched)) = snapshot {
+            if let Some(attempt) = unlaunched {
+                crate::resume_launch::remove_attempt_files(&crate::resume_launch::handoff_path(
+                    &self.session_data_dir(session),
+                    &attempt,
+                ));
+            }
             self.persist_final(&manifest, &durability);
         }
         HostError::SpawnFailed {
@@ -3995,6 +4012,8 @@ fn test_sandbox_sid(_user: &BTreeMap<String, String>) -> Option<&String> {
 
 #[cfg(all(test, unix))]
 mod resume_launch_tests;
+#[cfg(test)]
+mod resume_restart_tests;
 #[cfg(test)]
 mod resume_tests;
 #[cfg(test)]

@@ -37,6 +37,7 @@ fn trusting_rules(work: &Path) -> String {
                 "accept_elevated": true,
                 "rules": {
                     "argv-dump": { "command": command },
+                    "again": { "command": [FIXTURE_NAME, "argv-dump", "again"] },
                     "missing": { "command": ["paneflow-missing-program", "x"] }
                 }
             }
@@ -150,6 +151,40 @@ impl Bench {
         let mut process = self.host.take().unwrap();
         process.kill().unwrap();
         process.wait().unwrap();
+    }
+
+    fn restore(&mut self, session: &SessionId) {
+        let layout = serde_json::json!({
+            "version": 3, "active_workspace": 0,
+            "workspaces": [{"title": "restore", "cwd": self.work, "tabs": [
+                {"layout": {"type": "pane", "surfaces": [{"surface_type": "terminal", "session": session}]}}
+            ]}]
+        });
+        std::fs::write(
+            paneflow_home::session_path_in(&self.home),
+            layout.to_string(),
+        )
+        .unwrap();
+        let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
+            .arg("--home")
+            .arg(&self.home)
+            .args(["serve", "--restore"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        self.host = Some(process);
+        self.summary_until(session, "the restored cmd pane going live", |summary| {
+            summary.live
+        });
+    }
+
+    fn type_line(&self, session: &SessionId, line: &str) {
+        let generation = self.summary(session).manifest.generation;
+        self.client()
+            .input(session, generation, format!("{line}\r").as_bytes())
+            .unwrap();
     }
 
     fn client(&self) -> HostClient {
@@ -883,4 +918,125 @@ fn a_record_whose_directory_is_gone_comes_back_in_the_spawn_directory_and_logs_d
     );
     assert_plain_shell_logging(&bench, &session, "dir_gone");
     assert!(!gone.exists());
+}
+
+#[test]
+fn a_child_that_reports_before_the_start_notice_is_the_program_the_next_server_resumes() {
+    let mut bench = Bench::new();
+    let session = bench.create_cmd();
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
+    bench
+        .client()
+        .restart_resuming(&session, None, &ResumeRequest::default())
+        .unwrap();
+    bench.summary_until(&session, "the plain cmd pane going live", |summary| {
+        summary.live
+    });
+    let prepared = bench
+        .client()
+        .prepare_resume(
+            &session,
+            &ResumeRequest {
+                record: Some(record),
+            },
+        )
+        .unwrap();
+    bench.type_line(
+        &session,
+        &format!(
+            "start \"\" /b cmd /d /c {FIXTURE_NAME} resume-report \"cwd:{}\" \"report:{FIXTURE_NAME},argv-dump,again\" wait:600000",
+            bench.work.display()
+        ),
+    );
+    let reported = bench.summary_until(&session, "the child's report", |summary| {
+        summary
+            .manifest
+            .program_resume
+            .records()
+            .iter()
+            .any(|record| record.argv.last().is_some_and(|word| word == "again"))
+    });
+    assert_eq!(
+        reported.resume_attempt.unwrap().outcome,
+        AttemptOutcome::Prepared
+    );
+    let child = reported
+        .manifest
+        .program_resume
+        .records()
+        .last()
+        .unwrap()
+        .owner;
+    let endpoint = paneflow_host::endpoint::host_endpoint_path(&bench.home);
+    bench.type_line(
+        &session,
+        &format!(
+            r#"start "" /b {FIXTURE_NAME} call host "{}" control session.resume_attempt "{{\"attempt\":\"{}\",\"outcome\":\"started\",\"pid\":{}}}""#,
+            endpoint.display(),
+            prepared.attempt,
+            parent_of(child.pid)
+        ),
+    );
+    bench.summary_until(&session, "the start notice", |summary| {
+        summary
+            .resume_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.outcome != AttemptOutcome::Prepared)
+    });
+    bench.kill_host();
+    wait_for("the child ending with its pane", || {
+        (paneflow_peer::process_start_time(child.pid) != Some(child.started_at)).then_some(())
+    });
+    let saved = read_manifest(&manifest_path(&bench.home, &session)).unwrap();
+    let saved: Vec<_> = saved
+        .program_resume
+        .records()
+        .iter()
+        .map(|record| (record.owner, record.settled()))
+        .collect();
+    assert_eq!(saved, [(child, true)]);
+
+    bench.restore(&session);
+    let (dump, _) = bench.dump();
+    assert_exact_dump(&dump, &[FIXTURE_NAME, "argv-dump", "again"]);
+}
+
+#[test]
+fn a_restart_whose_shell_does_not_start_leaves_the_program_for_the_next_server() {
+    let mut bench = Bench::new();
+    let session = bench.create_cmd();
+    let record = bench.lose_with_record(&session, &bench.trusted_argv());
+    bench.kill_host();
+    let path = manifest_path(&bench.home, &session);
+    let mut manifest = read_manifest(&path).unwrap();
+    let shell = std::mem::replace(
+        &mut manifest.launch.shell,
+        bench
+            .work
+            .join("missing")
+            .join("cmd.exe")
+            .display()
+            .to_string(),
+    );
+    write_manifest(&bench.home, &manifest).unwrap();
+    bench.start_host();
+    let failed = bench.client().restart_resuming(
+        &session,
+        None,
+        &ResumeRequest {
+            record: Some(record),
+        },
+    );
+    assert!(failed.is_err(), "{failed:?}");
+    let attempt = bench.summary(&session).resume_attempt.unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::Failed, "{attempt:?}");
+    bench.kill_host();
+    let mut manifest = read_manifest(&path).unwrap();
+    assert!(manifest.program_resume.get(record).unwrap().settled());
+    manifest.launch.shell = shell;
+    write_manifest(&bench.home, &manifest).unwrap();
+
+    bench.restore(&session);
+    let (dump, _) = bench.dump();
+    assert_exact_dump(&dump, &bench.trusted_argv());
 }
