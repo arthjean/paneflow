@@ -2395,11 +2395,7 @@ impl Session {
     }
 
     fn reconcile_unobserved_exit(&mut self) {
-        if self.shared.unverified().is_none() || self.process_tree.root_is_running() {
-            return;
-        }
-        let root = ProcessIdentity::capture(self.child_pid);
-        if root.verify() == crate::process::ProcessVerdict::Gone {
+        if self.shared.unverified().is_some() && self.process_tree.root_is_gone() {
             self.unobserved_exit = true;
             self.mark_unverified(format!("{EXIT_UNOBSERVED}; the process is gone"));
         }
@@ -4113,6 +4109,48 @@ mod tests {
             LaunchWait::Ready(_) => panic!("a cancelled launch must never publish a runtime"),
             LaunchWait::Pending(_) => panic!("the cancellation must resolve within the budget"),
         }
+    }
+
+    #[test]
+    fn a_stop_after_a_lost_wait_is_confirmed_when_the_pid_belongs_to_another_process() {
+        let mut newcomer = if cfg!(windows) {
+            std::process::Command::new("cmd.exe")
+        } else {
+            std::process::Command::new("cat")
+        };
+        if cfg!(windows) {
+            newcomer.args(["/D", "/Q", "/C", "pause"]);
+        }
+        let mut newcomer = newcomer
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let identity = ProcessIdentity::capture(newcomer.id());
+        let (mut session, _messages, _replies) = status_session();
+        session.child_pid = identity.pid;
+        session.process_tree = ProcessTreeOwner::new(ProcessIdentity {
+            pid: identity.pid,
+            started_at: identity.started_at.map(|started_at| started_at - 1),
+        });
+        session.waiter_failed = true;
+        session.mark_unverified("the child wait failed".into());
+
+        let (reply, answered) = sync_channel(1);
+        session.begin_stop(Some(reply), Instant::now() + STOP_BUDGET);
+        let report = answered.try_recv();
+        let newcomer_survived = identity.is_provably_live();
+        newcomer.kill().unwrap();
+        newcomer.wait().unwrap();
+
+        assert!(newcomer_survived, "the newcomer is never signaled");
+        let report = report.expect("the recorded process is gone, so the stop is confirmed");
+        assert_eq!(report.exit, None, "no exit code is fabricated");
+        assert!(
+            report
+                .unverified
+                .is_some_and(|reason| reason.starts_with(EXIT_UNOBSERVED))
+        );
     }
 
     #[test]

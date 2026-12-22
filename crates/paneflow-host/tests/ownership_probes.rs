@@ -76,6 +76,37 @@ fn wait_until(deadline: Duration, mut check: impl FnMut() -> bool) -> bool {
     false
 }
 
+fn exits_without_a_pause_in_its_output(
+    client: &mut HostClient,
+    session: &paneflow_host::SessionId,
+    longest_pause: Duration,
+) -> SessionLifecycle {
+    let mut shown = 0;
+    loop {
+        let mut lifecycle = None;
+        let mut grown = shown;
+        let moved = wait_until(longest_pause, || {
+            lifecycle = client
+                .inspect(session)
+                .ok()
+                .map(|summary| summary.manifest.lifecycle);
+            if matches!(lifecycle, Some(SessionLifecycle::Exited { .. })) {
+                return true;
+            }
+            grown = client.text(session).map_or(shown, |text| text.text.len());
+            grown > shown
+        });
+        assert!(
+            moved,
+            "the program stalled after {shown} characters: {lifecycle:?}"
+        );
+        if let Some(exited @ SessionLifecycle::Exited { .. }) = lifecycle {
+            return exited;
+        }
+        shown = grown;
+    }
+}
+
 struct DetachedHost {
     _home: tempfile::TempDir,
     endpoint: PathBuf,
@@ -469,16 +500,15 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
     let flood = client
         .create(&fixture_request(&["flood", "262144"]))
         .unwrap();
-    assert!(wait_until(Duration::from_secs(20), || {
-        client
-            .inspect(&flood.manifest.session)
-            .is_ok_and(|summary| {
-                matches!(
-                    summary.manifest.lifecycle,
-                    SessionLifecycle::Exited { code: 0, .. }
-                )
-            })
-    }));
+    let ended = exits_without_a_pause_in_its_output(
+        &mut client,
+        &flood.manifest.session,
+        Duration::from_secs(20),
+    );
+    assert!(
+        matches!(ended, SessionLifecycle::Exited { code: 0, .. }),
+        "{ended:?}"
+    );
     assert!(wait_until(Duration::from_secs(10), || {
         client.text(&flood.manifest.session).is_ok()
     }));

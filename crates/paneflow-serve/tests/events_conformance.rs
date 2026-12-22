@@ -251,7 +251,10 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     assert_eq!(second.header["epoch"], epoch.as_str());
 
     ran.push(case_layout_events_appended_by_the_worker(
-        &endpoint, &mut first,
+        &mut owner,
+        &endpoint,
+        &mut first,
+        &mut second,
     ));
     ran.push(case_terminal_events_from_the_host_stream(
         &mut owner, &mut first,
@@ -296,7 +299,12 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     );
 }
 
-fn case_layout_events_appended_by_the_worker(endpoint: &Path, first: &mut Follower) -> String {
+fn case_layout_events_appended_by_the_worker(
+    owner: &mut HostClient,
+    endpoint: &Path,
+    first: &mut Follower,
+    second: &mut Follower,
+) -> String {
     let mut control = HostControl::connect(endpoint, "events-conformance").expect("connects");
     let applied = create_workspace(&mut control, "conformance");
     let kinds: Vec<String> = applied["events"]
@@ -311,8 +319,13 @@ fn case_layout_events_appended_by_the_worker(endpoint: &Path, first: &mut Follow
     );
     assert!(kinds.contains(&"pane.created".to_string()), "{kinds:?}");
     let mut seqs = Vec::new();
-    for kind in &kinds {
-        let event = first.next_event();
+    first.until(|event| event["type"] != "usage.changed");
+    for (index, kind) in kinds.iter().enumerate() {
+        let event = if index == 0 {
+            first.seen.last().unwrap().clone()
+        } else {
+            first.next_event()
+        };
         assert_eq!(&event["type"], kind.as_str());
         assert!(event["ts"].as_u64().is_some_and(|ts| ts > 0));
         assert!(event["data"].is_object());
@@ -347,6 +360,11 @@ fn case_layout_events_appended_by_the_worker(endpoint: &Path, first: &mut Follow
         )
         .expect_err("unknown surface");
     assert!(refused.is_object(), "{refused}");
+    let shown = the_only_session_a_workspace_shows(endpoint, workspace.as_u64().unwrap());
+    report_a_prompt(owner, &shown.session, 1_000);
+    second.until(|event| {
+        event["type"] == "agent.projection" && event["session"] == shown.session.as_str()
+    });
     let renamed = control
         .request(
             "layout.apply",
@@ -354,12 +372,21 @@ fn case_layout_events_appended_by_the_worker(endpoint: &Path, first: &mut Follow
         )
         .expect("the rename applies");
     assert_eq!(renamed["events"][0]["type"], "workspace.renamed");
-    let next = first.next_event();
-    assert_eq!(next["type"], "workspace.renamed");
-    assert_eq!(
-        next["seq"].as_u64(),
-        Some(seqs[seqs.len() - 1] + 1),
-        "a refused op appends nothing"
+    let created = first.seen.len();
+    first.until(|event| event["type"] == "workspace.renamed");
+    let between = &first.seen[created..first.seen.len() - 1];
+    assert!(
+        between
+            .iter()
+            .any(|event| event["session"] == shown.session.as_str()),
+        "the program of the workspace reported before the rename: {between:?}"
+    );
+    assert!(
+        between.iter().all(|event| {
+            let kind = event["type"].as_str().unwrap();
+            kind.starts_with("agent.") || kind.starts_with("terminal.") || kind == "usage.changed"
+        }),
+        "a refused op appends nothing: {between:?}"
     );
     "layout_events_appended_by_the_worker".to_string()
 }
@@ -510,11 +537,7 @@ fn the_only_session_a_workspace_shows(endpoint: &Path, workspace: u64) -> ShownS
     }
 }
 
-fn report_a_prompt_and_wait_for_a_projection(
-    owner: &mut HostClient,
-    first: &mut Follower,
-    session: &str,
-) {
+fn report_a_prompt(owner: &mut HostClient, session: &str, emitted_at_ms: u64) {
     let id = SessionId::parse(session).expect("a session id");
     let generation = owner
         .inspect(&id)
@@ -528,14 +551,13 @@ fn report_a_prompt_and_wait_for_a_projection(
                 "session": session,
                 "kind": "ai.prompt_submit",
                 "tool": "claude",
-                "emitted_at_ms": 2_000,
+                "emitted_at_ms": emitted_at_ms,
                 "runtime_generation": generation,
                 "hook_payload": {"hook_event_name": "UserPromptSubmit"},
             }),
         )
         .expect("the core answers the hook");
     assert_eq!(answer["accepted"], true, "{answer}");
-    first.until(|event| event["type"] == "agent.projection" && event["session"] == session);
 }
 
 fn case_since_replays_exactly_the_missed_events(
@@ -563,13 +585,17 @@ fn case_since_replays_exactly_the_missed_events(
         .seen
         .iter()
         .rev()
-        .find(|event| event["type"] == "agent.state_changed")
+        .find(|event| {
+            event["type"] == "agent.state_changed" && event["session"] != shown.session.as_str()
+        })
         .and_then(|event| event["session"].as_str())
         .expect("the agent case reported a session")
         .to_owned();
-    assert_ne!(hidden, shown.session);
     for session in [&shown.session, &hidden] {
-        report_a_prompt_and_wait_for_a_projection(owner, first, session);
+        report_a_prompt(owner, session, 2_000);
+        first.until(|event| {
+            event["type"] == "agent.projection" && event["session"] == session.as_str()
+        });
     }
     let renamed = publish(
         log,

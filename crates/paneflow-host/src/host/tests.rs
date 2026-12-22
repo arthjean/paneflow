@@ -2411,6 +2411,36 @@ fn an_unverified_session_whose_process_is_gone_no_longer_blocks_the_shutdown() {
     );
 }
 
+#[test]
+fn an_unverified_session_whose_pid_now_belongs_to_another_process_no_longer_blocks_the_shutdown() {
+    let home = tempfile::tempdir().unwrap();
+    let host = SessionHost::open(
+        home.path(),
+        Path::new("recycled-unverified"),
+        HostTimings::default(),
+    )
+    .unwrap();
+    let session = unverified_record(&host, "the stop could not be confirmed");
+    let newcomer = crate::process::ProcessIdentity::capture(std::process::id());
+    host.lock_sessions()[&session]
+        .manifest
+        .lock()
+        .unwrap()
+        .process = Some(crate::process::ProcessIdentity {
+        started_at: newcomer.started_at.map(|time| time - 1),
+        ..newcomer
+    });
+    let stopped = host.stop(&session, None);
+    let shutdown = host.request_shutdown(true);
+    assert!(
+        stopped
+            .as_ref()
+            .is_ok_and(|summary| summary.manifest.lifecycle == SessionLifecycle::Lost)
+            && shutdown.is_ok(),
+        "another process behind the recorded pid proves the pane's own is gone: stop {stopped:?}, shutdown {shutdown:?}"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {

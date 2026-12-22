@@ -171,6 +171,50 @@ impl Bench {
         self.launched_with(child)
     }
 
+    fn assert_split_opens_only_a_sandboxed_pane_that_does_not_start(
+        &self,
+        parent: &SessionId,
+        sandbox: &str,
+    ) {
+        let running = self.running();
+        let refused = self
+            .call(
+                &pane(parent),
+                "surface.split",
+                json!({"direction": "vertical", "cwd": self.tools.path()}),
+            )
+            .unwrap_err();
+        assert!(
+            refused.contains("a sandboxed pane cannot open in")
+                && refused.contains("does not know the folder of the pane that asked for it"),
+            "{refused}"
+        );
+        let view = self
+            .call(&Principal::Window, "layout.view", json!({}))
+            .unwrap();
+        let panes = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["children"];
+        let [_, opened] = panes.as_array().unwrap().as_slice() else {
+            panic!("the split opens one pane: {view}");
+        };
+        let opened = &opened["node"]["surfaces"][0]["definition"];
+        assert_eq!(opened["env"][SANDBOX_REQUEST_ENV], sandbox, "{opened}");
+        assert_eq!(opened["session"], Value::Null, "{opened}");
+        assert_eq!(
+            self.running(),
+            running,
+            "no program starts for the refused pane"
+        );
+    }
+
+    fn running(&self) -> BTreeSet<SessionId> {
+        self.core()
+            .list(None)
+            .into_iter()
+            .filter(|summary| summary.live)
+            .map(|summary| summary.manifest.session)
+            .collect()
+    }
+
     fn assert_refused_as_sandboxed(&self, parent: &SessionId) {
         for (method, params) in [
             ("layout.apply", json!({})),
@@ -248,7 +292,10 @@ fn a_sandboxed_pane_whose_endpoint_never_opened_still_starts_only_sandboxed_pane
     #[cfg(unix)]
     std::fs::remove_file(occupied).unwrap();
     bench.open_worker_with_a_plain_workspace();
-    assert!(bench.pane_split_by(&parent).sandbox);
+    bench.assert_split_opens_only_a_sandboxed_pane_that_does_not_start(
+        &parent,
+        SANDBOX_REQUEST_PANEFLOW,
+    );
     bench.assert_refused_as_sandboxed(&parent);
 }
 
@@ -458,10 +505,9 @@ fn a_pane_the_server_no_longer_knows_counts_as_sandboxed() {
     let mut bench = Bench::new();
     bench.open_worker_with_a_plain_workspace();
     let removed = SessionId::new();
-    let child = bench.pane_split_by(&removed);
-    assert!(
-        child.sandbox && child.sandbox_unix_scope,
-        "nothing says how the caller was confined, so its pane gets the strictest sandbox"
+    bench.assert_split_opens_only_a_sandboxed_pane_that_does_not_start(
+        &removed,
+        SANDBOX_REQUEST_PANEFLOW_UNIX_SCOPE,
     );
     bench.assert_refused_as_sandboxed(&removed);
     let created = bench

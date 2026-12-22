@@ -23,30 +23,26 @@ impl ProcessIdentity {
     }
 
     pub fn verify(&self) -> ProcessVerdict {
-        let Some(recorded) = self.started_at else {
-            return if process_is_absent(self.pid) {
-                ProcessVerdict::Gone
-            } else {
-                ProcessVerdict::Unverifiable
-            };
-        };
-        match process_start_time(self.pid) {
-            Some(observed) if observed == recorded => match process_is_running(self.pid) {
-                Some(true) => ProcessVerdict::Live,
-                Some(false) => ProcessVerdict::Gone,
-                None => ProcessVerdict::Unverifiable,
-            },
-            Some(_) => ProcessVerdict::Unverifiable,
-            None if process_is_absent(self.pid) => ProcessVerdict::Gone,
-            None => ProcessVerdict::Unverifiable,
-        }
+        self.judge(process_start_time, process_is_running, process_is_absent)
     }
 
-    pub(crate) fn is_recycled(&self) -> bool {
-        matches!(
-            (self.started_at, process_start_time(self.pid)),
-            (Some(recorded), Some(observed)) if recorded != observed
-        )
+    fn judge(
+        &self,
+        start_time: impl FnOnce(u32) -> Option<u64>,
+        is_running: impl FnOnce(u32) -> Option<bool>,
+        is_absent: impl FnOnce(u32) -> bool,
+    ) -> ProcessVerdict {
+        let running = match (self.started_at, start_time(self.pid)) {
+            (Some(recorded), Some(observed)) if observed != recorded => Some(false),
+            (Some(_), Some(_)) => is_running(self.pid),
+            _ => None,
+        };
+        match running {
+            Some(true) => ProcessVerdict::Live,
+            Some(false) => ProcessVerdict::Gone,
+            None if is_absent(self.pid) => ProcessVerdict::Gone,
+            None => ProcessVerdict::Unverifiable,
+        }
     }
 }
 
@@ -267,8 +263,8 @@ impl UnixProcessTreeOwner {
         }
     }
 
-    pub(crate) fn root_is_running(&self) -> bool {
-        self.root.is_provably_live()
+    pub(crate) fn root_is_gone(&self) -> bool {
+        self.root.verify() == ProcessVerdict::Gone
     }
 
     fn root_is_identified(&self) -> bool {
@@ -341,9 +337,8 @@ impl UnixProcessTreeOwner {
     }
 
     pub(crate) fn unresolved(&mut self) -> usize {
-        self.descendants.retain(|identity| {
-            identity.verify() != ProcessVerdict::Gone && !identity.is_recycled()
-        });
+        self.descendants
+            .retain(|identity| identity.verify() != ProcessVerdict::Gone);
         self.descendants.len() + usize::from(self.snapshot_failed)
     }
 
@@ -729,8 +724,8 @@ impl WindowsProcessTreeOwner {
         }
     }
 
-    pub(crate) fn root_is_running(&self) -> bool {
-        self.root.is_provably_live()
+    pub(crate) fn root_is_gone(&self) -> bool {
+        self.root.verify() == ProcessVerdict::Gone
     }
 
     pub(crate) fn discover(&mut self) {
@@ -831,9 +826,8 @@ impl WindowsProcessTreeOwner {
     }
 
     pub(crate) fn unresolved(&mut self) -> usize {
-        self.unresolved.retain(|identity| {
-            identity.verify() != ProcessVerdict::Gone && !identity.is_recycled()
-        });
+        self.unresolved
+            .retain(|identity| identity.verify() != ProcessVerdict::Gone);
         self.handles
             .iter()
             .filter(|process| process.identity != self.root && !process.exited())
@@ -851,7 +845,7 @@ impl WindowsProcessTreeOwner {
         self.discover();
         let retry = std::mem::take(&mut self.unresolved);
         for identity in retry {
-            if identity.verify() != ProcessVerdict::Gone && !identity.is_recycled() {
+            if identity.verify() != ProcessVerdict::Gone {
                 self.retain(identity);
             }
         }
@@ -1401,7 +1395,28 @@ mod tests {
             pid: std::process::id(),
             started_at: identity.started_at.map(|t| t.wrapping_add(1)),
         };
-        assert!(!stale.is_provably_live());
+        assert_eq!(
+            stale.verify(),
+            ProcessVerdict::Gone,
+            "another process behind the recorded pid proves the recorded one is gone"
+        );
+    }
+
+    #[test]
+    fn a_process_that_ends_between_two_reads_of_its_state_is_gone() {
+        let ending = ProcessIdentity {
+            pid: 4_242,
+            started_at: Some(7),
+        };
+        assert_eq!(
+            ending.judge(|_| Some(7), |_| None, |_| true),
+            ProcessVerdict::Gone
+        );
+        assert_eq!(
+            ending.judge(|_| Some(7), |_| None, |_| false),
+            ProcessVerdict::Unverifiable,
+            "a process that is still there but cannot be read proves nothing"
+        );
     }
 
     #[test]

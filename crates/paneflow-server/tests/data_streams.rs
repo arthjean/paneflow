@@ -423,6 +423,26 @@ impl Reader {
         }
         self.closed.clone().flatten()
     }
+
+    fn close_heard_after_a_stall(mut self, endpoint: &Path) -> u16 {
+        if let Some((code, _)) = self.pump_until_closed() {
+            return code;
+        }
+        let cut = self.stream.take().expect("the cut stream");
+        let (token, count) = (cut.token(), cut.received());
+        cut.drop_without_close();
+        let resume = Handshake::Resume { token, count }.encode();
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let (reply, close) = raw_reply(endpoint, &resume);
+            if reply == [REJECT, Reject::AlreadyConnected as u8] && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            assert_eq!(reply, [REJECT, Reject::Unavailable as u8]);
+            return close.expect("a refused resume says why").0;
+        }
+    }
 }
 
 fn matches_server(harness: &mut Harness, session: &SessionId, reader: &mut Reader) {
@@ -955,10 +975,10 @@ fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
 
     let (flood, flood_generation) = harness.create(&[
         "flood",
-        &FLOOD_BYTES.to_string(),
+        &(FLOOD_BYTES + FLOOD_BYTES / FLOOD_BURSTS).to_string(),
         "--wait",
         "--batched",
-        &format!("--bursts={FLOOD_BURSTS}"),
+        &format!("--bursts={}", FLOOD_BURSTS + 1),
     ]);
     harness.wait_text(&flood, "fixture flood ready");
     let mut stalled_flood = harness.open(&flood);
@@ -971,11 +991,7 @@ fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
             .client
             .input(&flood, flood_generation, b"go\r")
             .unwrap();
-        let burst_end = if burst == FLOOD_BURSTS {
-            "fixture flood done".to_string()
-        } else {
-            format!("fixture flood paused {burst}")
-        };
+        let burst_end = format!("fixture flood paused {burst}");
         while reader.pump(Duration::from_millis(20)) || !reader.replica_text().contains(&burst_end)
         {
             assert!(Instant::now() < deadline, "the flood never finished");
@@ -988,9 +1004,13 @@ fn a_stalled_client_costs_the_program_nothing_and_is_closed_with_1013() {
         reader.program_bytes
     );
     assert_eq!(
-        stalled_flood.pump_until_closed().map(|(code, _)| code),
-        Some(CLOSE_RECONNECT),
+        stalled_flood.close_heard_after_a_stall(&harness.endpoint),
+        CLOSE_RECONNECT,
         "the stalled client passed 8 MiB unread"
+    );
+    assert!(
+        harness.client.inspect(&flood).unwrap().live,
+        "the program still runs, so only the unread limit closed the stalled client"
     );
     drop(stalled.stream.take());
 }

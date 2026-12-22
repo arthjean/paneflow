@@ -2237,7 +2237,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unverifiable_pid_stays_non_resumable_and_is_never_signaled() {
+    fn an_unverifiable_pid_stays_non_resumable_and_a_recycled_one_is_stopped() {
         let mut entry = SessionEntry::from_manifest(manifest(SessionId::new(), None));
         assert_eq!(entry.health, Health::NonResumable);
 
@@ -2257,7 +2257,7 @@ mod tests {
             started_at: Some(1),
         });
         entry.refresh_health();
-        assert_eq!(entry.health, Health::NonResumable);
+        assert_eq!(entry.health, Health::Stopped);
     }
 
     #[test]

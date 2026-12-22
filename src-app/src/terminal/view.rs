@@ -2958,6 +2958,27 @@ mod tests {
             );
         }
 
+        fn take_heard_by(&mut self, viewer: &paneflow_wire::link::Link) {
+            let changes = viewer.watch(
+                "surface_owner_changed",
+                "session",
+                serde_json::json!(self.session.as_str()),
+            );
+            self.take();
+            let owner = self.owner_link.client_id();
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            while changes
+                .take()
+                .is_none_or(|change| change["owner"] != owner.as_str())
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the viewer hears who owns the terminal"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
         pub(crate) fn take_at(&mut self, cols: u16, rows: u16) {
             self.owner_link
                 .call(
@@ -3133,7 +3154,7 @@ mod tests {
         let (terminal, _host, cx) = hosted_terminal_built_by(cx, viewer);
         SharedTerminal::wait_attached(&terminal, cx);
         redraw(cx);
-        shared.take();
+        shared.take_heard_by(&link);
         for _ in 0..3 {
             for event in [true, false] {
                 let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
