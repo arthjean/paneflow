@@ -3,7 +3,7 @@
 ## Updating Zed
 
 Pin every `zed-industries/zed` dependency in `src-app/Cargo.toml`, including
-dev-dependencies, to the same revision (R1.6). Other repositories such as
+dev-dependencies, to the same revision. Other repositories such as
 `tree-sitter-cpp` and `wgpu` have independent pins. Keep `font-kit` enabled
 on `gpui_platform` for macOS or glyph bitmaps render empty.
 

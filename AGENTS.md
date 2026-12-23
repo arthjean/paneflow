@@ -2,7 +2,7 @@
 
 Read [RULES.md](RULES.md) before any change. It takes precedence over this file.
 Cite the relevant IDs in plans, reviews, and pull requests. Only @arthjean can
-request a change to the rules (R0.1, R0.2).
+request a change to the rules (R0.1).
 
 ## Gates you must not skip
 
@@ -28,7 +28,7 @@ cargo nextest run --locked -p <crate> <test name or module>
 - The default nextest profile skips a few slow stress tests. Add
   `--ignore-default-filter` to run one when you change the code it covers.
 - Do not add a benchmark, a duration limit, or a size limit, and do not measure
-  performance unless the user asks (R2.3).
+  performance unless the user asks.
 
 Install nextest with `cargo install cargo-nextest --locked` if needed. If
 `cargo fmt` changes files, re-stage them.
@@ -36,23 +36,23 @@ Install nextest with `cargo install cargo-nextest --locked` if needed. If
 | When | Additional check |
 |---|---|
 | Before every commit | `bash scripts/check-source-hygiene.sh` (R6.1, R6.4) |
-| Dependencies change | `cargo deny check advisories licenses sources` (R5.2) |
+| Dependencies change | `cargo deny check advisories licenses sources` |
 | `vendor/` changes | `cargo fmt --all --check` |
 | CI scripts change | `bash scripts/test-ci-scripts.sh` on Linux or macOS. On Windows it takes minutes: leave it to CI |
 | Build inputs or CI path filters change | `bash scripts/check-ci-filter-coverage.sh` |
-| `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (R4.5, set `GH_TOKEN` for online audits) |
+| `.github/` changes | `bash scripts/check-workflows.sh` and `uvx zizmor@1.32.0 --config .github/zizmor.yml --min-severity high .github` (set `GH_TOKEN` for online audits) |
 | `crates/paneflow-host/src/sandbox.rs` or its `sandbox/` directory changes | `bash scripts/sandbox-matrix.sh` |
 | `crates/paneflow-peer/` or `crates/paneflow-host/src/peer.rs` changes | `bash scripts/sandbox-matrix.sh --suite identity` |
 
 Both sandbox runs need Linux, `/dev/kvm`, and Podman.
 Commit any required `Cargo.lock` update. CI commands that resolve the lockfile
-use `--locked` or `--frozen` (R5.2).
+use `--locked` or `--frozen`.
 
 ## Platforms and tests
 
 Use [the libghostty manifest](native/libghostty/manifest.toml) for shipping
-targets (R3.1, R3.2). Clippy sees only active target branches, even with
-`--all-targets`. Say in one line which platforms you ran (R3.3). Check Wayland manually and Windows behavior on real hardware.
+targets (R3.2). Clippy sees only active target branches, even with
+`--all-targets`. Say in one line which platforms you ran. Check Wayland manually and Windows behavior on real hardware.
 
 On the Windows machine, do not build or test in WSL to cover Linux: it is slow
 and wears the SSD. Validate on Windows, list the Linux checks that remain, and
@@ -136,9 +136,9 @@ in the inventory after a restart. A server restart ends running processes.
 - Git ignores `tasks/`. Keep briefs, plans, and evidence there. When using a
   worktree, update task status in the main checkout (`C:\dev\paneflow` on
   Windows or `~/dev/paneflow` on Linux) before reporting completion.
-  Keep a commit message to about 15 lines (R6.4).
+  Keep a commit message to about 15 lines.
 - Use branches like `feat/description` and atomic commits like
-  `feat(agents): US-004 - adapt the Codex hook` (R8.1, R8.2, R8.5).
+  `feat(agents): US-004 - adapt the Codex hook`.
   Include a screenshot or short recording for UI changes in a PR.
 
 ## Where the rest of the knowledge lives
