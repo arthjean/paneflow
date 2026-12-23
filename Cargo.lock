@@ -4494,6 +4494,7 @@ name = "paneflow-app"
 version = "0.20.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "core-foundation",
  "core-text",
  "ctor",
@@ -4743,6 +4744,7 @@ name = "paneflow-host"
 version = "0.20.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "getrandom 0.4.3",
  "interprocess",
  "libc",
@@ -5013,6 +5015,7 @@ version = "0.20.0"
 dependencies = [
  "libc",
  "paneflow-libghostty-sys",
+ "png 0.18.1",
  "regex",
  "serde_json",
  "thiserror 2.0.20",

@@ -49,6 +49,7 @@ native_modules!(
     native_search,
     options,
     persistence,
+    png_image,
     selection,
     selection_gesture,
     snapshot,
@@ -67,6 +68,8 @@ native_modules!(
 pub use callback_ffi::{MAX_CLIPBOARD_BYTES, MAX_METADATA_BYTES};
 #[cfg(ghostty_native)]
 pub use color::{PALETTE_LEN, PaletteMask, default_palette, generate_palette};
+#[cfg(ghostty_native)]
+pub use engine::{FeedStop, Reached};
 pub use error::{GhosttyError, Result};
 #[cfg(ghostty_native)]
 pub use formatter::{FormatterFormat, FormatterOptions, ScreenExtra, TerminalExtra};
@@ -77,9 +80,11 @@ pub use input::{
 pub use input_options::OptionAsAlt;
 #[cfg(ghostty_native)]
 pub use kitty::{
-    ImageCompression, ImageFormat, ImageInfo, KittyGraphics, KittyImage, Placement,
+    ImageCompression, ImageFormat, ImageInfo, ImageLimits, KittyGraphics, KittyImage, Placement,
     PlacementCursor, PlacementRenderInfo, SourceRect,
 };
+#[cfg(ghostty_native)]
+pub use limits::MAX_SNAPSHOT_BYTES;
 pub use model::{
     BackendEvent, Cell, CellAttribute, CellFlags, Color, ColorScheme, Content, Cursor, CursorShape,
     Hyperlink, Modes, MouseShape, OscTerminator, Overscan, OverscanRow, Point, ProgramStatusKind,
@@ -88,6 +93,8 @@ pub use model::{
     TerminalAppearance, TerminalMemoryUsage, UnderlineStyle, UnknownSequenceKind, WideCell,
     WindowSize,
 };
+#[cfg(ghostty_native)]
+pub use png_image::{decode_png, install_png_decoder};
 pub use program_facts::{ProgramFacts, ProgramProgress, is_executable_path_title};
 pub use recent_requests::{
     MAX_RECENT_NOTIFICATIONS, RecentCopy, RecentNotification, RecentRequests,

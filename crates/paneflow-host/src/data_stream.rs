@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::host::{APPEARANCE_PALETTE_LEN, CellSize, SessionAppearance};
 use crate::runtime::{CONTINUATION_MAX_BYTES, engine_appearance};
 
-pub const MAX_STREAM_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_STREAM_SNAPSHOT_BYTES: usize = ghostty::MAX_SNAPSHOT_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamMessage {
@@ -344,7 +344,9 @@ where
     let mut handed = Vec::new();
     let length = ghostty::snapshot_length(|buffer: &mut [u8]| {
         if handed.len() > MAX_STREAM_SNAPSHOT_BYTES {
-            return Err(io::Error::other("the stream snapshot passes 128 MiB"));
+            return Err(io::Error::other(
+                "the stream snapshot passes the size limit",
+            ));
         }
         let count = read(buffer)?;
         handed.extend_from_slice(&buffer[..count]);
@@ -373,6 +375,7 @@ pub fn restore_snapshot(
         .set_max_continuation_bytes(CONTINUATION_MAX_BYTES)
         .and_then(|()| decoder.set_retain_continuation(true))
         .and_then(|()| decoder.set_compress_history(true))
+        .and_then(|()| decoder.set_image_limits(ghostty::ImageLimits::SHARED))
         .map_err(|error| format!("the stream snapshot decoder could not be set up: {error}"))?;
     decoder
         .decode(ghostty::SnapshotRestore {

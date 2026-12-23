@@ -394,11 +394,19 @@ fn update_shared_state(
     let mut content = mirror.publish(snapshot);
     content.viewport = terminal.viewport_rows();
     let modes = modes_from_ghostty(modes);
+    let shown = inner
+        .resize
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .requested;
     let kitty: Arc<[_]> = inner
         .kitty_images
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .collect(terminal)
+        .collect(
+            terminal,
+            (u32::from(shown.cell_width), u32::from(shown.cell_height)),
+        )
         .into();
     let previous = std::mem::replace(
         &mut *inner.state.write(),

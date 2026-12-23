@@ -6,6 +6,7 @@ use paneflow_libghostty_sys as sys;
 use crate::callbacks::{self, CallbackState};
 use crate::engine::DisplayTerminal;
 use crate::handles::{OwnedHandle, check, create};
+use crate::kitty::ImageLimits;
 use crate::limits::MAX_SCROLLBACK_ROWS;
 use crate::{BackendEvent, ColorScheme, GhosttyError, Result, TerminalAppearance, WindowSize};
 
@@ -64,7 +65,7 @@ impl DisplayTerminal {
         let terminal = unsafe { OwnedHandle::from_raw(raw_terminal, sys::ghostty_terminal_free) };
         callbacks::install(terminal.raw(), (&mut *callbacks) as *mut CallbackState)?;
         configure_scrollback(terminal.raw(), max_scrollback)?;
-        configure_safety_limits(terminal.raw())?;
+        configure_safety_limits(terminal.raw(), ImageLimits::NONE)?;
         configure_grapheme_clustering(terminal.raw())?;
         configure_appearance(terminal.raw(), appearance)?;
         crate::engine::resize_terminal(terminal.raw(), size)?;
@@ -188,15 +189,16 @@ pub(crate) fn configure_appearance(
     Ok(())
 }
 
-pub(crate) fn configure_safety_limits(terminal: sys::GhosttyTerminal) -> Result<()> {
-    let zero = 0u64;
+pub(crate) fn configure_safety_limits(
+    terminal: sys::GhosttyTerminal,
+    images: ImageLimits,
+) -> Result<()> {
     let disabled = false;
     let apc_limit = MAX_APC_BYTES;
-    let kitty_apc_limit = 0usize;
     for (option, value) in [
         (
             sys::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-            (&zero as *const u64).cast::<c_void>(),
+            (&images.storage_bytes as *const u64).cast::<c_void>(),
         ),
         (
             sys::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
@@ -216,7 +218,7 @@ pub(crate) fn configure_safety_limits(terminal: sys::GhosttyTerminal) -> Result<
         ),
         (
             sys::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY,
-            (&kitty_apc_limit as *const usize).cast::<c_void>(),
+            (&images.command_bytes as *const usize).cast::<c_void>(),
         ),
     ] {
         let result = unsafe { sys::ghostty_terminal_set(terminal, option, value) };

@@ -293,6 +293,14 @@ impl Folder {
         delete(&file.handle, &file.path)
     }
 
+    pub fn file_to_delete(&self, name: &OsStr) -> io::Result<File> {
+        self.regular_file(name, FILE_READ_DATA | DELETE, SHARED_WITH_ALL)
+    }
+
+    pub fn delete_opened(&self, name: &OsStr, file: &File) -> io::Result<()> {
+        delete(file, &self.path.join(name))
+    }
+
     pub fn delete_file(&self, name: &OsStr) -> io::Result<()> {
         let path = self.path.join(name);
         let file = self.whatever_is_at(name, DELETE, SHARED_WITH_ALL)?;

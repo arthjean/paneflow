@@ -8,11 +8,10 @@ use crate::callbacks::{self, CallbackState};
 use crate::constructor::{configure_appearance, configure_safety_limits, configure_scrollback};
 use crate::engine::{DisplayTerminal, resize_terminal};
 use crate::handles::{OwnedHandle, check};
-use crate::limits::MAX_SCROLLBACK_ROWS;
+use crate::kitty::ImageLimits;
+use crate::limits::{MAX_SCROLLBACK_ROWS, MAX_SNAPSHOT_BYTES};
 use crate::snapshot_room::measure;
 use crate::{GhosttyError, Result, TerminalAppearance, WindowSize};
-
-const MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SnapshotRestore {
@@ -94,6 +93,7 @@ pub struct SnapshotDecoder<'src> {
     kept_until: Option<usize>,
     options: DecoderOptions,
     scrollback_max_bytes: Option<usize>,
+    images: ImageLimits,
     terminal: Option<DisplayTerminal>,
 }
 
@@ -128,6 +128,7 @@ impl<'src> SnapshotDecoder<'src> {
             kept_until,
             options: DecoderOptions::default(),
             scrollback_max_bytes: None,
+            images: ImageLimits::NONE,
             terminal: None,
         })
     }
@@ -175,6 +176,19 @@ impl<'src> SnapshotDecoder<'src> {
         self.scrollback_max_bytes = Some(bytes);
     }
 
+    pub fn set_image_limits(&mut self, limits: ImageLimits) -> Result<()> {
+        let result = unsafe {
+            sys::ghostty_snapshot_decoder_set(
+                self.raw,
+                sys::GhosttySnapshotDecoderOption_GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+                (&raw const limits.storage_bytes).cast::<c_void>(),
+            )
+        };
+        check("snapshot_decoder_set_image_storage_limit", result)?;
+        self.images = limits;
+        Ok(())
+    }
+
     pub fn decode(&mut self, restore: SnapshotRestore) -> Result<&mut DisplayTerminal> {
         if self.terminal.is_some() {
             return Err(GhosttyError::AbiMismatch(
@@ -191,7 +205,7 @@ impl<'src> SnapshotDecoder<'src> {
         let mut terminal = self.decode_screens(restore)?;
         let carried = terminal.scrollback_max_bytes()?;
         terminal.set_scrollback_max_bytes(None)?;
-        while self.decode_history_page()? {}
+        while self.decode_next(&mut terminal)? {}
         let restored_pages = terminal.memory_usage()?.primary_pages;
         terminal.set_scrollback_max_bytes(self.scrollback_max_bytes.or(carried))?;
         if terminal.memory_usage()?.primary_pages < restored_pages {
@@ -205,7 +219,7 @@ impl<'src> SnapshotDecoder<'src> {
         let mut raw_terminal: sys::GhosttyTerminal = std::ptr::null_mut();
         let result = unsafe { sys::ghostty_snapshot_decoder_ready(self.raw, &mut raw_terminal) };
         check("snapshot_decoder_ready", result)?;
-        unsafe { adopt(raw_terminal, restore) }
+        unsafe { adopt(raw_terminal, restore, self.images) }
     }
 
     fn consumed(&self) -> Result<usize> {
@@ -221,11 +235,13 @@ impl<'src> SnapshotDecoder<'src> {
         Ok(offset)
     }
 
-    fn decode_history_page(&mut self) -> Result<bool> {
+    fn decode_next(&mut self, terminal: &mut DisplayTerminal) -> Result<bool> {
         if let Some(end) = self.kept_until
             && self.consumed()? >= end
         {
-            return Ok(false);
+            let restored = terminal.memory_usage()?.primary_virtual_bytes;
+            terminal.set_scrollback_max_bytes(Some(usize::try_from(restored).unwrap_or(usize::MAX)))?;
+            self.kept_until = None;
         }
         let result = unsafe { sys::ghostty_snapshot_decoder_next(self.raw) };
         if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
@@ -243,11 +259,12 @@ impl<'src> SnapshotDecoder<'src> {
         if let Some(retain) = self.options.retain_continuation {
             decoder.set_retain_continuation(retain)?;
         }
+        decoder.set_image_limits(self.images)?;
         let mut terminal = decoder.decode_screens(restore)?;
         terminal.set_scrollback_max_bytes(None)?;
         let mut resident = terminal.memory_usage()?.primary_resident_bytes;
         let mut page_bytes = resident;
-        while decoder.decode_history_page()? {
+        while decoder.decode_next(&mut terminal)? {
             page_bytes += terminal.memory_usage()?.primary_resident_bytes - resident;
             if self.options.compress_history {
                 terminal.compress_step()?;
@@ -264,7 +281,11 @@ impl<'src> SnapshotDecoder<'src> {
     }
 }
 
-unsafe fn adopt(raw: sys::GhosttyTerminal, restore: SnapshotRestore) -> Result<DisplayTerminal> {
+unsafe fn adopt(
+    raw: sys::GhosttyTerminal,
+    restore: SnapshotRestore,
+    images: ImageLimits,
+) -> Result<DisplayTerminal> {
     if raw.is_null() {
         return Err(GhosttyError::AbiMismatch(
             "snapshot decoder returned a null terminal".into(),
@@ -273,6 +294,8 @@ unsafe fn adopt(raw: sys::GhosttyTerminal, restore: SnapshotRestore) -> Result<D
     let terminal = unsafe { OwnedHandle::from_raw(raw, sys::ghostty_terminal_free) };
     let mut cols = 0u16;
     let mut rows = 0u16;
+    let mut width_px = 0u32;
+    let mut height_px = 0u32;
     use sys as s;
     unsafe {
         get_multi(
@@ -282,14 +305,16 @@ unsafe fn adopt(raw: sys::GhosttyTerminal, restore: SnapshotRestore) -> Result<D
             [
                 Slot::new(s::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLS, &mut cols),
                 Slot::new(s::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ROWS, &mut rows),
+                Slot::new(s::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_WIDTH_PX, &mut width_px),
+                Slot::new(s::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &mut height_px),
             ],
         )?;
     }
     let size = WindowSize {
         cols,
         rows,
-        cell_width: restore.cell_width,
-        cell_height: restore.cell_height,
+        cell_width: carried_cell(width_px, cols, restore.cell_width),
+        cell_height: carried_cell(height_px, rows, restore.cell_height),
     }
     .validate()?;
     let mut callbacks = Box::new(unsafe {
@@ -297,10 +322,17 @@ unsafe fn adopt(raw: sys::GhosttyTerminal, restore: SnapshotRestore) -> Result<D
     });
     callbacks::install(terminal.raw(), (&mut *callbacks) as *mut CallbackState)?;
     configure_scrollback(terminal.raw(), restore.max_scrollback)?;
-    configure_safety_limits(terminal.raw())?;
+    configure_safety_limits(terminal.raw(), images)?;
     configure_appearance(terminal.raw(), restore.appearance)?;
     resize_terminal(terminal.raw(), size)?;
     unsafe { DisplayTerminal::assemble(terminal, callbacks, std::ptr::null()) }
+}
+
+fn carried_cell(pixels: u32, cells: u16, fallback: u32) -> u32 {
+    match pixels.checked_div(u32::from(cells)) {
+        Some(cell) if cell > 0 => cell,
+        _ => fallback,
+    }
 }
 
 #[cfg(test)]
@@ -433,6 +465,48 @@ mod tests {
     }
 
     #[test]
+    fn images_and_the_cell_size_survive_a_round_trip_within_the_limit_of_the_reader() {
+        use crate::ImageLimits;
+
+        let kept = |terminal: &DisplayTerminal| -> Vec<u32> {
+            let graphics = terminal.kitty_graphics().unwrap().unwrap();
+            (1..=3)
+                .filter(|id| graphics.image(*id).is_some())
+                .collect()
+        };
+        let mut source = terminal(12, 3);
+        source.set_image_limits(ImageLimits::SHARED).unwrap();
+        source
+            .feed(b"\x1b_Ga=t,f=24,s=1,v=1,i=1;AAAA\x1b\\\x1b_Ga=t,f=24,s=1,v=1,i=2;AAAA\x1b\\")
+            .unwrap();
+        let encoded = source.encode_snapshot().unwrap();
+        let of_another_window = SnapshotRestore {
+            cell_width: 11,
+            cell_height: 23,
+            ..restore()
+        };
+        let one_pixel = ImageLimits {
+            storage_bytes: 3,
+            ..ImageLimits::SHARED
+        };
+        for (limits, expected) in [
+            (ImageLimits::SHARED, vec![1, 2]),
+            (one_pixel, vec![2]),
+            (ImageLimits::NONE, vec![]),
+        ] {
+            let mut decoder = SnapshotDecoder::from_bytes(&encoded).unwrap();
+            decoder.set_image_limits(limits).unwrap();
+            let restored = decoder.decode(of_another_window).unwrap();
+            assert_eq!(kept(restored), expected, "{limits:?}");
+            assert_eq!(restored.cell_size(), source.cell_size());
+            restored
+                .feed(b"\x1b[?1049h\x1b_Ga=t,f=24,s=1,v=1,i=3;AAAA\x1b\\")
+                .unwrap();
+            assert_eq!(kept(restored).contains(&3), !expected.is_empty());
+        }
+    }
+
+    #[test]
     fn options_are_rejected_once_decoding_has_started() {
         let mut source = terminal(10, 2);
         source.feed(b"late").expect("fixture output must parse");
@@ -522,7 +596,7 @@ mod tests {
         let mut raw = std::ptr::null_mut();
         let result = unsafe { sys::ghostty_snapshot_decoder_decode(decoder.raw, &mut raw) };
         check("snapshot_decoder_decode", result).expect("snapshot must decode");
-        let mut terminal = unsafe { adopt(raw, history_restore()) }.expect("terminal");
+        let mut terminal = unsafe { adopt(raw, history_restore(), ImageLimits::NONE) }.expect("terminal");
         terminal
             .set_scrollback_max_bytes(Some(FULL_HISTORY_BYTES))
             .expect("byte limit");
@@ -879,6 +953,65 @@ mod tests {
             let limit = restored.scrollback_max_bytes().expect("limit").expect("finite");
             assert!(limit <= MAX_RESTORED_SCREEN_BYTES, "{limit}");
         }
+    }
+
+    #[test]
+    fn a_history_over_the_cap_keeps_the_pixels_of_every_image() {
+        let count = 50_000;
+        let size = |cols| WindowSize::new(cols, 24, 8, 16).expect("valid terminal size");
+        let mut source = DisplayTerminal::new(size(80), count, TerminalAppearance::default())
+            .expect("terminal must initialize");
+        source.set_image_limits(ImageLimits::SHARED).expect("images");
+        source
+            .set_scrollback_max_bytes(Some(count * 1024))
+            .expect("limit");
+        let image = |action: &str, id: u8| format!("\x1b_Ga={action},f=24,s=1,v=1,i={id};AAAA\x1b\\");
+        source.feed(image("t", 1).as_bytes()).expect("unplaced");
+        source.feed(image("T", 2).as_bytes()).expect("in the oldest line");
+        source
+            .feed(&lines(0..count - 100, |i| format!("line {i:06}")))
+            .expect("text");
+        source.feed(image("T", 3).as_bytes()).expect("in the newest history");
+        source
+            .feed(&lines(0..50, |i| format!("last {i:06}")))
+            .expect("text");
+        source.feed(image("T", 4).as_bytes()).expect("on screen");
+        source.resize(size(640)).expect("a wider window");
+        source.feed(b"\x1b[?1049h").expect("a full screen program");
+        source.feed(image("T", 5).as_bytes()).expect("on the other screen");
+
+        let snapshot = source.encode_snapshot().expect("terminal must encode");
+        assert!(measure(snapshot.as_slice()).expect("measured").kept_until.is_some());
+        let mut decoder = SnapshotDecoder::from_bytes(&snapshot).expect("the copy opens");
+        decoder.set_compress_history(true).expect("compression");
+        decoder.set_scrollback_max_bytes(count * 1024);
+        decoder.set_image_limits(ImageLimits::SHARED).expect("images");
+        decoder
+            .decode(SnapshotRestore {
+                max_scrollback: count,
+                ..restore()
+            })
+            .expect("the copy decodes");
+        let mut restored = decoder.into_terminal().expect("a terminal");
+        let with_pixels = |terminal: &DisplayTerminal| -> Vec<u32> {
+            let graphics = terminal.kitty_graphics().unwrap().unwrap();
+            (1..=5)
+                .filter(|id| {
+                    graphics
+                        .image(*id)
+                        .is_some_and(|image| image.pixels().unwrap() == Some(&[0, 0, 0][..]))
+                })
+                .collect()
+        };
+        assert_eq!(with_pixels(&restored), [5]);
+        restored.feed(b"\x1b[?1049l").expect("back to the shell");
+        source.feed(b"\x1b[?1049l").expect("back to the shell");
+        assert_eq!(with_pixels(&restored), with_pixels(&source));
+        assert_eq!(with_pixels(&restored), [1, 2, 3, 4]);
+        assert!(history_rows(&mut restored) < history_rows(&mut source));
+        let usage = restored.memory_usage().expect("memory usage");
+        let cap = MAX_RESTORED_SCREEN_BYTES as u64;
+        assert!(usage.primary_virtual_bytes <= cap + cap / 50, "{usage:?}");
     }
 
     #[test]

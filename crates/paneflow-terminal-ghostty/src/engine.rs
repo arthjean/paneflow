@@ -14,6 +14,10 @@ const CLEAR_SCROLLBACK: &[u8] = b"\x1b[3J";
 const RESET_PROGRAM_OVERRIDES: &[u8] =
     b"\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;\x1b\\";
 const SYNCHRONIZED_OUTPUT_MODE: u16 = 2026;
+const GROUND: u32 = sys::GhosttyTerminalBoundary_GHOSTTY_TERMINAL_BOUNDARY_GROUND as u32;
+const APPLICATION_COMMAND: u32 =
+    sys::GhosttyTerminalBoundary_GHOSTTY_TERMINAL_BOUNDARY_APC_START as u32;
+const APPLICATION_COMMAND_C1: u8 = 0x9f;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MouseEncoderSize {
@@ -58,6 +62,18 @@ pub struct DisplayTerminal {
     pub(crate) _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    Ground,
+    ApplicationCommand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedStop {
+    pub consumed: usize,
+    pub reached: Option<Reached>,
+}
+
 impl DisplayTerminal {
     pub fn feed(&mut self, bytes: &[u8]) -> Result<()> {
         let mut rest = bytes;
@@ -76,6 +92,38 @@ impl DisplayTerminal {
         unsafe { sys::ghostty_terminal_vt_write(self.terminal.raw(), rest.as_ptr(), rest.len()) };
         self.invalidate_search_rail();
         Ok(())
+    }
+
+    pub fn feed_to_application_command(
+        &mut self,
+        bytes: &[u8],
+        or_ground: bool,
+    ) -> Result<FeedStop> {
+        let mut boundaries = APPLICATION_COMMAND;
+        if or_ground || self.history_clear_pending {
+            boundaries |= GROUND;
+        }
+        let (result, stop) = write_until(self.terminal.raw(), bytes, boundaries);
+        self.invalidate_search_rail();
+        if result != sys::GhosttyResult_GHOSTTY_NO_VALUE {
+            check("terminal_vt_write_until", result)?;
+        }
+        let reached = if stop.reached & GROUND != 0 {
+            if std::mem::take(&mut self.history_clear_pending) {
+                self.write_history_clear()?;
+            }
+            or_ground.then_some(Reached::Ground)
+        } else if stop.reached & APPLICATION_COMMAND != 0
+            && matches!(stop.byte, b'_' | APPLICATION_COMMAND_C1)
+        {
+            Some(Reached::ApplicationCommand)
+        } else {
+            None
+        };
+        Ok(FeedStop {
+            consumed: stop.consumed.min(bytes.len()),
+            reached,
+        })
     }
 
     pub fn feed_to_ground(&mut self, bytes: &[u8]) -> Result<Option<usize>> {
@@ -129,6 +177,19 @@ impl DisplayTerminal {
         self.history_clear_pending = false;
         self.invalidate_search_rail();
         self.snapshot_cache.invalidate();
+    }
+
+    pub fn shows_alternate_screen(&self) -> Result<bool> {
+        let mut screen = sys::GhosttyTerminalScreen_GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        let result = unsafe {
+            sys::ghostty_terminal_get(
+                self.terminal.raw(),
+                sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
+                (&raw mut screen).cast(),
+            )
+        };
+        check("terminal_get_active_screen", result)?;
+        Ok(screen == sys::GhosttyTerminalScreen_GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
     }
 
     pub fn at_ground(&self) -> Result<bool> {
@@ -378,6 +439,15 @@ pub(crate) fn resize_terminal(terminal: sys::GhosttyTerminal, size: WindowSize) 
 }
 
 fn write_until_ground(terminal: sys::GhosttyTerminal, bytes: &[u8]) -> (sys::GhosttyResult, usize) {
+    let (result, stop) = write_until(terminal, bytes, GROUND);
+    (result, stop.consumed)
+}
+
+fn write_until(
+    terminal: sys::GhosttyTerminal,
+    bytes: &[u8],
+    boundaries: u32,
+) -> (sys::GhosttyResult, sys::GhosttyTerminalWriteStop) {
     let mut stop = sys::GhosttyTerminalWriteStop {
         size: std::mem::size_of::<sys::GhosttyTerminalWriteStop>(),
         consumed: 0,
@@ -392,11 +462,11 @@ fn write_until_ground(terminal: sys::GhosttyTerminal, bytes: &[u8]) -> (sys::Gho
             terminal,
             bytes.as_ptr(),
             bytes.len(),
-            sys::GhosttyTerminalBoundary_GHOSTTY_TERMINAL_BOUNDARY_GROUND as u32,
+            boundaries,
             &raw mut stop,
         )
     };
-    (result, stop.consumed)
+    (result, stop)
 }
 
 #[cfg(test)]

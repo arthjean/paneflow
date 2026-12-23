@@ -6,6 +6,7 @@ use paneflow_libghostty_sys as sys;
 use crate::batch::{Slot, get_multi};
 use crate::engine::DisplayTerminal;
 use crate::handles::{OwnedHandle, check, create};
+use crate::limits::IMAGE_STORAGE_BYTES;
 use crate::{GhosttyError, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,18 +112,40 @@ pub struct PlacementRenderInfo {
     pub source: SourceRect,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageLimits {
+    pub storage_bytes: u64,
+    pub command_bytes: usize,
+}
+
+impl ImageLimits {
+    pub const NONE: Self = Self {
+        storage_bytes: 0,
+        command_bytes: 0,
+    };
+    pub const SHARED: Self = Self {
+        storage_bytes: IMAGE_STORAGE_BYTES as u64,
+        command_bytes: 8 * 1024 * 1024,
+    };
+}
+
 impl DisplayTerminal {
-    pub fn enable_kitty_graphics(&mut self, storage_bytes: u64, command_bytes: usize) -> Result<()> {
+    pub fn cell_size(&self) -> (u32, u32) {
+        let size = self.callbacks.size();
+        (size.cell_width, size.cell_height)
+    }
+
+    pub fn set_image_limits(&mut self, limits: ImageLimits) -> Result<()> {
         unsafe {
             self.set_option(
                 "terminal_set_kitty_image_storage_limit",
                 sys::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-                (&raw const storage_bytes).cast::<c_void>(),
+                (&raw const limits.storage_bytes).cast::<c_void>(),
             )?;
             self.set_option(
                 "terminal_set_apc_max_bytes_kitty",
                 sys::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY,
-                (&raw const command_bytes).cast::<c_void>(),
+                (&raw const limits.command_bytes).cast::<c_void>(),
             )
         }
     }
@@ -461,7 +484,7 @@ mod tests {
         let mut terminal = DisplayTerminal::new(size, 100, TerminalAppearance::default())
             .expect("terminal must initialize");
         terminal
-            .enable_kitty_graphics(4 * 1024 * 1024, 1024 * 1024)
+            .set_image_limits(ImageLimits::SHARED)
             .expect("kitty graphics must enable");
         terminal
     }

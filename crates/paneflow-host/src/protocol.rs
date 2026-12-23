@@ -12,7 +12,7 @@ pub use paneflow_ipc_client::host_control::{
 
 pub const LOCAL_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_CHECKPOINT_BYTES: usize = paneflow_terminal_ghostty::MAX_SNAPSHOT_BYTES;
 
 pub const MAX_OUTPUT_TAIL_BYTES: usize = 8 * 1024 * 1024;
 

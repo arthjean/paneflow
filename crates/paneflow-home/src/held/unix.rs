@@ -228,6 +228,18 @@ impl Folder {
         self.unlink(file.path.file_name().unwrap_or_default(), 0)
     }
 
+    pub fn file_to_delete(&self, name: &OsStr) -> io::Result<File> {
+        self.file(name)
+    }
+
+    pub fn delete_opened(&self, name: &OsStr, file: &File) -> io::Result<()> {
+        let (opened, named) = (file.metadata()?, self.file(name)?.metadata()?);
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(changed(&self.path.join(name)));
+        }
+        self.unlink(name, 0)
+    }
+
     pub fn delete_file(&self, name: &OsStr) -> io::Result<()> {
         let named = c_name(name)?;
         if unsafe { libc::unlinkat(self.handle.as_raw_fd(), named.as_ptr(), 0) } != 0 {

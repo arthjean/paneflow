@@ -12,12 +12,17 @@ use paneflow_terminal_ghostty as ghostty;
 use portable_pty::{CommandBuilder, PtySize};
 
 use crate::host::{CellSize, SessionAppearance};
+use crate::image_file::ImageSources;
+use crate::image_ledger::without_names_given_here;
+use crate::image_relay::ImageRelay;
 use crate::process::ProcessIdentity;
 use crate::process_listing::{LISTING_INTERVAL, ListingSlot};
 use crate::protocol::{InputOrigin, MAX_CHECKPOINT_BYTES, MAX_OUTPUT_TAIL_BYTES, REQUEST_DEADLINE};
 use crate::stream::{LAST_SCREEN_WINDOW, LAST_SCREENS, LastScreen, OutputStream};
 
 const READ_CHUNK_BYTES: usize = 32 * 1024;
+const IMAGE_READ_PATIENCE: Duration = Duration::from_secs(10);
+const IMAGE_READ_POLL: Duration = Duration::from_millis(20);
 const PTY_INBOX_BYTES: usize = 2 * 1024 * 1024;
 const DRAIN_SLICE_BYTES: usize = 64 * 1024;
 const WSLENV: &str = "WSLENV";
@@ -990,6 +995,14 @@ enum GroundOp {
 
 struct Session {
     terminal: Option<ghostty::DisplayTerminal>,
+    images: ImageRelay,
+    image_sources: Arc<ImageSources>,
+    image_read: Option<ImageRead>,
+    stuck_read: Option<Receiver<ReadImage>>,
+    unfed: Vec<u8>,
+    fed: usize,
+    output_waits: bool,
+    finishing: Option<Finishing>,
     appearance: Option<SessionAppearance>,
     pending_ground: Vec<GroundOp>,
     writer: Option<SyncSender<Vec<u8>>>,
@@ -1030,6 +1043,19 @@ struct Session {
     waiter_failed: bool,
     unobserved_exit: bool,
     completed: bool,
+}
+
+type ReadImage = Result<Vec<u8>, String>;
+
+struct ImageRead {
+    image: Receiver<ReadImage>,
+    give_up_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct Finishing {
+    complete: bool,
+    refuse_images_at: Instant,
 }
 
 struct SessionSenders {
@@ -1128,6 +1154,7 @@ fn serve_loop(session: &mut Session, rx: &Receiver<Message>) {
             }
         }
         session.advance();
+        output_pending |= std::mem::take(&mut session.output_waits);
         if session.finished() {
             return;
         }
@@ -1241,6 +1268,12 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     terminal
         .set_continuation_max_bytes(CONTINUATION_MAX_BYTES)
         .map_err(|e| format!("continuation tracking could not be enabled: {e}"))?;
+    if let Err(error) = ghostty::install_png_decoder() {
+        log::warn!("paneflow-host: PNG images cannot be shown: {error}");
+    }
+    terminal
+        .set_image_limits(ghostty::ImageLimits::SHARED)
+        .map_err(|e| format!("image limits could not be applied: {e}"))?;
     terminal.keep_recent_requests();
     if let Err(error) = terminal.set_terminfo_name(TERMINFO_NAME) {
         log::warn!("paneflow-host: terminfo name could not be configured: {error}");
@@ -1378,6 +1411,14 @@ fn start(
         .then(|| crate::program_resume::unreadable_start_time_notice(child_pid));
     let mut session = Session {
         terminal: Some(terminal),
+        images: ImageRelay::default(),
+        image_sources: Arc::new(ImageSources::of(spec.sandbox.as_ref())),
+        image_read: None,
+        stuck_read: None,
+        unfed: Vec::new(),
+        fed: 0,
+        output_waits: false,
+        finishing: None,
         appearance: spec.appearance.clone(),
         pending_ground: Vec::new(),
         writer: None,
@@ -1598,7 +1639,14 @@ impl Session {
                 .then(|| Instant::now() + DESCENDANT_RECONCILE_MIN);
             earliest([Some(stop.deadline), Some(stop.force_at), poll]).unwrap_or(stop.deadline)
         });
+        let output = match (&self.finishing, &self.image_read) {
+            (Some(_), None) => Some(Instant::now()),
+            (Some(_), Some(_)) => Some(Instant::now() + IMAGE_READ_POLL),
+            (None, Some(read)) => Some(read.give_up_at),
+            (None, None) => None,
+        };
         earliest([
+            output,
             self.listing_check_at,
             self.reconcile_at,
             self.drain_deadline,
@@ -1617,14 +1665,102 @@ impl Session {
     }
 
     fn drain_inbox(&mut self) -> bool {
-        let (chunks, more) = self.shared.inbox.take_slice(DRAIN_SLICE_BYTES);
-        for chunk in chunks {
-            self.feed(&chunk);
+        if !self.take_read_image() {
+            return false;
         }
-        more
+        let mut more = true;
+        if self.unfed.is_empty() {
+            let (chunks, left) = self.shared.inbox.take_slice(DRAIN_SLICE_BYTES);
+            self.unfed = Vec::from(chunks).concat();
+            more = left;
+        }
+        let output = std::mem::take(&mut self.unfed);
+        let slice = self.images.safe_slice().min(DRAIN_SLICE_BYTES);
+        let end = output.len().min(self.fed.saturating_add(slice));
+        self.fed += self.feed_some(&output[self.fed..end]);
+        if self.fed < output.len() {
+            self.unfed = output;
+            more = true;
+        } else {
+            self.fed = 0;
+        }
+        more && self.image_read.is_none()
     }
 
-    fn feed(&mut self, chunk: &[u8]) {
+    fn take_read_image(&mut self) -> bool {
+        let Some(read) = self.image_read.as_ref() else {
+            return true;
+        };
+        let image = match read.image.try_recv() {
+            Ok(image) => image,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("the reader stopped".into()),
+        };
+        self.image_read = None;
+        self.show_read_image(image);
+        true
+    }
+
+    fn give_up_reading(&mut self) {
+        if let Some(read) = self.image_read.take() {
+            self.stuck_read = Some(read.image);
+            self.show_read_image(Err("the file takes too long to read".into()));
+        }
+    }
+
+    fn show_read_image(&mut self, image: ReadImage) {
+        let relayed = self.images.image_was_read(image, self.terminal.as_ref());
+        self.feed_relayed(&relayed);
+    }
+
+    fn feed_relayed(&mut self, relayed: &[u8]) {
+        if relayed.is_empty() {
+            return;
+        }
+        self.shared.stream.append(relayed);
+        if let Some(terminal) = self.terminal.as_mut()
+            && let Err(error) = terminal.feed(relayed)
+        {
+            log::warn!("paneflow-host: terminal feed failed: {error}");
+        }
+    }
+
+    fn read_wanted_image(&mut self) {
+        let Some(wanted) = self.images.take_wanted_image() else {
+            return;
+        };
+        let is_stuck = self
+            .stuck_read
+            .as_ref()
+            .is_some_and(|image| matches!(image.try_recv(), Err(TryRecvError::Empty)));
+        if is_stuck {
+            self.show_read_image(Err("an earlier file is still being read".into()));
+            return;
+        }
+        self.stuck_read = None;
+        let (tx, image) = sync_channel(1);
+        let sources = Arc::clone(&self.image_sources);
+        let wake = self.listing_wake.clone();
+        let started = std::thread::Builder::new()
+            .name("paneflow-host-image".into())
+            .spawn(move || {
+                let _ = tx.send(wanted.read(&sources));
+                if let Some(session) = wake.upgrade() {
+                    let _ = session.send(Message::OutputReady);
+                }
+            });
+        match started {
+            Ok(_) => {
+                self.image_read = Some(ImageRead {
+                    image,
+                    give_up_at: Instant::now() + IMAGE_READ_PATIENCE,
+                });
+            }
+            Err(error) => self.show_read_image(Err(error.to_string())),
+        }
+    }
+
+    fn feed_some(&mut self, chunk: &[u8]) -> usize {
         self.shared
             .output_changed_at_ms
             .store(crate::manifest::now_ms(), Ordering::Release);
@@ -1632,37 +1768,64 @@ impl Session {
             self.request_listing(Instant::now() + LISTING_INTERVAL);
         }
         let mut rest = chunk;
-        while !self.pending_ground.is_empty() && !rest.is_empty() {
+        while !rest.is_empty() {
+            let until_ground = !self.pending_ground.is_empty();
             let Some(terminal) = self.terminal.as_mut() else {
-                break;
+                self.shared.stream.append(&self.images.take_held());
+                self.shared.stream.append(rest);
+                return chunk.len();
             };
-            match terminal.feed_to_ground(rest) {
-                Ok(Some(consumed)) => {
-                    let consumed = consumed.min(rest.len());
-                    self.shared.stream.append(&rest[..consumed]);
-                    rest = &rest[consumed..];
+            if self.images.waits_for_an_image() {
+                break;
+            }
+            if self.images.is_inside_a_command() {
+                let (consumed, relayed) = self.images.relay(rest, self.terminal.as_ref());
+                rest = &rest[consumed..];
+                self.feed_relayed(&relayed);
+                self.read_wanted_image();
+                continue;
+            }
+            let stop = match terminal.feed_to_application_command(rest, until_ground) {
+                Ok(stop) => stop,
+                Err(error) => {
+                    log::warn!("paneflow-host: terminal feed failed: {error}");
+                    self.shared.stream.append(rest);
+                    rest = &[];
+                    break;
+                }
+            };
+            if stop.consumed > 0 {
+                self.shared.stream.append(&rest[..stop.consumed]);
+                rest = &rest[stop.consumed..];
+            }
+            match stop.reached {
+                Some(ghostty::Reached::ApplicationCommand) => {
+                    let alternate = terminal.shows_alternate_screen().unwrap_or_default();
+                    self.images.command_started(alternate);
+                    if self.images.has_worked_hard() {
+                        break;
+                    }
+                }
+                Some(ghostty::Reached::Ground) => {
                     self.drain_engine_events();
                     self.apply_pending_ground();
                 }
-                Ok(None) => {
-                    self.shared.stream.append(rest);
-                    rest = &[];
-                    self.drain_engine_events();
-                }
-                Err(error) => {
-                    log::warn!("paneflow-host: terminal feed to the ground state failed: {error}");
-                    break;
-                }
+                None => {}
             }
         }
-        if rest.is_empty() {
+        self.drain_engine_events();
+        chunk.len() - rest.len()
+    }
+
+    fn feed_held_output(&mut self) {
+        let held = self.images.take_held();
+        if held.is_empty() {
             return;
         }
-        self.shared.stream.append(rest);
-        let Some(terminal) = self.terminal.as_mut() else {
-            return;
-        };
-        if let Err(error) = terminal.feed(rest) {
+        self.shared.stream.append(&held);
+        if let Some(terminal) = self.terminal.as_mut()
+            && let Err(error) = terminal.feed(&held)
+        {
             log::warn!("paneflow-host: terminal feed failed: {error}");
         }
         self.drain_engine_events();
@@ -1722,6 +1885,7 @@ impl Session {
             }
             GroundOp::Reset => {
                 terminal.reset();
+                self.images.terminal_was_reset();
                 self.shared.resets.fetch_add(1, Ordering::AcqRel);
                 serde_json::json!({"type": "reset"})
             }
@@ -1738,6 +1902,7 @@ impl Session {
         for event in terminal.drain_events() {
             match event {
                 ghostty::BackendEvent::WritePty(bytes) => {
+                    let bytes = without_names_given_here(bytes);
                     if let Err(error) = write_pty(&mut self.writer, &self.shared, bytes) {
                         log::debug!("paneflow-host: terminal reply to the PTY failed: {error}");
                     }
@@ -2178,11 +2343,21 @@ impl Session {
         }
         if self.drain_deadline.is_some_and(|at| now >= at) {
             self.drain_deadline = None;
-            self.finalize(false);
+            self.begin_finishing(false);
         }
-        if self.exit.is_some() && self.reader_eof && !self.completed {
+        if self.exit.is_some() && self.reader_eof && !self.completed && self.finishing.is_none() {
             self.drain_deadline = None;
-            self.finalize(true);
+            self.begin_finishing(true);
+        }
+        if self.finishing.is_some() {
+            self.finish_one_turn();
+        } else if self
+            .image_read
+            .as_ref()
+            .is_some_and(|read| now >= read.give_up_at)
+        {
+            self.give_up_reading();
+            self.output_waits = true;
         }
         if self.tail_release_at.is_some_and(|at| now >= at) {
             self.tail_release_at = None;
@@ -2305,6 +2480,48 @@ impl Session {
         }
     }
 
+    fn begin_finishing(&mut self, complete: bool) {
+        if self.completed || self.finishing.is_some() {
+            return;
+        }
+        let (rest, _) = self.shared.inbox.take_slice(usize::MAX);
+        rest.iter()
+            .for_each(|chunk| self.unfed.extend_from_slice(chunk));
+        self.shared.inbox.close();
+        self.finishing = Some(Finishing {
+            complete,
+            refuse_images_at: Instant::now() + self.final_drain_budget,
+        });
+    }
+
+    fn finish_one_turn(&mut self) {
+        let Some(finishing) = self.finishing else {
+            return;
+        };
+        if Instant::now() >= finishing.refuse_images_at {
+            self.refuse_images();
+        }
+        if !self.drain_inbox() && self.image_read.is_none() {
+            self.finishing = None;
+            self.finalize(finishing.complete);
+        }
+    }
+
+    fn refuse_images(&mut self) {
+        self.images.refuse_images();
+        self.give_up_reading();
+        let Some(terminal) = self.terminal.as_ref() else {
+            return;
+        };
+        if self.images.is_inside_a_command() || !terminal.at_ground().unwrap_or(false) {
+            return;
+        }
+        let alternate = terminal.shows_alternate_screen().unwrap_or_default();
+        if let Some(deletion) = self.images.refused_images_to_delete(alternate) {
+            self.feed_relayed(&deletion);
+        }
+    }
+
     fn finalize(&mut self, complete: bool) {
         if self.completed {
             return;
@@ -2312,7 +2529,7 @@ impl Session {
         let Some(exit) = self.exit.clone() else {
             return;
         };
-        while self.drain_inbox() {}
+        self.feed_held_output();
         self.completed = true;
         let child_exited = serde_json::json!({"type": "child_exited", "exit_code": exit.code});
         self.shared.stream.append_inband(&child_exited);
@@ -2730,6 +2947,7 @@ fn hold_test_child_start(_env: &BTreeMap<String, String>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image_relay::IMAGE_BYTES;
     #[test]
     fn client_key_shift_enter_follows_live_keyboard_modes() {
         let mut terminal = ghostty::DisplayTerminal::new(
@@ -3514,6 +3732,19 @@ mod tests {
     }
 
     impl Session {
+        fn feed(&mut self, output: &[u8]) {
+            let mut rest = output;
+            loop {
+                while !self.take_read_image() {
+                    std::thread::yield_now();
+                }
+                rest = &rest[self.feed_some(rest)..];
+                if rest.is_empty() && self.image_read.is_none() {
+                    return;
+                }
+            }
+        }
+
         fn records(&self) -> std::cell::Ref<'_, ghostty::program_status::ProgramStatusRecords> {
             self.terminal.as_ref().expect("terminal").program_status()
         }
@@ -3525,6 +3756,659 @@ mod tests {
             .expect("scan")
             .program_status
             .map(|report| (report.state, report.id))
+    }
+
+    const SHOWN_IMAGE: u32 = 7;
+
+    fn base64_of(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn image_command(control: &str, payload: &[u8]) -> Vec<u8> {
+        format!("\x1b_G{control};{}\x1b\\", base64_of(payload)).into_bytes()
+    }
+
+    fn named_image(control: &str, path: &std::path::Path) -> Vec<u8> {
+        image_command(control, crate::image_file::tests::path_bytes(path))
+    }
+
+    fn red_pixels() -> Vec<u8> {
+        [255, 0, 0].repeat(16 * 32)
+    }
+
+    type ShownImage = (u32, u32, u32, Vec<u8>, (u32, u32), Option<(i32, i32)>);
+
+    fn shown_images(terminal: &ghostty::DisplayTerminal) -> Vec<ShownImage> {
+        let graphics = terminal.kitty_graphics().unwrap().unwrap();
+        let mut placements = graphics.placements().unwrap();
+        let mut shown = Vec::new();
+        while placements.advance() {
+            let image = graphics.image(placements.image_id().unwrap()).unwrap();
+            let info = image.info().unwrap();
+            let place = placements.render_info(&image).unwrap();
+            let pixels = image.pixels().unwrap().unwrap();
+            let channels = info.format.bytes_per_pixel().unwrap();
+            let rgb = pixels
+                .chunks_exact(channels)
+                .flat_map(|pixel| &pixel[..3])
+                .copied()
+                .collect();
+            shown.push((
+                info.id,
+                info.width,
+                info.height,
+                rgb,
+                (place.pixel_width, place.pixel_height),
+                place.viewport,
+            ));
+        }
+        shown.sort();
+        shown
+    }
+
+    fn window_on(checkpoint: &Checkpoint) -> ghostty::DisplayTerminal {
+        crate::data_stream::restore_snapshot(
+            &checkpoint.snapshot,
+            CellSize {
+                width: 9,
+                height: 18,
+            },
+            1000,
+            ghostty::TerminalAppearance::default(),
+        )
+        .expect("window opens")
+    }
+
+    fn receive(session: &mut Session, output: Vec<u8>) -> usize {
+        let (tx, _rx) = sync_channel(64);
+        assert!(session.shared.inbox.push(output, &tx));
+        let mut turns = 1;
+        loop {
+            let more = session.drain_inbox();
+            if session.image_read.is_some() {
+                std::thread::yield_now();
+            } else if more {
+                turns += 1;
+            } else {
+                return turns;
+            }
+        }
+    }
+
+    fn streamed(session: &Session, from: u64) -> Vec<u8> {
+        session.shared.stream.read(from, usize::MAX).unwrap().data
+    }
+
+    #[test]
+    fn an_image_reaches_every_window_however_the_program_sends_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let png = crate::image_file::tests::png();
+        let png_path = folder.path().join("shown.png");
+        let temporary = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(format!("tty-graphics-protocol-{name}"));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        std::fs::write(&png_path, &png).unwrap();
+        let pixels = red_pixels();
+        let sent = [
+            (
+                "direct pixels",
+                image_command("a=T,f=24,s=16,v=32,i=7", &pixels),
+            ),
+            ("direct PNG", image_command("a=T,f=100,i=7", &png)),
+            (
+                "direct chunks",
+                [
+                    image_command("a=T,f=24,s=16,v=32,i=7,m=1", &pixels[..600]),
+                    image_command("m=1", &pixels[600..900]),
+                    image_command("m=0", &pixels[900..]),
+                ]
+                .concat(),
+            ),
+            ("file", named_image("a=T,f=100,t=f,i=7", &png_path)),
+            (
+                "temporary pixels",
+                named_image(
+                    "a=T,t=t,f=24,s=16,v=32,S=1536,i=7",
+                    &temporary("pixels", &pixels),
+                ),
+            ),
+            (
+                "temporary PNG",
+                named_image("a=T,f=100,t=t,i=7", &temporary("png", &png)),
+            ),
+            #[cfg(unix)]
+            (
+                "shared pixels",
+                image_command(
+                    "a=T,t=s,f=24,s=16,v=32,i=7",
+                    crate::image_file::tests::shared_memory(&pixels).as_bytes(),
+                ),
+            ),
+        ];
+        for (name, command) in sent {
+            let (mut session, _messages, replies) = status_session();
+            session.image_sources =
+                Arc::new(ImageSources::everywhere(vec![folder.path().to_path_buf()]));
+            let mut early = window_on(&session.capture().unwrap());
+            session.feed(b"ab");
+            session.feed(&command);
+            session.feed(b"cd");
+
+            let server = shown_images(session.terminal.as_ref().unwrap());
+            assert_eq!(server.len(), 1, "{name}");
+            assert_eq!(
+                (server[0].0, server[0].1, server[0].2, &server[0].3),
+                (SHOWN_IMAGE, 16, 32, &pixels),
+                "{name}"
+            );
+            assert_eq!(server[0].5, Some((2, 0)), "{name}");
+            early.feed(&streamed(&session, 0)).unwrap();
+            let mut late = window_on(&session.capture().unwrap());
+            let cursor = session
+                .terminal
+                .as_mut()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .cursor
+                .point;
+            for window in [&mut early, &mut late] {
+                assert_eq!(shown_images(window), server, "{name}");
+                assert_eq!(window.snapshot().unwrap().cursor.point, cursor, "{name}");
+            }
+            assert_eq!(
+                replies.try_iter().collect::<Vec<_>>(),
+                [b"\x1b_Gi=7;OK\x1b\\".to_vec()],
+                "{name}"
+            );
+
+            let before = session.shared.stream.end_offset();
+            session.feed(b"\x1b_Ga=d,d=I,i=7\x1b\\");
+            let deletion = streamed(&session, before);
+            let after = window_on(&session.capture().unwrap());
+            for window in [&mut early, &mut late] {
+                window.feed(&deletion).unwrap();
+                assert!(shown_images(window).is_empty(), "{name}");
+            }
+            assert!(shown_images(&after).is_empty(), "{name}");
+            let usage = session.terminal.as_ref().unwrap().memory_usage().unwrap();
+            assert_eq!(usage.primary_image_bytes, 0, "{name}");
+        }
+        assert!(png_path.exists(), "a file that is not temporary stays");
+        assert_eq!(
+            std::fs::read_dir(folder.path()).unwrap().count(),
+            1,
+            "temporary files are taken"
+        );
+    }
+
+    #[test]
+    fn an_image_named_by_a_file_survives_any_cut_and_a_window_opened_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("shown.png");
+        std::fs::write(&path, crate::image_file::tests::png()).unwrap();
+        let command = [
+            image_command("a=t,f=24,s=16,v=32,i=3,m=1", b"red"),
+            b"a".to_vec(),
+            named_image("a=T,f=100,t=f,i=7", &path),
+            b"b\x1bXstring\x1b\\\x1b_other\x1b\\".to_vec(),
+        ]
+        .concat();
+        for cut in (0..=command.len()).step_by(3) {
+            let (mut session, _messages, _replies) = status_session();
+            session.feed(&command[..cut]);
+            let checkpoint = session.capture().unwrap();
+            let mut window = window_on(&checkpoint);
+            session.feed(&command[cut..]);
+            window.feed(&streamed(&session, checkpoint.offset)).unwrap();
+            let shown = shown_images(session.terminal.as_ref().unwrap());
+            assert_eq!(shown.len(), 1, "cut at {cut}");
+            assert_eq!(shown_images(&window), shown, "cut at {cut}");
+            let text = |terminal: &mut ghostty::DisplayTerminal| {
+                terminal
+                    .format(ghostty::FormatterOptions::plain_text())
+                    .unwrap()
+            };
+            let server = text(session.terminal.as_mut().unwrap());
+            assert!(!server.contains(['G', ';']), "cut at {cut}: {server}");
+            assert_eq!(text(&mut window), server, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_shown_is_answered_like_any_other_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let png_path = folder.path().join("shown.png");
+        let secret = folder.path().join("secret.txt");
+        std::fs::write(&png_path, crate::image_file::tests::png()).unwrap();
+        std::fs::write(&secret, red_pixels()).unwrap();
+        let (mut session, _messages, replies) = status_session();
+        let mut answer = |command: Vec<u8>| {
+            session.feed(&command);
+            replies
+                .try_iter()
+                .map(|reply| String::from_utf8(reply).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let invalid = "\x1b_Gi=7;EINVAL: invalid data\x1b\\";
+        assert_eq!(
+            answer(named_image("a=q,f=100,t=f,i=7", &png_path)),
+            ["\x1b_Gi=7;OK\x1b\\"]
+        );
+        for control in [
+            "a=q,f=24,s=16,v=32,t=f,i=7",
+            "a=T,f=24,s=16,v=32,t=f,i=7",
+            "a=T,f=100,t=f,i=7",
+            "a=T,f=100,t=t,i=7",
+        ] {
+            assert_eq!(
+                answer(named_image(control, &secret)),
+                [invalid],
+                "{control}"
+            );
+        }
+        assert!(answer(named_image("a=T,f=100,t=f,i=7,q=2", &secret)).is_empty());
+        let shared = if cfg!(windows) {
+            "\x1b_Gi=7;EINVAL: unsupported medium\x1b\\"
+        } else {
+            invalid
+        };
+        assert_eq!(
+            answer(image_command(
+                "a=T,f=24,s=1,v=1,t=s,i=7",
+                b"/paneflow-absent"
+            )),
+            [shared]
+        );
+        assert!(shown_images(session.terminal.as_ref().unwrap()).is_empty());
+        assert!(
+            !streamed(&session, 0)
+                .windows(8)
+                .any(|part| part == b"/wAA/wAA")
+        );
+        assert!(secret.exists());
+
+        session.image_sources = Arc::new(ImageSources::only_in(vec![folder.path().join("own")]));
+        session.feed(&named_image("a=T,f=100,t=f,i=7", &png_path));
+        assert!(shown_images(session.terminal.as_ref().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_images_of_a_terminal_stay_within_their_limit() {
+        let (mut session, _messages, replies) = status_session();
+        let side = 1024;
+        let pixels = |value: u8| vec![value; side * side * 4];
+        for id in 1..=12 {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("tty-graphics-protocol-large");
+            std::fs::write(&path, pixels(id)).unwrap();
+            let control = format!("a=t,q=1,t=t,f=32,s={side},v={side},i={id}");
+            receive(&mut session, named_image(&control, &path));
+        }
+        let kept = |terminal: &ghostty::DisplayTerminal| {
+            let graphics = terminal.kitty_graphics().unwrap().unwrap();
+            (1..=12)
+                .filter(|id| graphics.image(*id).is_some())
+                .collect::<Vec<_>>()
+        };
+        let terminal = session.terminal.as_ref().unwrap();
+        assert_eq!(kept(terminal), [5, 6, 7, 8, 9, 10, 11, 12]);
+        let usage = terminal.memory_usage().unwrap();
+        assert_eq!(usage.primary_image_bytes, IMAGE_BYTES as u64);
+        let window = window_on(&session.capture().unwrap());
+        assert_eq!(kept(&window), [5, 6, 7, 8, 9, 10, 11, 12]);
+        let answers = String::from_utf8(replies.try_iter().flatten().collect()).unwrap();
+        assert!(!answers.contains("\x1b_G"), "{answers:?}");
+
+        let chunk = image_command("m=1", &vec![0; 3 * 1024 * 1024]);
+        session.feed(&image_command("a=t,f=32,s=9000,v=9000,i=20,m=1", b"start"));
+        for _ in 0..40 {
+            session.feed(&chunk);
+        }
+        let snapshot = session.capture().unwrap().snapshot.len();
+        assert!(snapshot < 2 * IMAGE_BYTES + 8 * 1024 * 1024, "{snapshot}");
+        assert!(session.shared.stream.end_offset() < 100 * 1024 * 1024);
+        session.feed(&image_command("m=0", b"end"));
+        assert_eq!(
+            replies.try_iter().collect::<Vec<_>>(),
+            [b"\x1b_Gi=20;EINVAL: invalid data\x1b\\".to_vec()]
+        );
+        session.feed(&image_command("a=T,f=24,s=16,v=32,i=7", &red_pixels()));
+        assert_eq!(shown_images(session.terminal.as_ref().unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn uploads_left_unfinished_on_both_screens_stay_within_their_limit() {
+        let (mut session, _messages, _replies) = status_session();
+        let start = image_command("a=t,f=32,s=9000,v=9000,i=20,m=1", b"start");
+        let chunk = image_command("m=1", &vec![0; 3 * 1024 * 1024]);
+        let whole = image_command("a=t,f=24,s=1,v=1,i=21", &[0; 3]);
+        session.feed(&start);
+        for _ in 0..15 {
+            session.feed(&chunk);
+            session.feed(b"\x1b[?47h");
+            session.feed(&whole);
+            session.feed(b"\x1b[?47l");
+        }
+        session.feed(b"\x1b[?47h");
+        session.feed(&start);
+        for _ in 0..15 {
+            session.feed(&chunk);
+        }
+        let snapshot = session.capture().unwrap().snapshot;
+        let most = 2 * IMAGE_BYTES + 1024 * 1024;
+        assert!(
+            (2 * IMAGE_BYTES - 1024 * 1024..most).contains(&snapshot.len()),
+            "{}",
+            snapshot.len()
+        );
+        session.feed(&image_command("m=0", b"end"));
+        session.feed(&image_command("a=T,f=24,s=16,v=32,i=7", &red_pixels()));
+        assert_eq!(shown_images(session.terminal.as_ref().unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn many_files_named_at_once_leave_room_for_commands_and_are_all_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut session, _messages, replies) = status_session();
+        session.image_sources =
+            Arc::new(ImageSources::everywhere(vec![folder.path().to_path_buf()]));
+        let bytes = 3000 * 3000 * 3;
+        let commands: Vec<u8> = (1..=3)
+            .flat_map(|id| {
+                let path = folder.path().join(format!("tty-graphics-protocol-{id}"));
+                std::fs::write(&path, vec![id; bytes]).unwrap();
+                named_image(&format!("a=t,t=t,f=24,s=3000,v=3000,i={id}"), &path)
+            })
+            .collect();
+        assert!(
+            receive(&mut session, commands) > 1,
+            "the session thread must come up for air"
+        );
+        let answers = String::from_utf8(replies.try_iter().flatten().collect()).unwrap();
+        for id in 1..=3 {
+            assert!(answers.contains(&format!("Gi={id};OK")), "{answers:?}");
+        }
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    fn count_of_objects(terminal: &ghostty::DisplayTerminal) -> usize {
+        let graphics = terminal.kitty_graphics().unwrap().unwrap();
+        let mut placements = graphics.placements().unwrap();
+        let mut count = 0;
+        while placements.advance() {
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn the_session_comes_up_for_air_after_each_image_it_reads_or_decodes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let png = crate::image_file::tests::png();
+        std::fs::write(path("shown.png"), &png).unwrap();
+        std::fs::File::create(path("large"))
+            .and_then(|file| file.set_len(32 * 1024 * 1024))
+            .unwrap();
+        let cases = [
+            (
+                "not a PNG",
+                named_image("a=T,f=100,t=f,i=7", &path("large")),
+            ),
+            ("PNG", named_image("a=T,f=100,t=f,i=7", &path("shown.png"))),
+            (
+                "query",
+                named_image("a=q,f=100,t=f,i=7", &path("shown.png")),
+            ),
+            ("direct PNG", image_command("a=T,f=100,i=7", &png)),
+            ("frame", image_command("a=f,i=7,f=24,s=1,v=1", &[0; 3])),
+            ("composition", b"\x1b_Ga=c,i=7,r=1,c=1\x1b\\".to_vec()),
+        ];
+        for (name, command) in cases {
+            let (mut session, _messages, _replies) = status_session();
+            let turns = receive(&mut session, command.repeat(200));
+            assert!(turns >= 200, "{name}: {turns} turns");
+        }
+    }
+
+    #[test]
+    fn a_file_that_never_ends_reading_holds_neither_commands_nor_the_output_forever() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("shown.png");
+        std::fs::write(&path, crate::image_file::tests::png()).unwrap();
+        let (mut session, _messages, _replies) = status_session();
+        let (tx, _rx) = sync_channel(64);
+        let mut output = named_image("a=T,f=100,t=f,i=7", &path);
+        output.extend_from_slice(b"after");
+        assert!(session.shared.inbox.push(output, &tx));
+        session.drain_inbox();
+        let (_never, image) = sync_channel(1);
+        session.image_read = Some(ImageRead {
+            image,
+            give_up_at: Instant::now() + Duration::from_secs(3600),
+        });
+
+        assert!(!session.drain_inbox());
+        let (reply, reset) = sync_channel(1);
+        session.handle(Command::Reset(reply));
+        assert_eq!(reset.recv().expect("reply"), Ok(()));
+        session.image_read.as_mut().unwrap().give_up_at = Instant::now();
+        session.advance();
+
+        assert!(session.output_waits);
+        while session.drain_inbox() {}
+        assert_eq!(text(session.terminal.as_mut().unwrap()).unwrap(), "after");
+        assert!(session.stuck_read.is_some());
+        session.feed(&named_image("a=T,f=100,t=f,i=8", &path));
+        assert_eq!(shown_images(session.terminal.as_ref().unwrap()), []);
+    }
+
+    #[test]
+    fn the_last_output_of_a_program_is_drawn_in_turns_and_loses_its_images_past_the_deadline() {
+        let png = crate::image_file::tests::png();
+        for late in [false, true] {
+            let (mut session, _messages, _replies) = status_session();
+            session.exit = Some(ExitOutcome {
+                code: 0,
+                signal: None,
+            });
+            session.reader_eof = true;
+            session.final_drain_budget = Duration::from_secs(if late { 0 } else { 3600 });
+            let mut output = image_command("a=T,f=100,i=7,C=1", &png).repeat(50);
+            output.extend_from_slice(b"after");
+            let (tx, _rx) = sync_channel(64);
+            assert!(session.shared.inbox.push(output, &tx));
+
+            session.advance();
+
+            if !late {
+                assert!(!session.completed);
+                let terminal = session.terminal.as_ref().unwrap();
+                assert_eq!(shown_images(terminal).len(), 1);
+            }
+            let mut turns = 1;
+            while !session.completed {
+                assert!(session.next_deadline().is_some());
+                session.advance();
+                turns += 1;
+            }
+            assert_eq!(turns >= 50, !late, "{turns}");
+            let shown = String::from_utf8_lossy(&streamed(&session, 0)).into_owned();
+            assert!(shown.contains("after"));
+            assert_eq!(shown.contains("a=T"), !late);
+        }
+    }
+
+    #[test]
+    fn countless_tiny_images_and_placements_stay_few_and_the_same_in_every_window() {
+        let image = image_command("a=t,f=24,s=1,v=1,i=1", &[0; 3]);
+        let shapes = [
+            image_command("a=T,f=24,s=1,v=1,C=1", &[0; 3]),
+            image_command("a=T,f=24,s=1,v=1,C=1,I=3", &[0; 3]),
+            b"\x1b_Ga=p,i=1,C=1\x1b\\".to_vec(),
+        ];
+        for tiny in shapes {
+            let (mut session, _messages, _replies) = status_session();
+            let mut window = window_on(&session.capture().unwrap());
+            let from = session.shared.stream.end_offset();
+            let mut sent = 0;
+            receive(&mut session, image.clone());
+            for _ in 0..10 {
+                receive(&mut session, tiny.repeat(1000));
+                let now = session.shared.stream.end_offset();
+                window.feed(&streamed(&session, from + sent)).unwrap();
+                sent = now - from;
+            }
+            let terminal = session.terminal.as_ref().unwrap();
+            let kept = count_of_objects(terminal);
+            assert!((2000..=6144).contains(&kept), "{kept}");
+            assert_eq!(shown_images(&window), shown_images(terminal));
+            let opened = window_on(&session.capture().unwrap());
+            assert_eq!(count_of_objects(&opened), kept);
+        }
+    }
+
+    #[test]
+    fn redrawing_never_costs_a_program_the_images_it_still_shows() {
+        let numbered = image_command("a=t,f=24,s=16,v=32,i=1,q=2", &red_pixels());
+        let unnumbered = image_command("a=T,f=24,s=16,v=32,q=2,C=1", &red_pixels());
+        let line = b"\r\n";
+        let page: Vec<u8> = (0..5)
+            .flat_map(|_| [&line[..], &unnumbered].concat())
+            .collect();
+        let edit = image_command("a=f,i=1,r=1,f=24,s=1,v=1,q=2", &[0, 255, 0]);
+        let place = b"\x1b_Ga=p,i=1,q=2,C=1\x1b\\".to_vec();
+        let picture = [&unnumbered[..], b"\r\n\r\n\r\n"].concat();
+        let cases = [
+            (
+                "placed again",
+                numbered.clone(),
+                [&b"\x1b[H\x1b_Ga=d,d=a,q=2\x1b\\"[..], &place].concat(),
+                6000,
+                1,
+            ),
+            (
+                "scrolled away",
+                numbered.clone(),
+                [&b"\r\n"[..], &place].concat(),
+                11000,
+                1,
+            ),
+            ("edited", [&numbered[..], &place].concat(), edit, 6000, 1),
+            (
+                "page",
+                numbered.repeat(3),
+                [&b"\x1b[H\x1b_Ga=d,d=A,q=2\x1b\\"[..], &page].concat(),
+                1100,
+                5,
+            ),
+            ("long session", Vec::new(), picture, 5000, 7),
+        ];
+        for (name, first, redraw, times, visible) in cases {
+            let (mut session, _messages, _replies) = status_session();
+            let mut window = window_on(&session.capture().unwrap());
+            let mut from = session.shared.stream.end_offset();
+            session.feed(&first);
+            for turn in 0..times {
+                session.feed(&redraw);
+                let is_checked = times < 2000
+                    || turn % 64 == 0
+                    || turn + 1 == times
+                    || (5110..5125).contains(&turn);
+                if turn < 100 || !is_checked {
+                    continue;
+                }
+                window.feed(&streamed(&session, from)).unwrap();
+                from = session.shared.stream.end_offset();
+                let seen = |terminal: &ghostty::DisplayTerminal| {
+                    let shown = shown_images(terminal);
+                    shown.iter().filter(|image| image.5.is_some()).count()
+                };
+                let shown = seen(session.terminal.as_ref().unwrap());
+                assert!(shown >= visible, "{name}: {shown} at redraw {turn}");
+                assert_eq!(seen(&window), shown, "{name} at redraw {turn}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_screen_loses_what_scrolled_away_first_then_the_oldest() {
+        let show = |id: u32| image_command(&format!("a=T,f=24,s=1,v=1,C=1,q=2,i={id}"), &[0; 3]);
+        let (mut session, _messages, replies) = status_session();
+        let away: Vec<u8> = (1..=2000).flat_map(show).collect();
+        session.feed(&away);
+        session.feed(&b"\r\n".repeat(60));
+        let old: Vec<u8> = (3001..=3500).flat_map(show).collect();
+        session.feed(&old);
+        session.feed(&(5001..=5400).flat_map(show).collect::<Vec<_>>());
+        for n in 0..3000 {
+            session.feed(&show(10_000 + n));
+        }
+        let shown = shown_images(session.terminal.as_ref().unwrap());
+        let has = |id| shown.iter().any(|image| image.0 == id);
+        assert!(!has(1) && !has(2000) && !has(3001), "{}", shown.len());
+        assert!(has(12_999) && has(11_500));
+        session.feed(b"\x1b_Ga=p,i=12999\x1b\\");
+        let answers = String::from_utf8(replies.try_iter().flatten().collect()).unwrap();
+        assert_eq!(answers, "\x1b_Gi=12999;OK\x1b\\");
+    }
+
+    #[test]
+    fn images_on_screen_outlive_newer_ones_that_are_not() {
+        let send = |action: &str, ids: std::ops::RangeInclusive<u32>| -> Vec<u8> {
+            ids.flat_map(|id| {
+                image_command(&format!("a={action},f=24,s=1,v=1,C=1,q=2,i={id}"), &[0; 3])
+            })
+            .collect()
+        };
+        let (mut session, _messages, _replies) = status_session();
+        session.feed(&send("T", 1..=500));
+        session.feed(&send("t", 1001..=7000));
+        assert_eq!(shown_images(session.terminal.as_ref().unwrap()).len(), 500);
+    }
+
+    #[test]
+    fn countless_frames_and_failed_images_stay_bounded() {
+        let (mut session, _messages, _replies) = status_session();
+        session.feed(&image_command("a=T,f=24,s=1,v=1,i=1,q=2", &[0; 3]));
+        let frame = image_command("a=f,i=1,f=24,s=1,v=1,q=2", &[0; 3]);
+        let uncounted = image_command("a=f,i=1,f=24,s=1,v=1,q=2,m=1", b"!");
+        let failed = image_command("a=T,f=24,s=9,v=9,q=2", &[0; 3]);
+        for _ in 0..5500 {
+            session.feed(&frame);
+            session.feed(&uncounted);
+            session.feed(&failed);
+        }
+        let usage = session.terminal.as_ref().unwrap().memory_usage().unwrap();
+        assert!(usage.primary_image_bytes > 4 * 3000);
+        assert!(
+            usage.primary_image_bytes < 4 * 5500,
+            "{}",
+            usage.primary_image_bytes
+        );
+        assert_eq!(shown_images(session.terminal.as_ref().unwrap()).len(), 1);
+        session.capture().unwrap();
+    }
+
+    #[test]
+    fn a_reset_in_the_middle_of_an_image_prints_nothing() {
+        for control in ["a=T,f=100,t=f,i=7", "a=T,f=24,s=16,v=32,i=7"] {
+            let (mut session, _messages, _replies) = status_session();
+            let command = image_command(control, &red_pixels());
+            for cut in [3, 10, 200] {
+                session.feed(&command[..cut]);
+                session.ground_op(GroundOp::Reset).unwrap();
+                session.feed(&command[cut..]);
+                session.feed(b"after");
+                let screen = text(session.terminal.as_mut().unwrap()).unwrap();
+                assert_eq!(screen, "after", "{control} cut at {cut}");
+                session.ground_op(GroundOp::Reset).unwrap();
+            }
+        }
     }
 
     #[test]

@@ -4,3 +4,7 @@ pub(crate) const MAX_GRID_CELLS: usize = 12_000_000;
 pub(crate) const MAX_SNAPSHOT_CELLS: usize = 4_194_304;
 pub(crate) const MAX_OVERSCAN_ROWS: u16 = 64;
 pub(crate) const MAX_RESTORED_SCREEN_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const IMAGE_STORAGE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SNAPSHOT_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const SCREENS: usize = 2;
+pub const MAX_SNAPSHOT_BYTES: usize = MAX_SNAPSHOT_TEXT_BYTES + 2 * SCREENS * IMAGE_STORAGE_BYTES;

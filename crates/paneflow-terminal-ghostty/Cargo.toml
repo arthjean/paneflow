@@ -10,13 +10,14 @@ autotests = false
 
 [features]
 default = []
-native = ["dep:paneflow-libghostty-sys", "paneflow-libghostty-sys/link"]
+native = ["dep:png", "dep:paneflow-libghostty-sys", "paneflow-libghostty-sys/link"]
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
+png = { version = "0.18.1", optional = true }
 regex = "1"
 serde_json.workspace = true
 thiserror.workspace = true

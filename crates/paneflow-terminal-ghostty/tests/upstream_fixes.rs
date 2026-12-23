@@ -8,9 +8,9 @@
 
 use paneflow_terminal_ghostty::{
     BackendEvent, ClipboardLocation, Color, DecodedImage, DisplayTerminal, GestureBehavior,
-    GestureBehaviors, GhosttyError, NativeSearchSnapshot, PALETTE_LEN, PasteRepresentation, Point,
-    PressOptions, Rgb, SnapshotDecoder, SnapshotRestore, TerminalAppearance, WideCell, WindowSize,
-    default_palette, set_png_decoder,
+    GestureBehaviors, GhosttyError, ImageLimits, NativeSearchSnapshot, PALETTE_LEN,
+    PasteRepresentation, Point, PressOptions, Rgb, SnapshotDecoder, SnapshotRestore,
+    TerminalAppearance, WideCell, WindowSize, default_palette, set_png_decoder,
 };
 
 const LINK: &str = "http://example.com";
@@ -561,7 +561,7 @@ fn upstream_aca9bf031_a_kitty_png_decodes_through_the_trampoline_or_is_refused()
 
     set_png_decoder(Some(one_pixel_png)).unwrap();
     let mut decoded = terminal(20, 4);
-    decoded.enable_kitty_graphics(1 << 20, 1 << 16).unwrap();
+    decoded.set_image_limits(ImageLimits::SHARED).unwrap();
     feed(&mut decoded, TRANSMIT);
     let info = decoded
         .kitty_graphics()
@@ -571,7 +571,7 @@ fn upstream_aca9bf031_a_kitty_png_decodes_through_the_trampoline_or_is_refused()
 
     set_png_decoder(Some(refusing_png)).unwrap();
     let mut refused = terminal(20, 4);
-    refused.enable_kitty_graphics(1 << 20, 1 << 16).unwrap();
+    refused.set_image_limits(ImageLimits::SHARED).unwrap();
     feed(&mut refused, TRANSMIT);
     let refused_image = refused
         .kitty_graphics()

@@ -205,6 +205,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+base64 = "0.22"
 paneflow-bootstrap = { workspace = true, features = ["test-support"] }
 ruzstd = "0.9.1"
 ctor = "1.0.13"

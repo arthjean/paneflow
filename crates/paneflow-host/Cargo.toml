@@ -17,6 +17,7 @@ path = "tests/main.rs"
 
 [dependencies]
 base64 = "0.22"
+flate2 = "1.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"

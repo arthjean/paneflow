@@ -4,10 +4,6 @@ use std::sync::{Arc, Once};
 use gpui::RenderImage;
 use paneflow_terminal_ghostty as ghostty;
 
-const MAX_IMAGE_STORAGE_BYTES: u64 = 32 * 1024 * 1024;
-
-const MAX_COMMAND_BYTES: usize = 8 * 1024 * 1024;
-
 const MAX_IMAGE_SIDE: u32 = 8192;
 
 const MAX_IMAGE_PIXELS: u64 = MAX_IMAGE_SIDE as u64 * MAX_IMAGE_SIDE as u64;
@@ -62,39 +58,13 @@ impl Eq for KittyPlacement {}
 pub(crate) fn install_png_decoder() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        if let Err(error) = ghostty::set_png_decoder(Some(decode_png)) {
+        if let Err(error) = ghostty::install_png_decoder() {
             log::warn!(
                 target: "paneflow::terminal::kitty",
                 "PNG decoder could not be installed, Kitty PNG images will not render: {error}"
             );
         }
     });
-}
-
-fn decode_png(bytes: &[u8]) -> Option<ghostty::DecodedImage> {
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_SIDE);
-    limits.max_image_height = Some(MAX_IMAGE_SIDE);
-    reader.limits(limits);
-    let decoded = match reader.decode() {
-        Ok(decoded) => decoded,
-        Err(error) => {
-            log::debug!(
-                target: "paneflow::terminal::kitty",
-                "refused a Kitty PNG: {error}"
-            );
-            return None;
-        }
-    };
-    let width = decoded.width();
-    let height = decoded.height();
-    Some(ghostty::DecodedImage {
-        width,
-        height,
-        rgba: decoded.into_rgba8().into_raw(),
-    })
 }
 
 fn to_bgra(info: &ghostty::ImageInfo, pixels: &[u8]) -> Option<Vec<u8>> {
@@ -124,9 +94,20 @@ pub(super) struct KittyImages {
 }
 
 impl KittyImages {
-    pub(super) fn collect(&mut self, terminal: &ghostty::DisplayTerminal) -> Vec<KittyPlacement> {
+    pub(super) fn collect(
+        &mut self,
+        terminal: &ghostty::DisplayTerminal,
+        cell: (u32, u32),
+    ) -> Vec<KittyPlacement> {
         match self.try_collect(terminal) {
-            Ok(placements) => placements,
+            Ok(mut placements) => {
+                let shared = terminal.cell_size();
+                for placement in &mut placements {
+                    placement.width = in_cells_of(placement.width, shared.0, cell.0);
+                    placement.height = in_cells_of(placement.height, shared.1, cell.1);
+                }
+                placements
+            }
             Err(error) => {
                 log::debug!(
                     target: "paneflow::terminal::kitty",
@@ -219,6 +200,14 @@ impl KittyImages {
     }
 }
 
+fn in_cells_of(pixels: u32, shared: u32, shown: u32) -> u32 {
+    if shared == 0 || shown == 0 || shared == shown {
+        return pixels;
+    }
+    let scaled = u64::from(pixels) * u64::from(shown) / u64::from(shared);
+    u32::try_from(scaled).unwrap_or(u32::MAX).max(1)
+}
+
 fn build_texture(info: &ghostty::ImageInfo, pixels: &[u8]) -> Option<Arc<RenderImage>> {
     if info.width == 0 || info.height == 0 {
         return None;
@@ -239,7 +228,7 @@ fn build_texture(info: &ghostty::ImageInfo, pixels: &[u8]) -> Option<Arc<RenderI
 
 pub(super) fn enable(terminal: &mut ghostty::DisplayTerminal) {
     install_png_decoder();
-    if let Err(error) = terminal.enable_kitty_graphics(MAX_IMAGE_STORAGE_BYTES, MAX_COMMAND_BYTES) {
+    if let Err(error) = terminal.set_image_limits(ghostty::ImageLimits::SHARED) {
         log::warn!(
             target: "paneflow::terminal::kitty",
             "Kitty graphics could not be enabled: {error}"
@@ -304,7 +293,7 @@ mod tests {
             assert!(png.len() <= 1_024, "{} bytes", png.len());
 
             let before = crate::allocation_probe::allocated_bytes_on_this_thread();
-            let decoded = decode_png(&png);
+            let decoded = ghostty::decode_png(&png);
             let after = crate::allocation_probe::allocated_bytes_on_this_thread();
 
             assert!(decoded.is_none(), "{width}x{height} must be refused");
@@ -324,13 +313,13 @@ mod tests {
         terminal
             .feed(&red_image_command())
             .expect("image command must parse");
-        assert!(images.collect(&terminal).is_empty());
+        assert!(images.collect(&terminal, (8, 16)).is_empty());
 
         enable(&mut terminal);
         terminal
             .feed(&red_image_command())
             .expect("image command must parse");
-        let placements = images.collect(&terminal);
+        let placements = images.collect(&terminal, (8, 16));
         assert_eq!(placements.len(), 1, "got {placements:?}");
 
         let placement = &placements[0];
@@ -352,6 +341,20 @@ mod tests {
     }
 
     #[test]
+    fn an_image_covers_the_same_cells_when_the_window_uses_another_cell_size() {
+        let mut terminal = terminal();
+        enable(&mut terminal);
+        terminal.feed(&red_image_command()).expect("image");
+        let mut images = KittyImages::default();
+        let shared = images.collect(&terminal, (8, 16));
+        let larger = images.collect(&terminal, (16, 48));
+        assert_eq!(
+            (larger[0].width, larger[0].height),
+            (shared[0].width * 2, shared[0].height * 3)
+        );
+    }
+
+    #[test]
     fn the_texture_is_reused_across_frames_and_replaced_on_retransmission() {
         let mut terminal = terminal();
         enable(&mut terminal);
@@ -360,8 +363,8 @@ mod tests {
         terminal
             .feed(&red_image_command())
             .expect("image command must parse");
-        let first = images.collect(&terminal);
-        let second = images.collect(&terminal);
+        let first = images.collect(&terminal, (8, 16));
+        let second = images.collect(&terminal, (8, 16));
         assert!(
             Arc::ptr_eq(&first[0].image, &second[0].image),
             "an unchanged image must not be uploaded twice"
@@ -374,7 +377,7 @@ mod tests {
         terminal
             .feed(blue.as_bytes())
             .expect("retransmission must parse");
-        let third = images.collect(&terminal);
+        let third = images.collect(&terminal, (8, 16));
         let replaced = third
             .iter()
             .find(|placement| !Arc::ptr_eq(&placement.image, &first[0].image))
@@ -391,13 +394,13 @@ mod tests {
         terminal
             .feed(&red_image_command())
             .expect("image command must parse");
-        assert_eq!(images.collect(&terminal).len(), 1);
+        assert_eq!(images.collect(&terminal, (8, 16)).len(), 1);
 
         for _ in 0..60 {
             terminal.feed(b"\r\nfiller").expect("filler must parse");
         }
         assert!(
-            images.collect(&terminal).is_empty(),
+            images.collect(&terminal, (8, 16)).is_empty(),
             "an off-screen placement has nothing to draw"
         );
     }
@@ -462,10 +465,10 @@ mod tests {
             0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
             0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
         ];
-        let decoded = decode_png(&png).expect("a valid PNG must decode");
+        let decoded = ghostty::decode_png(&png).expect("a valid PNG must decode");
         assert_eq!((decoded.width, decoded.height), (1, 1));
         assert_eq!(decoded.rgba, vec![0xff, 0x00, 0x00, 0xff]);
 
-        assert!(decode_png(b"not a png").is_none());
+        assert!(ghostty::decode_png(b"not a png").is_none());
     }
 }

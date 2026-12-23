@@ -841,6 +841,9 @@ pub(super) fn restore_terminal_from_checkpoint(
         .map_err(|error| format!("history compression could not be applied: {error}"))?;
     decoder.set_scrollback_max_bytes(scrollback_byte_budget(max_scrollback));
     decoder
+        .set_image_limits(ghostty::ImageLimits::SHARED)
+        .map_err(|error| format!("image limits could not be applied: {error}"))?;
+    decoder
         .decode(ghostty::SnapshotRestore {
             cell_width: u32::from(size.cell_width.max(1)),
             cell_height: u32::from(size.cell_height.max(1)),
@@ -2417,17 +2420,19 @@ fn apply_host_stream_message(
                 .snapshot()
                 .map(|content| (content.cols, content.rows))
                 .ok();
-            if current == Some((usize::from(*cols), usize::from(*rows))) {
+            let shared = terminal.cell_size();
+            let (width, height) = if cell.width == 0 || cell.height == 0 {
+                shared
+            } else {
+                (u32::from(cell.width), u32::from(cell.height))
+            };
+            let grid = (usize::from(*cols), usize::from(*rows));
+            if current == Some(grid) && shared == (width, height) {
                 Ok(())
             } else {
-                window_size(TerminalWindowSize::new(
-                    usize::from(*cols),
-                    usize::from(*rows),
-                    cell.width.max(1),
-                    cell.height.max(1),
-                ))
-                .and_then(|size| terminal.resize(size))
-                .map_err(|error| error.to_string())
+                ghostty::WindowSize::new(grid.0, grid.1, width, height)
+                    .and_then(|size| terminal.resize(size))
+                    .map_err(|error| error.to_string())
             }
         }
         data_stream::StreamMessage::Clear => {
@@ -7427,6 +7432,133 @@ paneflow.bind('y','broken')
                 let _ = server.stop();
             }
         }
+    }
+
+    fn opened_view(attachment: &HostAttachment) -> GhosttySession {
+        let stream = attachment
+            .route
+            .open_stream(&attachment.session)
+            .expect("the stream of the view");
+        let (view, pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+        view.start_attached(
+            pending.with_timings(quick_reconnects()),
+            attachment.clone(),
+            stream,
+            1000,
+        )
+        .expect("the view attaches");
+        view.promote();
+        view
+    }
+
+    fn drawn_images(view: &GhosttySession) -> Vec<(i32, i32, u32, u32, Vec<u8>)> {
+        view.kitty_placements()
+            .iter()
+            .map(|placed| {
+                (
+                    placed.col,
+                    placed.row,
+                    placed.width,
+                    placed.height,
+                    placed.image.as_bytes(0).expect("one frame").to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    fn a_png_of_two_by_two(blue: u8) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, blue]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn a_program_shows_images_to(
+        host: &paneflow_host::SessionHost,
+        attachment: &HostAttachment,
+        folder: &std::path::Path,
+    ) {
+        use base64::Engine as _;
+
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let named = |path: &std::path::Path| encode(path.as_os_str().as_encoded_bytes());
+        let picture = folder.join("picture.png");
+        std::fs::write(&picture, a_png_of_two_by_two(20)).unwrap();
+        let temporary = tempfile::Builder::new()
+            .prefix("tty-graphics-protocol-")
+            .tempfile()
+            .unwrap()
+            .into_temp_path();
+        std::fs::write(&temporary, [255, 0, 30, 255].repeat(4)).unwrap();
+        let runs = |name: &str, text: &str| {
+            let command = print_file(folder, name, text);
+            host.input(
+                &attachment.session,
+                None,
+                format!("{command}\r").into_bytes(),
+            )
+            .expect("the shell reads a command");
+        };
+        let early = opened_view(attachment);
+        let at = "\x1b[2J\x1b[2;3H";
+        let shown = [
+            (
+                "stream",
+                10,
+                format!("a=T,f=100,i=1,q=2;{}", encode(&a_png_of_two_by_two(10))),
+            ),
+            (
+                "file",
+                20,
+                format!("a=T,f=100,t=f,i=2,q=2;{}", named(&picture)),
+            ),
+            (
+                "temporary",
+                30,
+                format!("a=T,f=32,s=2,v=2,t=t,i=3,q=2;{}", named(&temporary)),
+            ),
+        ];
+        for (name, blue, command) in shown {
+            runs(name, &format!("{at}\x1b_G{command}\x1b\\"));
+            let image = [blue, 0, 255, 255].repeat(4);
+            eventually_or_else(
+                || format!("{name}: the window draws {:?}", drawn_images(&early)),
+                || matches!(&drawn_images(&early)[..], [only] if only.4 == image),
+            );
+            let late = opened_view(attachment);
+            eventually_or_else(
+                || format!("{name}: a later window draws {:?}", drawn_images(&late)),
+                || drawn_images(&late) == drawn_images(&early),
+            );
+            runs("delete", "\x1b_Ga=d,d=A,q=2\x1b\\");
+            for (view, whose) in [(&early, "first"), (&late, "later")] {
+                eventually_or_else(
+                    || format!("{name}: the {whose} window keeps a deleted image"),
+                    || drawn_images(view).is_empty(),
+                );
+            }
+            let after = opened_view(attachment);
+            assert!(drawn_images(&after).is_empty(), "{name}");
+            late.shutdown();
+            after.shutdown();
+        }
+        assert!(!temporary.exists(), "the server takes the temporary file");
+        assert!(picture.exists());
+        early.shutdown();
+    }
+
+    #[test]
+    fn every_window_draws_the_images_a_program_sends_or_names_by_a_file() {
+        let shell = HostedShell::open(paneflow_host::HostTimings::default());
+        a_program_shows_images_to(&shell.host, &shell.attachment, shell.home.path());
+    }
+
+    #[test]
+    fn a_window_draws_the_images_of_a_terminal_on_another_server() {
+        let tapped = TappedHost::open();
+        a_program_shows_images_to(&tapped.host, &tapped.attachment, tapped._home.path());
     }
 
     fn filler(bytes: usize) -> String {
