@@ -703,8 +703,18 @@ impl Link {
         payload: Value,
         timeout: Duration,
     ) -> Result<Option<Value>, LinkError> {
+        self.call_sent_by_if_supported(method, payload, None, timeout)
+    }
+
+    pub fn call_sent_by_if_supported(
+        &self,
+        method: &str,
+        payload: Value,
+        send_by: Option<Instant>,
+        timeout: Duration,
+    ) -> Result<Option<Value>, LinkError> {
         let required = self.required_revision(method, &payload);
-        match self.send_request(method, payload, timeout, None, required) {
+        match self.send_request(method, payload, timeout, send_by, required) {
             Err(error)
                 if matches!(error.code.as_str(), "revision_too_low" | "method_not_found") =>
             {

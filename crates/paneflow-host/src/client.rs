@@ -149,6 +149,20 @@ enum Transport {
     Control(paneflow_wire::link::Link),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ServerClock {
+    ms: u64,
+    heard_at: Instant,
+}
+
+impl ServerClock {
+    fn at(&self, instant: Instant) -> u64 {
+        let ahead = instant.saturating_duration_since(self.heard_at);
+        self.ms
+            .saturating_add(u64::try_from(ahead.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
 pub struct HostClient {
     transport: Transport,
     next_id: u64,
@@ -361,6 +375,78 @@ impl HostClient {
                 .map_err(|error| control_error(link.endpoint(), error));
         }
         self.call_within(method, params, REQUEST_DEADLINE)
+    }
+
+    pub fn type_keys(
+        &mut self,
+        keys: &mut paneflow_api::methods::host::ClientKeysParams,
+        clock: &mut Option<ServerClock>,
+    ) -> Result<Option<Vec<Result<Value, HostClientError>>>, HostClientError> {
+        if clock.is_none() {
+            let typed = std::mem::take(&mut keys.keys);
+            let read = self.call_keys(keys, clock);
+            keys.keys = typed;
+            if read?.is_none() {
+                return Ok(None);
+            }
+        }
+        for _ in 0..2 {
+            let given_up_at = Instant::now() + REQUEST_DEADLINE;
+            keys.run_by = clock.map(|clock| clock.at(given_up_at));
+            match self.call_keys(keys, clock)? {
+                Some(answers) if answers.is_empty() => {}
+                answers => return Ok(answers),
+            }
+        }
+        Ok(Some(Vec::new()))
+    }
+
+    fn call_keys(
+        &mut self,
+        keys: &paneflow_api::methods::host::ClientKeysParams,
+        clock: &mut Option<ServerClock>,
+    ) -> Result<Option<Vec<Result<Value, HostClientError>>>, HostClientError> {
+        const METHOD: &str = "client.keys";
+        let params = to_value(keys)?;
+        let reply = if let Transport::Control(link) = &self.transport {
+            link.call_sent_by_if_supported(METHOD, params, self.until, REQUEST_DEADLINE)
+                .map_err(|error| control_error(link.endpoint(), error))?
+        } else {
+            match self.call(METHOD, params) {
+                Err(error) if error.code() == Some(protocol::ERR_METHOD_NOT_FOUND) => None,
+                reply => Some(reply?),
+            }
+        };
+        let Some(mut reply) = reply else {
+            return Ok(None);
+        };
+        let heard_at = Instant::now();
+        let (Value::Array(answers), Some(ms)) =
+            (reply["answers"].take(), reply["clock_ms"].as_u64())
+        else {
+            return Err(HostClientError::Protocol(format!(
+                "{METHOD} answered without its answers or its clock"
+            )));
+        };
+        *clock = Some(ServerClock { ms, heard_at });
+        if answers.len() > keys.keys.len() {
+            return Err(HostClientError::Protocol(format!(
+                "{METHOD} gave {} answers for {} keys",
+                answers.len(),
+                keys.keys.len()
+            )));
+        }
+        Ok(Some(
+            answers
+                .into_iter()
+                .map(|answer| match answer.get("error") {
+                    Some(error) if !error.is_null() => {
+                        Err(control_refusal(LinkError::of_response(error)))
+                    }
+                    _ => Ok(answer),
+                })
+                .collect(),
+        ))
     }
 
     pub fn shut_down(&mut self, params: Value) -> Result<Value, HostClientError> {
@@ -801,16 +887,20 @@ fn legacy_code(error: &paneflow_wire::link::LinkError) -> i64 {
     })
 }
 
+fn control_refusal(error: paneflow_wire::link::LinkError) -> HostClientError {
+    HostClientError::Rpc {
+        code: legacy_code(&error),
+        message: error.message,
+        data: error.data.map(|data| *data),
+    }
+}
+
 fn control_error(
     endpoint: &paneflow_wire::Endpoint,
     error: paneflow_wire::link::LinkError,
 ) -> HostClientError {
     if !error.is_transport() {
-        return HostClientError::Rpc {
-            code: legacy_code(&error),
-            message: error.message,
-            data: error.data.map(|data| *data),
-        };
+        return control_refusal(error);
     }
     let kind = match error.code.as_str() {
         paneflow_wire::link::TIMED_OUT => io::ErrorKind::TimedOut,

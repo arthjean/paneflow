@@ -2,6 +2,8 @@ use super::*;
 
 use std::sync::Weak;
 
+use paneflow_api::methods::host::{ClientKeysParams, KeyInCall, MAX_KEYS_PER_CALL};
+use paneflow_host::client::ServerClock;
 use paneflow_host::data_stream::{
     self, CLOSE_STREAM_ENDED as CLOSE_STREAM_DONE, DataStream, InbandScanner, Piece, StreamRead,
 };
@@ -13,6 +15,9 @@ const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
 const CONTROL_REQUEST_SLOTS: usize = 64;
+const TYPED_KEY_SLOTS: usize = 512;
+const KEPT_FREE_SLOTS: usize = 64;
+const KEYS_CALL_BYTES: usize = 256 * 1024;
 const ABANDONED_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 const ABANDONED_STREAM_RETRY: Duration = Duration::from_millis(50);
 
@@ -106,8 +111,62 @@ impl ReconnectBackoff {
     }
 }
 
+struct QueuedKey {
+    typed: Box<TypedKey>,
+    queued: Instant,
+    kept_from_the_program: bool,
+}
+
+impl QueuedKey {
+    fn new(typed: Box<TypedKey>, queued: Instant) -> Self {
+        Self {
+            typed,
+            queued,
+            kept_from_the_program: false,
+        }
+    }
+
+    fn pressed(&self) -> bool {
+        pressed(&self.typed.params)
+    }
+
+    fn name(&self) -> &str {
+        &self.typed.params.key.key
+    }
+
+    fn returns_unless_bound(&self) -> bool {
+        matches!(self.typed.bottom_return, BottomReturn::UnlessBound(_))
+    }
+
+    fn goes_to_the_same_surface(&self, other: &Self) -> bool {
+        let target = |key: &Self| {
+            let params = &key.typed.params;
+            (
+                params.workspace_id,
+                params.surface_id,
+                params.window_id,
+                params.option_as_meta,
+            )
+        };
+        target(self) == target(other)
+    }
+}
+
+struct KeyToSend {
+    key: QueuedKey,
+    with_its_press: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyInRun {
+    PressedInTheProgram,
+    PressedWhereTheServerDecides,
+    Released,
+}
+
 enum ControlRequest {
     Key(Box<TypedKey>, Instant),
+    Keys(VecDeque<QueuedKey>),
     Surface(EventParams, BottomReturn, Instant),
     Input(Vec<u8>, InputOrigin, Instant),
     BindRuntime(Option<&'static str>),
@@ -154,11 +213,7 @@ fn pasted(params: &EventParams) -> bool {
 
 impl ControlRequest {
     fn acts_on_the_pane(&self) -> bool {
-        match self {
-            Self::Key(key, _) => pressed(&key.params) && !key.params.shortcut_only,
-            Self::Claim(_) | Self::Touch(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::Claim(_) | Self::Touch(_))
     }
 
     fn typed_by_the_user(&self) -> bool {
@@ -170,14 +225,17 @@ impl ControlRequest {
         }
     }
 
+    fn pastes(&self) -> bool {
+        matches!(self, Self::Surface(params, ..) if pasted(params))
+    }
+
     fn loss_notices(&self) -> &'static LossNotices {
-        LossNotices::of(matches!(self, Self::Surface(params, ..) if pasted(params)))
+        LossNotices::of(self.pastes())
     }
 
     fn queued_at(&self) -> Option<Instant> {
         match self {
-            Self::Key(_, queued)
-            | Self::Surface(_, _, queued)
+            Self::Surface(_, _, queued)
             | Self::Input(_, _, queued)
             | Self::Claim(queued)
             | Self::Touch(queued) => Some(*queued),
@@ -187,7 +245,40 @@ impl ControlRequest {
 
     fn deadline(&self, budget: Duration, answered: Option<Instant>) -> Option<Instant> {
         self.queued_at()
-            .map(|queued| answered.map_or(queued, |at| at.max(queued)) + budget)
+            .map(|queued| deadline_of(queued, budget, answered))
+    }
+}
+
+fn deadline_of(queued: Instant, budget: Duration, answered: Option<Instant>) -> Instant {
+    answered.map_or(queued, |at| at.max(queued)) + budget
+}
+
+#[derive(Clone, Default)]
+struct Waiting {
+    keys: Arc<AtomicUsize>,
+    others: Arc<AtomicUsize>,
+}
+
+impl Waiting {
+    fn slots(&self, request: &ControlRequest) -> Option<(&AtomicUsize, usize)> {
+        match request {
+            ControlRequest::Key(key, _) => {
+                let always = !pressed(&key.params) || interrupts(&key.params.key);
+                let room = if always { usize::MAX } else { TYPED_KEY_SLOTS };
+                Some((&self.keys, room))
+            }
+            ControlRequest::Surface(..)
+            | ControlRequest::Input(..)
+            | ControlRequest::Claim(_)
+            | ControlRequest::Touch(_) => Some((&self.others, CONTROL_REQUEST_SLOTS)),
+            _ => None,
+        }
+    }
+
+    fn left(&self, request: &ControlRequest) {
+        if let Some((waiting, _)) = self.slots(request) {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -401,13 +492,13 @@ pub(super) struct LossNotices {
 }
 
 const TYPING_LOST: LossNotices = LossNotices {
-    not_sent: "Some of what you typed did not reach the terminal. Check the line before you press Enter.",
-    unconfirmed: "Some of what you typed may not have reached the terminal. Check the line before you press Enter.",
+    not_sent: "Some of what you typed did not reach the terminal. Until you pause for a second, only shortcuts and Ctrl+C work. Check the screen before you go on.",
+    unconfirmed: "Some of what you typed may not have reached the terminal. Until you pause for a second, only shortcuts and Ctrl+C work. Check the screen before you go on.",
 };
 
 const PASTE_LOST: LossNotices = LossNotices {
-    not_sent: "Your paste did not reach the terminal. Check the line before you paste it again.",
-    unconfirmed: "Your paste may not have reached the terminal. Check the line before you paste it again.",
+    not_sent: "Your paste did not reach the terminal. Check the screen before you paste it again.",
+    unconfirmed: "Your paste may not have reached the terminal. Check the screen before you paste it again.",
 };
 
 impl LossNotices {
@@ -416,11 +507,15 @@ impl LossNotices {
     }
 }
 
+const TYPING_IS_BACK: &str =
+    "You can type again. Some of what you typed before may be missing: check the screen.";
+
 const NOT_ATTACHED: &str = "the session is not attached; input discarded";
+const BEHIND_A_LOSS: &str = "earlier input was lost; discarded until the typing pauses";
 
 const LOSS_NOTICE_ON_SCREEN: Duration = Duration::from_millis(
     crate::app::constants::TOAST_ENTER_MS
-        + crate::app::constants::TOAST_HOLD_MS
+        + crate::app::constants::NOTICE_HOLD_MS
         + crate::app::constants::TOAST_EXIT_MS,
 );
 
@@ -450,6 +545,10 @@ fn lock_losses_shown(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn may_have_run(error: &HostClientError) -> bool {
+    error.is_connection_loss() || error.code() == Some(paneflow_host::protocol::ERR_DEADLINE)
+}
+
 fn refuse_after_call(
     inner: &SessionInner,
     input_kind: &'static str,
@@ -457,9 +556,7 @@ fn refuse_after_call(
     by_the_user: bool,
     lost: &LossNotices,
 ) {
-    let unconfirmed =
-        error.is_connection_loss() || error.code() == Some(paneflow_host::protocol::ERR_DEADLINE);
-    let notice = if unconfirmed {
+    let notice = if may_have_run(error) {
         lost.unconfirmed
     } else {
         lost.not_sent
@@ -474,14 +571,30 @@ fn refuse_after_call(
 }
 
 fn input_delivered(inner: &SessionInner) {
-    lock_losses_shown(inner).clear();
+    if lock_typing_gap(inner).is_open() {
+        return;
+    }
+    let mut typing_was_off = false;
+    for (notice, at) in lock_losses_shown(inner).drain(..) {
+        let on_screen = at.elapsed() < LOSS_NOTICE_ON_SCREEN;
+        if on_screen && [TYPING_LOST.not_sent, TYPING_LOST.unconfirmed].contains(&notice) {
+            typing_was_off = true;
+            let _ = inner
+                .events_tx
+                .unbounded_send(GhosttyUiEvent::HostNoticeOver(notice));
+        }
+    }
+    if typing_was_off {
+        let _ = inner
+            .events_tx
+            .unbounded_send(GhosttyUiEvent::HostNotice(TYPING_IS_BACK.to_owned()));
+    }
 }
 
 struct ControlLink {
     tx: Arc<SyncSender<ControlRequest>>,
     window_resize_waits: Arc<AtomicBool>,
-    typed_waiting: Arc<AtomicUsize>,
-    overflowed: AtomicBool,
+    waiting: Waiting,
 }
 
 impl ControlLink {
@@ -491,15 +604,18 @@ impl ControlLink {
         inner: Arc<SessionInner>,
         timings: &RuntimeTimings,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = sync_channel::<ControlRequest>(CONTROL_REQUEST_SLOTS);
+        let (tx, rx) = sync_channel::<ControlRequest>(
+            CONTROL_REQUEST_SLOTS + TYPED_KEY_SLOTS + KEPT_FREE_SLOTS,
+        );
         let tx = Arc::new(tx);
         let mut control = HostControl::new(attachment, Arc::downgrade(&tx)).timed(timings);
-        let typed_waiting = Arc::new(AtomicUsize::new(0));
-        let still_waiting = Arc::clone(&typed_waiting);
+        let waiting = Waiting::default();
+        let still_waiting = waiting.clone();
         std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
                 let (inner, link) = (&inner, &link);
+                let mut behind_the_keys = None;
                 loop {
                     if control.gone
                         && matches!(
@@ -512,8 +628,13 @@ impl ControlLink {
                         ));
                         break;
                     }
-                    let request = if control.stalled {
-                        control.recover(link, inner);
+                    let request = if let Some(request) = behind_the_keys.take() {
+                        request
+                    } else if control.stalled || !control.owed_releases.is_empty() {
+                        if control.stalled {
+                            control.recover(link, inner);
+                        }
+                        control.send_owed_releases(link, inner);
                         match rx.recv_timeout(control.retry) {
                             Ok(request) => request,
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
@@ -528,12 +649,29 @@ impl ControlLink {
                     if !link.attached.load(Ordering::Acquire) && link.ended().is_some() {
                         break;
                     }
-                    let typed = request.typed_by_the_user();
-                    let goes_on = control.serve(link, inner, request);
-                    if typed {
-                        still_waiting.fetch_sub(1, Ordering::AcqRel);
-                    }
-                    if !goes_on {
+                    still_waiting.left(&request);
+                    let request = match request {
+                        ControlRequest::Key(key, queued) => {
+                            let mut keys = VecDeque::from([QueuedKey::new(key, queued)]);
+                            while keys.len() < MAX_KEYS_PER_CALL
+                                && let Ok(next) = rx.try_recv()
+                            {
+                                match next {
+                                    ControlRequest::Key(key, queued) => {
+                                        still_waiting.keys.fetch_sub(1, Ordering::AcqRel);
+                                        keys.push_back(QueuedKey::new(key, queued));
+                                    }
+                                    other => {
+                                        behind_the_keys = Some(other);
+                                        break;
+                                    }
+                                }
+                            }
+                            ControlRequest::Keys(keys)
+                        }
+                        request => request,
+                    };
+                    if !control.serve(link, inner, request) {
                         break;
                     }
                 }
@@ -541,8 +679,7 @@ impl ControlLink {
         Ok(Self {
             tx,
             window_resize_waits: Arc::default(),
-            typed_waiting,
-            overflowed: AtomicBool::new(false),
+            waiting,
         })
     }
 
@@ -560,33 +697,47 @@ impl ControlLink {
         );
     }
 
-    fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
-        let typed = request.typed_by_the_user();
-        let lost = request.loss_notices();
-        if typed {
-            let behind_a_loss = self.overflowed.load(Ordering::Acquire)
-                && self.typed_waiting.load(Ordering::Acquire) > 0;
-            if behind_a_loss {
-                let error = "earlier input found the queue full; discarded to keep the order";
-                refuse_input(inner, "host", error, lost.not_sent);
-                return;
-            }
-            self.overflowed.store(false, Ordering::Release);
-            self.typed_waiting.fetch_add(1, Ordering::AcqRel);
+    fn queue(&self, request: ControlRequest) -> Result<(), Box<TrySendError<ControlRequest>>> {
+        let Some((waiting, room)) = self.waiting.slots(&request) else {
+            return self.tx.try_send(request).map_err(Box::new);
+        };
+        if waiting.load(Ordering::Acquire) >= room {
+            return Err(Box::new(TrySendError::Full(request)));
         }
-        match self.tx.try_send(request) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
+        waiting.fetch_add(1, Ordering::AcqRel);
+        self.tx.try_send(request).map_err(|refused| {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+            Box::new(refused)
+        })
+    }
+
+    fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
+        let Err(refused) = self.queue(request) else {
+            return;
+        };
+        match *refused {
+            TrySendError::Full(request) => {
                 let error = "the host control queue is full; input discarded before it was sent";
-                if typed {
-                    self.typed_waiting.fetch_sub(1, Ordering::AcqRel);
-                    self.overflowed.store(true, Ordering::Release);
-                    refuse_input(inner, "host", error, lost.not_sent);
-                } else {
+                if !request.typed_by_the_user() {
                     reject_input(inner, "host", error);
+                    return;
                 }
+                {
+                    let mut gap = lock_typing_gap(inner);
+                    match &request {
+                        ControlRequest::Key(key, _) => {
+                            gap.open(key.typed_at, false);
+                            gap.keep_out(&key.params.key);
+                        }
+                        other => gap.open(
+                            other.queued_at().unwrap_or_else(Instant::now),
+                            other.pastes(),
+                        ),
+                    }
+                }
+                refuse_input(inner, "host", error, request.loss_notices().not_sent);
             }
-            Err(TrySendError::Disconnected(_)) => reject_input(
+            TrySendError::Disconnected(_) => reject_input(
                 inner,
                 "host",
                 "the host control link is closed; input discarded",
@@ -626,7 +777,7 @@ impl ControlLink {
     }
 
     fn claim(&self, act: ClaimAct) {
-        let _ = self.tx.try_send(match act {
+        let _ = self.queue(match act {
             ClaimAct::Discrete => ControlRequest::Claim(Instant::now()),
             ClaimAct::Repeated => ControlRequest::Touch(Instant::now()),
             ClaimAct::WindowResize => {
@@ -747,7 +898,9 @@ struct HostControl {
     appearance_unsupported: bool,
     keys_down: KeysDown,
     returned_after: Option<UserScroll>,
-    input_lost_at: Option<Instant>,
+    one_key_per_call_on: Option<u64>,
+    server_clock: Option<ServerClock>,
+    owed_releases: VecDeque<QueuedKey>,
 }
 
 #[derive(Default)]
@@ -773,8 +926,35 @@ impl KeysDown {
         }
     }
 
-    fn released_in_the_window(&mut self, key: &str) -> bool {
-        self.0.remove(key) == Some(KeySeenBy::Window)
+    fn seen_by(&self, key: &str) -> Option<KeySeenBy> {
+        self.0.get(key).copied()
+    }
+
+    fn released(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+}
+
+fn one_call(
+    run: &[KeyToSend],
+    attachment: paneflow_api::methods::host::SurfaceAttachment,
+) -> ClientKeysParams {
+    let target = &run[0].key.typed.params;
+    ClientKeysParams {
+        window_id: target.window_id,
+        workspace_id: target.workspace_id,
+        surface_id: target.surface_id,
+        attachment: Some(attachment),
+        option_as_meta: target.option_as_meta,
+        run_by: None,
+        keys: run
+            .iter()
+            .map(|sent| KeyInCall {
+                key: sent.key.typed.params.key.clone(),
+                shortcut_only: sent.key.typed.params.shortcut_only,
+                with_its_press: sent.with_its_press,
+            })
+            .collect(),
     }
 }
 
@@ -799,22 +979,10 @@ impl HostControl {
             appearance_unsupported: false,
             keys_down: KeysDown::default(),
             returned_after: None,
-            input_lost_at: None,
+            one_key_per_call_on: None,
+            server_clock: None,
+            owed_releases: VecDeque::new(),
         }
-    }
-
-    fn note_input_loss(&mut self, by_the_user: bool) {
-        if by_the_user {
-            self.input_lost_at = Some(Instant::now());
-        }
-    }
-
-    fn typed_before_a_loss(&self, request: &ControlRequest) -> bool {
-        let may_write = match request {
-            ControlRequest::Key(key, _) => !key.params.shortcut_only,
-            _ => true,
-        };
-        may_write && request.typed_by_the_user() && request.queued_at() <= self.input_lost_at
     }
 
     fn timed(mut self, timings: &RuntimeTimings) -> Self {
@@ -1004,42 +1172,288 @@ impl HostControl {
             || (self.client.is_none() && self.backing_off())
     }
 
-    fn send_key(&mut self, inner: &SessionInner, link: &HostLinkShared, key: TypedKey) {
-        let TypedKey {
-            mut params,
-            bottom_return,
-            selection_generation,
-        } = key;
-        let pressed = pressed(&params);
-        if !pressed && self.keys_down.released_in_the_window(&params.key.key) {
+    fn stands_behind_a_loss(&self, inner: &SessionInner, request: &ControlRequest) -> bool {
+        let Some(queued) = request.queued_at().filter(|_| request.typed_by_the_user()) else {
+            return false;
+        };
+        let mut gap = lock_typing_gap(inner);
+        if request.pastes() {
+            gap.refuses_paste(queued)
+        } else {
+            gap.refuses_text(queued)
+        }
+    }
+
+    fn send_the_size_after_a_reattach(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        if link.resize_after_reconnect.swap(false, Ordering::AcqRel) {
+            self.until = None;
+            self.resize(link, inner, ResizeCause::Attach);
+        }
+    }
+
+    fn serve_keys(
+        &mut self,
+        link: &HostLinkShared,
+        inner: &SessionInner,
+        mut keys: VecDeque<QueuedKey>,
+    ) {
+        while !keys.is_empty() {
+            self.send_the_size_after_a_reattach(link, inner);
+            let run = self.next_run(link, inner, &mut keys);
+            let Some(first) = run.first() else {
+                continue;
+            };
+            self.until = Some(deadline_of(first.key.queued, self.budget, self.answered));
+            if run
+                .iter()
+                .any(|sent| sent.key.pressed() && !sent.key.typed.params.shortcut_only)
+            {
+                self.claim(link, inner, false);
+            }
+            let answers_from_here =
+                first.key.returns_unless_bound() && self.server_is_out_of_reach();
+            if !self.owed_releases.is_empty()
+                && !answers_from_here
+                && self.lane(inner, link).is_some()
+            {
+                self.send_owed_releases(link, inner);
+            }
+            self.send_run(link, inner, run, &mut keys);
+            if self.client.is_some() {
+                self.answered = Some(Instant::now());
+            }
+        }
+    }
+
+    fn owe_release(&mut self, key: QueuedKey) {
+        self.owed_releases.retain(|owed| owed.name() != key.name());
+        self.owed_releases.push_back(key);
+    }
+
+    fn send_owed_releases(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        if self.gone || link.ended().is_some() {
+            self.owed_releases.clear();
+        }
+        if self.owed_releases.is_empty() || self.stalled {
             return;
         }
-        params.attachment = Some(self.surface_attachment());
-        let returns_unless_bound = matches!(bottom_return, BottomReturn::UnlessBound(_));
-        if let BottomReturn::UnlessBound(typed_after) = bottom_return
+        let asked = self.until.replace(Instant::now() + self.budget);
+        if self.client(link).is_some() {
+            let mut releases = std::mem::take(&mut self.owed_releases);
+            while self.owed_releases.is_empty()
+                && let Some(first) = releases.pop_front()
+            {
+                let mut run = vec![first];
+                while run.len() < self.keys_per_call()
+                    && let Some(next) =
+                        releases.pop_front_if(|next| run[0].goes_to_the_same_surface(next))
+                {
+                    run.push(next);
+                }
+                let run = run
+                    .into_iter()
+                    .map(|key| KeyToSend {
+                        key,
+                        with_its_press: false,
+                    })
+                    .collect();
+                self.send_run(link, inner, run, &mut releases);
+            }
+            self.owed_releases.append(&mut releases);
+        }
+        self.until = asked;
+    }
+
+    fn keys_per_call(&self) -> usize {
+        let connection = self.known_link.as_ref().map(Link::connections);
+        if connection.is_some() && connection == self.one_key_per_call_on {
+            1
+        } else {
+            MAX_KEYS_PER_CALL
+        }
+    }
+
+    fn next_run(
+        &mut self,
+        link: &HostLinkShared,
+        inner: &SessionInner,
+        keys: &mut VecDeque<QueuedKey>,
+    ) -> Vec<KeyToSend> {
+        let most = self.keys_per_call();
+        let mut run: Vec<KeyToSend> = Vec::new();
+        let mut in_run = std::collections::HashMap::new();
+        let mut bytes = 0;
+        while run.len() < most
+            && let Some(mut key) = keys.pop_front()
+        {
+            self.write_an_end_typed_on_the_way_to_the_bottom(&mut key.typed);
+            let size = key_input_bytes(&key.typed.params);
+            if let Some(first) = run.first()
+                && (key.returns_unless_bound()
+                    || first.key.returns_unless_bound()
+                    || !first.key.goes_to_the_same_surface(&key)
+                    || bytes + size > KEYS_CALL_BYTES)
+            {
+                keys.push_front(key);
+                break;
+            }
+            let name = key.name().to_owned();
+            if !key.pressed() {
+                let with_its_press = match in_run.insert(name, KeyInRun::Released) {
+                    Some(KeyInRun::PressedWhereTheServerDecides) => true,
+                    Some(_) => false,
+                    None => match self.keys_down.seen_by(key.name()) {
+                        Some(KeySeenBy::Program) => false,
+                        Some(KeySeenBy::Window) => {
+                            self.keys_down.released(key.name());
+                            continue;
+                        }
+                        None if lock_typing_gap(inner).kept_out(&key.typed.params.key) => continue,
+                        None => false,
+                    },
+                };
+                bytes += size;
+                run.push(KeyToSend {
+                    key,
+                    with_its_press,
+                });
+                continue;
+            }
+            let mut ends_the_run = key.returns_unless_bound();
+            if !key.typed.params.shortcut_only {
+                let mut gap = lock_typing_gap(inner);
+                let passage = gap.passage_of_key(&key.typed.params.key, key.typed.typed_at);
+                ends_the_run |= gap.is_open() && interrupts(&key.typed.params.key);
+                drop(gap);
+                match passage {
+                    Passage::Free => {}
+                    Passage::ShortcutOnly => {
+                        key.kept_from_the_program = true;
+                        key.typed.params.shortcut_only = true;
+                        key.typed.bottom_return = BottomReturn::NotNeeded;
+                    }
+                    Passage::Refused => {
+                        self.keys_down
+                            .answered(&key.typed.params.key, KeySeenBy::Window);
+                        self.refuse_unsent(inner, link, "key", BEHIND_A_LOSS, true, &TYPING_LOST);
+                        continue;
+                    }
+                }
+            }
+            let earlier = in_run.get(&name).copied();
+            let in_the_program = match earlier {
+                Some(KeyInRun::PressedInTheProgram) => true,
+                Some(_) => false,
+                None => self.keys_down.seen_by(&name) == Some(KeySeenBy::Program),
+            };
+            in_run.insert(
+                name,
+                if in_the_program {
+                    KeyInRun::PressedInTheProgram
+                } else {
+                    KeyInRun::PressedWhereTheServerDecides
+                },
+            );
+            bytes += size;
+            run.push(KeyToSend {
+                key,
+                with_its_press: false,
+            });
+            if ends_the_run {
+                break;
+            }
+        }
+        run
+    }
+
+    fn send_run(
+        &mut self,
+        link: &HostLinkShared,
+        inner: &SessionInner,
+        mut run: Vec<KeyToSend>,
+        keys: &mut VecDeque<QueuedKey>,
+    ) {
+        if let BottomReturn::UnlessBound(typed_after) = run[0].key.typed.bottom_return
             && (self.server_is_out_of_reach() || self.lane(inner, link).is_none())
         {
-            self.keys_down.answered(&params.key, KeySeenBy::Window);
+            self.keys_down
+                .answered(&run[0].key.typed.params.key, KeySeenBy::Window);
             self.return_to_bottom(inner, typed_after);
             return;
         }
+        let attachment = self.surface_attachment();
+        let one_key_per_call = self.keys_per_call() == 1;
+        let mut clock = self.server_clock;
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unsent(inner, link, "key", NOT_ATTACHED, pressed, &TYPING_LOST);
+            self.run_lost(inner, link, run, None);
             return;
         };
-        let answer = client.call("client.key", serde_json::json!(params));
+        let answers = if one_key_per_call && let [only] = run.as_mut_slice() {
+            only.key.typed.params.attachment = Some(attachment);
+            match client.call("client.key", serde_json::json!(only.key.typed.params)) {
+                Err(error) if may_have_run(&error) => Err(error),
+                answer => Ok(Some(vec![answer])),
+            }
+        } else {
+            client.type_keys(&mut one_call(&run, attachment), &mut clock)
+        };
+        self.server_clock = clock;
+        match answers {
+            Ok(Some(answers)) if answers.is_empty() => self.run_lost(inner, link, run, None),
+            Ok(Some(answers)) => {
+                let left = run.split_off(answers.len());
+                for sent in left.into_iter().rev() {
+                    keys.push_front(sent.key);
+                }
+                let mut owner = None;
+                for (sent, answer) in run.into_iter().zip(answers) {
+                    owner = self.key_answered(inner, link, sent.key, answer).or(owner);
+                }
+                if let Some(owner) = owner {
+                    self.owned_elsewhere(link, inner, &owner);
+                }
+            }
+            Ok(None) => {
+                self.one_key_per_call_on = self.known_link.as_ref().map(Link::connections);
+                for sent in run.into_iter().rev() {
+                    keys.push_front(sent.key);
+                }
+            }
+            Err(error) => self.run_lost(inner, link, run, Some(&error)),
+        }
+    }
+
+    fn key_answered(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        key: QueuedKey,
+        answer: Result<serde_json::Value, HostClientError>,
+    ) -> Option<String> {
+        let pressed = key.pressed();
+        let typed_unless_bound = key.returns_unless_bound();
+        let TypedKey {
+            params,
+            bottom_return,
+            selection_generation,
+            typed_at,
+        } = *key.typed;
         let (bound, written) = match &answer {
             Ok(reply) => (reply["bound"] == true, reply["written"] == true),
             Err(error) => (error.is_action_failure(), false),
         };
-        self.keys_down.answered(
-            &params.key,
-            if bound || returns_unless_bound {
-                KeySeenBy::Window
-            } else {
-                KeySeenBy::Program
-            },
-        );
+        if pressed {
+            self.keys_down.answered(
+                &params.key,
+                if bound || params.shortcut_only {
+                    KeySeenBy::Window
+                } else {
+                    KeySeenBy::Program
+                },
+            );
+        } else {
+            self.keys_down.released(&params.key.key);
+        }
         match bottom_return {
             BottomReturn::WhenWritten(typed_after) if written => {
                 self.return_to_bottom(inner, typed_after);
@@ -1050,20 +1464,77 @@ impl HostControl {
             _ => {}
         }
         match answer {
-            Ok(reply) => {
-                input_delivered(inner);
-                if pressed && written {
-                    drop_selection_typed_over(inner, selection_generation);
+            Ok(_) if key.kept_from_the_program => {
+                if !bound {
+                    self.refuse_unsent(inner, link, "key", BEHIND_A_LOSS, true, &TYPING_LOST);
                 }
-                if let Some(owner) = reply["owner"].as_str().filter(|_| pressed) {
-                    self.owned_elsewhere(link, inner, owner);
+                None
+            }
+            Ok(mut reply) => {
+                if !pressed {
+                    return None;
+                }
+                if written {
+                    drop_selection_typed_over(inner, selection_generation);
+                    if interrupts(&params.key) {
+                        lock_typing_gap(inner).line_dropped(typed_at);
+                    }
+                }
+                input_delivered(inner);
+                match reply["owner"].take() {
+                    serde_json::Value::String(owner) => Some(owner),
+                    _ => None,
                 }
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                let typed = pressed && !returns_unless_bound;
-                self.note_input_loss(typed && !error.is_action_failure());
+                let typed = pressed && !typed_unless_bound;
+                if typed && !error.is_action_failure() {
+                    lock_typing_gap(inner).open(typed_at, false);
+                }
                 refuse_after_call(inner, "key", &error, typed, &TYPING_LOST);
+                None
+            }
+        }
+    }
+
+    fn run_lost(
+        &mut self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        run: Vec<KeyToSend>,
+        error: Option<&HostClientError>,
+    ) {
+        if let Some(error) = error {
+            self.note_input_failure(error);
+        }
+        let ran = error.is_some_and(may_have_run);
+        for KeyToSend { key, .. } in run {
+            if !key.pressed() {
+                let seen_by = self.keys_down.seen_by(key.name());
+                self.keys_down.released(key.name());
+                if seen_by != Some(KeySeenBy::Window) {
+                    self.owe_release(key);
+                }
+                continue;
+            }
+            let params = &key.typed.params;
+            let seen_by = if ran && !params.shortcut_only {
+                KeySeenBy::Program
+            } else {
+                KeySeenBy::Window
+            };
+            self.keys_down.answered(&params.key, seen_by);
+            let typed = if let BottomReturn::UnlessBound(typed_after) = key.typed.bottom_return {
+                self.return_to_bottom(inner, typed_after);
+                false
+            } else {
+                lock_typing_gap(inner).open(key.typed.typed_at, false);
+                true
+            };
+            match error {
+                Some(error) => refuse_after_call(inner, "key", error, typed, &TYPING_LOST),
+                None => self.refuse_unsent(inner, link, "key", NOT_ATTACHED, typed, &TYPING_LOST),
             }
         }
     }
@@ -1074,11 +1545,12 @@ impl HostControl {
         link: &HostLinkShared,
         mut params: EventParams,
         bottom_return: BottomReturn,
+        queued: Instant,
     ) {
         params.attachment = Some(self.surface_attachment());
         let pasted = pasted(&params);
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unsent(inner, link, "surface", NOT_ATTACHED, pasted, &PASTE_LOST);
+            self.lose_unsent(inner, link, "surface", queued, pasted, &PASTE_LOST);
             return;
         };
         match client.call("surface.event", serde_json::json!(params)) {
@@ -1092,21 +1564,25 @@ impl HostControl {
                         }
                     ) =>
             {
-                self.note_input_loss(true);
+                lock_typing_gap(inner).open(queued, true);
                 let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostNotice(
                     "The program turned off bracketed paste. Paste again to confirm the lines."
                         .to_owned(),
                 ));
             }
             Ok(_) => {
-                input_delivered(inner);
+                if pasted {
+                    input_delivered(inner);
+                }
                 if let BottomReturn::WhenWritten(typed_after) = bottom_return {
                     self.return_to_bottom(inner, typed_after);
                 }
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                self.note_input_loss(pasted);
+                if pasted {
+                    lock_typing_gap(inner).open(queued, true);
+                }
                 refuse_after_call(inner, "surface", &error, pasted, &PASTE_LOST);
             }
         }
@@ -1118,6 +1594,7 @@ impl HostControl {
         link: &HostLinkShared,
         bytes: &[u8],
         origin: InputOrigin,
+        queued: Instant,
     ) {
         if bytes.is_empty() {
             return;
@@ -1125,21 +1602,39 @@ impl HostControl {
         let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
         let typed = origin == InputOrigin::Typed;
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unsent(inner, link, "host", NOT_ATTACHED, typed, &TYPING_LOST);
+            self.lose_unsent(inner, link, "host", queued, typed, &TYPING_LOST);
             return;
         };
         match client.input_from(&session, generation, bytes, origin) {
-            Ok(_) => input_delivered(inner),
+            Ok(_) if typed => input_delivered(inner),
+            Ok(_) => {}
             Err(error) => {
-                self.note_input_loss(typed);
+                if typed {
+                    lock_typing_gap(inner).open(queued, false);
+                }
                 refuse_after_call(inner, "host", &error, typed, &TYPING_LOST);
                 self.note_failure(&error);
             }
         }
     }
 
+    fn lose_unsent(
+        &self,
+        inner: &SessionInner,
+        link: &HostLinkShared,
+        input_kind: &'static str,
+        typed_at: Instant,
+        by_the_user: bool,
+        lost: &LossNotices,
+    ) {
+        if by_the_user {
+            lock_typing_gap(inner).open(typed_at, std::ptr::eq(lost, &PASTE_LOST));
+        }
+        self.refuse_unsent(inner, link, input_kind, NOT_ATTACHED, by_the_user, lost);
+    }
+
     fn refuse_unsent(
-        &mut self,
+        &self,
         inner: &SessionInner,
         link: &HostLinkShared,
         input_kind: &'static str,
@@ -1147,7 +1642,6 @@ impl HostControl {
         by_the_user: bool,
         lost: &LossNotices,
     ) {
-        self.note_input_loss(by_the_user);
         if by_the_user && !self.gone && !link.stopped() && link.ended().is_none() {
             refuse_input(inner, input_kind, error, lost.not_sent);
         } else {
@@ -1243,25 +1737,36 @@ impl HostControl {
                 drop(queued);
                 ControlRequest::Claim(at)
             }
-            ControlRequest::Key(mut key, at) => {
-                self.write_an_end_typed_on_the_way_to_the_bottom(&mut key);
-                ControlRequest::Key(key, at)
+            ControlRequest::Key(key, queued) => {
+                self.serve_keys(link, inner, VecDeque::from([QueuedKey::new(key, queued)]));
+                return true;
+            }
+            ControlRequest::Keys(keys) => {
+                self.serve_keys(link, inner, keys);
+                return true;
             }
             request => request,
         };
-        let reattached = link.resize_after_reconnect.swap(false, Ordering::AcqRel);
-        if reattached && !matches!(request, ControlRequest::Resize(_)) {
-            self.until = None;
-            self.resize(link, inner, ResizeCause::Attach);
-        }
+        let reattached = if matches!(request, ControlRequest::Resize(_)) {
+            link.resize_after_reconnect.swap(false, Ordering::AcqRel)
+        } else {
+            self.send_the_size_after_a_reattach(link, inner);
+            false
+        };
         if matches!(request, ControlRequest::Resize(ResizeCause::Pane))
             && let Some(desk) = self.reach(link)
         {
             lock_desk(&desk).lay_out(self.view);
         }
-        if self.typed_before_a_loss(&request) {
-            let error = "earlier input was lost; discarded to keep the order";
-            self.refuse_unsent(inner, link, "host", error, true, request.loss_notices());
+        if self.stands_behind_a_loss(inner, &request) {
+            self.refuse_unsent(
+                inner,
+                link,
+                "host",
+                BEHIND_A_LOSS,
+                true,
+                request.loss_notices(),
+            );
             return true;
         }
         self.until = request.deadline(self.budget, self.answered);
@@ -1269,14 +1774,12 @@ impl HostControl {
             self.claim(link, inner, matches!(request, ControlRequest::Claim(_)));
         }
         match request {
-            ControlRequest::Input(bytes, origin, _) => {
-                self.send_input(inner, link, &bytes, origin);
+            ControlRequest::Input(bytes, origin, queued) => {
+                self.send_input(inner, link, &bytes, origin, queued);
             }
-            ControlRequest::Key(key, _) => {
-                self.send_key(inner, link, *key);
-            }
-            ControlRequest::Surface(params, bottom_return, _) => {
-                self.send_surface_event(inner, link, params, bottom_return);
+            ControlRequest::Key(..) | ControlRequest::Keys(_) => {}
+            ControlRequest::Surface(params, bottom_return, queued) => {
+                self.send_surface_event(inner, link, params, bottom_return, queued);
             }
             ControlRequest::BindRuntime(runtime_id) => {
                 self.bind_runtime(link, runtime_id);
@@ -2962,7 +3465,7 @@ paneflow.bind('y','broken')
         assert!(control.last_failure.is_none());
         wire.close();
         let lost = mirror.type_key(keyed.key("q", ""));
-        control.send_key(&mirror.inner, &link, lost);
+        send_key(&mut control, &link, &mirror.inner, lost);
         let event = events.try_recv().unwrap();
         assert!(
             matches!(&event, GhosttyUiEvent::InputRejected(message) if message.contains("input not resent")),
@@ -3213,7 +3716,9 @@ paneflow.bind('y','broken')
             if self.swallow.load(Ordering::Acquire) {
                 return Ok(());
             }
-            if method == "client.key" && self.sent.full_input_queue.load(Ordering::Acquire) {
+            if matches!(method, "client.key" | "client.keys")
+                && self.sent.full_input_queue.load(Ordering::Acquire)
+            {
                 self.sent.answer(&serde_json::json!({
                     "type": "response",
                     "id": request.as_ref().map(|request| request["id"].clone()),
@@ -3432,6 +3937,72 @@ paneflow.bind('y','broken')
             .collect()
     }
 
+    fn send_key(
+        control: &mut HostControl,
+        link: &HostLinkShared,
+        inner: &SessionInner,
+        key: TypedKey,
+    ) {
+        let run = vec![KeyToSend {
+            key: QueuedKey::new(Box::new(key), Instant::now()),
+            with_its_press: false,
+        }];
+        control.send_run(link, inner, run, &mut VecDeque::new());
+    }
+
+    fn key(letter: &str, mods: &str, action: &str) -> ClientKeyParams {
+        serde_json::from_value(serde_json::json!({
+            "workspace_id": 1, "surface_id": 1,
+            "key": {"key": format!("key_{letter}"), "mods": mods, "consumed_mods": "",
+                    "text": if mods.is_empty() { letter } else { "" },
+                    "unshifted_codepoint": 0, "composing": false, "action": action}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_full_queue_refuses_keys_and_still_takes_ctrl_c_and_releases() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let control = ControlLink::spawn(
+            &tapped.attachment,
+            Arc::clone(&link),
+            Arc::clone(&pane.inner),
+            &RuntimeTimings {
+                control_budget: Duration::from_secs(60),
+                ..RuntimeTimings::default()
+            },
+        )
+        .expect("the control thread");
+        tapped.sent.hold_own.store(true, Ordering::Release);
+        control.claim(ClaimAct::Discrete);
+        eventually("the click never asked for the terminal", || {
+            tapped.sent.held.lock().unwrap().is_some()
+        });
+        let request = |letter: &str, mods: &str, action: &str| {
+            let key = pane.type_key(key(letter, mods, action));
+            ControlRequest::Key(Box::new(key), Instant::now())
+        };
+        for _ in 0..TYPED_KEY_SLOTS {
+            control.enqueue_input(&pane.inner, request("a", "", "press"));
+        }
+        take_events(&mut state, &mut events);
+        assert!(state.pending_host_notices.is_empty(), "every key has room");
+        control.enqueue_input(&pane.inner, request("b", "", "press"));
+        take_events(&mut state, &mut events);
+        assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
+        assert!(control.queue(request("a", "", "release")).is_ok());
+        assert!(control.queue(request("c", "ctrl", "press")).is_ok());
+        assert!(control.queue(request("c", "", "press")).is_err());
+        link.stop.store(true, Ordering::Release);
+    }
+
     fn typed(text: &str) -> ControlRequest {
         ControlRequest::Input(text.as_bytes().to_vec(), InputOrigin::Typed, Instant::now())
     }
@@ -3507,6 +4078,7 @@ paneflow.bind('y','broken')
         assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
 
         link.attached.store(true, Ordering::Release);
+        lock_typing_gap(&pane.inner).close();
         serve(typed(&prints_once("PF_DELIVERED")));
         let text = || {
             tapped
@@ -3524,9 +4096,10 @@ paneflow.bind('y','broken')
         take_events(&mut state, &mut events);
         assert_eq!(
             state.pending_host_notices,
-            [TYPING_LOST.not_sent, TYPING_LOST.unconfirmed]
+            [TYPING_IS_BACK, TYPING_LOST.unconfirmed]
         );
         eventually("the connection never came back", || {
+            lock_typing_gap(&pane.inner).close();
             serve(typed(&prints_once("PF_AFTER")));
             text().contains("PF_AFTER")
         });
@@ -3566,7 +4139,7 @@ paneflow.bind('y','broken')
     }
 
     #[test]
-    fn input_typed_after_a_full_queue_waits_until_the_queued_keys_have_left() {
+    fn input_typed_after_a_full_queue_is_refused_until_the_typing_pauses() {
         let _accounting = checkpoint_accounting_lock();
         let tapped = TappedHost::open();
         let _stream = tapped
@@ -3627,8 +4200,9 @@ paneflow.bind('y','broken')
         control.send_input(&pane.inner, b"Y");
         answer(second);
         eventually("the queued keys never left", || {
-            control.typed_waiting.load(Ordering::Acquire) == 0
+            control.waiting.others.load(Ordering::Acquire) == 0
         });
+        std::thread::sleep(TYPING_PAUSE);
         control.send_input(&pane.inner, b"Z");
         let text = || {
             let answer = tapped.host.text(&tapped.session);
@@ -3636,7 +4210,7 @@ paneflow.bind('y','broken')
                 .map(|answer| answer.text.replace(['\r', '\n'], ""))
                 .unwrap_or_default()
         };
-        eventually("the key typed once the queue was empty never came", || {
+        eventually("the key typed after the pause never came", || {
             text()
                 .split_once("qq")
                 .is_some_and(|(_, typed)| typed.contains('Z'))
@@ -3657,13 +4231,8 @@ paneflow.bind('y','broken')
         link.attached.store(true, Ordering::Release);
         let mut control = tapped.control(&RuntimeTimings::default());
         tapped.sent.full_input_queue.store(true, Ordering::Release);
-        let key: ClientKeyParams = serde_json::from_value(serde_json::json!({
-            "workspace_id": 1, "surface_id": 1,
-            "key": {"key":"key_a","mods":"","consumed_mods":"","text":"a",
-                    "unshifted_codepoint":0,"composing":false,"action":"press"}
-        }))
-        .unwrap();
-        control.send_key(&pane.inner, &link, pane.type_key(key));
+        let key = key("a", "", "press");
+        send_key(&mut control, &link, &pane.inner, pane.type_key(key));
         take_events(&mut state, &mut events);
         assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
         assert!(
@@ -3760,8 +4329,12 @@ paneflow.bind('y','broken')
             for (action, seen_by) in &held {
                 keys.answered(&key(*action), *seen_by);
             }
-            assert_eq!(keys.released_in_the_window("key_a"), stays_in_the_window);
-            assert!(!keys.released_in_the_window("key_a"));
+            assert_eq!(
+                keys.seen_by("key_a") == Some(KeySeenBy::Window),
+                stays_in_the_window
+            );
+            keys.released("key_a");
+            assert!(keys.seen_by("key_a").is_none());
         }
     }
 
@@ -4622,6 +5195,7 @@ paneflow.bind('y','broken')
             ..key.clone()
         };
         assert!(second.write_key(second.type_key(release)).is_sent());
+        std::thread::sleep(TYPING_PAUSE);
         assert!(second.write(b"echo PF_RELEASED\r".to_vec()).is_sent());
         let deadline = Instant::now() + Duration::from_secs(30);
         while !second

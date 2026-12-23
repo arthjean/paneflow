@@ -478,6 +478,26 @@ paneflow.client.key = function(params) end
 ---@return integer? code
 paneflow.client.keymap = function(params) end
 
+---@class paneflow.client.keys.params
+---@field attachment? table
+---@field keys table[] The keys in the order they were typed, at most 256
+---@field option_as_meta? boolean
+---@field run_by? integer Start no key once the server's clock_ms has reached this value. Compute it from the clock_ms of an earlier answer, plus the time the caller still gives this call
+---@field surface_id integer
+---@field window_id? integer
+---@field workspace_id integer
+
+---@class paneflow.client.keys.result
+---@field answers table[]
+---@field clock_ms integer
+
+---Type several keys into one workspace surface, in order, as if each had its own client.key call. A key that does not reach the program ends the call, and the keys after it are not typed, so what the program receives never has a piece missing. A shortcut whose action fails does not end the call. A call that takes too long stops between two keys: send the keys left without an answer again.
+---@param params paneflow.client.keys.params
+---@return paneflow.client.keys.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.keys = function(params) end
+
 ---@class paneflow.client.list.params
 ---@field kinds? string[] List only the clients of these kinds, such as app; a client whose hello named no kind matches none
 ---@field performs? string List only the clients whose hello named this client.perform action, such as counters

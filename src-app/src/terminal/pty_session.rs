@@ -214,6 +214,7 @@ pub struct TerminalState {
     pub(super) pending_clipboard_ops: Vec<String>,
     pub(super) pending_notifications: Vec<ProgramNotification>,
     pub(super) pending_host_notices: Vec<String>,
+    pub(super) host_notices_over: Vec<&'static str>,
     pub(super) return_to_bottom: Option<UserScroll>,
     pub cached_foreground_command: Option<String>,
     pub pane_scanned: bool,
@@ -529,6 +530,7 @@ impl TerminalState {
             pending_clipboard_ops: Vec::new(),
             pending_notifications: Vec::new(),
             pending_host_notices: Vec::new(),
+            host_notices_over: Vec::new(),
             return_to_bottom: None,
             cached_foreground_command: None,
             pane_scanned: false,
@@ -718,6 +720,10 @@ impl TerminalState {
             GhosttyUiEvent::ControlLane(ready) => {
                 self.control_stalled = !ready;
                 self.mark_host_link(self.stream_link.clone());
+            }
+            GhosttyUiEvent::HostNoticeOver(message) => {
+                self.pending_host_notices.retain(|notice| notice != message);
+                self.host_notices_over.push(message);
             }
             GhosttyUiEvent::HostNotice(message) => {
                 self.pending_host_notices.push(message);

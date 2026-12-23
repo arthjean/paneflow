@@ -4968,6 +4968,259 @@
       "examples": [
         {
           "params": {
+            "keys": [
+              {
+                "key": {
+                  "action": "press",
+                  "composing": false,
+                  "consumed_mods": "",
+                  "key": "arrow_up",
+                  "mods": "",
+                  "text": "",
+                  "unshifted_codepoint": 0
+                }
+              },
+              {
+                "key": {
+                  "action": "release",
+                  "composing": false,
+                  "consumed_mods": "",
+                  "key": "arrow_up",
+                  "mods": "",
+                  "text": "",
+                  "unshifted_codepoint": 0
+                },
+                "with_its_press": true
+              }
+            ],
+            "surface_id": 3,
+            "workspace_id": 1
+          },
+          "result": {
+            "answers": [
+              {
+                "written": true
+              },
+              {}
+            ],
+            "clock_ms": 81250
+          }
+        }
+      ],
+      "fallback": null,
+      "gate": "scripting",
+      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
+      "in_capabilities": false,
+      "name": "client.keys",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "ClientKey": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/KeyAction"
+              },
+              "composing": {
+                "type": "boolean"
+              },
+              "consumed_mods": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "mods": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unshifted_codepoint": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "mods",
+              "consumed_mods",
+              "text",
+              "unshifted_codepoint",
+              "composing",
+              "action"
+            ],
+            "type": "object"
+          },
+          "KeyAction": {
+            "enum": [
+              "press",
+              "repeat",
+              "release"
+            ],
+            "type": "string"
+          },
+          "KeyInCall": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/$defs/ClientKey"
+              },
+              "shortcut_only": {
+                "description": "Run the shortcut the key is bound to, if any, and never write the key to the program",
+                "type": "boolean"
+              },
+              "with_its_press": {
+                "description": "For a release: write it only when an earlier press of the same key in this call went to the program, and not to a shortcut",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          },
+          "SurfaceAttachment": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "generation"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SurfaceAttachment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys": {
+            "description": "The keys in the order they were typed, at most 256",
+            "items": {
+              "$ref": "#/$defs/KeyInCall"
+            },
+            "type": "array"
+          },
+          "option_as_meta": {
+            "default": false,
+            "type": "boolean"
+          },
+          "run_by": {
+            "description": "Start no key once the server's clock_ms has reached this value. Compute it from the clock_ms of an earlier answer, plus the time the caller still gives this call",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "surface_id",
+          "keys"
+        ],
+        "title": "ClientKeysParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "KeyAnswer": {
+            "properties": {
+              "bound": {
+                "description": "True when a shortcut took the key",
+                "type": "boolean"
+              },
+              "error": {
+                "description": "The error client.key would have answered for this key"
+              },
+              "owner": {
+                "description": "The client that owns the terminal, when one does",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "written": {
+                "description": "True when the key wrote bytes to the program",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "answers": {
+            "description": "One answer per key the server went through, in order. When it is shorter than keys, the server did not touch the keys that are left",
+            "items": {
+              "$ref": "#/$defs/KeyAnswer"
+            },
+            "type": "array"
+          },
+          "clock_ms": {
+            "description": "Milliseconds since the server started counting, read when it answered. A call without keys only reads it",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answers",
+          "clock_ms"
+        ],
+        "title": "KeysResult",
+        "type": "object"
+      },
+      "scope": "workspace",
+      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "stream": false,
+      "summary": "Type several keys into one workspace surface, in order, as if each had its own client.key call. A key that does not reach the program ends the call, and the keys after it are not typed, so what the program receives never has a piece missing. A shortcut whose action fails does not end the call. A call that takes too long stops between two keys: send the keys left without an answer again."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "action": "open_settings"
           },
           "result": {

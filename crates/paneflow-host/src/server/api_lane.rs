@@ -43,6 +43,27 @@ use super::{
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
 
+const KEYS_CALL_BUDGET: Duration = Duration::from_secs(1);
+
+struct KeyDesk<'a> {
+    caller: LaneCaller<'a>,
+    identity: &'a Caller,
+    revision: u32,
+    scope: Value,
+    permissions: crate::control::ControlPermissions,
+    lane: &'a Arc<dyn crate::worker_lane::WorkerLane>,
+}
+
+fn key_clock_ms() -> u64 {
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let elapsed = STARTED.get_or_init(Instant::now).elapsed();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn no_matching_surface() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no matching terminal surface")
+}
+
 fn input_generation(
     host: &SessionHost,
     session: &SessionId,
@@ -1080,11 +1101,6 @@ impl HostApi {
 
     fn client_key(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
         let principal = &call.principal.principal;
-        let caller = LaneCaller {
-            client_id: call.client_id,
-            principal,
-            peer: call.principal.peer.as_deref(),
-        };
         let host = &*self.host;
         let mut scope = serde_json::json!({});
         let permissions = authorize_request(host, principal, &Value::Null, call.method, &mut scope)
@@ -1099,98 +1115,261 @@ impl HostApi {
             )));
         }
         use crate::worker_lane::BindingRequest;
-        use paneflow_api::methods::host::{ClientActionParams, ClientKeyParams};
+        use paneflow_api::methods::host::{
+            ClientActionParams, ClientKeyParams, ClientKeysParams, KeyResult, MAX_KEYS_PER_CALL,
+        };
         let invalid =
             |error: serde_json::Error| ApiError::new(ErrorCode::BadRequest, error.to_string());
+        let answered = |result: Result<Value, serde_json::Error>| {
+            result.map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
+        };
         let lane = host
             .worker_lane()
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "no keymap"))?;
-        let missing = || ApiError::new(ErrorCode::NotFound, "no matching terminal surface");
-        let target = |workspace, surface, attachment| {
-            let session = lane
-                .surface_session(workspace, surface)
-                .ok_or_else(missing)?;
-            crate::control::authorize_write_scope(host, &scope, permissions, &session).map_err(
-                |error| api_error(&super::control_error_to_envelope(&Value::Null, error)),
-            )?;
-            let generation = input_generation(host, &session, attachment).ok_or_else(missing)?;
-            Ok::<_, ApiError>((session, generation))
+        let desk = KeyDesk {
+            caller: LaneCaller {
+                client_id: call.client_id,
+                principal,
+                peer: call.principal.peer.as_deref(),
+            },
+            identity: call.principal,
+            revision: call.revision,
+            scope,
+            permissions,
+            lane,
         };
-        let mut handled = serde_json::json!({"handled":true});
-        let (window_id, outcome, session, repeat) = if call.method == "client.action" {
-            let params: ClientActionParams =
-                serde_json::from_value(call.payload).map_err(invalid)?;
-            let workspace = params.workspace_id.unwrap_or_default();
-            let surface = params.surface_id.unwrap_or_default();
-            let mut session = if params.surface_id.is_some() && *principal != Principal::Window {
-                Some(target(workspace, surface, None)?)
-            } else {
-                None
-            };
-            let outcome = lane
-                .handle_binding(&caller, workspace, surface, BindingRequest::Action(&params))
-                .map_err(worker_error)?;
-            if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
-                session = Some(target(workspace, surface, None)?);
-            }
-            (params.window_id, outcome, session, false)
-        } else {
-            let params: ClientKeyParams = serde_json::from_value(call.payload).map_err(invalid)?;
-            let repeat = matches!(
-                params.key.action,
-                paneflow_api::client_key::KeyAction::Repeat
-            );
-            let (session, generation) =
-                target(params.workspace_id, params.surface_id, params.attachment)?;
-            let input = crate::client_key::from_wire(params.key)
-                .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
-            let outcome = match crate::client_key::Chord::from_input(&input) {
-                Some(chord) => lane
-                    .handle_binding(
-                        &caller,
-                        params.workspace_id,
-                        params.surface_id,
-                        BindingRequest::Key(chord),
-                    )
-                    .map_err(worker_error)?,
-                None => BindingOutcome::Unbound,
-            };
-            if outcome == BindingOutcome::Unbound && params.shortcut_only {
-                return Ok(handled);
-            }
-            if outcome == BindingOutcome::Unbound {
-                let failed = |error| {
-                    api_error(&error_to_envelope(
-                        &Value::Null,
-                        super::DispatchError::Host(error),
-                    ))
-                };
-                let bytes = host
-                    .encode_client_key(&session, Some(generation), input, params.option_as_meta)
-                    .map_err(failed)?;
-                let written = !bytes.is_empty();
-                if written {
-                    let origin = crate::protocol::InputOrigin::of_principal(principal);
-                    host.input_from(&session, Some(generation), bytes, origin)
-                        .map_err(failed)?;
+        match call.method {
+            "client.keys" => {
+                let params: ClientKeysParams =
+                    serde_json::from_value(call.payload).map_err(invalid)?;
+                if params.keys.len() > MAX_KEYS_PER_CALL {
+                    return Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!("client.keys takes at most {MAX_KEYS_PER_CALL} keys"),
+                    ));
                 }
-
-                let result = paneflow_api::methods::host::KeyResult {
+                answered(serde_json::to_value(self.type_keys(&desk, params)))
+            }
+            "client.key" => {
+                let params: ClientKeyParams =
+                    serde_json::from_value(call.payload).map_err(invalid)?;
+                answered(serde_json::to_value(self.type_key(&desk, params)?))
+            }
+            _ => {
+                let params: ClientActionParams =
+                    serde_json::from_value(call.payload).map_err(invalid)?;
+                let workspace = params.workspace_id.unwrap_or_default();
+                let surface = params.surface_id.unwrap_or_default();
+                let mut session = if params.surface_id.is_some() && *principal != Principal::Window
+                {
+                    Some(self.key_target(&desk, workspace, surface, None)?)
+                } else {
+                    None
+                };
+                let outcome = desk
+                    .lane
+                    .handle_binding(
+                        &desk.caller,
+                        workspace,
+                        surface,
+                        BindingRequest::Action(&params),
+                    )
+                    .map_err(worker_error)?;
+                if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
+                    session = Some(self.key_target(&desk, workspace, surface, None)?);
+                }
+                self.run_binding(&desk, outcome, session, params.window_id, false)?;
+                answered(serde_json::to_value(KeyResult {
                     handled: true,
                     bound: false,
-                    written,
-                    owner: self.owner_of(&session),
-                };
-                return serde_json::to_value(result)
-                    .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()));
+                    written: false,
+                    owner: None,
+                }))
             }
-            handled["bound"] = true.into();
-            (
-                params.window_id,
+        }
+    }
+
+    fn key_target(
+        &self,
+        desk: &KeyDesk<'_>,
+        workspace: u64,
+        surface: u64,
+        attachment: Option<paneflow_api::methods::host::SurfaceAttachment>,
+    ) -> Result<(SessionId, SessionGeneration), ApiError> {
+        let session = desk
+            .lane
+            .surface_session(workspace, surface)
+            .ok_or_else(no_matching_surface)?;
+        crate::control::authorize_write_scope(&self.host, &desk.scope, desk.permissions, &session)
+            .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
+        let generation =
+            input_generation(&self.host, &session, attachment).ok_or_else(no_matching_surface)?;
+        Ok((session, generation))
+    }
+
+    fn type_keys(
+        &self,
+        desk: &KeyDesk<'_>,
+        params: paneflow_api::methods::host::ClientKeysParams,
+    ) -> paneflow_api::methods::host::KeysResult {
+        use paneflow_api::client_key::KeyAction;
+        use paneflow_api::methods::host::{ClientKeyParams, KeyAnswer, KeysResult};
+        let started = Instant::now();
+        let mut answers = Vec::with_capacity(params.keys.len());
+        let mut pressed_in_the_program = std::collections::HashSet::new();
+        for typed in params.keys {
+            if params.run_by.is_some_and(|run_by| key_clock_ms() >= run_by) {
+                break;
+            }
+            if !answers.is_empty() && started.elapsed() >= KEYS_CALL_BUDGET {
+                break;
+            }
+            let name = typed.key.key.clone();
+            let release = matches!(typed.key.action, KeyAction::Release);
+            let program_saw_the_press = release && pressed_in_the_program.remove(&name);
+            if release && typed.with_its_press && !program_saw_the_press {
+                answers.push(KeyAnswer::default());
+                continue;
+            }
+            let answer = self.type_key(
+                desk,
+                ClientKeyParams {
+                    window_id: params.window_id,
+                    workspace_id: params.workspace_id,
+                    surface_id: params.surface_id,
+                    attachment: params.attachment.clone(),
+                    key: typed.key,
+                    option_as_meta: params.option_as_meta,
+                    shortcut_only: typed.shortcut_only,
+                },
+            );
+            match answer {
+                Ok(result) => {
+                    if !release && !result.bound && !typed.shortcut_only {
+                        pressed_in_the_program.insert(name);
+                    }
+                    answers.push(KeyAnswer {
+                        bound: result.bound,
+                        written: result.written,
+                        owner: result.owner,
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    let ran_a_shortcut = error
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| data[paneflow_api::client_key::ACTION_FAILED] == true);
+                    answers.push(KeyAnswer {
+                        error: Some(error.to_value()),
+                        ..KeyAnswer::default()
+                    });
+                    if !ran_a_shortcut {
+                        break;
+                    }
+                }
+            }
+        }
+        KeysResult {
+            answers,
+            clock_ms: key_clock_ms(),
+        }
+    }
+
+    fn type_key(
+        &self,
+        desk: &KeyDesk<'_>,
+        params: paneflow_api::methods::host::ClientKeyParams,
+    ) -> Result<paneflow_api::methods::host::KeyResult, ApiError> {
+        use crate::worker_lane::BindingRequest;
+        use paneflow_api::methods::host::KeyResult;
+        let host = &*self.host;
+        let repeat = matches!(
+            params.key.action,
+            paneflow_api::client_key::KeyAction::Repeat
+        );
+        let (session, generation) = self.key_target(
+            desk,
+            params.workspace_id,
+            params.surface_id,
+            params.attachment,
+        )?;
+        let input = crate::client_key::from_wire(params.key)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error))?;
+        let outcome = match crate::client_key::Chord::from_input(&input) {
+            Some(chord) => desk
+                .lane
+                .handle_binding(
+                    &desk.caller,
+                    params.workspace_id,
+                    params.surface_id,
+                    BindingRequest::Key(chord),
+                )
+                .map_err(worker_error)?,
+            None => BindingOutcome::Unbound,
+        };
+        if outcome != BindingOutcome::Unbound {
+            self.run_binding(
+                desk,
                 outcome,
                 Some((session, generation)),
+                params.window_id,
                 repeat,
-            )
+            )?;
+            return Ok(KeyResult {
+                handled: true,
+                bound: true,
+                written: false,
+                owner: None,
+            });
+        }
+        if params.shortcut_only {
+            return Ok(KeyResult {
+                handled: true,
+                bound: false,
+                written: false,
+                owner: None,
+            });
+        }
+        let failed = |error| {
+            api_error(&error_to_envelope(
+                &Value::Null,
+                super::DispatchError::Host(error),
+            ))
+        };
+        let bytes = host
+            .encode_client_key(&session, Some(generation), input, params.option_as_meta)
+            .map_err(failed)?;
+        let written = !bytes.is_empty();
+        if written {
+            let origin = crate::protocol::InputOrigin::of_principal(desk.caller.principal);
+            host.input_from(&session, Some(generation), bytes, origin)
+                .map_err(failed)?;
+        }
+        Ok(KeyResult {
+            handled: true,
+            bound: false,
+            written,
+            owner: self.owner_of(&session),
+        })
+    }
+
+    fn run_binding(
+        &self,
+        desk: &KeyDesk<'_>,
+        outcome: BindingOutcome,
+        session: Option<(SessionId, SessionGeneration)>,
+        window_id: Option<u64>,
+        repeat: bool,
+    ) -> Result<(), ApiError> {
+        let user = *desk.caller.principal == Principal::Window;
+        let publish = |event: &str, mut payload: Value| {
+            if let Some(window) = window_id {
+                payload["window_id"] = window.into();
+            }
+            self.shared
+                .hub
+                .publish(desk.caller.client_id, event, payload)
         };
         match outcome {
             BindingOutcome::Unbound => {
@@ -1200,30 +1379,24 @@ impl HostApi {
                 ));
             }
             BindingOutcome::Session(method) => {
-                let (session, generation) = session.ok_or_else(missing)?;
+                let (session, generation) = session.ok_or_else(no_matching_surface)?;
                 self.call(Call {
+                    client_id: desk.caller.client_id,
+                    principal: desk.identity,
                     method,
                     payload: serde_json::json!({"session":session,"generation":generation}),
-                    ..call
+                    revision: desk.revision,
                 })
                 .map_err(action_failed)?;
             }
             BindingOutcome::Client { action, args } => {
-                let mut payload = serde_json::json!({
+                let payload = serde_json::json!({
                     "action": action,
                     "args": args,
-                    "user": *principal == Principal::Window,
+                    "user": user,
                     "repeat": repeat,
                 });
-                if let Some(window) = window_id {
-                    payload["window_id"] = window.into();
-                }
-                if !matches!(
-                    self.shared
-                        .hub
-                        .publish(call.client_id, "client_action", payload),
-                    Delivery::Queued { .. }
-                ) {
+                if !matches!(publish("client_action", payload), Delivery::Queued { .. }) {
                     return Err(action_failed(ApiError::new(
                         ErrorCode::ClientUnavailable,
                         "the caller cannot receive this action",
@@ -1231,21 +1404,14 @@ impl HostApi {
                 }
             }
             BindingOutcome::Shown { surface } => {
-                let mut payload = serde_json::json!({
-                    "surface_id": surface,
-                    "user": *principal == Principal::Window,
-                });
-                if let Some(window) = window_id {
-                    payload["window_id"] = window.into();
-                }
-                let _ = self
-                    .shared
-                    .hub
-                    .publish(call.client_id, "client_shown", payload);
+                let _ = publish(
+                    "client_shown",
+                    serde_json::json!({"surface_id": surface, "user": user}),
+                );
             }
             BindingOutcome::Handled => {}
         }
-        Ok(handled)
+        Ok(())
     }
 
     fn data_connect(
@@ -1688,7 +1854,7 @@ impl Service for HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
-        if matches!(method, "client.key" | "client.action") {
+        if matches!(method, "client.key" | "client.keys" | "client.action") {
             return self.client_key(call);
         }
         if method == METHOD_DATA_CONNECT {

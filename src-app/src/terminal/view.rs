@@ -1646,6 +1646,7 @@ pub enum TerminalEvent {
     ServiceDetected(ServiceInfo),
     SelectionCopied,
     Notice(String),
+    NoticeOver(&'static str),
     OpenMarkdownPath(std::path::PathBuf),
     OpenCodePath {
         path: std::path::PathBuf,
@@ -2072,6 +2073,9 @@ fn spawn_event_pump_task(
                                 )));
                             }
 
+                            for notice in std::mem::take(&mut view.terminal.host_notices_over) {
+                                cx.emit(TerminalEvent::NoticeOver(notice));
+                            }
                             for notice in std::mem::take(&mut view.terminal.pending_host_notices) {
                                 cx.emit(TerminalEvent::Notice(notice));
                             }

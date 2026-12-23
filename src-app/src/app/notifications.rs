@@ -265,6 +265,17 @@ impl PaneFlowApp {
         ));
     }
 
+    pub(crate) fn withdraw_toast(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.toast_queue.retain(|toast| toast.message != message);
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.message == message)
+        {
+            self.dismiss_toast(cx);
+        }
+    }
+
     pub(crate) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
         if let Some(next) = self.toast_queue.pop_front() {
             self.show_next_toast(next, cx);

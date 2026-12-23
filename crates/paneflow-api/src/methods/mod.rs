@@ -270,6 +270,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::ClientPerform>(),
         Descriptor::of::<host::ClientReply>(),
         Descriptor::of::<host::ClientKey>(),
+        Descriptor::of::<host::ClientKeys>(),
         Descriptor::of::<host::ClientAction>(),
         Descriptor::of::<host::ClientFollow>(),
         Descriptor::of::<host::ClientUnfollow>(),

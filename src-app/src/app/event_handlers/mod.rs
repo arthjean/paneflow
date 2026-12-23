@@ -412,7 +412,15 @@ impl PaneFlowApp {
                 self.show_toast("Copied", cx);
             }
             terminal::TerminalEvent::Notice(message) => {
-                self.show_toast(message.clone(), cx);
+                self.push_toast(
+                    message.clone(),
+                    Vec::new(),
+                    crate::app::constants::NOTICE_HOLD_MS,
+                    cx,
+                );
+            }
+            terminal::TerminalEvent::NoticeOver(message) => {
+                self.withdraw_toast(message, cx);
             }
             terminal::TerminalEvent::OpenMarkdownPath(path) => {
                 self.open_markdown_in_pane(&terminal, path.clone(), cx);

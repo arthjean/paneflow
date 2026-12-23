@@ -1782,6 +1782,165 @@ fn builtin_key(workspace: u64, surface: u64, letter: &str) -> Value {
     })
 }
 
+fn keys_of(names: &str) -> Vec<Value> {
+    names
+        .split_whitespace()
+        .map(|name| {
+            let (name, release) = name
+                .strip_prefix('^')
+                .map_or((name, false), |name| (name, true));
+            let letter = name.len() == 1;
+            json!({
+                "key": {
+                    "key": if letter { format!("key_{name}") } else { name.to_owned() },
+                    "mods": "", "consumed_mods": "",
+                    "text": if letter && !release { name } else { "" },
+                    "unshifted_codepoint": if letter { u32::from(name.as_bytes()[0]) } else { 0 },
+                    "composing": false,
+                    "action": if release { "release" } else { "press" },
+                },
+                "with_its_press": release,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn client_keys_types_a_line_in_order_and_ends_at_the_first_key_that_is_lost() {
+    let home = configured_home();
+    let source =
+        "paneflow.action{ name = 'broken', title = 'Broken', run = function() error('broken') end }
+paneflow.bind('y','broken')";
+    std::fs::write(home.path().join("init.lua"), source).unwrap();
+    set_shortcuts(home.path(), json!({"x":"open_settings"}));
+    let server = start_server(home.path());
+    let (link, events) = open_link(&server, "app");
+    let described = call(&link, "system.describe", json!({"method":"client.keys"}));
+    assert_eq!(described["ordered"], true, "{described}");
+    let workspace = create_workspace(&link, "keys", Some(format!("{} echo", fixture())));
+    let session = bound_session(&link, workspace);
+    let shown = |marker: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let frame = call(&link, "session.text", json!({"session":session,"from":0}));
+            let text = frame["text"].as_str().unwrap().to_owned();
+            if text.contains(marker) {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "missing {marker}: {frame}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    shown("fixture echo");
+    let surface = first_surface(&view(&link, workspace));
+    let typed =
+        |keys: Vec<Value>| json!({"workspace_id": workspace, "surface_id": surface, "keys": keys});
+    let type_keys = |names: &str| {
+        let answers = call(&link, "client.keys", typed(keys_of(names)))["answers"].take();
+        let answers: Vec<Value> = serde_json::from_value(answers).unwrap();
+        answers
+            .into_iter()
+            .map(|answer| match &answer["error"] {
+                Value::Null if answer["bound"] == true => "bound".to_owned(),
+                Value::Null if answer["written"] == true => "written".to_owned(),
+                Value::Null => "nothing".to_owned(),
+                error => error["code"].as_str().unwrap().to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(type_keys(""), "");
+    let failed = type_keys("q ^q x ^x w y ^y e enter");
+    let failure = failed.split(' ').nth(5).unwrap().to_owned();
+    assert_eq!(
+        failed,
+        format!("written nothing bound nothing written {failure} nothing written written")
+    );
+    assert_ne!(failure, "bound");
+    let action = next_event(&events, |kind, _| kind == "client_action");
+    assert_eq!(action["action"], "open_settings");
+    assert_eq!(type_keys("r nonsense t enter"), "written bad_request");
+    assert_eq!(type_keys("enter"), "written");
+    let mut only_shortcuts = keys_of("x t");
+    for key in &mut only_shortcuts {
+        key["shortcut_only"] = json!(true);
+    }
+    let shortcuts = call(&link, "client.keys", typed(only_shortcuts));
+    assert_eq!(shortcuts["answers"], json!([{"bound": true}, {}]));
+    let clock = shortcuts["clock_ms"].as_u64().unwrap();
+    let mut given_up = typed(keys_of("x z enter"));
+    given_up["run_by"] = json!(clock);
+    let refused = call(&link, "client.keys", given_up.clone());
+    assert_eq!(refused["answers"], json!([]));
+    given_up["keys"] = json!([]);
+    let read = call(&link, "client.keys", given_up);
+    assert!(read["clock_ms"].as_u64().unwrap() >= refused["clock_ms"].as_u64().unwrap());
+    assert_eq!(type_keys("u enter"), "written written");
+    let text = shown("\nu");
+    let (_, echoed) = text.rsplit_once("fixture echo").unwrap();
+    let mut lines: Vec<_> = echoed.split_whitespace().collect();
+    lines.dedup();
+    assert_eq!(lines, ["qwe", "r", "u"], "{text}");
+    let too_many = typed(vec![keys_of("a").remove(0); 257]);
+    assert_eq!(refusal(&link, "client.keys", too_many).code, "bad_request");
+    let pane = first_pane(&view(&link, workspace));
+    split_shell(&link, pane, PLACEHOLDER + 10);
+    call(
+        &link,
+        "layout.apply",
+        json!({"ops":[{"op":"close_pane","pane":pane,"keep_undo":true}]}),
+    );
+    assert_eq!(type_keys("x q enter"), "not_found");
+    link.close();
+}
+
+#[test]
+fn a_program_that_hears_releases_hears_none_for_a_shortcut() {
+    let home = configured_home();
+    set_shortcuts(home.path(), json!({"x":"open_settings"}));
+    let modes = home.path().join("modes");
+    std::fs::write(&modes, b"\x1b[>3u").unwrap();
+    let server = start_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    let command = format!("{} replay {}", fixture(), modes.display());
+    let workspace = create_workspace(&link, "keys", Some(command));
+    let session = bound_session(&link, workspace);
+    let surface = first_surface(&view(&link, workspace));
+    let type_keys = |keys: Vec<Value>| {
+        call(
+            &link,
+            "client.keys",
+            json!({"workspace_id": workspace, "surface_id": surface, "keys": keys}),
+        )["answers"]
+            .take()
+    };
+    let written = json!({"written": true});
+    let deadline = Instant::now() + PATIENCE;
+    while type_keys(keys_of("q ^q")) != json!([written, written]) {
+        assert!(
+            Instant::now() < deadline,
+            "the program never asked for releases: {}",
+            call(&link, "session.text", json!({"session":session,"from":0}))
+        );
+        call(
+            &link,
+            "client.keys",
+            json!({
+                "workspace_id": workspace, "surface_id": surface, "keys": keys_of("enter")
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        type_keys(keys_of("q x ^x ^q ^q")),
+        json!([written, {"bound": true}, {}, written, {}])
+    );
+    let mut known_before = keys_of("^q");
+    known_before[0]["with_its_press"] = json!(false);
+    assert_eq!(type_keys(known_before), json!([written]));
+    link.close();
+}
+
 #[test]
 fn an_unsandboxed_pane_never_inherits_a_pane_endpoint() {
     let home = configured_home();

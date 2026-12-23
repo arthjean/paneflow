@@ -275,6 +275,7 @@ fn sidebar_tab_fill(opacity: f32, backdrop: crate::window_chrome::veil::Backdrop
 
 pub(crate) const TOAST_ENTER_MS: u64 = 180;
 pub(crate) const TOAST_HOLD_MS: u64 = 1440;
+pub(crate) const NOTICE_HOLD_MS: u64 = TOAST_HOLD_MS * 4;
 pub(crate) const TOAST_EXIT_MS: u64 = 180;
 pub(crate) const RELEASE_TOAST_DELAY_MS: u64 = 1500;
 pub(crate) const UPDATE_CHECK_PILL_HOLD_MS: u64 = 3000;

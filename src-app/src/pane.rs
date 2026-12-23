@@ -1224,6 +1224,7 @@ impl Pane {
             | TerminalEvent::ServiceDetected(_)
             | TerminalEvent::SelectionCopied
             | TerminalEvent::Notice(_)
+            | TerminalEvent::NoticeOver(_)
             | TerminalEvent::OpenMarkdownPath(_)
             | TerminalEvent::OpenCodePath { .. }
             | TerminalEvent::PickCodePath { .. }

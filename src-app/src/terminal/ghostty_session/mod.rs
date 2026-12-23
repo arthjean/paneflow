@@ -45,6 +45,7 @@ mod mailbox;
 mod pty_runtime;
 mod publish;
 mod recompression;
+mod typing_gap;
 
 #[cfg(test)]
 pub(crate) use attached_runtime::keep_owner_change_on_its_way;
@@ -57,6 +58,7 @@ use events::*;
 use mailbox::*;
 use pty_runtime::*;
 use publish::*;
+use typing_gap::*;
 
 use super::element;
 #[cfg(test)]
@@ -235,6 +237,7 @@ pub(super) struct TypedKey {
     pub(super) params: ClientKeyParams,
     pub(super) bottom_return: BottomReturn,
     selection_generation: u64,
+    typed_at: Instant,
 }
 
 #[derive(Default)]
@@ -293,6 +296,7 @@ struct SessionInner {
     command_backpressure: AtomicBool,
     promoted: AtomicBool,
     input_losses_shown: Mutex<Vec<(&'static str, Instant)>>,
+    typing_gap: Mutex<TypingGap>,
     shutdown_sent: AtomicBool,
     exit_published: AtomicBool,
     option_as_alt: AtomicBool,
@@ -368,6 +372,7 @@ impl GhosttySession {
                 command_backpressure: AtomicBool::new(false),
                 promoted: AtomicBool::new(false),
                 input_losses_shown: Mutex::default(),
+                typing_gap: Mutex::default(),
                 shutdown_sent: AtomicBool::new(false),
                 exit_published: AtomicBool::new(false),
                 option_as_alt: AtomicBool::new(false),
@@ -517,6 +522,7 @@ impl GhosttySession {
             params,
             bottom_return: BottomReturn::NotNeeded,
             selection_generation: self.lock_gesture().generation,
+            typed_at: Instant::now(),
         }
     }
 
@@ -599,6 +605,7 @@ impl GhosttySession {
     }
 
     pub(super) fn refuse_typed_input(&self, error: &str, pasted: bool) {
+        lock_typing_gap(&self.inner).open(Instant::now(), pasted);
         refuse_input(
             &self.inner,
             "queue",

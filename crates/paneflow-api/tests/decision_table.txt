@@ -152,6 +152,10 @@ client.key host window allowed:claimed allowed:claimed allowed:instance workspac
 client.key host pane refused:gate_closed allowed:instance refused:gate_closed workspace
 client.key host external refused:gate_closed allowed:claimed refused:gate_closed workspace
 client.key host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
+client.keys host window allowed:claimed allowed:claimed allowed:instance workspace
+client.keys host pane refused:gate_closed allowed:instance refused:gate_closed workspace
+client.keys host external refused:gate_closed allowed:claimed refused:gate_closed workspace
+client.keys host unverified refused:unverified_caller refused:unverified_caller refused:unverified_caller workspace
 client.action host window allowed:claimed allowed:claimed allowed:instance workspace
 client.action host pane refused:gate_closed allowed:instance refused:gate_closed workspace
 client.action host external refused:gate_closed allowed:claimed refused:gate_closed workspace

@@ -467,6 +467,44 @@ pub struct ClientKeyParams {
     pub shortcut_only: bool,
 }
 
+pub const MAX_KEYS_PER_CALL: usize = 256;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientKeysParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    pub workspace_id: u64,
+    pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<SurfaceAttachment>,
+    #[serde(default)]
+    pub option_as_meta: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Start no key once the server's clock_ms has reached this value. Compute it from the clock_ms of an earlier answer, plus the time the caller still gives this call"
+    )]
+    pub run_by: Option<u64>,
+    #[schemars(description = "The keys in the order they were typed, at most 256")]
+    pub keys: Vec<KeyInCall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyInCall {
+    pub key: crate::client_key::ClientKey,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Run the shortcut the key is bound to, if any, and never write the key to the program"
+    )]
+    pub shortcut_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "For a release: write it only when an earlier press of the same key in this call went to the program, and not to a shortcut"
+    )]
+    pub with_its_press: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceAttachment {
@@ -494,6 +532,34 @@ pub struct KeyResult {
     pub written: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct KeysResult {
+    #[schemars(
+        description = "One answer per key the server went through, in order. When it is shorter than keys, the server did not touch the keys that are left"
+    )]
+    pub answers: Vec<KeyAnswer>,
+    #[schemars(
+        description = "Milliseconds since the server started counting, read when it answered. A call without keys only reads it"
+    )]
+    pub clock_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct KeyAnswer {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(description = "True when a shortcut took the key")]
+    pub bound: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(description = "True when the key wrote bytes to the program")]
+    pub written: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The client that owns the terminal, when one does")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The error client.key would have answered for this key")]
+    pub error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -546,6 +612,25 @@ method! {
         params: ClientKeyParams,
         result: KeyResult,
         examples: [({"workspace_id": 1, "surface_id": 3, "key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}} => {"handled": true, "written": true, "owner": "client:9f1c"})],
+    }
+}
+
+method! {
+    ClientKeys {
+        name: "client.keys",
+        summary: "Type several keys into one workspace surface, in order, as if each had its own client.key call. A key that does not reach the program ends the call, and the keys after it are not typed, so what the program receives never has a piece missing. A shortcut whose action fails does not end the call. A call that takes too long stops between two keys: send the keys left without an answer again.",
+        owner: Owner::Host,
+        fallback: NO_FALLBACK,
+        gate: Gate::Scripting {
+            refusal: "client.keys disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
+        },
+        audience: Audience::Anyone,
+        scope: ScopeRule::Workspace,
+        reply: Reply::Ready,
+        ordered: true,
+        params: ClientKeysParams,
+        result: KeysResult,
+        examples: [({"workspace_id": 1, "surface_id": 3, "keys": [{"key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "press"}}, {"key": {"key": "arrow_up", "mods": "", "consumed_mods": "", "text": "", "unshifted_codepoint": 0, "composing": false, "action": "release"}, "with_its_press": true}]} => {"answers": [{"written": true}, {}], "clock_ms": 81250})],
     }
 }
 

@@ -113,7 +113,7 @@ impl History {
             base: 1,
             revisions: vec![Revision {
                 number: DETACHED_PANES_REVISION,
-                added_methods: &["workspace.detached", "sandbox.trust_folder"],
+                added_methods: &["workspace.detached", "sandbox.trust_folder", "client.keys"],
                 up: unchanged,
                 down_result: legacy_layout_result,
                 down_event: unchanged,
@@ -284,6 +284,7 @@ mod tests {
         assert_eq!(history.negotiate(1, 7), Ok(2));
         assert_eq!(history.method_since("session.list"), 1);
         assert_eq!(history.method_since("workspace.detached"), 2);
+        assert_eq!(history.method_since("client.keys"), 2);
         assert_eq!(
             history.request_since("layout.apply", &json!({"ops": [{"op": "detach_pane"}]})),
             2

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,11 +19,17 @@ paneflow.bind('ctrl-alt-shift-j', 'broken')
 paneflow.bind('y', 'quiet')
 ";
 
+const A_PAUSE: Duration = Duration::from_millis(1_200);
+const NO_GAP: Duration = Duration::ZERO;
+
 type HeldKey = (Arc<Mutex<SendHalf>>, Vec<u8>);
 
 #[derive(Default)]
 struct KeyLane {
+    round_trip_ms: AtomicU64,
+    unanswered: Mutex<Vec<String>>,
     held: AtomicBool,
+    unreachable: AtomicBool,
     waiting: Mutex<Vec<HeldKey>>,
     sent: Mutex<Vec<String>>,
 }
@@ -49,6 +55,7 @@ impl KeyLane {
         let mut waiting = self.waiting.lock().unwrap();
         self.held.store(false, Ordering::Release);
         waiting.clear();
+        self.unanswered.lock().unwrap().clear();
     }
 
     fn sent(&self) -> Vec<String> {
@@ -58,14 +65,31 @@ impl KeyLane {
     fn endpoint(self: &Arc<Self>, server: std::path::PathBuf) -> paneflow_wire::Endpoint {
         let lane = Arc::clone(self);
         paneflow_wire::Endpoint::remote("lab", move |timeout| {
+            if lane.unreachable.load(Ordering::Acquire) {
+                return Err(std::io::ErrorKind::ConnectionRefused.into());
+            }
             let duplex = paneflow_wire::Duplex::connect(&server, timeout)?;
             let peer = duplex.peer();
             let (reader, writer) = duplex.split();
+            let writer = Arc::new(Mutex::new(writer));
+            let (delayed, on_the_way) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
+            let far_end = Arc::clone(&writer);
+            std::thread::spawn(move || {
+                for (arrives_at, payload) in on_the_way {
+                    std::thread::sleep(arrives_at.saturating_duration_since(Instant::now()));
+                    let mut far_end = far_end.lock().unwrap();
+                    if far_end.send_all(&payload, Duration::from_secs(5)).is_err() {
+                        return;
+                    }
+                }
+            });
             Ok(KeyTunnel {
                 lane: Arc::clone(&lane),
                 peer,
                 reader: Mutex::new(reader),
-                writer: Arc::new(Mutex::new(writer)),
+                writer,
+                delayed: Mutex::new(delayed),
+                heard: Mutex::default(),
             })
         })
         .expect("a remote endpoint")
@@ -77,23 +101,46 @@ struct KeyTunnel {
     peer: paneflow_wire::Peer,
     reader: Mutex<RecvHalf>,
     writer: Arc<Mutex<SendHalf>>,
+    delayed: Mutex<std::sync::mpsc::Sender<(Instant, Vec<u8>)>>,
+    heard: Mutex<Vec<u8>>,
 }
 
 impl RemoteStream for KeyTunnel {
     fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
-        self.reader
+        let count = self
+            .reader
             .lock()
             .unwrap()
-            .recv(buffer, Instant::now() + timeout)
+            .recv(buffer, Instant::now() + timeout)?;
+        let mut unanswered = self.lane.unanswered.lock().unwrap();
+        let mut heard = self.heard.lock().unwrap();
+        if unanswered.is_empty() {
+            heard.clear();
+        } else {
+            heard.extend_from_slice(&buffer[..count]);
+            let heard = String::from_utf8_lossy(&heard);
+            unanswered.retain(|id| !heard.contains(&format!("\"id\":\"{id}\"")));
+        }
+        Ok(count)
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
         let (_, data) = unmasked(payload);
         let request: serde_json::Value = serde_json::from_slice(&data).unwrap_or_default();
-        let is_key = request["method"] == "client.key";
+        let payload_of_one = [request["payload"].clone()];
+        let keys = match request["method"].as_str() {
+            Some("client.key") => payload_of_one.as_slice(),
+            Some("client.keys") => request["payload"]["keys"].as_array().unwrap(),
+            _ => &[],
+        };
+        let is_key = !keys.is_empty();
         if is_key {
-            let key = &request["payload"]["key"];
-            let shortcut_only = request["payload"]["shortcut_only"] == true;
+            let id = request["id"].as_str().unwrap_or_default().to_owned();
+            self.lane.unanswered.lock().unwrap().push(id);
+        }
+        for typed in keys {
+            let key = &typed["key"];
+            let shortcut_only = typed["shortcut_only"] == true;
             self.lane.sent.lock().unwrap().push(format!(
                 "{}{} {}",
                 if shortcut_only { "shortcut-only " } else { "" },
@@ -107,6 +154,14 @@ impl RemoteStream for KeyTunnel {
                 waiting.push((Arc::clone(&self.writer), payload.to_vec()));
                 return Ok(());
             }
+        }
+        let round_trip = Duration::from_millis(self.lane.round_trip_ms.load(Ordering::Acquire));
+        if !round_trip.is_zero() {
+            let arrives_at = Instant::now() + round_trip;
+            let delayed = self.delayed.lock().unwrap();
+            return delayed
+                .send((arrives_at, payload.to_vec()))
+                .map_err(std::io::Error::other);
         }
         self.writer.lock().unwrap().send_all(payload, timeout)
     }
@@ -252,6 +307,41 @@ impl<'a> TypedPane<'a> {
         let mut sent = self.lane.sent().split_off(sent);
         sent.retain(|key| !key.ends_with(" key_y"));
         sent
+    }
+
+    fn type_and_wait(&mut self, text: &str) {
+        let sent = self.lane.sent().len();
+        self.type_text(text, NO_GAP);
+        self.wait_answered(sent + 2 * text.len());
+    }
+
+    fn wait_answered(&mut self, count: usize) {
+        self.wait_sent(count);
+        let lane = Arc::clone(&self.lane);
+        settle_until(self.cx, "the answer to the last key", |_| {
+            lane.unanswered.lock().unwrap().is_empty()
+        });
+    }
+
+    fn screen(&mut self) -> String {
+        self.terminal.read_with(self.cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.unwrap_or_default().replace(['\r', '\n'], "")
+        })
+    }
+
+    fn type_text(&mut self, text: &str, gap: Duration) {
+        for letter in text.chars() {
+            let key: &'static str = match letter {
+                ' ' => "space",
+                '\r' => "enter",
+                '_' => "shift-_",
+                letter => Box::leak(letter.to_string().into_boxed_str()),
+            };
+            self.cx.simulate_keystrokes(key);
+            self.up(key);
+            std::thread::sleep(gap);
+        }
     }
 
     fn wait_sent(&mut self, count: usize) {
@@ -436,7 +526,7 @@ fn text_typed_before_a_key_was_lost_never_arrives_without_it(cx: &mut gpui::Test
     };
     settle_until(pane.cx, "a key typed after the notice", |cx| {
         cx.simulate_keystrokes("z");
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(A_PAUSE);
         last_line(cx).ends_with('z')
     });
     let line = last_line(pane.cx);
@@ -569,12 +659,20 @@ fn a_glide_stops_at_the_bottom_when_a_key_is_written_and_goes_on_under_a_shortcu
 #[gpui::test]
 fn only_the_release_of_a_shortcut_stays_in_the_window(cx: &mut gpui::TestAppContext) {
     let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let mut sent = 0;
     for typed in [SHORTCUT, FAILING_SHORTCUT, "left", WITHOUT_EFFECT] {
         pane.down(typed, false);
+        sent += 1;
+        pane.wait_answered(sent);
         pane.up(typed);
+        if [SHORTCUT, FAILING_SHORTCUT].contains(&typed) {
+            continue;
+        }
+        sent += 1;
     }
     pane.down(SHORTCUT, false);
     pane.down(SHORTCUT, true);
+    pane.wait_answered(sent + 2);
     pane.up(SHORTCUT);
     pane.down("right", false);
     pane.down("right", true);
@@ -608,8 +706,9 @@ fn a_shortcut_on_a_key_whose_release_was_missed_is_released_in_the_program(
 ) {
     let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
     pane.cx.simulate_keystrokes("k");
-    for _ in 0..2 {
+    for sent in [2, 4] {
         pane.down(SHORTCUT, false);
+        pane.wait_answered(sent);
         pane.up(SHORTCUT);
     }
     pane.cx.simulate_keystrokes("enter");
@@ -642,10 +741,9 @@ fn an_end_typed_on_the_way_to_the_bottom_reaches_the_program(cx: &mut gpui::Test
         ]
     );
     pane.scroll_to_the_top();
-    assert_eq!(
-        pane.typed_while_the_server_is_slow(&[SHORTCUT, "end"]),
-        ["press key_k", "shortcut-only press end"]
-    );
+    let mut typed = pane.typed_while_the_server_is_slow(&[SHORTCUT, "end"]);
+    typed.retain(|key| key != "release key_k");
+    assert_eq!(typed, ["press key_k", "shortcut-only press end"]);
     pane.close();
 }
 
@@ -684,5 +782,310 @@ paneflow.bind('ctrl-alt-shift-j', 'tell')
         .expect_err("the action fails with its count")
         .to_string();
     assert!(message.contains("runs 1"), "{message}");
+    pane.close();
+}
+
+fn typing_fast_on_a_slow_link(cx: &mut gpui::TestAppContext, round_trip_ms: u64) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    let letters: Vec<char> = ('a'..='x').collect();
+    let typed: String = (0..KEYS_TYPED_FAST)
+        .map(|at| letters[(at * 7 + at / 24) % letters.len()])
+        .collect();
+    let sent = pane.lane.sent().len();
+    pane.lane
+        .round_trip_ms
+        .store(round_trip_ms, Ordering::Release);
+    pane.type_text(&typed, BETWEEN_FAST_KEYS);
+    settle_until(pane.cx, "the last key typed", |_| {
+        pane.lane.sent().len() >= sent + 2 * KEYS_TYPED_FAST || !notices.lock().unwrap().is_empty()
+    });
+    assert_eq!(*notices.lock().unwrap(), Vec::<String>::new());
+    let expected: Vec<String> = typed
+        .chars()
+        .flat_map(|letter| {
+            [
+                format!("press key_{letter}"),
+                format!("release key_{letter}"),
+            ]
+        })
+        .collect();
+    assert_eq!(pane.lane.sent()[sent..], expected);
+    settle_until(pane.cx, "the whole line in the program", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.replace(['\r', '\n'], "").contains(&typed))
+        })
+    });
+    pane.close();
+}
+
+const KEYS_TYPED_FAST: usize = 240;
+const BETWEEN_FAST_KEYS: Duration = Duration::from_millis(10);
+
+#[gpui::test]
+fn fast_typing_arrives_whole_at_100_ms_per_round_trip(cx: &mut gpui::TestAppContext) {
+    typing_fast_on_a_slow_link(cx, 100);
+}
+
+#[gpui::test]
+fn fast_typing_arrives_whole_at_300_ms_per_round_trip(cx: &mut gpui::TestAppContext) {
+    typing_fast_on_a_slow_link(cx, 300);
+}
+
+#[gpui::test]
+fn shortcuts_typed_among_fast_keys_on_a_slow_link_stay_out_of_the_line(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    pane.lane.round_trip_ms.store(300, Ordering::Release);
+    for text in ["echo pf-", "one", "two", "three"] {
+        pane.type_text(text, NO_GAP);
+        for shortcut in [SHORTCUT, LETTER_SHORTCUT, FAILING_SHORTCUT] {
+            pane.cx.simulate_keystrokes(shortcut);
+            pane.up(shortcut);
+        }
+    }
+    pane.type_text("\r", NO_GAP);
+    settle_until(pane.cx, "the output of the command", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.lines().any(|line| line == "pf-onetwothree"))
+        })
+    });
+    assert_eq!(*notices.lock().unwrap(), Vec::<String>::new());
+    pane.close();
+}
+
+fn lose_a_key(pane: &mut TypedPane<'_>, notices: &Arc<Mutex<Vec<String>>>, key: &'static str) {
+    let sent = pane.lane.sent().len();
+    pane.lane.hold();
+    pane.cx.simulate_keystrokes(key);
+    pane.wait_sent(sent + 1);
+    pane.lane.lose();
+    pane.link.drop_connection_for_test();
+    settle_until(pane.cx, "the notice of the lost key", |_| {
+        let notices = notices.lock().unwrap();
+        notices
+            .iter()
+            .any(|notice| notice.contains("may not have reached"))
+    });
+    let link = pane.link.clone();
+    settle_until(pane.cx, "the connection", |_| link.is_connected());
+}
+
+fn ran(pane: &mut TypedPane<'_>, output: &str) -> bool {
+    pane.terminal.read_with(pane.cx, |view, _| {
+        let text = view.terminal.session_backend().select_all_text();
+        text.is_some_and(|text| text.lines().any(|line| line.trim_end() == output))
+    })
+}
+
+#[gpui::test]
+fn after_a_loss_the_line_and_its_enter_stay_out_until_a_pause(cx: &mut gpui::TestAppContext) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    pane.type_and_wait("echo pf-");
+    lose_a_key(&mut pane, &notices, "a");
+    pane.type_text("bc\r", Duration::from_millis(50));
+    settle_until(pane.cx, "the notice of the refused keys", |_| {
+        let notices = notices.lock().unwrap();
+        notices.iter().any(|notice| {
+            notice.contains("did not reach")
+                && notice.contains("pause for a second")
+                && notice.contains("Ctrl+C")
+                && !notice.contains("the line")
+        })
+    });
+    std::thread::sleep(A_PAUSE);
+    pane.type_text("d\r", NO_GAP);
+    settle_until(pane.cx, "the line finished after the pause", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.lines().any(|line| line.trim_end() == "pf-d"))
+        })
+    });
+    assert!(!ran(&mut pane, "pf-") && !ran(&mut pane, "pf-bc"));
+    pane.close();
+}
+
+#[gpui::test]
+fn ctrl_c_drops_the_incomplete_line_and_typing_goes_on_at_once(cx: &mut gpui::TestAppContext) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    pane.type_and_wait("echo pf-");
+    let over = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&over);
+    pane.cx.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| {
+            if let TerminalEvent::NoticeOver(notice) = event {
+                seen.lock().unwrap().push((*notice).to_owned());
+            }
+        })
+        .detach();
+    });
+    lose_a_key(&mut pane, &notices, "a");
+    pane.type_text("b", NO_GAP);
+    settle_until(pane.cx, "the notice of the refused key", |_| {
+        let notices = notices.lock().unwrap();
+        notices
+            .iter()
+            .any(|notice| notice.contains("did not reach"))
+    });
+    pane.cx.simulate_keystrokes("ctrl-c");
+    pane.up("ctrl-c");
+    pane.type_text("echo pf-new\r", NO_GAP);
+    settle_until(pane.cx, "the command typed right after Ctrl+C", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.lines().any(|line| line.trim_end() == "pf-new"))
+        })
+    });
+    assert!(!pane.screen().contains("pf-b"));
+    let mut notices = notices.lock().unwrap().clone();
+    let last = notices.pop().unwrap();
+    assert!(last.starts_with("You can type again"), "{last}");
+    assert_eq!(*over.lock().unwrap(), notices);
+    pane.close();
+}
+
+#[gpui::test]
+fn a_shortcut_typed_right_after_a_loss_still_runs(cx: &mut gpui::TestAppContext) {
+    let lua = "local runs = 0
+paneflow.action{ name = 'count', title = 'Count', run = function() runs = runs + 1 end }
+paneflow.action{ name = 'tell', title = 'Tell', run = function() error('runs ' .. runs) end }
+paneflow.bind('ctrl-alt-shift-k', 'count')
+paneflow.bind('ctrl-alt-shift-j', 'tell')
+";
+    let mut pane = TypedPane::open(cx, lua, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    lose_a_key(&mut pane, &notices, "a");
+    let sent = pane.lane.sent().len();
+    pane.cx.simulate_keystrokes("b");
+    pane.cx.simulate_keystrokes(SHORTCUT);
+    pane.up(SHORTCUT);
+    pane.wait_answered(sent + 2);
+    let refused = pane.shared.owner_link.call(
+        "client.key",
+        serde_json::json!({
+            "workspace_id": pane.shared.workspace, "surface_id": pane.shared.surface,
+            "key": {"key":"key_j","mods":"shift+ctrl+alt","consumed_mods":"","text":"",
+                    "unshifted_codepoint":0,"composing":false,"action":"press"}
+        }),
+        SharedTerminal::PATIENCE,
+    );
+    let message = refused
+        .expect_err("the action fails with its count")
+        .to_string();
+    assert!(message.contains("runs 1"), "{message}");
+    pane.close();
+}
+
+fn times_sent(pane: &TypedPane<'_>, key: &str) -> usize {
+    pane.lane.sent().iter().filter(|sent| *sent == key).count()
+}
+
+fn hold_what_follows(
+    pane: &mut TypedPane<'_>,
+    first: &'static str,
+    then: impl FnOnce(&mut TypedPane<'_>),
+) {
+    pane.lane.round_trip_ms.store(1_000, Ordering::Release);
+    let sent = pane.lane.sent().len();
+    pane.cx.simulate_keystrokes(first);
+    pane.wait_sent(sent + 1);
+    then(pane);
+    pane.lane.hold();
+    pane.lane.round_trip_ms.store(0, Ordering::Release);
+}
+
+#[gpui::test]
+fn a_release_lost_with_its_group_is_sent_again_and_its_presses_are_not(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    pane.down("left", false);
+    pane.wait_answered(1);
+    hold_what_follows(&mut pane, "b", |pane| {
+        pane.down("right", false);
+        pane.up("left");
+    });
+    pane.wait_sent(4);
+    assert_eq!(times_sent(&pane, "release arrow_left"), 1);
+    pane.lane.lose();
+    pane.link.drop_connection_for_test();
+    let lane = Arc::clone(&pane.lane);
+    settle_until(pane.cx, "the release sent again", |_| {
+        lane.sent()
+            .last()
+            .is_some_and(|key| key == "release arrow_left")
+            && lane.sent().len() == 5
+    });
+    assert_eq!(times_sent(&pane, "press arrow_right"), 1);
+    pane.up("right");
+    pane.wait_answered(6);
+    assert_eq!(times_sent(&pane, "release arrow_right"), 1);
+    pane.close();
+}
+
+#[gpui::test]
+fn a_release_typed_while_the_server_is_out_of_reach_is_sent_once_it_is_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    pane.down("left", false);
+    pane.wait_answered(1);
+    pane.lane.unreachable.store(true, Ordering::Release);
+    pane.link.drop_connection_for_test();
+    pane.up("left");
+    pane.down("right", false);
+    std::thread::sleep(Duration::from_secs(4));
+    settle_until(pane.cx, "the notice of the key that never left", |_| {
+        !notices.lock().unwrap().is_empty()
+    });
+    assert_eq!(pane.lane.sent(), ["press arrow_left"]);
+    pane.lane.unreachable.store(false, Ordering::Release);
+    pane.wait_answered(2);
+    assert_eq!(pane.lane.sent(), ["press arrow_left", "release arrow_left"]);
+    pane.close();
+}
+
+#[gpui::test]
+fn a_line_that_reaches_the_server_after_it_was_given_up_never_runs(cx: &mut gpui::TestAppContext) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    hold_what_follows(&mut pane, "e", |pane| {
+        pane.type_text("cho pf-late\r", NO_GAP)
+    });
+    let lane = Arc::clone(&pane.lane);
+    settle_until(pane.cx, "the line leaving the window", |_| {
+        lane.sent().last().is_some_and(|key| key == "release enter")
+    });
+    std::thread::sleep(Duration::from_secs(6));
+    settle_until(pane.cx, "the notice of the line given up", |_| {
+        let notices = notices.lock().unwrap();
+        notices
+            .iter()
+            .any(|notice| notice.contains("may not have reached"))
+    });
+    pane.lane.let_go();
+    std::thread::sleep(A_PAUSE);
+    pane.type_text("\recho pf-again\r", NO_GAP);
+    settle_until(pane.cx, "the command typed again", |cx| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.is_some_and(|text| text.lines().any(|line| line.trim_end() == "pf-again"))
+        })
+    });
+    assert!(!ran(&mut pane, "pf-late"));
     pane.close();
 }

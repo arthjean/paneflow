@@ -512,6 +512,7 @@ fn every_host_and_worker_request_agrees_on_api_control_and_api_call() {
         if matches!(
             method,
             "client.key"
+                | "client.keys"
                 | "client.action"
                 | "surface.event"
                 | "server.pairing.open"
