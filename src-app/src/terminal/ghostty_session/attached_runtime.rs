@@ -7354,6 +7354,11 @@ paneflow.bind('y','broken')
                 .expect("the shell reads a command");
         }
 
+        fn runs_and_exits(&self, command: &str) {
+            let whatever_it_returned = if cfg!(windows) { "&" } else { ";" };
+            self.runs(&format!("{command}{whatever_it_returned} exit"));
+        }
+
         fn prints(&self, bytes: usize, last: &str) -> String {
             print_file(self.home.path(), "flood", &(filler(bytes) + last + "\r\n"))
         }
@@ -7505,7 +7510,7 @@ paneflow.bind('y','broken')
 
         let held = pane.hold_runtime_for_test();
         let print = shell.prints(flood_bytes, "FINAL_LINE");
-        shell.runs(&format!("{print}&& exit"));
+        shell.runs_and_exits(&print);
         eventually_or_else(
             || shell.saying("the program never ended"),
             || {
@@ -8130,7 +8135,7 @@ paneflow.bind('y','broken')
             &notifies("build finished"),
             &filler[..2 * 64 * 1024],
         ]);
-        shell.runs(&format!("{print}&& exit"));
+        shell.runs_and_exits(&print);
         eventually_or_else(
             || shell.saying("the program never ended"),
             || {
