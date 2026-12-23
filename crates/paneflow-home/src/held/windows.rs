@@ -43,6 +43,8 @@ const NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
 
 const NEW_NAME_OFFSET: usize = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
 
+const THE_FOLDER_IT_IS_IN: HANDLE = std::ptr::null_mut();
+
 const TO_LIST: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 const SHARED_WITH_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -59,6 +61,7 @@ pub struct Folder {
 pub struct NewFile {
     handle: File,
     path: PathBuf,
+    can_be_moved: bool,
 }
 
 impl NewFile {
@@ -228,6 +231,7 @@ impl Folder {
         Ok(NewFile {
             handle,
             path: self.path.join(name),
+            can_be_moved: share & FILE_SHARE_DELETE != 0,
         })
     }
 
@@ -265,39 +269,19 @@ impl Folder {
         } else {
             0
         };
-        let posix = replace | FILE_RENAME_POSIX_SEMANTICS;
-        let mut renamed = self.set_name(file, name, FileRenameInformationEx, posix);
-        if renamed.as_ref().is_err_and(is_unsupported) {
-            renamed = self.set_name(file, name, FileRenameInformation, replace);
+        let rename_below = |folder: HANDLE| {
+            let posix = replace | FILE_RENAME_POSIX_SEMANTICS;
+            let renamed = set_name(file, folder, name, FileRenameInformationEx, posix);
+            if renamed.as_ref().is_err_and(is_unsupported) {
+                return set_name(file, folder, name, FileRenameInformation, replace);
+            }
+            renamed
+        };
+        let mut renamed = rename_below(self.handle.as_raw_handle());
+        if !file.can_be_moved && renamed.as_ref().is_err_and(super::is_in_use) {
+            renamed = rename_below(THE_FOLDER_IT_IS_IN);
         }
         renamed.map_err(|error| failed(&self.path.join(name), &error))
-    }
-
-    fn set_name(&self, file: &NewFile, name: &OsStr, class: i32, flags: u32) -> io::Result<()> {
-        let units: Vec<u16> = name.encode_wide().collect();
-        let length = size_of::<FILE_RENAME_INFORMATION>() + size_of_val(units.as_slice());
-        let mut rename = vec![0_u64; length.div_ceil(size_of::<u64>())];
-        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-        let answer = unsafe {
-            let rename = rename.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
-            (*rename).Anonymous.Flags = flags;
-            (*rename).RootDirectory = self.handle.as_raw_handle();
-            (*rename).FileNameLength =
-                u32::try_from(size_of_val(units.as_slice())).unwrap_or_default();
-            let named = rename.cast::<u8>().add(NEW_NAME_OFFSET).cast::<u16>();
-            std::ptr::copy_nonoverlapping(units.as_ptr(), named, units.len());
-            NtSetInformationFile(
-                file.handle.as_raw_handle(),
-                &raw mut status,
-                rename.cast(),
-                u32::try_from(length).unwrap_or_default(),
-                class,
-            )
-        };
-        if answer < 0 {
-            return Err(error_of(answer));
-        }
-        Ok(())
     }
 
     pub fn discard(&self, file: &NewFile) -> io::Result<()> {
@@ -489,6 +473,38 @@ impl Folder {
             }
         }
     }
+}
+
+fn set_name(
+    file: &NewFile,
+    folder: HANDLE,
+    name: &OsStr,
+    class: i32,
+    flags: u32,
+) -> io::Result<()> {
+    let units: Vec<u16> = name.encode_wide().collect();
+    let length = size_of::<FILE_RENAME_INFORMATION>() + size_of_val(units.as_slice());
+    let mut rename = vec![0_u64; length.div_ceil(size_of::<u64>())];
+    let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let answer = unsafe {
+        let rename = rename.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+        (*rename).Anonymous.Flags = flags;
+        (*rename).RootDirectory = folder;
+        (*rename).FileNameLength = u32::try_from(size_of_val(units.as_slice())).unwrap_or_default();
+        let named = rename.cast::<u8>().add(NEW_NAME_OFFSET).cast::<u16>();
+        std::ptr::copy_nonoverlapping(units.as_ptr(), named, units.len());
+        NtSetInformationFile(
+            file.handle.as_raw_handle(),
+            &raw mut status,
+            rename.cast(),
+            u32::try_from(length).unwrap_or_default(),
+            class,
+        )
+    };
+    if answer < 0 {
+        return Err(error_of(answer));
+    }
+    Ok(())
 }
 
 fn error_of(status: NTSTATUS) -> io::Error {

@@ -178,6 +178,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_file_is_published_in_a_folder_that_refuses_to_be_opened_for_writing() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ,
+        };
+
+        let (_dir, real) = real_folder();
+        let folder = Folder::at(&real).unwrap();
+        let file = folder.new_file(OsStr::new("lock"), b"new").unwrap();
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&real)
+            .unwrap();
+
+        folder.publish(&file, OsStr::new("name"), false).unwrap();
+        drop(file);
+
+        assert_eq!(std::fs::read(real.join("name")).unwrap(), b"new");
+        assert!(!real.join("lock").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_held_folder_with_a_held_file_can_neither_move_nor_become_a_link() {
         let (_dir, real) = real_folder();
         let outside = real.join("outside");
