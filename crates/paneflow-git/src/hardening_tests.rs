@@ -2082,13 +2082,14 @@ fn a_git_directory_kept_apart_is_refused_with_a_way_out() {
 
     let refused = refusal(&repo);
 
+    let real = crate::repo::strip_verbatim_prefix(apart.canonicalize().unwrap());
     assert!(refused.starts_with(SANDBOX_REACHES_IT), "{refused}");
     assert!(
         refused.contains("trust the folder in Settings"),
         "{refused}"
     );
     let (names, command) = refused.split_once("or run: ").unwrap();
-    assert!(names.contains(&apart.display().to_string()), "{refused}");
+    assert!(names.contains(&real.display().to_string()), "{refused}");
     assert_eq!(
         command,
         "git --git-dir=\"<git directory>\" config core.worktree \"<folder>\""
