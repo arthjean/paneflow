@@ -7,12 +7,6 @@ pub(super) enum RuntimeMessage {
     ProgramInput(Vec<u8>),
     KeyInput(Box<TypedKey>),
     Surface(EventParams, BottomReturn),
-    PasteInput {
-        text: String,
-        allow_unsafe: bool,
-        location: ghostty::ClipboardLocation,
-        origin: InputOrigin,
-    },
     WriteOutput {
         bytes: Vec<u8>,
         reply: SyncSender<()>,
@@ -111,7 +105,6 @@ impl RuntimeMessage {
             Self::Input(bytes) | Self::ProgramInput(bytes) => Some(bytes.len()),
             Self::KeyInput(input) => Some(key_input_bytes(&input.params)),
             Self::Surface(params, _) => Some(surface_input_bytes(params)),
-            Self::PasteInput { text, .. } => Some(text.len()),
             _ => None,
         }
     }

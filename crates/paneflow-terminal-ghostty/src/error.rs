@@ -18,6 +18,8 @@ pub enum GhosttyError {
     },
     #[error("libghostty returned invalid UTF-8 for {0}")]
     InvalidUtf8(&'static str),
+    #[error("the terminal snapshot is not usable: {0}")]
+    InvalidSnapshot(String),
     #[error("paste contains control sequences and requires explicit approval")]
     UnsafePaste,
 }

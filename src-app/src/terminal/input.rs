@@ -1447,7 +1447,6 @@ impl TerminalView {
             (self.launch_workspace_id(), self.surface_id()),
             text,
             confirmed,
-            location,
             self.bottom_return_when_written(),
         );
         if clears_the_selection && result == BackendInputResult::Accepted {

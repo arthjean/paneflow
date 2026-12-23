@@ -290,6 +290,7 @@ pub(crate) const READ_DISCRIMINANTS: &[(&str, i64)] = discriminants![
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MEMORY_USAGE,
+    GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MODE,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_PWD,

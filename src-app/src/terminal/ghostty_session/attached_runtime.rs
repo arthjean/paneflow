@@ -839,6 +839,7 @@ pub(super) fn restore_terminal_from_checkpoint(
     decoder
         .set_compress_history(true)
         .map_err(|error| format!("history compression could not be applied: {error}"))?;
+    decoder.set_scrollback_max_bytes(scrollback_byte_budget(max_scrollback));
     decoder
         .decode(ghostty::SnapshotRestore {
             cell_width: u32::from(size.cell_width.max(1)),
@@ -850,7 +851,7 @@ pub(super) fn restore_terminal_from_checkpoint(
     let mut terminal = decoder
         .into_terminal()
         .ok_or_else(|| "checkpoint decoder produced no terminal".to_string())?;
-    configure_embedder_options(&mut terminal, max_scrollback, option_as_alt);
+    configure_embedder_options(&mut terminal, option_as_alt);
     follow_pty_scrollback_policy(&mut terminal);
     if terminal.synchronized_output().unwrap_or(false) {
         terminal
@@ -2163,7 +2164,6 @@ pub(super) fn run_attached_runtime(
                         | RuntimeMessage::ProgramInput(_)
                         | RuntimeMessage::KeyInput(_)
                         | RuntimeMessage::Surface(..)
-                        | RuntimeMessage::PasteInput { .. }
                 ) {
                     publish_gate.interactive_until =
                         Some(Instant::now() + INTERACTIVE_OUTPUT_WINDOW);
@@ -2346,42 +2346,6 @@ pub(super) fn run_attached_runtime(
                     &inner,
                     ControlRequest::Surface(params, bottom_return, Instant::now()),
                 );
-                notify_command_capacity(&inner);
-            }
-            Ok(Some(RuntimeMessage::PasteInput {
-                text,
-                allow_unsafe,
-                location,
-                origin,
-            })) => {
-                release_queued_input_bytes(&inner, text.len());
-                paste_trace.note_paste(text.len());
-                let representation = [ghostty::PasteRepresentation {
-                    mime: PASTE_TEXT_MIME,
-                    data: text.as_bytes(),
-                }];
-                match terminal.paste(&representation, location, allow_unsafe) {
-                    Ok(_) => {
-                        let mut pasted = Vec::new();
-                        let drained =
-                            handle_engine_events_to(&inner, &mut terminal, &mut |bytes| {
-                                pasted.extend_from_slice(bytes);
-                                Ok(())
-                            });
-                        match drained {
-                            Ok(_) => control.send_input_from(&inner, &pasted, origin),
-                            Err(error) => {
-                                if !runtime_failed {
-                                    let _ = inner
-                                        .events_tx
-                                        .unbounded_send(GhosttyUiEvent::RuntimeFailed(error));
-                                }
-                                runtime_failed = true;
-                            }
-                        }
-                    }
-                    Err(error) => reject_input(&inner, "paste", error),
-                }
                 notify_command_capacity(&inner);
             }
             Ok(Some(RuntimeMessage::Resize(command))) => {
@@ -7267,10 +7231,15 @@ paneflow.bind('y','broken')
         created: paneflow_host::SessionSummary,
         attachment: HostAttachment,
         stream: Option<HostStream>,
+        cols: u16,
     }
 
     impl HostedShell {
         fn open(timings: paneflow_host::HostTimings) -> Self {
+            Self::open_with_cols(timings, 80)
+        }
+
+        fn open_with_cols(timings: paneflow_host::HostTimings, cols: u16) -> Self {
             use paneflow_host::server::ServerHandle;
             use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
 
@@ -7290,7 +7259,7 @@ paneflow.bind('y','broken')
                     shell: Some(shell.to_string()),
                     args,
                     cwd: Some(home.path().display().to_string()),
-                    cols: Some(80),
+                    cols: Some(cols),
                     rows: Some(24),
                     ..CreateSession::default()
                 })
@@ -7303,6 +7272,7 @@ paneflow.bind('y','broken')
                 created,
                 attachment,
                 stream: Some(stream),
+                cols,
             }
         }
 
@@ -7324,8 +7294,10 @@ paneflow.bind('y','broken')
                     .open_stream(self.session())
                     .expect("another stream")
             });
-            let (mut state, pending) =
-                crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+            let (mut state, pending) = crate::terminal::pty_session::TerminalState::new_pending(
+                usize::from(self.cols),
+                24,
+            );
             let quick_reconnect = RuntimeTimings {
                 first_reconnect_delay: Duration::from_millis(10),
                 longest_reconnect_delay: Duration::from_millis(50),
@@ -8340,5 +8312,104 @@ paneflow.bind('y','broken')
         }
         becomes(expected, cx);
         pane.shutdown();
+    }
+
+    fn shown_rows(view: &crate::terminal::TerminalView) -> Vec<String> {
+        let content = view
+            .terminal
+            .ghostty_session()
+            .inner
+            .state
+            .read()
+            .content
+            .clone();
+        content
+            .cells
+            .chunks(content.cols)
+            .map(|row| {
+                let text: String = row.iter().map(|cell| cell.c).collect();
+                text.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_window_opened_on_a_full_history_of_links_shows_every_line_the_server_keeps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::TerminalView;
+        use gpui::AppContext as _;
+
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open_with_cols(paneflow_host::HostTimings::default(), 100);
+        let links: String = (0..10_500)
+            .map(|line| {
+                format!("\x1b]8;;https://example.com/{line}\x1b\\line {line:05}\x1b]8;;\x1b\\\r\n")
+            })
+            .collect();
+        let then_waits = if cfg!(windows) {
+            "& set /p _=LAST_^LINE"
+        } else {
+            "; printf 'LAST_%s' LINE; read -r _"
+        };
+        shell.runs(&format!("{} {then_waits}", shell.writes(&[&links])));
+        let mut kept = Vec::new();
+        eventually("the server never read every link", || {
+            shell.just_printed("LAST_LINE") && {
+                kept = shell.text().lines().map(str::to_owned).collect();
+                kept.iter().any(|line| line.contains("LAST_LINE"))
+            }
+        });
+        let last = kept
+            .iter()
+            .rposition(|line| line.contains("LAST_LINE"))
+            .expect("the last line");
+        assert!(
+            last < 10_000 && kept[0].starts_with("line "),
+            "the history must be full by its bytes: {last} lines from {:?}",
+            kept[0]
+        );
+
+        shell.stream = None;
+        let state = shell.attached_state();
+        let view = cx.update(|cx| cx.new(|cx| TerminalView::from_state_for_test(1, state, cx)));
+        let content = view.read_with(cx, |view, _| {
+            view.terminal
+                .ghostty_session()
+                .inner
+                .state
+                .read()
+                .content
+                .clone()
+        });
+        let bottom = view.read_with(cx, |view, _| shown_rows(view));
+        let last_shown = bottom
+            .iter()
+            .rposition(|row| row.contains("LAST_LINE"))
+            .expect("the window opens on the last line");
+        assert_eq!(content.history_size + last_shown, last);
+        assert_eq!(bottom[last_shown], kept[last]);
+
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.terminal
+                    .ghostty_session()
+                    .scroll_to_viewport_row(0)
+                    .is_ok()
+            );
+        });
+        let mut top = Vec::new();
+        eventually("the window never reached its first line", || {
+            let offset;
+            (top, offset) = view.read_with(cx, |view, _| {
+                let session = view.terminal.ghostty_session();
+                let offset = session.inner.state.read().content.display_offset;
+                (shown_rows(view), offset)
+            });
+            offset == content.history_size
+        });
+        assert_eq!(top[0], kept[0]);
+        view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
     }
 }

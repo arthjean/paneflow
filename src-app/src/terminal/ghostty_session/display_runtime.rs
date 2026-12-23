@@ -41,11 +41,8 @@ pub(super) fn run_display_runtime(
             return;
         }
     };
-    configure_embedder_options(
-        &mut terminal,
-        max_scrollback,
-        inner.option_as_alt.load(Ordering::Acquire),
-    );
+    configure_embedder_options(&mut terminal, inner.option_as_alt.load(Ordering::Acquire));
+    limit_scrollback_bytes(&mut terminal, max_scrollback);
     let mut publish_gate = PublishGate::new();
     if let Err(error) = publish_gate.publish_now(&inner, &mut terminal) {
         let _ = startup_tx.send(Err(error));

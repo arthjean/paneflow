@@ -87,6 +87,22 @@ impl DisplayTerminal {
         result
     }
 
+    pub fn scrollback_max_bytes(&self) -> Result<Option<usize>> {
+        let mut limit = 0usize;
+        let result = unsafe {
+            sys::ghostty_terminal_get(
+                self.terminal.raw(),
+                sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES,
+                (&raw mut limit).cast(),
+            )
+        };
+        if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
+            return Ok(None);
+        }
+        check("terminal_get_scrollback_max_bytes", result)?;
+        Ok(Some(limit))
+    }
+
     pub fn capture_unknown_sequences(&mut self, enabled: bool) -> Result<()> {
         let limit = if enabled {
             MAX_UNKNOWN_SEQUENCE_BYTES

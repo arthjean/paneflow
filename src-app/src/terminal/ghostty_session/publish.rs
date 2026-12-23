@@ -577,7 +577,7 @@ mod tests {
         let mut terminal =
             ghostty::DisplayTerminal::new(size, 100, ghostty::TerminalAppearance::default())
                 .expect("terminal must initialize");
-        configure_embedder_options(&mut terminal, 100, false);
+        configure_embedder_options(&mut terminal, false);
         terminal
     }
 

@@ -60,11 +60,9 @@ enum PendingTerminalInput {
     Key(super::ghostty_session::TypedKey),
     Surface(EventParams),
     Paste {
-        target: Option<(u64, u64)>,
+        target: (u64, u64),
         text: String,
         allow_unsafe: bool,
-        location: paneflow_terminal_ghostty::ClipboardLocation,
-        origin: InputOrigin,
         bottom_return: BottomReturn,
     },
 }
@@ -109,7 +107,8 @@ impl PendingTerminalInput {
 
     fn typed_by_the_user(&self) -> bool {
         match self {
-            Self::Raw(_, origin) | Self::Paste { origin, .. } => *origin == InputOrigin::Typed,
+            Self::Raw(_, origin) => *origin == InputOrigin::Typed,
+            Self::Paste { .. } => true,
             Self::Key(key) => !matches!(
                 key.params.key.action,
                 paneflow_api::client_key::KeyAction::Release
@@ -154,23 +153,14 @@ impl PendingTerminalInput {
                 ghostty.write_surface_event(params.clone(), BottomReturn::NotNeeded)
             }
             Self::Paste {
-                target: Some(target),
+                target,
                 text,
                 allow_unsafe,
                 bottom_return,
-                ..
             } => ghostty.write_surface_event(
                 Self::paste_params(*target, text, *allow_unsafe),
                 *bottom_return,
             ),
-            Self::Paste {
-                target: None,
-                text,
-                allow_unsafe,
-                location,
-                origin,
-                ..
-            } => ghostty.write_paste(text.clone(), *allow_unsafe, *location, *origin),
         }
     }
 }
@@ -906,8 +896,8 @@ impl TerminalState {
                 queued
                     .iter()
                     .filter_map(|input| match input {
-                        PendingTerminalInput::Raw(_, origin)
-                        | PendingTerminalInput::Paste { origin, .. } => Some(*origin),
+                        PendingTerminalInput::Raw(_, origin) => Some(*origin),
+                        PendingTerminalInput::Paste { .. } => Some(InputOrigin::Typed),
                         _ => None,
                     })
                     .collect()
@@ -1091,10 +1081,7 @@ impl TerminalState {
                     params.workspace_id = workspace_id;
                     params.surface_id = surface_id;
                 }
-                PendingTerminalInput::Paste {
-                    target: Some(target),
-                    ..
-                } => *target = (workspace_id, surface_id),
+                PendingTerminalInput::Paste { target, .. } => *target = (workspace_id, surface_id),
                 _ => {}
             }
         }
@@ -1110,16 +1097,13 @@ impl TerminalState {
         target: (u64, u64),
         text: String,
         allow_unsafe: bool,
-        location: paneflow_terminal_ghostty::ClipboardLocation,
         bottom_return: BottomReturn,
     ) -> BackendInputResult {
         self.dispatch_ghostty_input(
             PendingTerminalInput::Paste {
-                target: Some(target),
+                target,
                 text,
                 allow_unsafe,
-                location,
-                origin: InputOrigin::Typed,
                 bottom_return,
             },
             true,
@@ -1154,7 +1138,7 @@ impl TerminalState {
             .filter_map(|input| match input {
                 PendingTerminalInput::Surface(params) => Some(params.clone()),
                 PendingTerminalInput::Paste {
-                    target: Some(target),
+                    target,
                     text,
                     allow_unsafe,
                     ..
@@ -1413,13 +1397,7 @@ mod tests {
             BackendInputResult::Accepted
         );
         assert_eq!(
-            state.write_ghostty_paste(
-                (1, 2),
-                "paste".to_string(),
-                false,
-                paneflow_terminal_ghostty::ClipboardLocation::Primary,
-                BottomReturn::NotNeeded,
-            ),
+            state.write_ghostty_paste((1, 2), "paste".to_string(), false, BottomReturn::NotNeeded,),
             BackendInputResult::Accepted
         );
 
@@ -1450,13 +1428,7 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(
-            queued[3],
-            PendingTerminalInput::Paste {
-                location: paneflow_terminal_ghostty::ClipboardLocation::Primary,
-                ..
-            }
-        ));
+        assert!(matches!(queued[3], PendingTerminalInput::Paste { .. }));
     }
 
     fn shows_progress(state: &mut TerminalState) -> bool {

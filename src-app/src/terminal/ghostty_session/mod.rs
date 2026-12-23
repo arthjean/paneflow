@@ -72,7 +72,6 @@ pub(super) use events::{wait_for_wakeup_after_for_test, wakeups_for_test};
 compile_error!("terminal::ghostty_session requires a Unix or Windows target");
 
 const CONTROL_CAPACITY: usize = 256;
-const PASTE_TEXT_MIME: &str = "text/plain;charset=utf-8";
 const OUTPUT_BUFFER_COUNT: usize = 4;
 const OUTPUT_CHUNK_BYTES: usize = 32 * 1024;
 const OUTPUT_POOL_BYTES: usize = OUTPUT_BUFFER_COUNT * OUTPUT_CHUNK_BYTES;
@@ -536,24 +535,6 @@ impl GhosttySession {
         bottom_return: BottomReturn,
     ) -> GhosttyInputSendResult {
         self.enqueue_input(RuntimeMessage::Surface(params, bottom_return))
-    }
-
-    pub(super) fn write_paste(
-        &self,
-        text: String,
-        allow_unsafe: bool,
-        location: ghostty::ClipboardLocation,
-        origin: InputOrigin,
-    ) -> GhosttyInputSendResult {
-        if text.is_empty() {
-            return GhosttyInputSendResult::Sent;
-        }
-        self.enqueue_input(RuntimeMessage::PasteInput {
-            text,
-            allow_unsafe,
-            location,
-            origin,
-        })
     }
 
     fn enqueue_input(&self, message: RuntimeMessage) -> GhosttyInputSendResult {
@@ -1355,15 +1336,11 @@ pub(crate) fn encode_key_for_test(
     let size = window_size(TerminalWindowSize::new(20, 4, 8, 16)).ok()?;
     let mut terminal =
         ghostty::DisplayTerminal::new(size, 100, ghostty::TerminalAppearance::default()).ok()?;
-    configure_embedder_options(&mut terminal, 100, option_as_meta);
+    configure_embedder_options(&mut terminal, option_as_meta);
     terminal.encode_key(key).ok()
 }
 
-fn configure_embedder_options(
-    terminal: &mut ghostty::DisplayTerminal,
-    max_scrollback: usize,
-    option_as_meta: bool,
-) {
+fn configure_embedder_options(terminal: &mut ghostty::DisplayTerminal, option_as_meta: bool) {
     let apply = |what: &str, result: ghostty::Result<()>| {
         if let Err(error) = result {
             log::warn!(
@@ -1384,18 +1361,27 @@ fn configure_embedder_options(
         "option as alt",
         terminal.set_option_as_alt(option_as_alt(option_as_meta)),
     );
-    apply(
-        "scrollback byte budget",
-        terminal.set_scrollback_max_bytes(Some(
-            max_scrollback
-                .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
-                .min(MAX_SCROLLBACK_BYTES),
-        )),
-    );
     if log::log_enabled!(target: "paneflow::terminal::ghostty", log::Level::Debug) {
         apply(
             "unsupported sequence capture",
             terminal.capture_unknown_sequences(true),
+        );
+    }
+}
+
+fn scrollback_byte_budget(max_scrollback: usize) -> usize {
+    max_scrollback
+        .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
+        .min(MAX_SCROLLBACK_BYTES)
+}
+
+fn limit_scrollback_bytes(terminal: &mut ghostty::DisplayTerminal, max_scrollback: usize) {
+    if let Err(error) =
+        terminal.set_scrollback_max_bytes(Some(scrollback_byte_budget(max_scrollback)))
+    {
+        log::warn!(
+            target: "paneflow::terminal::ghostty",
+            "Ghostty scrollback byte budget could not be configured: {error}"
         );
     }
 }
@@ -1657,7 +1643,7 @@ mod tests {
         let mut terminal =
             ghostty::DisplayTerminal::new(size, 100, ghostty::TerminalAppearance::default())
                 .expect("terminal");
-        configure_embedder_options(&mut terminal, 100, option_as_meta);
+        configure_embedder_options(&mut terminal, option_as_meta);
         terminal
     }
 
