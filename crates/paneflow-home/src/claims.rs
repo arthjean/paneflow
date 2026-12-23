@@ -431,4 +431,43 @@ mod tests {
         );
         assert_eq!(Held::parse(&earlier).into_trace_of_this_boot(), None);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn unrelated_programs_that_never_stop_ending_do_not_keep_a_folder_closed() {
+        use std::sync::atomic::AtomicBool;
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(CLAIMS_DIR_NAME);
+        std::fs::create_dir(&dir).unwrap();
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: Some("S-1-9-1347-2-1"),
+        };
+        let recorded = rendered(pane, &[home.path().join("repo")]).unwrap();
+        let done = AtomicBool::new(false);
+        let claimed: Vec<_> = std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().unwrap().get() {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let ended = std::process::Command::new("cmd.exe")
+                            .args(["/d", "/c", "exit"])
+                            .status();
+                        assert!(ended.unwrap().success());
+                    }
+                });
+            }
+            let claimed = (0..40)
+                .map(|at| {
+                    let record = dir.join(format!("1-1-{at}.pane"));
+                    std::fs::write(&record, &recorded).unwrap();
+                    claim(home.path(), Claimant::GitAction, "repo").map(drop)
+                })
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            claimed
+        });
+        let is_unknown = |claimed: &_| matches!(claimed, &Err(ClaimError::Io(_)));
+        assert!(!claimed.iter().any(is_unknown), "{claimed:?}");
+    }
 }
