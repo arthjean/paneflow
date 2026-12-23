@@ -81,6 +81,7 @@ pub(crate) enum Incoming {
     HostsChanged,
     Hosts(HostList),
     RemoteError(String),
+    AccessRemoved,
     RemoteAction {
         target: u64,
         action: String,
@@ -254,6 +255,7 @@ impl LayoutLink {
                 if !serving.pause(delay) {
                     return;
                 }
+                let mut access_removed = false;
                 let result = connect(&mut |endpoint| {
                     if serving.closed() {
                         return Err("Connection cancelled".into());
@@ -304,10 +306,17 @@ impl LayoutLink {
                         }
                         _ => {}
                     })
-                    .map_err(|error| error.message)
+                    .map_err(|error| {
+                        access_removed |= error.is_unpaired_device();
+                        error.message
+                    })
                 });
                 let link = match result {
                     Ok(link) => link,
+                    Err(_) if access_removed => {
+                        inbox.send(Incoming::AccessRemoved);
+                        return;
+                    }
                     Err(error) => {
                         inbox.send(Incoming::RemoteError(error));
                         return;

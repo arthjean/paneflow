@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
 use paneflow_api::history::History;
 use serde_json::{Value, json};
 
@@ -15,6 +16,7 @@ use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
 pub const DISCONNECTED: &str = "disconnected";
 pub const UNREACHABLE: &str = "unreachable";
+pub const DEVICE_NOT_PAIRED: &str = REASON_DEVICE_NOT_PAIRED;
 pub const TIMED_OUT: &str = "timeout";
 pub const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 pub const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
@@ -146,6 +148,10 @@ impl LinkError {
         self.transport
     }
 
+    pub fn is_unpaired_device(&self) -> bool {
+        self.transport && self.code == DEVICE_NOT_PAIRED
+    }
+
     fn is_timeout(&self) -> bool {
         self.transport && self.code == TIMED_OUT
     }
@@ -269,17 +275,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Greeted {
     Welcome(Box<Control>),
     Refused(String),
+    DeviceNotPaired(String),
     NoCommonRevision(String),
 }
 
 fn greet(endpoint: &Endpoint, hello: &Value) -> Result<Greeted, std::io::Error> {
     Ok(match Control::open(endpoint, hello, OPEN_DEADLINE)? {
         Opened::Welcome(control) => Greeted::Welcome(control),
-        Opened::Refused(response) => Greeted::Refused(format!(
-            "the server refused /api/control with HTTP {}: {}",
-            response.status,
-            String::from_utf8_lossy(&response.body)
-        )),
+        Opened::Refused(response) => {
+            let message = format!(
+                "the server refused /api/control with HTTP {}: {}",
+                response.status,
+                String::from_utf8_lossy(&response.body)
+            );
+            if response.refuses_an_unpaired_device() {
+                Greeted::DeviceNotPaired(message)
+            } else {
+                Greeted::Refused(message)
+            }
+        }
         Opened::Closed(Some((crate::control::CLOSE_POLICY, reason)))
             if reason.starts_with("no common API revision:") =>
         {
@@ -336,6 +350,9 @@ impl Link {
             }
             Ok(Greeted::Refused(message)) => {
                 return Err(LinkError::transport(UNREACHABLE, message));
+            }
+            Ok(Greeted::DeviceNotPaired(message)) => {
+                return Err(LinkError::transport(DEVICE_NOT_PAIRED, message));
             }
             Err(error) => {
                 return Err(LinkError::transport(
@@ -592,6 +609,10 @@ impl Link {
             };
             let hello = self.inner.hello.message(token.as_deref());
             let greeted = greet(&self.inner.endpoint, &hello);
+            if let Ok(Greeted::DeviceNotPaired(_)) = greeted {
+                self.close();
+                return;
+            }
             if let Ok(Greeted::NoCommonRevision(_)) = greeted {
                 self.emit(LinkEvent::NoCommonRevision);
             }

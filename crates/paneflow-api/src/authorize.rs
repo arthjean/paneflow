@@ -6,6 +6,7 @@ use crate::methods::session::AgentEvent;
 use crate::policy::{Gates, Policy};
 use crate::principal::Principal;
 
+pub const REASON_DEVICE_NOT_PAIRED: &str = "device_not_paired";
 pub const REASON_UNVERIFIED_CALLER: &str = "unverified_caller";
 pub const PLACED_AGAIN_ON_THE_NEXT_CALL: &str = "placed_again_on_the_next_call";
 pub const REASON_SCOPE_REFUSED: &str = "scope_refused";

@@ -103,6 +103,18 @@ impl RemoteHost {
         self.delay = (self.delay * 2).clamp(Duration::from_millis(250), Duration::from_secs(5));
     }
 
+    fn stop_dialing_without_access(&mut self) {
+        self.dial = None;
+        self.delay = Duration::ZERO;
+        self.sync = LayoutSync {
+            rows: std::mem::take(&mut self.sync.rows),
+            views: std::mem::take(&mut self.sync.views),
+            ..LayoutSync::default()
+        };
+        self.shortcuts = ShortcutTable::default();
+        self.error = Some(crate::terminal::host_link::ACCESS_REMOVED.into());
+    }
+
     fn receive(&mut self, incoming: Incoming) -> Option<(u64, String)> {
         let sync = &mut self.sync;
         match incoming {
@@ -123,6 +135,7 @@ impl RemoteHost {
                 self.shortcuts = keymap.map(ShortcutTable::new).unwrap_or_default();
             }
             Incoming::RemoteError(error) => self.lost(error),
+            Incoming::AccessRemoved => self.stop_dialing_without_access(),
             Incoming::Disconnected => self.lost("Connection lost.".into()),
             Incoming::ListChanged => sync.list_wanted = true,
             Incoming::ViewChanged {
@@ -747,5 +760,77 @@ mod tests {
         });
         hosts.replace(HostList::default());
         assert!(hosts.iter().next().is_none());
+    }
+
+    #[test]
+    fn a_server_that_removed_this_device_is_not_dialed_again_until_it_is_paired_and_retried() {
+        use crate::test_server::{Network, pair_through, pairing_address};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.";
+        let (owner, laptop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let address = pairing_address();
+        let config = json!({"server":{"pairing":{"listen":[address.to_string()]}}});
+        std::fs::write(owner.path().join("paneflow.json"), config.to_string()).unwrap();
+        let server = TestServer::start(owner.path());
+        call(
+            &server.endpoint,
+            "workspace.create",
+            json!({"name":"Original","cwd":owner.path()}),
+            PATIENCE,
+        );
+        let network = Network::to(address);
+        let (entry, device) = pair_through(&network, &server, laptop.path());
+        let entry = Arc::new(Mutex::new(entry));
+        let mut hosts = RemoteHosts::default();
+        hosts.replace(HostList {
+            hosts: vec![Host {
+                id: "lab".into(),
+                label: "Lab".into(),
+                endpoints: vec!["wss://lab".into()],
+            }],
+            hash: String::new(),
+        });
+        let (wake, _rx) = AppWake::channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        let connect = |hosts: &mut RemoteHosts| {
+            let (entry, failed) = (entry.clone(), failed.clone());
+            hosts.toggle_with("lab", wake.clone(), move |_, open| {
+                open(entry.lock().unwrap().endpoint().unwrap())
+                    .inspect_err(|_| failed.store(true, Ordering::Release))
+            });
+        };
+        connect(&mut hosts);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        let workspace = hosts.hosts[0].rows()[0].workspace_id;
+        hosts.select("lab", workspace);
+
+        network.cut();
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].reconnecting() && failed.load(Ordering::Acquire)
+        });
+        assert_eq!(hosts.hosts[0].error, None);
+        network.restore();
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+
+        call(&server.endpoint, "server.pairing.remove", device, PATIENCE);
+        wait_for(&mut hosts, &wake, |items| {
+            items[0].error.as_deref() == Some(REMOVED)
+        });
+        let dialed = network.dials();
+        std::thread::sleep(Duration::from_secs(2));
+        hosts.process(&wake);
+        assert_eq!(network.dials(), dialed, "a removed device stops dialing");
+        assert!(!hosts.hosts[0].reconnecting());
+        assert_eq!(hosts.hosts[0].action(), "Retry");
+        assert_eq!(
+            hosts.title().as_deref(),
+            Some("Lab / Original - Paneflow"),
+            "the page that explains the removal stays open"
+        );
+
+        *entry.lock().unwrap() = pair_through(&network, &server, laptop.path()).0;
+        connect(&mut hosts);
+        wait_for(&mut hosts, &wake, |items| items[0].sync.is_settled());
+        assert_eq!(hosts.hosts[0].error, None);
     }
 }

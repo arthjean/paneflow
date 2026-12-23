@@ -150,6 +150,25 @@ fn an_unpaired_certificate_cannot_open_control_or_commit_a_different_key() {
 }
 
 #[test]
+fn only_a_removed_device_is_told_it_is_not_paired_and_a_closing_server_never_says_so() {
+    let (service, home, link) = setup();
+    let laptop = tempfile::tempdir().unwrap();
+    let pending = Device::generate().unwrap().begin(&link, "Laptop").unwrap();
+    let id = pending.request.device_id.clone();
+    let decide = |method| service.decide(home.path(), method, &id).unwrap();
+    decide("server.pairing.confirm");
+    let endpoint = pending.wait(laptop.path()).unwrap().endpoint().unwrap();
+    let ask = || paneflow_wire::client::get(&endpoint, "/api/help", LIFETIME).unwrap();
+    let closing = ask();
+    assert_eq!(closing.status, 403);
+    assert!(!closing.refuses_an_unpaired_device(), "{closing:?}");
+    decide("server.pairing.remove");
+    let removed = ask();
+    assert_eq!(removed.status, 403);
+    assert!(removed.refuses_an_unpaired_device(), "{removed:?}");
+}
+
+#[test]
 fn a_tls_send_cut_short_by_its_deadline_breaks_the_link() {
     const PAYLOAD: usize = 64 * 1024 * 1024;
     let wait = Duration::from_secs(20);

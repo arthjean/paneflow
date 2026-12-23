@@ -1,5 +1,6 @@
 use super::*;
 use crate::{SessionHost, server::RemoteAccess};
+use paneflow_wire::http::{refused_by_listener, refused_unpaired_device};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Weak, atomic::AtomicBool};
@@ -150,16 +151,27 @@ impl Registry {
         }
     }
 
-    pub(super) fn door(&mut self, key: Hash) -> Option<(paneflow_wire::FrontDoor, RemoteAccess)> {
+    pub(super) fn door(
+        &mut self,
+        key: Hash,
+    ) -> Result<(paneflow_wire::FrontDoor, RemoteAccess), ApiError> {
         let id = device_id(key);
-        self.identity.devices.get(&id)?;
-        let (host, shutdown) = self.target.as_ref()?;
+        if !self.identity.devices.contains_key(&id) {
+            return Err(refused_unpaired_device());
+        }
+        let Some((host, shutdown)) = self
+            .target
+            .as_ref()
+            .and_then(|(host, shutdown)| Some((host.upgrade()?, shutdown)))
+        else {
+            return Err(refused_by_listener());
+        };
         let grant = self
             .grants
             .entry(id.clone())
             .or_insert_with(|| RemoteAccess::paired(id));
-        Some((
-            crate::server::remote_front_door(host.upgrade()?, shutdown.clone(), grant.clone()),
+        Ok((
+            crate::server::remote_front_door(host, shutdown.clone(), grant.clone()),
             grant.clone(),
         ))
     }

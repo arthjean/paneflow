@@ -630,10 +630,14 @@ impl ControlLink {
                     }
                     let request = if let Some(request) = behind_the_keys.take() {
                         request
-                    } else if control.stalled || !control.owed_releases.is_empty() {
+                    } else if control.stalled
+                        || control.owes_the_size(link)
+                        || !control.owed_releases.is_empty()
+                    {
                         if control.stalled {
                             control.recover(link, inner);
                         }
+                        control.send_the_owed_size(link, inner);
                         control.send_owed_releases(link, inner);
                         match rx.recv_timeout(control.retry) {
                             Ok(request) => request,
@@ -898,6 +902,8 @@ struct HostControl {
     appearance_unsupported: bool,
     keys_down: KeysDown,
     returned_after: Option<UserScroll>,
+    laid_out: bool,
+    size_owed: bool,
     one_key_per_call_on: Option<u64>,
     server_clock: Option<ServerClock>,
     owed_releases: VecDeque<QueuedKey>,
@@ -979,6 +985,8 @@ impl HostControl {
             appearance_unsupported: false,
             keys_down: KeysDown::default(),
             returned_after: None,
+            laid_out: false,
+            size_owed: false,
             one_key_per_call_on: None,
             server_clock: None,
             owed_releases: VecDeque::new(),
@@ -1027,6 +1035,9 @@ impl HostControl {
                 Ok((client, link)) => {
                     let host = self.attachment.host_instance.clone();
                     let desk = Desk::join(link, session, host, self.view, self.wake.clone());
+                    if self.laid_out {
+                        lock_desk(&desk).lay_out(self.view);
+                    }
                     if let Some(left) = self.desk.replace(Arc::clone(&desk))
                         && !Arc::ptr_eq(&left, &desk)
                     {
@@ -1188,6 +1199,18 @@ impl HostControl {
         if link.resize_after_reconnect.swap(false, Ordering::AcqRel) {
             self.until = None;
             self.resize(link, inner, ResizeCause::Attach);
+        }
+    }
+
+    fn owes_the_size(&self, link: &HostLinkShared) -> bool {
+        self.size_owed && !self.gone && link.attached.load(Ordering::Acquire)
+    }
+
+    fn send_the_owed_size(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        if self.owes_the_size(link) && !self.server_is_out_of_reach() {
+            let asked = self.until.replace(Instant::now() + self.budget);
+            self.resize(link, inner, ResizeCause::Pane);
+            self.until = asked;
         }
     }
 
@@ -1753,10 +1776,11 @@ impl HostControl {
             self.send_the_size_after_a_reattach(link, inner);
             false
         };
-        if matches!(request, ControlRequest::Resize(ResizeCause::Pane))
-            && let Some(desk) = self.reach(link)
-        {
-            lock_desk(&desk).lay_out(self.view);
+        if matches!(request, ControlRequest::Resize(ResizeCause::Pane)) {
+            self.laid_out = true;
+            if let Some(desk) = &self.desk {
+                lock_desk(desk).lay_out(self.view);
+            }
         }
         if self.stands_behind_a_loss(inner, &request) {
             self.refuse_unsent(
@@ -1822,7 +1846,9 @@ impl HostControl {
 
     fn resize(&mut self, link: &HostLinkShared, inner: &SessionInner, cause: ResizeCause) {
         let size = requested_size(inner);
+        self.size_owed = false;
         let Some(desk) = self.reach(link) else {
+            self.size_owed = self.laid_out && self.client.is_none();
             return;
         };
         let send = {
@@ -1954,6 +1980,7 @@ impl HostControl {
                     "hosted resize to {cols}x{rows} was not applied by the host: {error}"
                 );
                 lock_desk(desk).sent = None;
+                self.size_owed = error.is_connection_loss();
                 self.note_failure(&error);
                 false
             }
@@ -2722,6 +2749,10 @@ fn reopen_host_stream(
                 Ok(stream) => return Some((stream, decoder)),
                 Err(paneflow_wire::data::OpenError::Rejected(reason, _))
                     if reason != data_stream::Reject::Undecided => {}
+                Err(error) if error.refuses_an_unpaired_device() => {
+                    finish_host_link(link, mailbox, HostLinkEnd::access_removed());
+                    return None;
+                }
                 Err(_) => {
                     resume = Some((token, count, decoder));
                     backoff.wait(link);
@@ -2737,6 +2768,10 @@ fn reopen_host_stream(
             }
             Err(_) => {
                 lose_link(link, announce);
+                if attachment.route.access_was_removed() {
+                    finish_host_link(link, mailbox, HostLinkEnd::access_removed());
+                    return None;
+                }
                 if !backoff.wait(link) {
                     return None;
                 }
@@ -3910,6 +3945,305 @@ paneflow.bind('y','broken')
                 let _ = server.stop();
             }
         }
+    }
+
+    struct CuttableHost {
+        _home: tempfile::TempDir,
+        host: Arc<paneflow_host::SessionHost>,
+        server: Option<paneflow_host::server::ServerHandle>,
+        endpoint: std::path::PathBuf,
+        attachment: HostAttachment,
+        view_link: Link,
+        view: GhosttySession,
+        events: UnboundedReceiver<GhosttyUiEvent>,
+        connections: Arc<Mutex<Vec<paneflow_wire::Peer>>>,
+        offline: Arc<AtomicBool>,
+    }
+
+    impl CuttableHost {
+        fn with_a_pane_never_laid_out(timings: RuntimeTimings) -> Self {
+            use paneflow_host::server::ServerHandle;
+            use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+            use paneflow_wire::link::LinkHello;
+            use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
+
+            struct Wire {
+                reader: Mutex<RecvHalf>,
+                writer: Mutex<SendHalf>,
+                peer: paneflow_wire::Peer,
+            }
+
+            impl RemoteStream for Wire {
+                fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+                    self.reader
+                        .lock()
+                        .unwrap()
+                        .recv(buffer, Instant::now() + timeout)
+                }
+
+                fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+                    self.writer.lock().unwrap().send_all(payload, timeout)
+                }
+
+                fn break_off(&self) {
+                    self.peer.break_off();
+                }
+            }
+
+            let home = tempfile::tempdir().unwrap();
+            let endpoint = attached_host_endpoint(home.path());
+            let host = SessionHost::open(
+                home.path(),
+                &endpoint,
+                paneflow_host::HostTimings::default(),
+            )
+            .unwrap();
+            let server = ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+            let hello = ClientHello::local("paneflow-desktop-test");
+            let created = HostClient::connect(&endpoint, &hello)
+                .unwrap()
+                .create(&CreateSession {
+                    shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.to_owned()),
+                    cwd: Some(home.path().display().to_string()),
+                    cols: Some(80),
+                    rows: Some(24),
+                    ..CreateSession::default()
+                })
+                .unwrap();
+            let connections = Arc::new(Mutex::new(Vec::new()));
+            let offline = Arc::new(AtomicBool::new(false));
+            let (path, opened, down) = (
+                endpoint.clone(),
+                Arc::clone(&connections),
+                Arc::clone(&offline),
+            );
+            let cuttable = paneflow_wire::Endpoint::remote("lab", move |timeout| {
+                if down.load(Ordering::Acquire) {
+                    return Err(std::io::Error::other("the network is down"));
+                }
+                let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+                let peer = duplex.peer();
+                opened.lock().unwrap().push(peer.clone());
+                let (reader, writer) = duplex.split();
+                Ok(Wire {
+                    reader: Mutex::new(reader),
+                    writer: Mutex::new(writer),
+                    peer,
+                })
+            })
+            .unwrap();
+            let view_link = Link::open(
+                cuttable,
+                LinkHello::new(
+                    crate::control_link::APP_KIND,
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                |_, _| {},
+            )
+            .unwrap();
+            let attachment = HostAttachment {
+                route: crate::terminal::host_link::HostRoute::Remote(view_link.clone()),
+                hello,
+                session: created.manifest.session.clone(),
+                generation: created.manifest.generation,
+                host_instance: created.manifest.host_instance.clone(),
+            };
+            let stream = attachment.route.open_stream(&attachment.session).unwrap();
+            let (view, pending, events) =
+                GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
+            view.start_attached(
+                pending.with_timings(timings),
+                attachment.clone(),
+                stream,
+                1000,
+            )
+            .unwrap();
+            view.promote();
+            Self {
+                _home: home,
+                host,
+                server: Some(server),
+                endpoint,
+                attachment,
+                view_link,
+                view,
+                events,
+                connections,
+                offline,
+            }
+        }
+
+        fn cut_the_stream(&mut self) {
+            self.offline.store(true, Ordering::Release);
+            for data in &self.connections.lock().unwrap()[1..] {
+                data.break_off();
+            }
+            self.wait_for_state(&HostLinkState::Reconnecting);
+        }
+
+        fn cut_the_control_link(&self) {
+            self.offline.store(true, Ordering::Release);
+            self.connections.lock().unwrap()[0].break_off();
+            eventually("the control link never noticed the cut", || {
+                !self.view_link.is_connected()
+            });
+        }
+
+        fn bring_the_network_back(&self) {
+            self.offline.store(false, Ordering::Release);
+        }
+
+        fn wait_for_state(&mut self, wanted: &HostLinkState) {
+            let events = &mut self.events;
+            eventually_or_else(
+                || format!("the pane never showed {wanted:?}"),
+                || {
+                    std::iter::from_fn(|| events.try_recv().ok()).any(
+                        |event| matches!(event, GhosttyUiEvent::HostLink(state) if state == *wanted),
+                    )
+                },
+            );
+        }
+
+        fn program_grid(&self) -> (u16, u16) {
+            let checkpoint = self
+                .host
+                .checkpoint(&self.attachment.session, None)
+                .unwrap();
+            (checkpoint.cols, checkpoint.rows)
+        }
+
+        fn drawn_grid(&self, size: TerminalWindowSize) -> (usize, usize) {
+            let (content, _) = self.view.render_content(size, 0, 30, false);
+            (content.cols, content.rows)
+        }
+
+        fn wait_for_the_size(&self, size: TerminalWindowSize) {
+            let program = (
+                u16::try_from(size.cols).unwrap(),
+                u16::try_from(size.rows).unwrap(),
+            );
+            eventually_or_else(
+                || {
+                    format!(
+                        "the program has {:?} and the pane draws {:?} instead of {program:?}",
+                        self.program_grid(),
+                        self.drawn_grid(size)
+                    )
+                },
+                || {
+                    self.program_grid() == program
+                        && self.drawn_grid(size) == (size.cols, size.rows)
+                },
+            );
+        }
+    }
+
+    impl Drop for CuttableHost {
+        fn drop(&mut self) {
+            self.view.shutdown();
+            self.view_link.close();
+            let _ = self.host.stop(&self.attachment.session, None);
+            if let Some(server) = self.server.take() {
+                let _ = server.stop();
+            }
+        }
+    }
+
+    fn quick_reconnects() -> RuntimeTimings {
+        RuntimeTimings {
+            first_reconnect_delay: Duration::from_millis(10),
+            longest_reconnect_delay: Duration::from_millis(50),
+            control_retry: Duration::from_millis(50),
+            ..RuntimeTimings::default()
+        }
+    }
+
+    #[test]
+    fn a_pane_first_laid_out_while_its_stream_is_cut_gives_its_program_that_size() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut pane = CuttableHost::with_a_pane_never_laid_out(quick_reconnects());
+        let laid_out = TerminalWindowSize::new(101, 31, 8, 16);
+        pane.cut_the_stream();
+        pane.view.resize(laid_out);
+        pane.bring_the_network_back();
+        pane.wait_for_the_size(laid_out);
+    }
+
+    #[test]
+    fn a_pane_first_laid_out_during_a_cut_never_resizes_a_terminal_another_client_took() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut pane = CuttableHost::with_a_pane_never_laid_out(quick_reconnects());
+        let laid_out = TerminalWindowSize::new(101, 31, 8, 16);
+        pane.cut_the_stream();
+        let owner_link = Link::open(
+            pane.endpoint.as_path(),
+            paneflow_wire::link::LinkHello::new(
+                crate::control_link::APP_KIND,
+                crate::terminal::host_link::CLIENT_NAME,
+                env!("CARGO_PKG_VERSION"),
+            ),
+            |_, _| {},
+        )
+        .unwrap();
+        let route = crate::terminal::host_link::HostRoute::Remote(owner_link.clone());
+        let owner_stream = route.open_stream(&pane.attachment.session).unwrap();
+        assert!(
+            route
+                .client(&pane.attachment.hello)
+                .unwrap()
+                .take_ownership(
+                    &pane.attachment.session,
+                    pane.attachment.generation,
+                    90,
+                    27,
+                    None,
+                )
+                .unwrap()
+        );
+        pane.view.resize(laid_out);
+        let asked = pane.view_link.requests_sent();
+        pane.bring_the_network_back();
+        eventually("the pane never sent its size", || {
+            pane.view_link.requests_sent() > asked
+        });
+        pane.view_link
+            .call(
+                "server.status",
+                serde_json::json!({}),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        assert_eq!(pane.program_grid(), (90, 27), "the owner keeps its size");
+        owner_stream.stream.close(CLOSE_STREAM_DONE);
+        owner_link.close();
+        pane.wait_for_the_size(laid_out);
+    }
+
+    #[test]
+    fn a_pane_resized_while_its_control_link_is_down_sends_that_size_once_it_is_back() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut pane = CuttableHost::with_a_pane_never_laid_out(RuntimeTimings {
+            control_retry: Duration::from_secs(1),
+            control_budget: Duration::from_millis(200),
+            ..quick_reconnects()
+        });
+        let first = TerminalWindowSize::new(90, 28, 8, 16);
+        pane.view.resize(first);
+        pane.wait_for_the_size(first);
+        pane.cut_the_control_link();
+        let resized = TerminalWindowSize::new(101, 31, 8, 16);
+        assert!(pane.view.write(b"lost\r".to_vec()).is_sent());
+        pane.view.resize(resized);
+        let events = &mut pane.events;
+        eventually("the pane never noticed its server is out of reach", || {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, GhosttyUiEvent::HostNotice(_)))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        pane.bring_the_network_back();
+        pane.wait_for_the_size(resized);
     }
 
     fn served_within(

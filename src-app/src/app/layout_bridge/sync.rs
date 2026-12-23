@@ -652,7 +652,10 @@ impl PaneFlowApp {
                 }
                 self.host_agents_disconnected("the server link dropped", cx);
             }
-            Incoming::RemoteAction { .. } | Incoming::RemoteError(_) | Incoming::Keymap { .. } => {
+            Incoming::RemoteAction { .. }
+            | Incoming::RemoteError(_)
+            | Incoming::AccessRemoved
+            | Incoming::Keymap { .. } => {
                 unreachable!()
             }
             Incoming::HostsChanged => {

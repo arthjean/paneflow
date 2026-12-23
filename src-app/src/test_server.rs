@@ -1,11 +1,13 @@
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use paneflow_host::SessionHost;
 use paneflow_host::server::ServerHandle;
 use paneflow_wire::link::{Link, LinkHello};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const OPEN_PATIENCE: Duration = Duration::from_secs(30);
 
@@ -111,4 +113,93 @@ pub(crate) fn call(endpoint: &Path, method: &str, params: Value, patience: Durat
     let answered = link.call(method, params, patience);
     link.close();
     answered.unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+pub(crate) struct Network {
+    server: std::net::SocketAddr,
+    address: std::net::SocketAddr,
+    up: Arc<AtomicBool>,
+    dials: Arc<AtomicUsize>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Network {
+    pub(crate) fn to(server: std::net::SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let network = Self {
+            server,
+            address: listener.local_addr().unwrap(),
+            up: Arc::new(AtomicBool::new(true)),
+            dials: Arc::default(),
+            open: Arc::default(),
+        };
+        let (up, dials, open) = (
+            Arc::clone(&network.up),
+            Arc::clone(&network.dials),
+            Arc::clone(&network.open),
+        );
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { return };
+                dials.fetch_add(1, Ordering::AcqRel);
+                if !up.load(Ordering::Acquire) {
+                    continue;
+                }
+                let Ok(server) = TcpStream::connect(server) else {
+                    continue;
+                };
+                for (from, to) in [(&client, &server), (&server, &client)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(Shutdown::Both);
+                    });
+                }
+                open.lock().unwrap().extend([client, server]);
+            }
+        });
+        network
+    }
+
+    pub(crate) fn cut(&self) {
+        self.up.store(false, Ordering::Release);
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub(crate) fn restore(&self) {
+        self.up.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn dials(&self) -> usize {
+        self.dials.load(Ordering::Acquire)
+    }
+}
+
+pub(crate) fn pairing_address() -> std::net::SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+pub(crate) fn pair_through(
+    network: &Network,
+    server: &TestServer,
+    device_home: &Path,
+) -> (paneflow_host::pairing::Entry, Value) {
+    let ask = |method: &str, params| call(&server.endpoint, method, params, OPEN_PATIENCE);
+    let opened = ask("server.pairing.open", json!({"name": "Studio"}));
+    let invitation = opened["link"]
+        .as_str()
+        .unwrap()
+        .replace(&network.server.to_string(), &network.address.to_string());
+    let pending = paneflow_host::pairing::Device::generate()
+        .unwrap()
+        .begin(&invitation, "Laptop")
+        .unwrap();
+    let device = json!({"device_id": pending.request.device_id});
+    ask("server.pairing.confirm", device.clone());
+    (pending.wait(device_home).unwrap(), device)
 }

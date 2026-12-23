@@ -18,6 +18,8 @@ const SERVER_TRANSPORT: &[&str] = &[
 
 const PORT_PROBES: &[&str] = &["src-app/src/cli/up_cmd.rs"];
 
+const TEST_SERVER: &str = "src-app/src/test_server.rs";
+
 const SKIPPED_DIRECTORIES: &[&str] = &["target", "vendor", "node_modules", "tests", "benches"];
 
 fn repository_root() -> PathBuf {
@@ -96,7 +98,7 @@ fn only_the_server_transport_opens_a_protocol_listener() {
         let file = relative(&root, path);
         if SERVER_TRANSPORT.contains(&file.as_str()) {
             listening.push(file);
-        } else if !PORT_PROBES.contains(&file.as_str()) {
+        } else if file != TEST_SERVER && !PORT_PROBES.contains(&file.as_str()) {
             offenders.push(file);
         }
     }
@@ -111,6 +113,15 @@ fn only_the_server_transport_opens_a_protocol_listener() {
         listening, expected,
         "a reviewed server transport file no longer listens; drop it from the list"
     );
+}
+
+#[test]
+fn the_apps_test_server_never_ships() {
+    let main = std::fs::read_to_string(repository_root().join("src-app/src/main.rs"))
+        .expect("the app has a main file");
+    let main = main.replace("\r\n", "\n");
+    assert_eq!(main.matches("mod test_server;").count(), 1);
+    assert!(main.contains("#[cfg(test)]\nmod test_server;"));
 }
 
 #[test]

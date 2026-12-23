@@ -88,6 +88,8 @@ enum AttachOutcome {
     ShowsAnother(paneflow_config::schema::SessionId),
 }
 
+const HOST_LINK_TEXT: &str = "host-link-text";
+
 impl TerminalView {
     pub(crate) fn suspend_remote(&mut self, cx: &mut Context<Self>) {
         if self.terminal.remote && self.terminal.host_link.accepts_input() {
@@ -770,6 +772,9 @@ impl TerminalView {
             HostLinkState::Reconnecting if self.terminal.remote => {
                 ("Reconnecting".into(), None, None)
             }
+            HostLinkState::Ended(end) if self.terminal.remote && end.access_was_removed() => {
+                (end.detail.clone(), None, None)
+            }
             HostLinkState::Ended(_) if self.terminal.remote => {
                 ("Remote session ended".into(), None, None)
             }
@@ -791,6 +796,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (text, action, secondary) = self.host_link_notice()?;
+        let wraps = matches!(&self.terminal.host_link, HostLinkState::Ended(end) if end.access_was_removed());
 
         let mut bar = div()
             .flex()
@@ -804,7 +810,8 @@ impl TerminalView {
                     .min_w_0()
                     .text_xs()
                     .text_color(ui.text_muted_color)
-                    .truncate()
+                    .when(!wraps, |text| text.truncate())
+                    .debug_selector(|| HOST_LINK_TEXT.into())
                     .child(text),
             );
         if let Some(label) = action {
@@ -845,7 +852,7 @@ impl TerminalView {
                 .pb(gpui::px(10.0))
                 .child(
                     crate::ui_primitives::squircle_skin(
-                        div().id("host-link-bar").max_w(gpui::px(420.0)),
+                        div().id("host-link-bar").min_w_0().max_w(gpui::px(420.0)),
                         "host-link-bar",
                         crate::ui_primitives::ROW_RADIUS,
                         Some(ui.chrome_color),
@@ -1715,6 +1722,134 @@ mod tests {
             assert_eq!(copied(cx), expected, "osc52_clipboard {policy:?}");
             view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
         }
+        server.stop();
+    }
+
+    #[gpui::test]
+    fn in_a_narrow_pane_the_removed_access_notice_stays_inside_the_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{px, size};
+
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
+        view.update(cx, |view, cx| {
+            view.terminal.remote = true;
+            view.terminal.host_link = HostLinkState::Ended(HostLinkEnd::access_removed());
+            cx.notify();
+        });
+        for width in [px(crate::layout::MIN_PANE_SIZE), px(240.), px(600.)] {
+            cx.simulate_resize(size(width, px(400.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let text = cx
+                .debug_bounds(HOST_LINK_TEXT)
+                .expect("the notice is painted");
+            assert!(
+                text.left() >= px(0.) && text.right() <= width,
+                "the notice spans {:?}..{:?}, outside the {width:?} pane",
+                text.left(),
+                text.right()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_pane_says_its_access_was_removed_and_stops_dialing_but_waits_out_a_network_cut(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::test_server::{Network, TestServer, call, pair_through, pairing_address};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let patience = Duration::from_secs(30);
+        let (home, laptop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let address = pairing_address();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let config = json!({
+            "default_shell": shell,
+            "shell_integration": false,
+            "server": {"pairing": {"listen": [address.to_string()]}},
+        });
+        std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+        let server = TestServer::start(home.path());
+        let network = Network::to(address);
+        let (entry, device) = pair_through(&network, &server, laptop.path());
+        let created = server
+            .host()
+            .create(paneflow_host::CreateSession {
+                shell: Some(shell.into()),
+                cwd: Some(home.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let link = paneflow_wire::link::Link::open(
+            entry.endpoint().unwrap(),
+            paneflow_wire::link::LinkHello::new(
+                "app",
+                host_link::CLIENT_NAME,
+                env!("CARGO_PKG_VERSION"),
+            ),
+            |_, _| {},
+        )
+        .unwrap();
+        let view = cx.new(|cx| {
+            TerminalView::attach_existing(
+                1,
+                None,
+                None,
+                created.manifest.session.clone(),
+                Some((1, link.clone())),
+                cx,
+            )
+        });
+        let shows = |cx: &mut gpui::TestAppContext, wanted: Option<&str>| {
+            let deadline = Instant::now() + patience;
+            loop {
+                cx.run_until_parked();
+                let (attaching, notice) = view.read_with(cx, |view, _| {
+                    (
+                        view.terminal.host_link == HostLinkState::Attaching,
+                        view.host_link_notice(),
+                    )
+                });
+                if !attaching && notice.as_ref().map(|(text, ..)| text.as_str()) == wanted {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the pane shows {notice:?} instead of {wanted:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        shows(cx, None);
+
+        network.cut();
+        shows(cx, Some("Reconnecting"));
+        let before = network.dials();
+        let deadline = Instant::now() + patience;
+        while network.dials() < before + 3 {
+            assert!(Instant::now() < deadline, "a cut pane keeps dialing");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shows(cx, Some("Reconnecting"));
+        network.restore();
+        shows(cx, None);
+
+        call(&server.endpoint, "server.pairing.remove", device, patience);
+        shows(
+            cx,
+            Some(
+                "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.",
+            ),
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        let dialed = network.dials();
+        std::thread::sleep(Duration::from_secs(6));
+        assert_eq!(network.dials(), dialed, "a removed device stops dialing");
+        view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        link.close();
         server.stop();
     }
 }

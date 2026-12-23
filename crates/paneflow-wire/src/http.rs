@@ -2,6 +2,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
 use serde_json::{Value, json};
 
 use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
@@ -91,6 +92,14 @@ fn opens_a_request_line(buffer: &[u8]) -> Option<bool> {
 
 pub fn refused_by_listener() -> ApiError {
     ApiError::new(ErrorCode::Refused, "request refused by listener")
+}
+
+pub fn refused_unpaired_device() -> ApiError {
+    ApiError::new(
+        ErrorCode::Refused,
+        "this device is not paired with the server",
+    )
+    .with_data(Some(json!({"reason": REASON_DEVICE_NOT_PAIRED})))
 }
 
 pub fn not_http_refusal() -> ApiError {

@@ -17,6 +17,7 @@ use crate::sandbox_panes::SandboxRequest;
 use paneflow_wire::link::Link;
 
 pub(crate) const CLIENT_NAME: &str = "paneflow-desktop";
+pub(crate) const ACCESS_REMOVED: &str = "This server removed your access. Pair with it again in Settings > Devices, then select Retry in the sidebar.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostEndpoint {
@@ -194,6 +195,7 @@ pub(crate) enum HostLinkEndKind {
     Restarted { generation: SessionGeneration },
     Incompatible,
     AttachRefused,
+    AccessRemoved,
 }
 
 impl HostLinkEndKind {
@@ -206,7 +208,8 @@ impl HostLinkEndKind {
             | Self::Unverified
             | Self::Restarted { .. }
             | Self::Incompatible
-            | Self::AttachRefused => false,
+            | Self::AttachRefused
+            | Self::AccessRemoved => false,
         }
     }
 }
@@ -376,6 +379,16 @@ impl HostLinkEnd {
         }
     }
 
+    pub(crate) fn access_removed() -> Self {
+        Self {
+            kind: HostLinkEndKind::AccessRemoved,
+            observed_generation: None,
+            resume_candidate: None,
+            sandbox: None,
+            detail: ACCESS_REMOVED.to_string(),
+        }
+    }
+
     pub(crate) fn host_replaced() -> Self {
         Self {
             kind: HostLinkEndKind::HostReplaced,
@@ -422,6 +435,10 @@ impl HostLinkEnd {
         };
         end.observed_generation = Some(generation);
         end
+    }
+
+    pub(crate) fn access_was_removed(&self) -> bool {
+        self.kind == HostLinkEndKind::AccessRemoved
     }
 
     pub(crate) fn resume_candidate(&self) -> Option<&paneflow_host::host::ResumeCandidate> {
@@ -480,7 +497,8 @@ impl HostLinkEnd {
             HostLinkEndKind::Starting
             | HostLinkEndKind::Unverified
             | HostLinkEndKind::Incompatible
-            | HostLinkEndKind::AttachRefused => HostLinkAction::Retry,
+            | HostLinkEndKind::AttachRefused
+            | HostLinkEndKind::AccessRemoved => HostLinkAction::Retry,
         }
     }
 
@@ -566,6 +584,19 @@ impl HostRoute {
         }
     }
 
+    pub(super) fn access_was_removed(&self) -> bool {
+        match self {
+            Self::Local(_) => false,
+            Self::Remote(link) => {
+                !link.is_connected()
+                    && paneflow_wire::client::device_is_unpaired(
+                        link.endpoint(),
+                        ACCESS_PROBE_DEADLINE,
+                    )
+            }
+        }
+    }
+
     pub(super) fn open_stream(
         &self,
         session: &SessionId,
@@ -594,6 +625,7 @@ pub(crate) struct HostAttachment {
     pub(crate) host_instance: HostInstanceToken,
 }
 
+const ACCESS_PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 pub(crate) const STREAM_OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) struct HostStream {
@@ -910,6 +942,15 @@ pub(super) fn resolve_remote(
     session: SessionId,
 ) -> Result<ResolveOutcome, HostLinkError> {
     let route = HostRoute::Remote(link);
+    match resolve_on(route.clone(), session) {
+        Err(_) if route.access_was_removed() => {
+            Ok(ResolveOutcome::Ended(HostLinkEnd::access_removed(), None))
+        }
+        resolved => resolved,
+    }
+}
+
+fn resolve_on(route: HostRoute, session: SessionId) -> Result<ResolveOutcome, HostLinkError> {
     let mut client = route.client(&hello())?;
     match inspect_optional(&mut client, &session) {
         Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &mut client, live),

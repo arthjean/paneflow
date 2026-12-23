@@ -639,6 +639,12 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+impl OpenError {
+    pub fn refuses_an_unpaired_device(&self) -> bool {
+        matches!(self, Self::Refused(response) if response.refuses_an_unpaired_device())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamRead {
     Bytes(Vec<u8>),

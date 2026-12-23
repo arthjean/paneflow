@@ -3,6 +3,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
 use serde_json::{Value, json};
 
 use crate::Endpoint;
@@ -32,6 +33,13 @@ impl HttpResponse {
 
     pub fn json(&self) -> Option<Value> {
         serde_json::from_slice(&self.body).ok()
+    }
+
+    pub fn refuses_an_unpaired_device(&self) -> bool {
+        self.status == 403
+            && self
+                .json()
+                .is_some_and(|body| body["error"]["data"]["reason"] == REASON_DEVICE_NOT_PAIRED)
     }
 }
 
@@ -163,6 +171,10 @@ pub fn call_once(
     timeout: Duration,
 ) -> io::Result<HttpResponse> {
     post_json(endpoint, CALL_PATH, body.to_string().as_bytes(), timeout)
+}
+
+pub fn device_is_unpaired(endpoint: impl Into<Endpoint>, timeout: Duration) -> bool {
+    get(endpoint, "/api/help", timeout).is_ok_and(|answer| answer.refuses_an_unpaired_device())
 }
 
 pub struct Socket {

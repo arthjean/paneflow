@@ -1,4 +1,5 @@
 use super::{Hash, Listener, Registry, exchange, registry::Target, tls};
+use paneflow_wire::http::refused_by_listener;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::io::{self, Read, Write};
@@ -105,12 +106,13 @@ impl Listener {
                                     if stream.conn.alpn_protocol() == Some(tls::PAIR) {
                                         let _ = exchange(&mut stream, key, &state, pin);
                                     } else {
-                                        let door = key.and_then(|key| {
-                                            devices
-                                                .lock()
-                                                .unwrap_or_else(PoisonError::into_inner)
-                                                .door(key)
-                                        });
+                                        let door =
+                                            key.ok_or_else(refused_by_listener).and_then(|key| {
+                                                devices
+                                                    .lock()
+                                                    .unwrap_or_else(PoisonError::into_inner)
+                                                    .door(key)
+                                            });
                                         let Ok(channel) =
                                             Channel::new(stream.conn.into(), stream.sock.0)
                                         else {
@@ -118,13 +120,13 @@ impl Listener {
                                         };
                                         let duplex = paneflow_wire::Duplex::remote(channel);
                                         match door {
-                                            Some((door, grant)) => {
+                                            Ok((door, grant)) => {
                                                 let _registered = grant.register(&duplex.peer());
                                                 door.serve(duplex)
                                             }
-                                            None => {
+                                            Err(refusal) => {
                                                 paneflow_wire::FrontDoor::new(Default::default())
-                                                    .serve_if(duplex, |_| false)
+                                                    .serve_unless(duplex, |_| Some(refusal))
                                             }
                                         }
                                     }
