@@ -57,7 +57,7 @@ paneflow-lsp = { workspace = true }
 paneflow-ipc-client = { workspace = true }
 paneflow-api.workspace = true
 paneflow-wire.workspace = true
-notify = "7"
+notify = "8.2.2"
 
 parking_lot = "0.12"
 

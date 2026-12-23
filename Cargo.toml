@@ -67,7 +67,7 @@ dirs = "6"
 interprocess = "2.4"
 libc = "0.2"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
-notify = "7"
+notify = "8.2.2"
 tempfile = "3"
 tracing = { version = "0.1", features = ["log"] }
 ureq = { version = "3", features = ["json"] }

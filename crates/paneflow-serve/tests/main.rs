@@ -7,6 +7,8 @@ mod pane;
 mod support;
 
 mod agent_callers;
+#[cfg(windows)]
+mod config_watch_release;
 mod events_conformance;
 mod layout_authority;
 mod legacy_mcp_upgrade;
