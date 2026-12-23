@@ -70,7 +70,6 @@ const NAV_GROUPS: &[NavGroup] = &[
                     "default shell",
                     "permissions",
                     "bypass",
-                    "injection fence",
                     "notifications",
                     "native",
                     "toast",

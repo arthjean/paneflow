@@ -67,10 +67,6 @@ pub struct ReadParams {
         extend("default" = 0)
     )]
     pub offset: Option<usize>,
-    #[schemars(
-        description = "Wrap the text in an untrusted-output fence; the ai_injection_fence setting decides when absent"
-    )]
-    pub fenced: Option<bool>,
     pub workspace_id: Option<u64>,
     pub scope_session: Option<String>,
     #[schemars(
@@ -98,10 +94,6 @@ pub struct SearchParams {
     pub pattern: String,
     #[schemars(description = "Matches to return, clamped to 1..1000", extend("default" = 50))]
     pub max_matches: Option<usize>,
-    #[schemars(
-        description = "Add a text field holding every match in one untrusted-output fence; the ai_injection_fence setting decides when absent"
-    )]
-    pub fenced: Option<bool>,
     pub workspace_id: Option<u64>,
     pub scope_session: Option<String>,
     #[schemars(
@@ -122,11 +114,6 @@ pub struct SearchMatch {
 pub struct SearchResult {
     pub matches: Vec<SearchMatch>,
     pub truncated: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "Every match as `<line>: <text>` in one untrusted-output fence, present when the search is fenced"
-    )]
-    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -371,7 +358,7 @@ method! {
         capabilities: true,
         params: ReadParams,
         result: SurfaceText,
-        examples: [({"surface_id": 7, "lines": 2, "fenced": false} => {
+        examples: [({"surface_id": 7, "lines": 2} => {
             "text": "cargo test\nok",
             "lines": 2,
             "total_lines": 40,

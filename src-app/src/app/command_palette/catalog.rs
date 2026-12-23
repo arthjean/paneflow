@@ -1564,19 +1564,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
-        label: "Injection fence",
-        icon: Some("icons/palette/security-check.svg"),
-        keywords: "agent security prompt",
-        needs: Needs::Always,
-        section: Section::Agents,
-        kind: Kind::Toggle {
-            read: |app| app.cached_config.ai_injection_fence.unwrap_or(true),
-            write: |app, next, cx| {
-                app.persist_setting(false, "ai_injection_fence", json!(next), cx)
-            },
-        },
-    },
-    Command {
         label: "Full access for Claude Code",
         icon: Some("icons/palette/key-01.svg"),
         keywords: "agent permissions bypass",

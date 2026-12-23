@@ -24,7 +24,7 @@ pub(super) enum ApiCommand {
     },
     #[command(
         about = "Call a method on the Paneflow server and print the JSON result",
-        long_about = "Call a method on the Paneflow server over its control connection and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer, `fenced=true` a boolean), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`. A refused call prints its error code and message and exits non-zero."
+        long_about = "Call a method on the Paneflow server over its control connection and print the JSON result.\n\nParameters are `key=value` pairs typed from the method's schema (`lines=50` is an integer), or raw JSON with `--args '{...}'` or `--args @file.json`. Pairs override keys from `--args`. A refused call prints its error code and message and exits non-zero."
     )]
     Call {
         #[arg(help = "Method name, such as surface.list")]
@@ -495,14 +495,11 @@ mod tests {
     fn pairs_are_typed_from_the_method_schema() {
         let params = build_params(
             &schema_of("surface.read"),
-            &["lines=50".into(), "fenced=true".into(), "name=build".into()],
+            &["lines=50".into(), "name=build".into()],
             None,
         )
         .expect("typed");
-        assert_eq!(
-            params,
-            json!({"lines": 50, "fenced": true, "name": "build"})
-        );
+        assert_eq!(params, json!({"lines": 50, "name": "build"}));
     }
 
     #[test]

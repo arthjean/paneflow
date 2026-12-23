@@ -60,8 +60,7 @@ fn pin_a_read_performed_for_a_pane_reaches_a_pane_of_another_workspace(cx: &mut 
         (json!({"surface_id": c}), "beta-needle"),
         (json!({"name": foreign_name}), "beta-needle"),
     ] {
-        let mut args = scoped_to(&mut rig, "a", target);
-        args["fenced"] = json!(false);
+        let args = scoped_to(&mut rig, "a", target);
         let read = rig.perform("surface_read", args);
         assert!(read_text(&read).contains(line), "{read:?}");
     }
@@ -86,50 +85,32 @@ fn pin_a_read_the_server_forwards_without_a_pane_scope_reaches_every_workspace(
     let (_, _, c) = two_workspaces(&mut rig);
 
     for args in [
-        json!({"surface_id": c, "fenced": false}),
-        json!({"surface_id": c, "scope": "all", "fenced": false}),
+        json!({"surface_id": c}),
+        json!({"surface_id": c, "scope": "all"}),
     ] {
         let read = rig.perform("surface_read", args);
         assert!(read_text(&read).contains("beta-needle"), "{read:?}");
     }
     let foreign_name = surface_name(&mut rig, c);
-    let by_name = rig.perform(
-        "surface_read",
-        json!({"name": foreign_name, "fenced": false}),
-    );
+    let by_name = rig.perform("surface_read", json!({"name": foreign_name}));
     assert!(read_text(&by_name).contains("beta-needle"), "{by_name:?}");
 }
 
 #[gpui::test]
-fn pin_the_window_fences_a_read_unless_asked_not_to(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_the_window_fences_a_read_unless_asked_not_to) {
+fn pin_the_window_gives_the_text_as_it_is_whatever_fenced_says(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_window_gives_the_text_as_it_is_whatever_fenced_says) {
         return;
     }
     let mut rig = Rig::mount(cx);
     let (_, _, c) = two_workspaces(&mut rig);
-    let args = scoped_to(&mut rig, "c", json!({"surface_id": c}));
 
-    let fenced = rig.perform("surface_read", args.clone());
-    let text = read_text(&fenced);
-    let header = format!("<untrusted_terminal_output source=\"surface:{c}\"");
-    assert!(text.starts_with(&header), "{fenced:?}");
-    assert_eq!(
-        text.matches("</untrusted_terminal_output").count(),
-        1,
-        "the forged closing tag inside the output is neutralized: {fenced:?}"
-    );
-    assert!(text.contains("beta-needle"), "{fenced:?}");
-
-    let mut raw_args = args;
-    raw_args["fenced"] = json!(false);
-    let raw = rig.perform("surface_read", raw_args);
-    let raw_text = read_text(&raw);
-    assert!(
-        !raw_text.starts_with("<untrusted_terminal_output"),
-        "{raw:?}"
-    );
-    assert!(
-        raw_text.contains("</untrusted_terminal_output id=\"x\">"),
-        "{raw:?}"
-    );
+    for args in [
+        json!({"surface_id": c}),
+        json!({"surface_id": c, "fenced": true}),
+        json!({"surface_id": c, "fenced": false}),
+    ] {
+        let args = scoped_to(&mut rig, "c", args);
+        let read = rig.perform("surface_read", args);
+        assert_eq!(read_text(&read).trim_end(), FOREIGN_LINE, "{read:?}");
+    }
 }

@@ -321,7 +321,6 @@ pub struct SessionHost {
     output_requests: crate::work_counters::Counter,
     viewport_scans: crate::work_counters::Counter,
     helper_dir: Option<PathBuf>,
-    fenced_reads: bool,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
     pane_endpoints: crate::pane_endpoint::PaneEndpoints,
@@ -343,8 +342,6 @@ pub struct SessionHost {
     fail_launch_owner_spawn: AtomicBool,
     #[cfg(test)]
     checkpoint_estimate_floor: AtomicUsize,
-    #[cfg(test)]
-    fence_override: Mutex<Option<bool>>,
     weak: Weak<Self>,
     _owner: OwnerLock,
 }
@@ -483,7 +480,7 @@ impl SessionHost {
                 None
             }
         };
-        let (fenced_reads, submit_paste_delay) = load_control_settings(home);
+        let submit_paste_delay = load_submit_paste_delay(home);
         let elevated = crate::program_resume::host_is_elevated();
         if elevated {
             log::warn!(
@@ -511,7 +508,6 @@ impl SessionHost {
             output_requests: crate::work_counters::Counter::new(),
             viewport_scans: crate::work_counters::Counter::new(),
             helper_dir,
-            fenced_reads,
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
@@ -533,8 +529,6 @@ impl SessionHost {
             fail_launch_owner_spawn: AtomicBool::new(false),
             #[cfg(test)]
             checkpoint_estimate_floor: AtomicUsize::new(0),
-            #[cfg(test)]
-            fence_override: Mutex::new(None),
             weak: weak.clone(),
             _owner: owner,
         });
@@ -827,26 +821,6 @@ impl SessionHost {
             .ok()
             .filter(|summary| summary.live)
             .map(|summary| summary.manifest.generation.get())
-    }
-
-    pub fn fenced_reads(&self) -> bool {
-        #[cfg(test)]
-        if let Some(fenced) = *self
-            .fence_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            return fenced;
-        }
-        self.fenced_reads
-    }
-
-    #[cfg(test)]
-    pub(crate) fn override_fence(&self, fenced: bool) {
-        *self
-            .fence_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fenced);
     }
 
     pub fn home(&self) -> &Path {
@@ -4713,10 +4687,9 @@ fn payload_text(event: &AgentEvent, key: &str) -> Option<String> {
         })
 }
 
-fn load_control_settings(home: &Path) -> (bool, std::time::Duration) {
+fn load_submit_paste_delay(home: &Path) -> std::time::Duration {
     let config = paneflow_config::loader::load_config_from_path(&home.join("paneflow.json"));
-    let delay = std::time::Duration::from_millis(config.resolved_submit_paste_delay_ms());
-    (config.ai_injection_fence_enabled(), delay)
+    std::time::Duration::from_millis(config.resolved_submit_paste_delay_ms())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

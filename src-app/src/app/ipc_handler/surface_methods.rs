@@ -124,10 +124,8 @@ const DEFAULT_READ_LINES: usize = 200;
 const MAX_READ_LINES: usize = 4000;
 
 pub(super) struct SurfaceReadRequest {
-    pub(super) surface_id: u64,
     pub(super) lines: usize,
     pub(super) offset: usize,
-    pub(super) fenced: bool,
     pub(super) output_generation: u64,
 }
 
@@ -148,18 +146,7 @@ pub(super) fn answer_surface_read(
         ))
         .into_value();
     }
-    let header = request.fenced.then(|| {
-        format!(
-            "source=\"surface:{}\" total_lines=\"{total}\"",
-            request.surface_id
-        )
-    });
-    let page = fit_read_to_ipc_frame(
-        window.lines.join("\n"),
-        window.lines.len(),
-        window.eof,
-        header.as_deref(),
-    );
+    let page = fit_read_to_ipc_frame(window.lines.join("\n"), window.lines.len(), window.eof);
     surface_read_value(
         page.text,
         page.lines,
@@ -174,16 +161,13 @@ pub(super) fn surface_read_job(
     terminal: &Entity<TerminalView>,
     lines: usize,
     offset: usize,
-    fenced: bool,
     cx: &App,
 ) -> IpcJob {
     let state = &terminal.read(cx).terminal;
     let backend = state.session_backend();
     let request = SurfaceReadRequest {
-        surface_id: terminal.read(cx).surface_id(),
         lines,
         offset,
-        fenced,
         output_generation: state.output_generation,
     };
     Box::new(move || answer_surface_read(&backend, &request, RUNTIME_READ_TIMEOUT))
@@ -430,13 +414,9 @@ impl PaneFlowApp {
     }
 
     pub(super) fn surface_read_reply(&self, params: &serde_json::Value, cx: &App) -> IpcReply {
-        let (lines, offset, fenced) = match (
-            opt_usize(params, "lines"),
-            opt_usize(params, "offset"),
-            opt_bool(params, "fenced"),
-        ) {
-            (Ok(lines), Ok(offset), Ok(fenced)) => (lines, offset, fenced),
-            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+        let (lines, offset) = match (opt_usize(params, "lines"), opt_usize(params, "offset")) {
+            (Ok(lines), Ok(offset)) => (lines, offset),
+            (Err(error), _) | (_, Err(error)) => {
                 return IpcReply::Ready(error.into_value());
             }
         };
@@ -446,8 +426,7 @@ impl PaneFlowApp {
         };
         let lines = lines.map_or(DEFAULT_READ_LINES, |n| n.clamp(1, MAX_READ_LINES));
         let offset = offset.unwrap_or(0);
-        let fenced = fenced.unwrap_or_else(|| self.cached_config.ai_injection_fence_enabled());
-        IpcReply::Deferred(surface_read_job(&terminal, lines, offset, fenced, cx))
+        IpcReply::Deferred(surface_read_job(&terminal, lines, offset, cx))
     }
 }
 
@@ -1148,10 +1127,8 @@ mod tests {
 
     fn read_request(lines: usize) -> SurfaceReadRequest {
         SurfaceReadRequest {
-            surface_id: 1,
             lines,
             offset: 0,
-            fenced: false,
             output_generation: 0,
         }
     }
@@ -1165,7 +1142,7 @@ mod tests {
         write_terminal(&terminal, b"alpha\nbravo needle\ncharlie\n", cx);
         let held = backend_of(&terminal, cx).hold_runtime_for_test();
 
-        let read_job = cx.update(|_, cx| surface_read_job(&terminal, 10, 0, false, cx));
+        let read_job = cx.update(|_, cx| surface_read_job(&terminal, 10, 0, cx));
         assert!(
             held.still_held(),
             "the GPUI-thread part waited for the held runtime"
@@ -1217,7 +1194,7 @@ mod tests {
         let terminal = display_terminal(cx);
         write_terminal(&terminal, b"output\n", cx);
         backend_of(&terminal, cx).stall_runtime_for_test(Duration::from_millis(200));
-        let job = cx.update(|_, cx| surface_read_job(&terminal, 10, 0, false, cx));
+        let job = cx.update(|_, cx| surface_read_job(&terminal, 10, 0, cx));
         let (response_tx, response_rx) = std::sync::mpsc::channel();
         drop(response_rx);
 

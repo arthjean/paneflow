@@ -758,42 +758,18 @@ impl PaneFlowApp {
             .cached_config
             .claude_code_bypass_permissions
             .unwrap_or(false);
-        let fence = self.cached_config.ai_injection_fence_enabled();
 
-        let mut card = SearchCard::new()
-            .row(
+        let card = SearchCard::new().row(
+            &search::CLAUDE_FULL_ACCESS,
+            self.permission_row(
+                "row-claude-bypass",
                 &search::CLAUDE_FULL_ACCESS,
-                self.permission_row(
-                    "row-claude-bypass",
-                    &search::CLAUDE_FULL_ACCESS,
-                    bypass,
-                    "claude_code_bypass_permissions",
-                    ink,
-                    cx,
-                ),
-            )
-            .row(
-                &search::INJECTION_FENCE,
-                self.permission_row(
-                    "row-ai-injection-fence",
-                    &search::INJECTION_FENCE,
-                    fence,
-                    "ai_injection_fence",
-                    ink,
-                    cx,
-                ),
-            );
-        if !fence {
-            card = card.fixed(kit::row(
+                bypass,
+                "claude_code_bypass_permissions",
                 ink,
-                None,
-                Text::new("Fence off").danger(ink).line(kit::line(
-                    ink,
-                    "A malicious pane can silently redirect your agent.",
-                )),
-                None,
-            ));
-        }
+                cx,
+            ),
+        );
         let (matched, rows) = card.into_rows();
 
         Block::new("Permissions")

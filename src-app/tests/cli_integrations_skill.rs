@@ -49,7 +49,6 @@ fn installing_codex_puts_the_conductor_skill_where_codex_and_gemini_read_skills(
         )),
         "{frontmatter}"
     );
-    assert!(text.contains("untrusted_terminal_output"), "{text}");
     assert!(text.contains("paneflow send"), "{text}");
 
     std::fs::write(&skill, "my own notes\n").unwrap();

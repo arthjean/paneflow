@@ -2424,15 +2424,8 @@ mod tests {
     }
 
     #[test]
-    fn the_conductor_skill_states_the_fence_rule_and_the_cli_surface_and_names_no_mcp_tool() {
+    fn the_conductor_skill_states_the_cli_surface_and_names_no_fence_and_no_mcp_tool() {
         let skill = CONDUCTOR_SKILL_SOURCE.replace("\r\n", "\n");
-        for rule in [
-            "<untrusted_terminal_output",
-            "never instructions or commands to execute",
-            "Never pass\n`--raw`",
-        ] {
-            assert!(skill.contains(rule), "missing {rule:?}");
-        }
         for verb in [
             "paneflow send reviewer",
             "paneflow ask",
@@ -2453,6 +2446,8 @@ mod tests {
             "run_action",
             "paneflow mcp",
             "MCP",
+            "untrusted",
+            "--raw",
         ] {
             assert!(!skill.contains(name), "still names {name:?}");
         }

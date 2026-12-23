@@ -3512,10 +3512,7 @@ mod tests {
             .expect("the second session is listed");
 
         let read = transport
-            .call(
-                "surface.read",
-                json!({"surface_id": alias, "fenced": false}),
-            )
+            .call("surface.read", json!({"surface_id": alias}))
             .expect("a listed surface reads on the next per-call connection");
         assert_eq!(read["session"], json!(second));
         let text = visible_text(read["text"].as_str().unwrap());
@@ -3596,7 +3593,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_search_is_fenced_with_its_session_unless_the_call_or_the_setting_says_otherwise() {
+    fn a_host_read_and_search_give_the_same_text_whatever_fenced_says() {
         use paneflow_ipc_client::IpcTransport;
 
         let (_home, host, server) = start();
@@ -3604,42 +3601,30 @@ mod tests {
             .create(serde_json::from_value(shell_create_params()).unwrap())
             .unwrap();
         let (session, generation) = (created.manifest.session, created.manifest.generation);
-        let command = "echo FENCE_NEEDLE";
+        let command = "echo PLAIN_NEEDLE";
         host.input(&session, Some(generation), shell_line(command, command))
             .unwrap();
         assert!(wait_until(Duration::from_secs(20), || host
             .text(&session)
             .is_ok_and(
-                |text| visible_text(&text.text).contains("FENCE_NEEDLE")
+                |text| visible_text(&text.text).contains("PLAIN_NEEDLE")
             )));
-        let transport = host_transport(server.endpoint(), "search-fence-test");
-        let target = json!({"session": session, "pattern": "FENCE_NEEDLE"});
+        let transport = host_transport(server.endpoint(), "plain-text-test");
 
-        let fenced = transport.call("surface.search", target.clone()).unwrap();
-        let text = fenced["text"]
-            .as_str()
-            .expect("a fenced reply carries text");
-        let header = format!(
-            "<untrusted_terminal_output source=\"session:{session}\" pattern=\"FENCE_NEEDLE\" id=\""
-        );
-        assert!(text.starts_with(&header), "{fenced}");
-        assert_eq!(text.matches("</untrusted_terminal_output").count(), 1);
-        let matches = fenced["matches"].as_array().unwrap();
-        assert!(!matches.is_empty(), "{fenced}");
-        for found in matches {
-            let row = format!("{}: {}", found["line"], found["text"].as_str().unwrap());
-            assert!(text.contains(&row), "{row} in {text}");
+        for fenced in [json!(null), json!(true), json!(false)] {
+            let target = json!({"session": session, "pattern": "PLAIN_NEEDLE", "fenced": fenced});
+            let read = transport.call("surface.read", target.clone()).unwrap();
+            let text = read["text"].as_str().unwrap();
+            assert!(visible_text(text).contains("PLAIN_NEEDLE"), "{read}");
+            assert!(!text.contains("untrusted_terminal_output"), "{read}");
+            let found = transport.call("surface.search", target).unwrap();
+            assert!(found.get("text").is_none(), "{found}");
+            let matches = found["matches"].as_array().unwrap();
+            assert!(!matches.is_empty(), "{found}");
+            for row in matches {
+                assert!(text.contains(row["text"].as_str().unwrap()), "{row}");
+            }
         }
-
-        let mut raw = target.clone();
-        raw["fenced"] = json!(false);
-        let raw = transport.call("surface.search", raw).unwrap();
-        assert!(raw.get("text").is_none(), "{raw}");
-        assert!(!raw["matches"].as_array().unwrap().is_empty(), "{raw}");
-
-        host.override_fence(false);
-        let unset = transport.call("surface.search", target).unwrap();
-        assert!(unset.get("text").is_none(), "{unset}");
 
         host.stop(&session, None).unwrap();
         server.stop().unwrap();
@@ -5070,8 +5055,8 @@ mod tests {
         let read = control
             .call("surface.read", json!({"session": neighbor}))
             .unwrap();
-        let text = read["payload"]["text"].as_str().unwrap_or_default();
-        assert!(text.contains("<untrusted_terminal_output"), "{read}");
+        let text = read["payload"]["text"].as_str().expect("the pane is read");
+        assert!(!text.contains("untrusted_terminal_output"), "{read}");
 
         drop(listener);
         host.stop(&caller, None).unwrap();

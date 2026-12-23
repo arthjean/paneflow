@@ -153,12 +153,6 @@ pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
     description: "Edits any file and runs networked commands without asking. No protection \
                   against prompt injection.",
 };
-pub(crate) const INJECTION_FENCE: SettingCopy = SettingCopy {
-    title: "Injection fence",
-    description: "Marks peer-pane output as untrusted when an agent reads it, so a malicious \
-                  repo cannot hijack it.",
-};
-
 const GENERAL_COPIES: &[&SettingCopy] = &[
     &DEFAULT_EDITOR,
     &DEFAULT_SHELL,
@@ -207,7 +201,7 @@ const USAGE_COPIES: &[&SettingCopy] = &[
     &USAGE_SIDEBAR_CLAUDE_CODE,
     &USAGE_SIDEBAR_CODEX,
 ];
-const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS, &INJECTION_FENCE];
+const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS];
 
 const GENERAL_HEADERS: &[&str] = &["Defaults", "Notifications"];
 const APPEARANCE_HEADERS: &[&str] = &[
@@ -452,11 +446,6 @@ impl SearchCard {
             amount,
             collapse(copy.title, amount, element.into_any_element()),
         ));
-        self
-    }
-
-    pub(crate) fn fixed(mut self, element: impl IntoElement) -> Self {
-        self.rows.push((1., element.into_any_element()));
         self
     }
 

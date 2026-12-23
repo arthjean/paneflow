@@ -248,10 +248,7 @@ enum Commands {
         about = "Reload or check init.lua, the Lua configuration the worker runs"
     )]
     Config(config_cmd::ConfigCommand),
-    #[command(
-        alias = "list_panes",
-        about = "List the panes of the active workspace, framed as untrusted output when printed to a program (--raw for plain output)"
-    )]
+    #[command(alias = "list_panes", about = "List the panes of the active workspace")]
     Ls {
         #[arg(long, help = "Human-readable table instead of the default JSON")]
         human: bool,
@@ -263,21 +260,13 @@ enum Commands {
         json: bool,
         #[arg(
             long,
-            help = "Never wrap the listing in the `<untrusted_terminal_output>` fence it gets when standard output is not a terminal"
-        )]
-        raw: bool,
-        #[arg(
-            long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
             help = "From inside a Paneflow pane, the listing covers that pane's workspace. `all` lists every workspace"
         )]
         scope: String,
     },
-    #[command(
-        alias = "read_pane",
-        about = "Print a pane's scrollback, framed as untrusted output by default (--raw for plain text)"
-    )]
+    #[command(alias = "read_pane", about = "Print a pane's scrollback")]
     Read {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
         target: String,
@@ -290,10 +279,7 @@ enum Commands {
             help = "Emit the `{text, lines, total_lines, eof}` envelope as JSON"
         )]
         json: bool,
-        #[arg(
-            long,
-            help = "Return raw scrollback, bypassing the anti-injection fence that otherwise wraps the output as `<untrusted_terminal_output>` (the fence is on by default; see the ai_injection_fence setting)"
-        )]
+        #[arg(long, hide = true)]
         raw: bool,
         #[arg(
             long,
@@ -304,7 +290,7 @@ enum Commands {
     },
     #[command(
         alias = "search_pane",
-        about = "Search a pane's scrollback for a substring/pattern, framed as untrusted output by default (--raw for plain lines)"
+        about = "Search a pane's scrollback for a substring/pattern"
     )]
     Search {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -315,20 +301,16 @@ enum Commands {
         max: Option<u64>,
         #[arg(
             long,
-            help = "Print `<line>: <text>` lines when the server sends no fenced text"
+            alias = "raw",
+            help = "Print `<line>: <text>` lines instead of the default JSON"
         )]
         human: bool,
         #[arg(
             long,
             conflicts_with = "human",
-            help = "Print the whole `{matches, truncated, text}` reply as JSON"
+            help = "Print the `{matches, truncated}` reply as JSON, the default"
         )]
         json: bool,
-        #[arg(
-            long,
-            help = "Return raw `<line>: <text>` lines, bypassing the anti-injection fence that otherwise wraps the matches as `<untrusted_terminal_output>` (see the ai_injection_fence setting)"
-        )]
-        raw: bool,
         #[arg(
             long,
             value_parser = ["workspace", "all"],
@@ -821,7 +803,6 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Ls {
             human,
             json: _,
-            raw,
             scope,
         } => read_cmds::ls(
             client,
@@ -832,7 +813,6 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                     read_cmds::ListFormat::Json
                 },
                 reach: selector::Reach::from_scope(Some(&scope)),
-                raw,
             },
         ),
         Commands::Read {
@@ -840,7 +820,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             lines,
             offset,
             json,
-            raw,
+            raw: _,
             scope,
         } => read_cmds::read(
             client,
@@ -849,7 +829,6 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 lines,
                 offset,
                 json,
-                raw,
                 reach: selector::Reach::from_scope(scope.as_deref()),
             },
         ),
@@ -858,8 +837,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             pattern,
             max,
             human,
-            json,
-            raw,
+            json: _,
             scope,
         } => read_cmds::search(
             client,
@@ -867,14 +845,11 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             &pattern,
             &read_cmds::SearchOptions {
                 max,
-                format: if json {
-                    read_cmds::SearchFormat::Json
-                } else if human {
+                format: if human {
                     read_cmds::SearchFormat::Lines
                 } else {
-                    read_cmds::SearchFormat::Default
+                    read_cmds::SearchFormat::Json
                 },
-                raw,
                 reach: selector::Reach::from_scope(scope.as_deref()),
             },
         ),

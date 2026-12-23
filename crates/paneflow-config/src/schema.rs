@@ -115,7 +115,6 @@ mod tests {
             submit_paste_delay_ms: Some(70),
             external_editor: Some("auto".to_string()),
             claude_code_bypass_permissions: Some(false),
-            ai_injection_fence: Some(false),
             on_quit: Some(OnQuit::Stop),
             agent_prompts: Some(AgentPrompts::Paneflow),
             agent_button_visibility: [
@@ -496,27 +495,6 @@ mod tests {
         let cfg: PaneFlowConfig = serde_json::from_str("{}").expect("empty config");
         assert!(cfg.submit_paste_delay_ms.is_none());
         assert_eq!(cfg.resolved_submit_paste_delay_ms(), 70);
-    }
-
-    #[test]
-    fn the_injection_fence_defaults_on_and_tolerates_garbage() {
-        let cfg = PaneFlowConfig::default();
-        assert!(cfg.ai_injection_fence_enabled(), "fence defaults ON");
-
-        let cfg: PaneFlowConfig = serde_json::from_str(r#"{"ai_injection_fence": false}"#).unwrap();
-        assert!(!cfg.ai_injection_fence_enabled());
-
-        let cfg: PaneFlowConfig =
-            serde_json::from_str(r#"{"theme": "One Dark", "ai_injection_fence": 0}"#).unwrap();
-        assert!(
-            cfg.ai_injection_fence_enabled(),
-            "a garbage value must never drop the fence"
-        );
-        assert_eq!(
-            cfg.theme.as_deref(),
-            Some("One Dark"),
-            "siblings survive a malformed fence toggle"
-        );
     }
 
     #[test]

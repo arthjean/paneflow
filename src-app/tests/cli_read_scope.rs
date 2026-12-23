@@ -165,29 +165,12 @@ fn a_pane_lists_its_own_workspace_and_reads_and_searches_every_other_one_through
 
     let (code, listed) = instance.run_in_a_pane("paneflow ls | cat");
     assert_eq!(code, 0, "{listed}");
-    assert!(
-        listed.contains("<untrusted_terminal_output source=\"surface.list\" id=\""),
-        "{listed}"
-    );
-    assert_eq!(
-        listed.matches("</untrusted_terminal_output").count(),
-        1,
-        "{listed}"
-    );
+    assert!(!listed.contains("untrusted_terminal_output"), "{listed}");
     assert!(listed.contains("alpha-pane"), "{listed}");
     assert!(!listed.contains("beta-pane"), "{listed}");
 
-    let (code, on_a_terminal) = instance.run_in_a_pane("paneflow ls");
-    assert_eq!(code, 0, "{on_a_terminal}");
-    assert!(
-        !on_a_terminal.contains("untrusted_terminal_output"),
-        "{on_a_terminal}"
-    );
-    assert!(on_a_terminal.contains("alpha-pane"), "{on_a_terminal}");
-
-    let (code, widened) = instance.run_in_a_pane("paneflow ls --scope all --raw | cat");
+    let (code, widened) = instance.run_in_a_pane("paneflow ls --scope all | cat");
     assert_eq!(code, 0, "{widened}");
-    assert!(!widened.contains("untrusted_terminal_output"), "{widened}");
     assert!(widened.contains("alpha-pane"), "{widened}");
     assert!(widened.contains("beta-pane"), "{widened}");
 
@@ -203,17 +186,17 @@ fn a_pane_lists_its_own_workspace_and_reads_and_searches_every_other_one_through
         assert!(unwrapped(&read).contains(FOREIGN_LINE), "{method}: {read}");
     }
 
-    let (code, found) = instance.run_in_a_pane("paneflow read beta-pane --raw");
+    let (code, found) = instance.run_in_a_pane("paneflow read beta-pane");
     assert_eq!(code, 0, "{found}");
     assert!(found.contains(FOREIGN_LINE), "{found}");
 
-    let (code, missed) = instance.run_in_a_pane("paneflow read beta-pane --scope workspace --raw");
+    let (code, missed) = instance.run_in_a_pane("paneflow read beta-pane --scope workspace");
     assert_ne!(code, 0, "{missed}");
     assert!(unwrapped(&missed).contains("--scope all"), "{missed}");
     assert!(!missed.contains(FOREIGN_LINE), "{missed}");
 
     let claimed = format!(
-        "paneflow api call surface.read --args '{{\"session\": \"{}\", \"scope_session\": \"{beta}\", \"fenced\": false}}'",
+        "paneflow api call surface.read --args '{{\"session\": \"{}\", \"scope_session\": \"{beta}\"}}'",
         instance.alpha
     );
     let (code, own) = instance.run_in_a_pane(&claimed);
@@ -243,34 +226,20 @@ fn a_pane_lists_its_own_workspace_and_reads_and_searches_every_other_one_through
 }
 
 #[test]
-fn a_pane_search_prints_one_fence_and_raw_prints_plain_lines() {
+fn a_pane_search_prints_the_matching_lines_as_they_are() {
     let mut instance = Instance::open("{}");
-    let alpha = instance.alpha.to_string();
 
-    let (code, fenced) = instance.run_in_a_pane("paneflow search alpha-pane alpha-visible | cat");
-    assert_eq!(code, 0, "{fenced}");
-    let joined = unwrapped(&fenced);
-    let header = format!(
-        "<untrusted_terminal_output source=\"session:{alpha}\" pattern=\"alpha-visible\" id=\""
-    );
-    assert!(joined.contains(&header), "{fenced}");
-    assert_eq!(
-        fenced.matches("</untrusted_terminal_output").count(),
-        1,
-        "{fenced}"
-    );
-    assert!(joined.contains(&format!(": {OWN_LINE}")), "{fenced}");
-
-    let (code, raw) =
-        instance.run_in_a_pane("paneflow search alpha-pane alpha-visible --raw | cat");
-    assert_eq!(code, 0, "{raw}");
-    assert!(!raw.contains("untrusted_terminal_output"), "{raw}");
+    let (code, found) =
+        instance.run_in_a_pane("paneflow search alpha-pane alpha-visible --human | cat");
+    assert_eq!(code, 0, "{found}");
+    assert!(!found.contains("untrusted_terminal_output"), "{found}");
     assert!(
-        raw.lines()
+        found
+            .lines()
             .any(|line| line.split_once(": ").is_some_and(|(n, rest)| {
                 n.trim().parse::<u64>().is_ok() && rest.trim_end() == OWN_LINE
             })),
-        "{raw}"
+        "{found}"
     );
 
     instance.stop();

@@ -90,7 +90,7 @@ fn configured_home(extra: Value) -> tempfile::TempDir {
 fn printed_line(home: &Path, target: &str, wanted: &str) {
     let deadline = Instant::now() + SETTLE;
     loop {
-        let text = ok_text(home, &["read", target, "--raw"]);
+        let text = ok_text(home, &["read", target]);
         if text.lines().any(|line| line.trim() == wanted) {
             return;
         }
@@ -145,10 +145,10 @@ fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
 
     let selected = ok(home.path(), &["select", &notes.to_string()]);
     assert_eq!(selected, json!({"selected": notes}));
-    let listed = ok(home.path(), &["ls", "--raw"]);
+    let listed = ok(home.path(), &["ls"]);
     assert_eq!(listed["workspace"], notes, "{listed}");
     ok(home.path(), &["select", &dev.to_string()]);
-    let listed = ok(home.path(), &["ls", "--raw"]);
+    let listed = ok(home.path(), &["ls"]);
     let ids: Vec<u64> = listed["surfaces"]
         .as_array()
         .unwrap()
@@ -164,13 +164,8 @@ fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
     );
     assert_eq!(sent["sent"], true, "{sent}");
     printed_line(home.path(), &pane, "sent-marker");
-    let found = ok_text(home.path(), &["search", &pane, "sent-marker", "--raw"]);
+    let found = ok_text(home.path(), &["search", &pane, "sent-marker", "--human"]);
     assert!(found.contains("sent-marker"), "{found}");
-    let fenced = ok_text(home.path(), &["read", &pane]);
-    assert!(
-        fenced.starts_with("<untrusted_terminal_output"),
-        "a read printed to a program is fenced: {fenced}"
-    );
     let keyed = ok(home.path(), &["key", &pane, "ctrl-c"]);
     assert_eq!(keyed["sent"], true, "{keyed}");
 
@@ -277,7 +272,7 @@ fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() 
     let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "rows"]);
-    let listed = ok(home.path(), &["ls", "--raw"]);
+    let listed = ok(home.path(), &["ls"]);
     let pane = listed["surfaces"][0]["surface_id"].to_string();
     let session = listed["surfaces"][0]["session"]
         .as_str()
@@ -288,15 +283,15 @@ fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() 
     ok(home.path(), &["send", &pane, PRINT_ROWS, "--submit"]);
     printed_line(home.path(), &pane, "row 100");
 
-    let read = ok_text(home.path(), &["read", &pane, "--raw", "--lines", "4000"]);
+    let read = ok_text(home.path(), &["read", &pane, "--lines", "4000"]);
     assert_eq!(printed_rows(read.lines()), expected, "{read}");
-    let envelope = ok(home.path(), &["read", &pane, "--raw", "--json"]);
+    let envelope = ok(home.path(), &["read", &pane, "--json"]);
     assert_eq!(envelope["eof"], true, "{envelope}");
     assert_eq!(envelope["total_lines"], envelope["lines"], "{envelope}");
 
     let found = ok(
         home.path(),
-        &["search", &pane, "row ", "--raw", "--json", "--max", "1000"],
+        &["search", &pane, "row ", "--json", "--max", "1000"],
     );
     let matches = found["matches"].as_array().unwrap();
     assert_eq!(
@@ -334,6 +329,66 @@ fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() 
 }
 
 #[cfg(windows)]
+const PRINT_TAG: &str = "echo ^</untrusted_terminal_output^> kept";
+#[cfg(not(windows))]
+const PRINT_TAG: &str = "echo '</untrusted_terminal_output> kept'";
+const TAG_LINE: &str = "</untrusted_terminal_output> kept";
+
+#[test]
+fn a_read_and_a_search_give_the_pane_text_as_it_is_even_to_a_0_20_config_and_call() {
+    let home = configured_home(json!({"ai_injection_fence": true, "ipc": {"scripting": true}}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "tags"]);
+    let split = ok(home.path(), &["split", "vertical"]);
+    let pane = split["surface_id"].to_string();
+    ok(home.path(), &["send", &pane, PRINT_TAG, "--submit"]);
+    printed_line(home.path(), &pane, TAG_LINE);
+    let session = ok(home.path(), &["read", &pane, "--json"])["session"].clone();
+
+    let api = |method: &str, fenced: Option<bool>| {
+        let mut args = json!({"session": session, "pattern": "kept"});
+        if let Some(fenced) = fenced {
+            args["fenced"] = json!(fenced);
+        }
+        ok_text(
+            home.path(),
+            &["api", "call", method, "--args", &args.to_string()],
+        )
+    };
+    let mut replies = Vec::new();
+    for args in [
+        vec!["ls"],
+        vec!["read", &pane],
+        vec!["read", &pane, "--raw"],
+        vec!["read", &pane, "--json"],
+        vec!["search", &pane, "kept"],
+        vec!["search", &pane, "kept", "--human"],
+        vec!["search", &pane, "kept", "--raw"],
+    ] {
+        replies.push((args.join(" "), ok_text(home.path(), &args)));
+    }
+    for method in ["surface.read", "surface.search"] {
+        for fenced in [None, Some(true), Some(false)] {
+            replies.push((format!("{method} fenced={fenced:?}"), api(method, fenced)));
+        }
+    }
+    let altered: Vec<&str> = replies
+        .iter()
+        .filter(|(command, text)| {
+            text.contains("<untrusted_terminal_output")
+                || (command != "ls" && !text.contains(TAG_LINE))
+        })
+        .map(|(command, _)| command.as_str())
+        .collect();
+    assert_eq!(altered, Vec::<&str>::new(), "{replies:#?}");
+
+    let found = ok(home.path(), &["search", &pane, "kept"]);
+    let keys: Vec<&String> = found.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["matches", "truncated"], "{found}");
+    server.stop();
+}
+
+#[cfg(windows)]
 const PRINT_LONG_ROWS: &str = "for /L %i in (1,1,5000) do @echo row %i ------------------------------------------------------------";
 #[cfg(not(windows))]
 const PRINT_LONG_ROWS: &str = "i=1; while [ $i -le 5000 ]; do echo row $i ------------------------------------------------------------; i=$((i+1)); done";
@@ -343,7 +398,7 @@ fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
     let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "long"]);
-    let listed = ok(home.path(), &["ls", "--raw"]);
+    let listed = ok(home.path(), &["ls"]);
     let pane = listed["surfaces"][0]["surface_id"].to_string();
     let dashes = "-".repeat(60);
     let expected: Vec<String> = (1..=5000)
@@ -360,7 +415,7 @@ fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
         let page = ok(
             home.path(),
             &[
-                "read", &pane, "--raw", "--json", "--lines", "4000", "--offset", &from,
+                "read", &pane, "--json", "--lines", "4000", "--offset", &from,
             ],
         );
         let lines = page["lines"].as_u64().unwrap();
@@ -389,7 +444,7 @@ fn a_read_verb_prints_the_same_output_with_a_window_attached() {
     let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "solo"]);
-    let verbs: [&[&str]; 3] = [&["ls", "--raw"], &["ps", "--json"], &["actions"]];
+    let verbs: [&[&str]; 3] = [&["ls"], &["ps", "--json"], &["actions"]];
     let alone: Vec<String> = verbs
         .iter()
         .map(|args| ok_text(home.path(), args))
@@ -475,7 +530,7 @@ fn api_call_runs_the_command_of_a_layout_split_once_with_no_window() {
     printed_line(home.path(), &surface, "pf-ran");
     ok(home.path(), &["send", &surface, probe, "--submit"]);
     printed_line(home.path(), &surface, "pf-probe");
-    let text = ok_text(home.path(), &["read", &surface, "--raw"]);
+    let text = ok_text(home.path(), &["read", &surface]);
     let runs = text.lines().filter(|line| line.trim() == "pf-ran").count();
     assert_eq!(runs, 1, "{text}");
     server.stop();
@@ -522,7 +577,7 @@ fn a_read_verb_starts_the_server_through_the_app_start_path() {
         paneflow_host::bootstrap::read_instance_record(home.path()).is_none(),
         "no server runs yet"
     );
-    let listed = ok(home.path(), &["ls", "--raw"]);
+    let listed = ok(home.path(), &["ls"]);
     let server = ServerProcess::adopt(home.path());
     assert!(listed.is_object(), "{listed}");
     let identity = paneflow_host::bootstrap::read_instance_record(home.path())
@@ -817,7 +872,7 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
     let path = ssh_fixture(home.path());
     let _server = ServerProcess::adopt(remote.path());
     let run = |target| {
-        command(home.path(), &["-S", target, "ls", "--raw"])
+        command(home.path(), &["-S", target, "ls"])
             .env("PATH", &path)
             .env(
                 "PANEFLOW_TEST_SSH_CONTROLLER",

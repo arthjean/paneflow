@@ -755,11 +755,6 @@
       "description": "When true, the built-in 'Claude Code' tab-bar button launches the CLI with --permission-mode bypassPermissions, disabling all permission prompts. Per Anthropic's docs this mode offers no protection against prompt injection - opt in only on machines where that risk is acceptable.",
       "default": false
     },
-    "ai_injection_fence": {
-      "type": ["boolean", "null"],
-      "description": "Anti-injection fence on the surface.read CLI/IPC path. Null/true (default) wraps returned terminal text in an <untrusted_terminal_output> marker so a malicious peer pane cannot hijack a conductor reading it. False returns raw text (an assumed risk).",
-      "default": true
-    },
     "on_quit": {
       "type": ["string", "null"],
       "enum": ["ask", "keep", "stop", null],

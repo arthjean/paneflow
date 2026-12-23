@@ -32,7 +32,7 @@ fn read_surface_once(
 ) -> Result<SurfaceRead, IpcCallError> {
     match client.try_call(
         "surface.read",
-        json!({ "surface_id": surface_id, "lines": lines, "fenced": false }),
+        json!({ "surface_id": surface_id, "lines": lines }),
     ) {
         Ok(result) => Ok(SurfaceRead::Snapshot(ReadSnapshot {
             text: result

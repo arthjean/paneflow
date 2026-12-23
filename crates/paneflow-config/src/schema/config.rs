@@ -81,8 +81,6 @@ pub struct PaneFlowConfig {
     pub external_editor: Option<String>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub claude_code_bypass_permissions: Option<bool>,
-    #[serde(default, deserialize_with = "lenient_opt_bool")]
-    pub ai_injection_fence: Option<bool>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub on_quit: Option<OnQuit>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
@@ -434,10 +432,6 @@ impl PaneFlowConfig {
             );
         }
         1.0 - clamped
-    }
-
-    pub fn ai_injection_fence_enabled(&self) -> bool {
-        self.ai_injection_fence.unwrap_or(true)
     }
 
     pub fn resolved_on_quit(&self) -> OnQuit {

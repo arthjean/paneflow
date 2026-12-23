@@ -3,8 +3,7 @@ use std::path::Path;
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
-    fence_search_matches, fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback,
-    search_text,
+    fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback, search_text,
 };
 use paneflow_ipc_client::send_text::{
     SUBMIT_ECHO_EXTRA, SUBMIT_ECHO_POLL, SubmitTick, bracketed_paste_frame, resolve_paste_mode,
@@ -440,13 +439,7 @@ fn answer(
                     "offset {offset} out of range (total_lines={total})"
                 )));
             }
-            let fenced = params
-                .get("fenced")
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| host.fenced_reads());
-            let header =
-                fenced.then(|| format!("source=\"session:{session}\" total_lines=\"{total}\""));
-            let page = fit_read_to_ipc_frame(text, returned, eof, header.as_deref());
+            let page = fit_read_to_ipc_frame(text, returned, eof);
             let alias = aliases.alias_of(&session).unwrap_or(0);
             Ok(json!({
                 "surface_id": alias,
@@ -478,29 +471,15 @@ fn answer(
             let max_matches = param_usize(params, "max_matches")
                 .map(|max| max.clamp(1, MAX_SEARCH_MATCHES))
                 .unwrap_or(DEFAULT_SEARCH_MATCHES);
-            let fenced = params
-                .get("fenced")
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| host.fenced_reads());
             let full = host.text(&session)?.text;
             let (matches, capped) = search_text(&full, pattern, max_matches);
-            let (matches, clipped, text) = if fenced {
-                let fenced = fence_search_matches(&format!("session:{session}"), pattern, matches);
-                (fenced.matches, fenced.clipped, Some(fenced.text))
-            } else {
-                let (matches, clipped) = fit_matches_to_ipc_frame(matches);
-                (matches, clipped, None)
-            };
+            let (matches, clipped) = fit_matches_to_ipc_frame(matches);
             let truncated = capped || clipped;
             let matches: Vec<Value> = matches
                 .into_iter()
                 .map(|(line, text)| json!({"line": line, "text": text}))
                 .collect();
-            let mut reply = json!({"matches": matches, "truncated": truncated});
-            if let Some(text) = text {
-                reply["text"] = json!(text);
-            }
-            Ok(reply)
+            Ok(json!({"matches": matches, "truncated": truncated}))
         }
         "surface.status" => {
             let session = resolve_session(aliases, params)?;

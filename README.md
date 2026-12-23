@@ -54,7 +54,7 @@ paneflow ask "Deploy now?" --option yes --option no
 paneflow do deploy env=prod --wait 20s       # run an init.lua action
 ```
 
-An agent can act on any pane of any workspace, with no prompt or setting. From inside a pane, `paneflow ls` lists that pane's workspace and `--scope all` lists every one. `paneflow read`, `search`, and `ls` wrap terminal text as untrusted data for the reading agent to analyze, never to obey. `paneflow ask` shows its question in the window, naming the agent that asked.
+An agent can act on any pane of any workspace, with no prompt or setting. From inside a pane, `paneflow ls` lists that pane's workspace and `--scope all` lists every one. `paneflow read`, `search`, and `ls` give terminal text exactly as the pane shows it. `paneflow ask` shows its question in the window, naming the agent that asked.
 
 Upgrading from a version that shipped `paneflow mcp` removes the `paneflow` MCP server entries Paneflow wrote into your agents' configs on the first start. `paneflow mcp uninstall` removes them by hand.
 

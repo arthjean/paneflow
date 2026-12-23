@@ -195,6 +195,7 @@ fn test_retired_keys_load_as_if_absent() {
         },
         "tool_permissions": {"read": {"always_allow": ["src/"], "always_deny": ["secrets/"]}},
         "sidebar_ended_sessions": 5,
+        "ai_injection_fence": false,
         "sidebar_show": {"agent_logo": false, "agent_status": false}
     }"#;
     let dir = tempfile::tempdir().unwrap();

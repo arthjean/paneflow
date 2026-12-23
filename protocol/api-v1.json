@@ -2468,7 +2468,6 @@
       "examples": [
         {
           "params": {
-            "fenced": false,
             "lines": 2,
             "surface_id": 7
           },
@@ -2499,13 +2498,6 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "fenced": {
-            "description": "Wrap the text in an untrusted-output fence; the ai_injection_fence setting decides when absent",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "lines": {
             "default": 200,
             "description": "Trailing lines to return, clamped to 1..4000",
@@ -2653,13 +2645,6 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "fenced": {
-            "description": "Add a text field holding every match in one untrusted-output fence; the ai_injection_fence setting decides when absent",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "max_matches": {
             "default": 50,
             "description": "Matches to return, clamped to 1..1000",
@@ -2750,13 +2735,6 @@
               "$ref": "#/$defs/SearchMatch"
             },
             "type": "array"
-          },
-          "text": {
-            "description": "Every match as `<line>: <text>` in one untrusted-output fence, present when the search is fenced",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "truncated": {
             "type": "boolean"
