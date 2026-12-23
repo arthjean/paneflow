@@ -195,7 +195,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         .unwrap();
     assert_eq!(
         floating["view"]["tabs"][0]["floating"][0]["root"]["pane_id"],
-        *pane_id
+        pane_id
     );
     assert_eq!(
         floating["tickets"][0]["surface_id"], surface_id,
