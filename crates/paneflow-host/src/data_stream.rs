@@ -468,6 +468,7 @@ pub use paneflow_wire::data::{
 pub enum StreamOpenError {
     SessionGone(String),
     Refused(String),
+    Undecided(String),
     Rejected(Reject),
     Closed(Option<(u16, String)>),
     Io(String),
@@ -478,6 +479,10 @@ impl StreamOpenError {
         matches!(self, Self::Closed(Some((code, _))) if *code == CLOSE_SURFACE_CLOSED)
     }
 
+    pub fn is_caller_undecided(&self) -> bool {
+        matches!(self, Self::Undecided(_) | Self::Rejected(Reject::Undecided))
+    }
+
     pub fn reconnect_required(&self) -> bool {
         matches!(self, Self::Closed(Some((code, _))) if *code == CLOSE_RECONNECT)
     }
@@ -486,9 +491,13 @@ impl StreamOpenError {
 impl std::fmt::Display for StreamOpenError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SessionGone(message) | Self::Refused(message) | Self::Io(message) => {
-                formatter.write_str(message)
-            }
+            Self::SessionGone(message)
+            | Self::Refused(message)
+            | Self::Undecided(message)
+            | Self::Io(message) => formatter.write_str(message),
+            Self::Rejected(Reject::Undecided) => formatter.write_str(
+                "the server cannot tell yet whether this connection comes from a pane that is still starting",
+            ),
             Self::Rejected(reason) => write!(formatter, "the data stream was rejected: {reason:?}"),
             Self::Closed(Some((code, reason))) => {
                 write!(formatter, "the data stream closed with {code} {reason}")

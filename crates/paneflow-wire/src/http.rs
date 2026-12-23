@@ -89,6 +89,10 @@ fn opens_a_request_line(buffer: &[u8]) -> Option<bool> {
         .map(u8::is_ascii_uppercase)
 }
 
+pub fn refused_by_listener() -> ApiError {
+    ApiError::new(ErrorCode::Refused, "request refused by listener")
+}
+
 pub fn not_http_refusal() -> ApiError {
     ApiError::new(
         ErrorCode::BadRequest,
@@ -375,6 +379,10 @@ impl FrontDoor {
     }
 
     pub fn serve_if(&self, duplex: Duplex, admit: impl FnOnce(&Head) -> bool) {
+        self.serve_unless(duplex, |head| (!admit(head)).then(refused_by_listener));
+    }
+
+    pub fn serve_unless(&self, duplex: Duplex, refuse: impl FnOnce(&Head) -> Option<ApiError>) {
         let peer = duplex.peer();
         let (mut recv, mut send) = duplex.split();
         let write_deadline = self.limits.write_deadline;
@@ -415,9 +423,8 @@ impl FrontDoor {
             }
             Ok(HeadRead::Closed) | Err(_) => return,
         };
-        if !admit(&head) {
-            let error = ApiError::new(ErrorCode::Refused, "request refused by listener");
-            let _ = write_json(&mut send, 403, &error_body(&error), write_deadline);
+        if let Some(error) = refuse(&head) {
+            let _ = write_json(&mut send, error.status, &error_body(&error), write_deadline);
             self.linger(&mut recv);
             return;
         }

@@ -13,7 +13,7 @@ use paneflow_wire::data::{
 };
 
 use crate::HostError;
-use crate::host::SessionHost;
+use crate::host::{Acquaintance, SessionHost};
 use crate::runtime::{Checkpoint, RuntimeError};
 use crate::stream::{OutputStream, StreamFollower, StreamWait};
 use paneflow_config::schema::{SessionGeneration, SessionId};
@@ -42,6 +42,8 @@ fn permitted(
     .is_ok()
 }
 
+pub(super) type ProcessKey = (u32, u64);
+
 const TICKETS_PER_CALLER: usize = 64;
 const MAX_TICKETS: usize = 256;
 const STREAMS_PER_CALLER: usize = 128;
@@ -50,6 +52,7 @@ const MAX_STREAMS: usize = 512;
 struct Issued {
     client: String,
     caller: Principal,
+    process: Option<ProcessKey>,
     session: SessionId,
     generation: SessionGeneration,
     subprotocol: Option<String>,
@@ -82,6 +85,7 @@ struct CatchUp {
 struct StreamRecord {
     client: String,
     caller: Principal,
+    process: Option<ProcessKey>,
     session: SessionId,
     generation: SessionGeneration,
     opened: Instant,
@@ -150,7 +154,7 @@ impl DataBook {
         subprotocol: Option<String>,
         origin: &Origin,
         scope: Option<&str>,
-        (caller, client): (&Principal, &str),
+        (caller, client, process): (&Principal, &str, Option<ProcessKey>),
     ) -> Option<Ticket> {
         let lifetime = self.ticket_lifetime();
         let mut tickets = lock(&self.tickets);
@@ -176,6 +180,7 @@ impl DataBook {
             Issued {
                 client: client.to_owned(),
                 caller: caller.clone(),
+                process,
                 session,
                 generation,
                 subprotocol,
@@ -212,6 +217,12 @@ impl DataBook {
             return Err(Reject::WrongSubprotocol);
         }
         Ok(issued)
+    }
+
+    fn forget_ticket(&self, handshake: &Handshake) {
+        if let Handshake::Hello { ticket, .. } = handshake {
+            lock(&self.tickets).remove(ticket);
+        }
     }
 
     pub(super) fn source_for(
@@ -379,6 +390,7 @@ impl HostData {
         let record = Arc::new(StreamRecord {
             client: issued.client,
             caller: issued.caller,
+            process: issued.process,
             session: issued.session,
             generation: issued.generation,
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
@@ -486,14 +498,18 @@ impl DataProvider for HostData {
         subprotocol: &str,
         handshake: Handshake,
     ) -> Result<Opening, Reject> {
+        if matches!(&self.origin, Origin::Remote(access) if access.is_undecided()) {
+            self.book.forget_ticket(&handshake);
+            return Err(Reject::Undecided);
+        }
         if matches!(self.origin, Origin::Local) {
-            let caller = match &handshake {
+            let (caller, process) = match &handshake {
                 Handshake::Hello { ticket, .. } => lock(&self.book.tickets)
                     .get(ticket)
-                    .map(|issued| issued.caller.clone()),
+                    .map(|issued| (issued.caller.clone(), issued.process)),
                 Handshake::Resume { token, .. } => lock(&self.book.streams)
                     .get(token)
-                    .map(|record| record.caller.clone()),
+                    .map(|record| (record.caller.clone(), record.process)),
             }
             .ok_or(Reject::Unknown)?;
             let claim = if caller == Principal::Window {
@@ -501,13 +517,25 @@ impl DataProvider for HostData {
             } else {
                 super::CONTROL_CLAIM
             };
-            let actual = super::classify_read(
+            let read = super::read_peer(peer);
+            let same_process = process.is_some()
+                && process == read.identity().map(|peer| (peer.pid(), peer.started_at()));
+            let actual = super::classify_read_known_as(
                 &self.host,
-                &super::read_peer(peer),
+                &read,
                 &super::ClientHello::control(claim),
                 Instant::now(),
+                if same_process && caller.is_outside_every_pane() {
+                    Acquaintance::AlreadyPlacedOutside
+                } else {
+                    Acquaintance::Stranger
+                },
             );
-            if actual != caller {
+            if actual.undecided {
+                self.book.forget_ticket(&handshake);
+                return Err(Reject::Undecided);
+            }
+            if actual.principal != caller {
                 return Err(Reject::Unknown);
             }
         }
@@ -781,7 +809,7 @@ mod tests {
             None,
             &Origin::Local,
             None,
-            (caller, "test"),
+            (caller, "test", None),
         )
     }
 
@@ -914,7 +942,7 @@ mod tests {
                 None,
                 &Origin::Local,
                 None,
-                (&caller, "test"),
+                (&caller, "test", None),
             )
             .unwrap();
         let mut opening = data.hello(&ticket, None, TERMINAL_SUBPROTOCOL).unwrap();
@@ -986,7 +1014,7 @@ mod tests {
                     None,
                     &Origin::Local,
                     None,
-                    (caller, "test"),
+                    (caller, "test", None),
                 )
                 .unwrap();
             let mut opening = data
@@ -1215,6 +1243,109 @@ mod tests {
     }
 
     #[test]
+    fn while_a_pane_starts_only_the_process_that_got_the_ticket_or_token_opens_its_stream() {
+        use paneflow_wire::client::{Control, Opened, hello};
+        use paneflow_wire::data::{DataStream, OpenError};
+        let wait = Duration::from_secs(60);
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = paneflow_home::host_endpoint_path(home.path());
+        let host =
+            SessionHost::open(home.path(), &endpoint, crate::HostTimings::default()).unwrap();
+        let server =
+            crate::server::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();
+        let gate = home.path().join("slow-pane");
+        let request = |env| crate::CreateSession {
+            shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.to_string()),
+            cwd: Some(home.path().display().to_string()),
+            env,
+            ..crate::CreateSession::default()
+        };
+        let live = host
+            .create(request(Default::default()))
+            .unwrap()
+            .manifest
+            .session;
+        let slow = request(
+            [(
+                "PANEFLOW_TEST_CHILD_START_GATE".to_string(),
+                gate.display().to_string(),
+            )]
+            .into(),
+        );
+        let Opened::Welcome(mut control) =
+            Control::open(&endpoint, &hello(1, 1, None), wait).unwrap()
+        else {
+            panic!("the host endpoint did not welcome a control client");
+        };
+        let mut ticket = || {
+            let answer = control
+                .call("data.connect", serde_json::json!({"session": live}))
+                .unwrap();
+            Ticket::decode(answer["payload"]["ticket"].as_str().unwrap()).unwrap()
+        };
+        let open = |ticket| DataStream::hello(&endpoint, TERMINAL_SUBPROTOCOL, ticket, wait);
+        let refusal = |opened: Result<DataStream, OpenError>| match opened {
+            Err(OpenError::Rejected(reason, _)) => Some(reason),
+            _ => None,
+        };
+        let book = &host.control_shared().data;
+        std::thread::scope(|scope| {
+            let starting = scope.spawn(|| host.create(slow));
+            let deadline = Instant::now() + wait;
+            while !gate.exists() {
+                assert!(Instant::now() < deadline, "the slow pane never started");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let own = ticket();
+            let stream = open(own);
+            let reused = refusal(open(own));
+            let passed_on = ticket();
+            lock(&book.tickets).get_mut(&passed_on).unwrap().process =
+                Some((std::process::id(), 1));
+            let used_by_another = refusal(open(passed_on));
+            let presented_again = refusal(open(passed_on));
+            let resumed = stream.map(|stream| {
+                let (token, count) = (stream.token(), stream.received());
+                stream.drop_without_close();
+                let deadline = Instant::now() + wait;
+                loop {
+                    match DataStream::resume(&endpoint, TERMINAL_SUBPROTOCOL, token, count, wait) {
+                        Err(OpenError::Rejected(Reject::AlreadyConnected, _))
+                            if Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        resumed => break resumed.map(|stream| stream.close(1000)),
+                    }
+                }
+            });
+            let still_starting = gate.exists();
+            std::fs::remove_file(&gate).unwrap();
+            let started = starting.join().unwrap();
+            assert!(
+                matches!(started, Ok(_) | Err(HostError::LaunchPending(_))),
+                "{:?}",
+                started.err()
+            );
+            assert!(still_starting);
+            assert!(matches!(resumed, Ok(Ok(()))), "{resumed:?}");
+            assert_eq!(reused, Some(Reject::Unknown), "a used ticket is unknown");
+            assert_eq!(
+                used_by_another,
+                Some(Reject::Undecided),
+                "another process is still in doubt"
+            );
+            assert_eq!(
+                presented_again,
+                Some(Reject::Unknown),
+                "a ticket met with doubt is gone"
+            );
+        });
+        let _ = host.request_shutdown(true);
+        let _ = server.stop();
+    }
+
+    #[test]
     fn a_ticket_works_once_for_its_own_user_and_subprotocol() {
         let book = DataBook::default();
         let generation = SessionGeneration::FIRST;
@@ -1225,7 +1356,7 @@ mod tests {
                 Some(TERMINAL_SUBPROTOCOL.to_string()),
                 &Origin::Local,
                 None,
-                (&Principal::External, "test"),
+                (&Principal::External, "test", None),
             )
             .unwrap();
         assert!(
@@ -1245,7 +1376,7 @@ mod tests {
                 None,
                 &Origin::Remote(super::super::RemoteAccess::anonymous()),
                 None,
-                (&Principal::External, "test"),
+                (&Principal::External, "test", None),
             )
             .unwrap();
         assert_eq!(
@@ -1261,7 +1392,7 @@ mod tests {
                 Some("paneflow.data.bytes.v1".to_string()),
                 &Origin::Local,
                 None,
-                (&Principal::External, "test"),
+                (&Principal::External, "test", None),
             )
             .unwrap();
         assert_eq!(

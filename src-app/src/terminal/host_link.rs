@@ -530,6 +530,7 @@ pub(crate) enum HostLinkState {
     Attached,
     CatchingUp,
     Reconnecting,
+    WaitingForAnotherPane,
     Ended(HostLinkEnd),
     Unavailable(String),
 }
@@ -633,6 +634,8 @@ fn open_stream_on(
     let fail = |e: paneflow_wire::link::LinkError| {
         if e.code == "not_found" {
             StreamOpenError::SessionGone(e.to_string())
+        } else if e.is_caller_undecided() {
+            StreamOpenError::Undecided(e.to_string())
         } else {
             StreamOpenError::Refused(e.to_string())
         }
@@ -996,17 +999,26 @@ pub(crate) fn transient_retry_delay(session: &SessionId, attempt: u32) -> std::t
 pub(crate) fn is_transient(result: &Result<ResolveOutcome, HostLinkError>) -> bool {
     match result {
         Ok(ResolveOutcome::Starting) => true,
-        Err(HostLinkError::Client(error)) => error.is_capacity_refusal(),
-        Err(HostLinkError::Stream(error)) => error.reconnect_required(),
-        Ok(_) | Err(_) => false,
+        Err(HostLinkError::Client(error)) if error.is_capacity_refusal() => true,
+        Err(HostLinkError::Stream(error)) if error.reconnect_required() => true,
+        _ => waits_for_another_pane(result),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn waits_for_another_pane(result: &Result<ResolveOutcome, HostLinkError>) -> bool {
+    match result {
+        Err(HostLinkError::Client(error)) => error.is_caller_undecided(),
+        Err(HostLinkError::Stream(error)) => error.is_caller_undecided(),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RetryPause {
     pub(crate) quiet: std::time::Duration,
     pub(crate) announce: bool,
     pub(crate) visible: std::time::Duration,
+    pub(crate) shown: HostLinkState,
 }
 
 pub(crate) struct TransientRetry {
@@ -1037,6 +1049,7 @@ impl TransientRetry {
             quiet,
             announce: elapsed + delay >= TRANSIENT_QUIET_PERIOD,
             visible: delay - quiet,
+            shown: HostLinkState::Reconnecting,
         })
     }
 }
@@ -1052,9 +1065,12 @@ pub(crate) async fn resolve_until_settled(
         if !is_transient(&resolved) {
             return Some(resolved);
         }
-        let Some(next) = retry.next_pause(std::time::Instant::now()) else {
+        let Some(mut next) = retry.next_pause(std::time::Instant::now()) else {
             return Some(resolved);
         };
+        if waits_for_another_pane(&resolved) {
+            next.shown = HostLinkState::WaitingForAnotherPane;
+        }
         if !pause(next).await {
             return None;
         }
@@ -2302,7 +2318,34 @@ mod tests {
     }
 
     #[test]
-    fn only_capacity_refusals_and_pending_launches_are_transient() {
+    fn only_capacity_refusals_undecided_callers_and_pending_launches_are_transient() {
+        let unverified = |data: serde_json::Value| {
+            Err(HostLinkError::Client(HostClientError::Rpc {
+                code: paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+                message: "fixture".into(),
+                data: Some(data),
+            }))
+        };
+        assert!(is_transient(&unverified(serde_json::json!({
+            "reason": "unverified_caller", "placed_again_on_the_next_call": true
+        }))));
+        assert!(!is_transient(&unverified(
+            serde_json::json!({"reason": "unverified_caller"})
+        )));
+        let stream = |error| Err(HostLinkError::Stream(error));
+        use paneflow_host::data_stream::{Reject, StreamOpenError};
+        assert!(!is_transient(&stream(StreamOpenError::Rejected(
+            Reject::Unknown
+        ))));
+        assert!(!is_transient(&stream(StreamOpenError::Refused(
+            "fixture".into()
+        ))));
+        assert!(is_transient(&stream(StreamOpenError::Rejected(
+            Reject::Undecided
+        ))));
+        assert!(is_transient(&stream(StreamOpenError::Undecided(
+            "fixture".into()
+        ))));
         assert!(is_transient(&busy()));
         assert!(is_transient(&Ok(ResolveOutcome::Starting)));
         assert!(!is_transient(&failed_launch()));

@@ -100,6 +100,26 @@ impl CriticalFlush {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Acquaintance {
+    Stranger,
+    AlreadyPlacedOutside,
+}
+
+pub(crate) struct Placement {
+    pub(crate) membership: paneflow_peer::Membership,
+    pub(crate) undecided: bool,
+}
+
+impl From<paneflow_peer::Membership> for Placement {
+    fn from(membership: paneflow_peer::Membership) -> Self {
+        Self {
+            membership,
+            undecided: false,
+        }
+    }
+}
+
 enum LaunchChild {
     NotStarted,
     Starting,
@@ -3713,6 +3733,17 @@ impl SessionHost {
         started_at: u64,
         patience: Duration,
     ) -> paneflow_peer::Membership {
+        self.place_peer(pid, started_at, patience, Acquaintance::Stranger)
+            .membership
+    }
+
+    pub(crate) fn place_peer(
+        &self,
+        pid: u32,
+        started_at: u64,
+        patience: Duration,
+        acquaintance: Acquaintance,
+    ) -> Placement {
         use paneflow_peer::Membership;
         let deadline = Instant::now() + patience;
         let mut sessions = self.lock_sessions();
@@ -3729,27 +3760,32 @@ impl SessionHost {
             drop(sessions);
             let membership = paneflow_peer::classify(pid, started_at, &leaders);
             if membership != Membership::NotInPane {
-                return membership;
+                return membership.into();
             }
             let undecided: Vec<_> = launches
                 .into_iter()
                 .filter(|(_, leader)| {
-                    leader.as_ref().is_none_or(|leader| {
-                        paneflow_peer::classify(pid, started_at, std::slice::from_ref(leader))
-                            != Membership::NotInPane
-                    })
+                    leader
+                        .as_ref()
+                        .map_or(acquaintance == Acquaintance::Stranger, |leader| {
+                            paneflow_peer::classify(pid, started_at, std::slice::from_ref(leader))
+                                != Membership::NotInPane
+                        })
                 })
                 .map(|(operation, leader)| (operation, leader.is_some()))
                 .collect();
             if undecided.is_empty() {
-                return Membership::NotInPane;
+                return Membership::NotInPane.into();
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Membership::Unverified {
-                    reason: format!(
-                        "process {pid} may belong to a pane that was still starting after {patience:?}"
-                    ),
+                return Placement {
+                    membership: Membership::Unverified {
+                        reason: format!(
+                            "process {pid} may belong to a pane that was still starting after {patience:?}"
+                        ),
+                    },
+                    undecided: true,
                 };
             }
             #[cfg(test)]

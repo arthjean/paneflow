@@ -1346,6 +1346,7 @@ fn start(
         std::thread::sleep(delay);
     }
     observer(RuntimeNotice::ChildStarting);
+    hold_test_child_start(&spec.env);
     let child = pair
         .slave
         .spawn_command(command)
@@ -2686,6 +2687,24 @@ fn test_spawn_delay(env: &BTreeMap<String, String>) -> Option<Duration> {
 fn test_spawn_delay(_env: &BTreeMap<String, String>) -> Option<Duration> {
     None
 }
+
+#[cfg(debug_assertions)]
+fn hold_test_child_start(env: &BTreeMap<String, String>) {
+    let Some(gate) = env
+        .get("PANEFLOW_TEST_CHILD_START_GATE")
+        .map(std::path::Path::new)
+    else {
+        return;
+    };
+    let give_up = Instant::now() + Duration::from_secs(120);
+    let held = std::fs::write(gate, "held").is_ok();
+    while held && gate.exists() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn hold_test_child_start(_env: &BTreeMap<String, String>) {}
 
 #[cfg(test)]
 mod tests {

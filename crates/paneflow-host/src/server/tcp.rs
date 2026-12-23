@@ -9,20 +9,25 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paneflow_api::Principal;
+use paneflow_api::authorize::{PLACED_AGAIN_ON_THE_NEXT_CALL, REASON_UNVERIFIED_CALLER};
 use paneflow_peer::{Membership, PeerRead};
-use paneflow_wire::{Duplex, FrontDoor, http::Head, tailnet, transport::TcpLink};
+use paneflow_wire::control::{CALL_PATH, CONTROL_PATH};
+use paneflow_wire::http::{Head, refused_by_listener};
+use paneflow_wire::{ApiError, Duplex, ErrorCode, FrontDoor, tailnet, transport::TcpLink};
 use serde::Deserialize;
 
 use super::{
-    ConnectionGuard, MAX_CONNECTIONS, RemoteAccess, SessionHost, classify_read, remote_front_door,
+    ConnectionGuard, MAX_CONNECTIONS, Placed, RemoteAccess, SessionHost, classify_read,
+    remote_front_door,
 };
-use crate::host::PEER_LAUNCH_SETTLE_DEADLINE;
+use crate::host::{Acquaintance, PEER_LAUNCH_SETTLE_DEADLINE, Placement};
 use crate::protocol::ClientHello;
 
 const SECOND_LOOK_DELAY: Duration = Duration::from_millis(50);
 const NETWORK_CLIENT: &str = "paneflow-network";
 const WHO_MAY_USE_THE_LISTENER: &str = "any program of this computer may use this listener, and on Linux and macOS a sandboxed pane is not reliably kept out of it";
 const UNIDENTIFIED_PROGRAM: &str = "the server cannot tell which program of this computer opened this network connection, and its log says why; use the paneflow command or the local endpoint";
+const UNDECIDED_PROGRAM: &str = "the server cannot tell yet whether the program that opened this network connection belongs to a pane that is still starting; connect again in a moment";
 const OWN_TAILNET_PROGRAM: &str = "the tailnet address serves other devices, not the programs of this computer; use the paneflow command or the local endpoint";
 const WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -82,6 +87,17 @@ struct Listener {
 enum Unnamed {
     PaneHidesItsFiles(String),
     Unread(String),
+    Undecided(String),
+}
+
+impl Unnamed {
+    fn unverified(reason: String, undecided: bool) -> Self {
+        if undecided {
+            Self::Undecided(reason)
+        } else {
+            Self::Unread(reason)
+        }
+    }
 }
 
 impl From<String> for Unnamed {
@@ -94,6 +110,7 @@ impl From<String> for Unnamed {
 struct Warnings {
     hidden_files: Mutex<Option<Instant>>,
     unread: Mutex<Option<Instant>>,
+    undecided: Mutex<Option<Instant>>,
 }
 
 impl Warnings {
@@ -101,6 +118,7 @@ impl Warnings {
         let last = match unnamed {
             Unnamed::PaneHidesItsFiles(_) => &self.hidden_files,
             Unnamed::Unread(_) => &self.unread,
+            Unnamed::Undecided(_) => &self.undecided,
         };
         let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
         let due = last.is_none_or(|last| now.saturating_duration_since(last) >= WARNING_INTERVAL);
@@ -111,7 +129,9 @@ impl Warnings {
     }
 
     fn report(&self, unnamed: &Unnamed) {
-        let (Unnamed::PaneHidesItsFiles(reason) | Unnamed::Unread(reason)) = unnamed;
+        let (Unnamed::PaneHidesItsFiles(reason)
+        | Unnamed::Unread(reason)
+        | Unnamed::Undecided(reason)) = unnamed;
         if self.due(unnamed, Instant::now()) {
             log::warn!("a network connection from this computer is refused: {reason}");
         }
@@ -128,18 +148,35 @@ fn named_program(
     let hello = ClientHello::control(NETWORK_CLIENT);
     let mut unverified = None;
     for holder in peers.holders {
-        match classify_read(host, &PeerRead::Identified(holder), &hello, started) {
-            pane @ Principal::Pane { .. } => return Ok(pane),
-            Principal::Unverified { reason } => unverified = Some(reason),
+        let Placed {
+            principal,
+            undecided,
+        } = classify_read(host, &PeerRead::Identified(holder), &hello, started);
+        match principal {
+            Principal::Pane { .. } => return Ok(principal),
+            Principal::Unverified { reason }
+                if !undecided || !matches!(unverified, Some(Unnamed::Unread(_))) =>
+            {
+                unverified = Some(Unnamed::unverified(reason, undecided));
+            }
             _ => {}
         }
     }
-    if let Some(reason) = unverified {
-        return Err(reason.into());
+    if let Some(unnamed) = unverified {
+        return Err(unnamed);
     }
     for hidden in peers.hidden {
         let patience = PEER_LAUNCH_SETTLE_DEADLINE.saturating_sub(started.elapsed());
-        match host.classify_peer_within(hidden.pid, hidden.started_at, patience) {
+        let Placement {
+            membership,
+            undecided,
+        } = host.place_peer(
+            hidden.pid,
+            hidden.started_at,
+            patience,
+            Acquaintance::Stranger,
+        );
+        match membership {
             Membership::NotInPane => {}
             Membership::Stale => {
                 return Err(Unnamed::Unread(format!(
@@ -155,7 +192,9 @@ fn named_program(
                     hidden.name.unwrap_or_default()
                 )));
             }
-            Membership::Unverified { reason } => return Err(reason.into()),
+            Membership::Unverified { reason } => {
+                return Err(Unnamed::unverified(reason, undecided));
+            }
         }
     }
     Ok(Principal::External)
@@ -165,7 +204,7 @@ fn program_of_this_machine(
     host: &SessionHost,
     warnings: &Warnings,
     ends: io::Result<(SocketAddr, SocketAddr)>,
-) -> Principal {
+) -> Placed {
     let named = ends
         .map_err(|error| Unnamed::Unread(error.to_string()))
         .and_then(|(client, server)| {
@@ -174,12 +213,36 @@ fn program_of_this_machine(
                 named_program(host, client, server)
             })
         });
-    named.unwrap_or_else(|unnamed| {
-        warnings.report(&unnamed);
-        Principal::Unverified {
-            reason: UNIDENTIFIED_PROGRAM.into(),
+    match named {
+        Ok(principal) => Placed {
+            principal,
+            undecided: false,
+        },
+        Err(unnamed) => {
+            warnings.report(&unnamed);
+            let undecided = matches!(unnamed, Unnamed::Undecided(_));
+            let reason = if undecided {
+                UNDECIDED_PROGRAM
+            } else {
+                UNIDENTIFIED_PROGRAM
+            };
+            Placed {
+                principal: Principal::Unverified {
+                    reason: reason.into(),
+                },
+                undecided,
+            }
         }
-    })
+    }
+}
+
+fn try_again_once_placed() -> ApiError {
+    ApiError::new(ErrorCode::Refused, UNDECIDED_PROGRAM)
+        .with_status(503)
+        .with_data(Some(serde_json::json!({
+            "reason": REASON_UNVERIFIED_CALLER,
+            PLACED_AGAIN_ON_THE_NEXT_CALL: true,
+        })))
 }
 
 impl Listener {
@@ -195,6 +258,7 @@ impl Listener {
             Admission::Loopback => peer.ip().is_loopback().then_some(tailnet::Caller::ThisNode),
             Admission::Tailnet { node, socket } => node.caller(socket, peer),
         };
+        let mut undecided = false;
         let (identity, access) = match device {
             None => {
                 FrontDoor::new(Default::default()).serve_if(duplex, |_| false);
@@ -207,17 +271,23 @@ impl Listener {
             }
             Some(_) => {
                 let program = program_of_this_machine(&self.host, &self.warnings, ends);
-                let principal = match (&self.admission, program) {
-                    (Admission::Loopback, program) | (_, program @ Principal::Pane { .. }) => {
-                        program
+                let principal = match (&self.admission, program.principal) {
+                    (Admission::Loopback, principal) => {
+                        undecided = program.undecided;
+                        principal
                     }
+                    (_, principal @ Principal::Pane { .. }) => principal,
                     (Admission::Tailnet { .. }, _) => Principal::Unverified {
                         reason: OWN_TAILNET_PROGRAM.into(),
                     },
                 };
                 (
                     format!("local:{}", principal.whoami_value()),
-                    RemoteAccess::program_of_this_machine(principal),
+                    if undecided {
+                        RemoteAccess::undecided(principal)
+                    } else {
+                        RemoteAccess::program_of_this_machine(principal)
+                    },
                 )
             }
         };
@@ -236,11 +306,19 @@ impl Listener {
                 .1
                 .clone()
         };
-        door.serve_if(duplex, |head| match &self.admission {
-            Admission::Loopback => admits(head, &addr.to_string(), &self.allowed),
-            Admission::Tailnet { node, .. } => node
-                .names()
-                .any(|name| admits(head, &format!("{name}:{}", addr.port()), &self.allowed)),
+        door.serve_unless(duplex, |head| {
+            let admitted = match &self.admission {
+                Admission::Loopback => admits(head, &addr.to_string(), &self.allowed),
+                Admission::Tailnet { node, .. } => node
+                    .names()
+                    .any(|name| admits(head, &format!("{name}:{}", addr.port()), &self.allowed)),
+            };
+            if !admitted {
+                Some(refused_by_listener())
+            } else {
+                (undecided && matches!(head.path.as_str(), CONTROL_PATH | CALL_PATH))
+                    .then(try_again_once_placed)
+            }
         });
     }
 
@@ -601,7 +679,6 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Via {
         Tailnet,
-        #[cfg(unix)]
         Loopback,
     }
 
@@ -644,7 +721,6 @@ mod tests {
             let (port, tailnet) = config.listener(socket).unwrap().unwrap();
             let admission = match via {
                 Via::Tailnet => tailnet,
-                #[cfg(unix)]
                 Via::Loopback => Admission::Loopback,
             };
             let host = SessionHost::open(
@@ -677,7 +753,6 @@ mod tests {
                                 SocketAddr::new(own, port),
                                 SocketAddr::new(own, peer.port()),
                             ),
-                            #[cfg(unix)]
                             Via::Loopback => (reached, peer),
                         };
                         policy.serve(addr, peer, stream);
@@ -765,7 +840,83 @@ mod tests {
             &tailnet.policy.warnings,
             Ok((nobody, tailnet.reached)),
         );
-        assert_eq!(unidentified.kind(), "unverified");
+        assert_eq!(unidentified.principal.kind(), "unverified");
+        assert!(!unidentified.undecided);
+    }
+
+    #[test]
+    fn a_network_program_is_asked_to_try_again_only_while_a_pane_is_still_starting() {
+        use paneflow_wire::data::{DataStream, OpenError, Reject, TERMINAL_SUBPROTOCOL, Ticket};
+
+        let machine = OwnMachine::start(Via::Loopback, || {});
+        let authority = machine.reached.to_string();
+        let endpoint = || Endpoint::websocket(&authority, machine.reached).unwrap();
+        let patience = WAIT * 12;
+        let connect = || Control::open(endpoint(), &hello(1, 1, None), patience).unwrap();
+        let gate = machine.folder.path().join("slow-pane");
+        let request = |env: serde_json::Value| {
+            serde_json::from_value(json!({
+                "shell": if cfg!(windows) { "cmd.exe" } else { "/bin/sh" },
+                "cwd": machine.folder.path(),
+                "env": env,
+            }))
+            .unwrap()
+        };
+        let live = machine.host.create(request(json!({}))).unwrap();
+        let Opened::Welcome(mut client) = connect() else {
+            panic!("expected welcome")
+        };
+        let mut open_with_a_fresh_ticket = || {
+            let answer = client
+                .call("data.connect", json!({"session": live.manifest.session}))
+                .unwrap();
+            let ticket = Ticket::decode(answer["payload"]["ticket"].as_str().unwrap()).unwrap();
+            DataStream::hello(endpoint(), TERMINAL_SUBPROTOCOL, ticket, patience)
+        };
+        let slow = request(json!({"PANEFLOW_TEST_CHILD_START_GATE": gate}));
+        thread::scope(|scope| {
+            let starting = scope.spawn(|| machine.host.create(slow));
+            let deadline = Instant::now() + patience;
+            while !gate.exists() {
+                assert!(Instant::now() < deadline, "the slow pane never started");
+                thread::sleep(Duration::from_millis(10));
+            }
+            let stream = open_with_a_fresh_ticket().err();
+            let control = connect();
+            let still_starting = gate.exists();
+            std::fs::remove_file(&gate).unwrap();
+            let started = starting.join().unwrap();
+            assert!(
+                matches!(started, Ok(_) | Err(crate::HostError::LaunchPending(_))),
+                "{:?}",
+                started.err()
+            );
+            assert!(still_starting);
+            assert!(
+                matches!(stream, Some(OpenError::Rejected(Reject::Undecided, _))),
+                "{stream:?}"
+            );
+            let Opened::Refused(refusal) = control else {
+                panic!("a connection in doubt would keep its doubt for life")
+            };
+            assert_eq!(refusal.status, 503);
+            let refusal = refusal.json().unwrap();
+            assert_eq!(
+                refusal["error"]["data"][PLACED_AGAIN_ON_THE_NEXT_CALL], true,
+                "{refusal}"
+            );
+        });
+        let deadline = Instant::now() + patience;
+        let stream = loop {
+            match open_with_a_fresh_ticket() {
+                Err(OpenError::Rejected(Reject::Undecided, _)) if Instant::now() < deadline => {}
+                opened => break opened,
+            }
+        };
+        stream
+            .expect("the program is placed once the pane has started")
+            .close(1000);
+        assert!(matches!(connect(), Opened::Welcome(_)));
     }
 
     #[test]

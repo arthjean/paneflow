@@ -35,6 +35,7 @@ impl Origin {
 
 enum Role {
     Fixed(Principal),
+    Undecided(Principal),
     ByClientKind,
 }
 
@@ -69,6 +70,17 @@ impl RemoteAccess {
         )
     }
 
+    pub(in crate::server) fn undecided(principal: Principal) -> Self {
+        Self::new(
+            Some(format!("local:{}", principal.whoami_value())),
+            Role::Undecided(principal),
+        )
+    }
+
+    pub(super) fn is_undecided(&self) -> bool {
+        matches!(self.0.role, Role::Undecided(_))
+    }
+
     pub(crate) fn paired(id: String) -> Self {
         Self::new(Some(id), Role::ByClientKind)
     }
@@ -89,7 +101,7 @@ impl RemoteAccess {
 
     pub(super) fn principal(&self, app: bool) -> Principal {
         match &self.0.role {
-            Role::Fixed(principal) => principal.clone(),
+            Role::Fixed(principal) | Role::Undecided(principal) => principal.clone(),
             Role::ByClientKind if app => Principal::Window,
             Role::ByClientKind => Principal::External,
         }

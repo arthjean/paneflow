@@ -15,7 +15,8 @@ use crate::agent::AgentEvent;
 use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_TRUST_FOLDER};
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
-    CellSize, CreateSession, HostError, ResumeRequest, SessionAppearance, SessionHost,
+    Acquaintance, CellSize, CreateSession, HostError, PEER_LAUNCH_SETTLE_DEADLINE, Placement,
+    ResumeRequest, SessionAppearance, SessionHost,
 };
 use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
@@ -994,12 +995,36 @@ fn classify_read(
     read: &PeerRead,
     hello: &ClientHello,
     started: std::time::Instant,
-) -> Principal {
-    let membership = match read {
-        PeerRead::Identified(identity) => host.classify_peer(identity.pid(), identity.started_at()),
+) -> Placed {
+    classify_read_known_as(host, read, hello, started, Acquaintance::Stranger)
+}
+
+struct Placed {
+    principal: Principal,
+    undecided: bool,
+}
+
+fn classify_read_known_as(
+    host: &SessionHost,
+    read: &PeerRead,
+    hello: &ClientHello,
+    started: std::time::Instant,
+    acquaintance: Acquaintance,
+) -> Placed {
+    let Placement {
+        membership,
+        undecided,
+    } = match read {
+        PeerRead::Identified(identity) => host.place_peer(
+            identity.pid(),
+            identity.started_at(),
+            PEER_LAUNCH_SETTLE_DEADLINE,
+            acquaintance,
+        ),
         PeerRead::Unverified { reason } => Membership::Unverified {
             reason: reason.clone(),
-        },
+        }
+        .into(),
     };
     let principal =
         crate::peer::host_principal(membership, hello, host.genuine_callers(), read.identity());
@@ -1010,7 +1035,10 @@ fn classify_read(
         ClassifiedBy::Local,
         started.elapsed(),
     );
-    principal
+    Placed {
+        principal,
+        undecided,
+    }
 }
 
 fn classify_for(host: &SessionHost, caller: &Principal, id: &Value, params: &Value) -> Value {

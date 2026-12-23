@@ -7,6 +7,7 @@ use crate::policy::{Gates, Policy};
 use crate::principal::Principal;
 
 pub const REASON_UNVERIFIED_CALLER: &str = "unverified_caller";
+pub const PLACED_AGAIN_ON_THE_NEXT_CALL: &str = "placed_again_on_the_next_call";
 pub const REASON_SCOPE_REFUSED: &str = "scope_refused";
 pub const REASON_SOURCE_MISMATCH: &str = "source_mismatch";
 pub const REASON_GATE_CLOSED: &str = "gate_closed";

@@ -202,6 +202,10 @@ fn a_caller_refused_while_a_pane_process_is_being_created_is_placed_once_the_dou
     assert_eq!(doubtful["payload"]["principal"], "unverified", "{doubtful}");
     let refused = caller.call("host.status", json!({})).unwrap();
     assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    assert_eq!(
+        refused["error"]["data"]["placed_again_on_the_next_call"], true,
+        "{refused}"
+    );
 
     served.release(held, &starting);
     let placed = caller.call("system.whoami", json!({})).unwrap();
@@ -221,6 +225,21 @@ fn a_process_whose_launch_is_not_recorded_yet_is_never_outside_and_delays_nobody
     assert_eq!(whoami(&mut outsider)["principal"], "external");
     let unrecorded = classify(&mut outsider, shell);
     assert!(unrecorded["unverified"].is_string(), "{unrecorded}");
+    let believed_outside = served.host.place_peer(
+        shell.0,
+        shell.1,
+        PEER_LAUNCH_SETTLE_DEADLINE,
+        Acquaintance::AlreadyPlacedOutside,
+    );
+    assert!(
+        matches!(
+            believed_outside.membership,
+            paneflow_peer::Membership::Unverified { .. }
+        ),
+        "{:?}",
+        believed_outside.membership
+    );
+    assert!(believed_outside.undecided);
     let another_process_with_its_id = classify(&mut outsider, (shell.0, shell.1 + 1));
     assert_eq!(another_process_with_its_id["stale"], true);
     assert!(served.is_pending(&starting));

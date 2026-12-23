@@ -35,10 +35,11 @@ use super::{
     ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE,
     ERR_SURFACE_TAKEN, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE,
     METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_TRUST_FOLDER,
-    METHOD_WHOAMI, SessionHost, agent_event_envelope, answer_request, authorize_request,
-    classify_for, classify_read, closed_gate_refusal, decide_approval, error_envelope,
-    error_to_envelope, handshake, refuse_window_params_from_outside, result_envelope,
-    resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
+    METHOD_WHOAMI, Placed, SessionHost, agent_event_envelope, answer_request, authorize_request,
+    classify_for, classify_read, classify_read_known_as, closed_gate_refusal, decide_approval,
+    error_envelope, error_to_envelope, handshake, refuse_window_params_from_outside,
+    result_envelope, resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope,
+    stop_serving,
 };
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
@@ -108,10 +109,28 @@ pub(super) struct Caller {
 
 struct Doubt {
     claim: &'static str,
+    undecided: bool,
     resolved: std::sync::OnceLock<Box<Caller>>,
 }
 
 impl Caller {
+    fn process(&self) -> Option<data::ProcessKey> {
+        self.peer
+            .as_ref()
+            .map(|peer| (peer.pid(), peer.started_at()))
+    }
+
+    fn explain(&self, mut error: ApiError) -> ApiError {
+        use paneflow_api::authorize::{PLACED_AGAIN_ON_THE_NEXT_CALL, REASON_UNVERIFIED_CALLER};
+        if self.doubt.as_ref().is_some_and(|doubt| doubt.undecided)
+            && let Some(Value::Object(data)) = &mut error.data
+            && data.get("reason").and_then(Value::as_str) == Some(REASON_UNVERIFIED_CALLER)
+        {
+            data.insert(PLACED_AGAIN_ON_THE_NEXT_CALL.to_string(), Value::Bool(true));
+        }
+        error
+    }
+
     fn without_doubt(&self, host: &SessionHost) -> &Self {
         let (Some(doubt), Some(peer)) = (&self.doubt, &self.peer) else {
             return self;
@@ -1417,9 +1436,10 @@ impl HostApi {
     fn data_connect(
         &self,
         client_id: &str,
-        principal: &Principal,
+        caller: &Caller,
         payload: Value,
     ) -> Result<Value, ApiError> {
+        let principal = &caller.principal;
         let subprotocol = match payload.get("subprotocol") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) if paneflow_wire::http::well_formed_subprotocol(text) => {
@@ -1486,7 +1506,7 @@ impl HostApi {
                 subprotocol,
                 &self.origin,
                 params.get("scope_session").and_then(Value::as_str),
-                (principal, client_id),
+                (principal, client_id, caller.process()),
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
         let mut reply = serde_json::json!({"ticket": ticket.encode()});
@@ -1663,7 +1683,7 @@ impl HostApi {
         for (surface_id, session) in view.as_ref().map(visible_terminals).unwrap_or_default() {
             match self.data_connect(
                 call.client_id,
-                &call.principal.principal,
+                call.principal,
                 serde_json::json!({"session": session}),
             ) {
                 Ok(issued) => tickets.push(serde_json::json!({
@@ -1786,13 +1806,20 @@ impl Service for HostApi {
             CONTROL_CLAIM
         };
         let read = read_peer(peer);
-        let principal = match &self.origin {
-            Origin::Pane(pane) => pane.clone(),
+        let Placed {
+            principal,
+            undecided,
+        } = match &self.origin {
+            Origin::Pane(pane) => Placed {
+                principal: pane.clone(),
+                undecided: false,
+            },
             _ => classify_read(&self.host, &read, &ClientHello::control(claim), started),
         };
         Caller {
             doubt: matches!(principal, Principal::Unverified { .. }).then(|| Doubt {
                 claim,
+                undecided,
                 resolved: std::sync::OnceLock::new(),
             }),
             principal,
@@ -1827,7 +1854,40 @@ impl Service for HostApi {
             .is_some_and(|descriptor| descriptor.is_ordered())
     }
 
-    fn call(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
+    fn call(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
+        let caller = call.principal;
+        self.answer(call).map_err(|error| caller.explain(error))
+    }
+
+    fn client_dropped(&self, client_id: &str) {
+        self.update_claims(client_id, "lost");
+        if let Some(lane) = self.host.worker_lane() {
+            lane.client_interrupted(client_id);
+        }
+    }
+
+    fn client_resumed(&self, client_id: &str) {
+        self.update_claims(client_id, "restore");
+        if let Some(lane) = self.host.worker_lane() {
+            lane.client_interrupted(client_id);
+        }
+    }
+
+    fn client_ended(&self, client_id: &str) {
+        self.update_claims(client_id, "disconnect");
+        self.shared.client_ended(client_id);
+        if let Some(lane) = self.host.worker_lane() {
+            lane.client_ended(client_id);
+        }
+        self.aliases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(client_id);
+    }
+}
+
+impl HostApi {
+    fn answer(&self, mut call: Call<'_, Caller>) -> Result<Value, ApiError> {
         if !self.origin.active() {
             return Err(ApiError::new(ErrorCode::Refused, "access revoked"));
         }
@@ -1858,7 +1918,7 @@ impl Service for HostApi {
             return self.client_key(call);
         }
         if method == METHOD_DATA_CONNECT {
-            return self.data_connect(call.client_id, principal, call.payload);
+            return self.data_connect(call.client_id, call.principal, call.payload);
         }
         let mut params = std::mem::take(&mut call.payload);
         if matches!(method, "surface.own" | "terminal.resize" | "session.resize") {
@@ -2170,32 +2230,6 @@ impl Service for HostApi {
             control.break_off();
         }
         result
-    }
-
-    fn client_dropped(&self, client_id: &str) {
-        self.update_claims(client_id, "lost");
-        if let Some(lane) = self.host.worker_lane() {
-            lane.client_interrupted(client_id);
-        }
-    }
-
-    fn client_resumed(&self, client_id: &str) {
-        self.update_claims(client_id, "restore");
-        if let Some(lane) = self.host.worker_lane() {
-            lane.client_interrupted(client_id);
-        }
-    }
-
-    fn client_ended(&self, client_id: &str) {
-        self.update_claims(client_id, "disconnect");
-        self.shared.client_ended(client_id);
-        if let Some(lane) = self.host.worker_lane() {
-            lane.client_ended(client_id);
-        }
-        self.aliases
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(client_id);
     }
 }
 

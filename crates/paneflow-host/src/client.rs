@@ -109,6 +109,16 @@ impl HostClientError {
             )
     }
 
+    pub fn is_caller_undecided(&self) -> bool {
+        match self {
+            Self::Rpc {
+                data: Some(data), ..
+            } => data[paneflow_api::authorize::PLACED_AGAIN_ON_THE_NEXT_CALL] == true,
+            Self::Stream(error) => error.is_caller_undecided(),
+            _ => false,
+        }
+    }
+
     pub fn is_connection_loss(&self) -> bool {
         matches!(
             self,

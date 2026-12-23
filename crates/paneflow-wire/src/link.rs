@@ -162,6 +162,12 @@ impl LinkError {
             && self.code == crate::ErrorCode::Refused.as_str()
             && self.reason() == Some(REASON_BUSY)
     }
+
+    pub fn is_caller_undecided(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| {
+            data[paneflow_api::authorize::PLACED_AGAIN_ON_THE_NEXT_CALL] == true
+        })
+    }
 }
 
 impl std::fmt::Display for LinkError {

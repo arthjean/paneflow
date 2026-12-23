@@ -113,6 +113,7 @@ pub enum Reject {
     Malformed = 0x05,
     Failed = 0x06,
     WrongSubprotocol = 0x07,
+    Undecided = 0x08,
 }
 
 impl Reject {
@@ -125,6 +126,7 @@ impl Reject {
             0x05 => Self::Malformed,
             0x06 => Self::Failed,
             0x07 => Self::WrongSubprotocol,
+            0x08 => Self::Undecided,
             _ => return None,
         })
     }
@@ -132,7 +134,7 @@ impl Reject {
     pub fn close_code(self) -> u16 {
         match self {
             Self::Unknown | Self::Malformed | Self::WrongSubprotocol => CLOSE_PROTOCOL,
-            Self::AlreadyConnected | Self::Limit => CLOSE_UNAVAILABLE,
+            Self::AlreadyConnected | Self::Limit | Self::Undecided => CLOSE_UNAVAILABLE,
             Self::Unavailable => CLOSE_RECONNECT,
             Self::Failed => CLOSE_FAILED,
         }

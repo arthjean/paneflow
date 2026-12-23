@@ -2676,6 +2676,7 @@ fn server_answered(error: &data_stream::StreamOpenError) -> bool {
         error,
         StreamOpenError::SessionGone(_)
             | StreamOpenError::Refused(_)
+            | StreamOpenError::Undecided(_)
             | StreamOpenError::Rejected(_)
             | StreamOpenError::Closed(Some(_))
     )
@@ -2719,7 +2720,8 @@ fn reopen_host_stream(
                 STREAM_OPEN_DEADLINE,
             ) {
                 Ok(stream) => return Some((stream, decoder)),
-                Err(paneflow_wire::data::OpenError::Rejected(..)) => {}
+                Err(paneflow_wire::data::OpenError::Rejected(reason, _))
+                    if reason != data_stream::Reject::Undecided => {}
                 Err(_) => {
                     resume = Some((token, count, decoder));
                     backoff.wait(link);

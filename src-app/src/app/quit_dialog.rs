@@ -411,6 +411,7 @@ impl PaneFlowApp {
                         | HostLinkState::Attached
                         | HostLinkState::CatchingUp
                         | HostLinkState::Reconnecting
+                        | HostLinkState::WaitingForAnotherPane
                 );
             if live && seen.insert(state.session_id.clone()) {
                 targets.push((
