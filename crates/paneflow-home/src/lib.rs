@@ -3,7 +3,9 @@ use std::sync::OnceLock;
 
 mod claims;
 mod endpoint;
+pub mod held;
 mod left_behind;
+pub mod links;
 mod pane;
 mod places;
 mod read;
@@ -27,6 +29,7 @@ pub use pane::{
 };
 pub use places::{
     FolderPlace, folder_holds, folders_overlap, is_spelled_inside, is_the_same_folder,
+    strip_verbatim_prefix,
 };
 pub use read::{
     create_private_dir_all, not_regular_file, open_for_reading, open_regular_for_reading,

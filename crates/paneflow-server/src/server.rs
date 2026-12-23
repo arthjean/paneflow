@@ -35,17 +35,19 @@ pub fn restore(worker: &RunningWorker, host: &SessionHost) -> std::io::Result<()
     for summary in &pending {
         let session = &summary.manifest.session;
         let manifest = paneflow_host::manifest::manifest_path(host.home(), session);
-        originals.push(stage_original(
-            &manifest,
-            paneflow_host::manifest::MAX_MANIFEST_BYTES,
-        )?);
-        let text = paneflow_host::cold_text::path(host.home(), session);
-        if text.try_exists()? {
-            originals.push(stage_original(
-                &text,
-                paneflow_host::runtime::FINAL_TEXT_MAX_BYTES as u64,
-            )?);
-        }
+        let text = paneflow_host::cold_text::read_saved(host.home(), session)
+            .inspect_err(|error| {
+                log::warn!(
+                    "paneflow-server: the final text of session {session} is not kept for a rollback: {error}"
+                );
+            })
+            .ok()
+            .flatten();
+        originals.push((
+            session,
+            stage_original(&manifest, paneflow_host::manifest::MAX_MANIFEST_BYTES)?,
+            text,
+        ));
     }
     if let Err(error) = launch_saved_sessions(host, &pending, deadline) {
         host.request_shutdown(true).map_err(|stop| {
@@ -54,9 +56,14 @@ pub fn restore(worker: &RunningWorker, host: &SessionHost) -> std::io::Result<()
             ))
         })?;
         let mut failures = Vec::new();
-        for mut original in originals {
-            if let Err(write) = original.commit() {
-                failures.push(format!("{}: {write}", original.target().display()));
+        for (session, mut manifest, text) in originals {
+            if let Err(write) = manifest.commit() {
+                failures.push(format!("{}: {write}", manifest.target().display()));
+            }
+            if let Some(text) = text
+                && let Err(write) = paneflow_host::cold_text::write(host.home(), session, &text)
+            {
+                failures.push(write.to_string());
             }
         }
         if !failures.is_empty() {

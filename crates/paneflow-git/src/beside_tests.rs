@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
-use crate::private_config::{link_directory, unlink_directory};
 use crate::worktree::PreparedCheckout;
 use crate::worktree_plan::{self, Plan, Request};
+use paneflow_home::links::{link_directory, unlink_directory};
 
 type Creation = (
     &'static str,

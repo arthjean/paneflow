@@ -161,6 +161,18 @@ impl SandboxPlan {
         self
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn session_data(&self) -> Result<paneflow_home::held::Folder, String> {
+        std::fs::create_dir_all(&self.session_data_dir)
+            .and_then(|()| crate::session_data::folder(&self.session_data_dir))
+            .map_err(|error| {
+                format!(
+                    "cannot prepare {} for the sandbox: {error}",
+                    self.session_data_dir.display()
+                )
+            })
+    }
+
     pub fn describe(&self) -> String {
         #[cfg(target_os = "linux")]
         {

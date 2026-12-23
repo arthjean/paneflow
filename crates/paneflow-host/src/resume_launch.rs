@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use paneflow_program_resume::AttemptId;
 use paneflow_resume_handoff::{HANDOFF_ENV, Handoff, LAUNCHER_STEM};
 
+use crate::session_data;
+
 pub const FISH_INIT_FLAG: &str = "--init-command";
 pub const ZSH_INTEGRATION_DIR: &str = "zsh";
 const HANDOFF_SUFFIX: &str = ".handoff";
@@ -119,7 +121,6 @@ pub fn cmd_script(launcher: &Path, handoff: &Path) -> Option<&'static str> {
 }
 
 pub fn write_cmd_script(launcher: &Path, handoff: &Path) -> io::Result<PathBuf> {
-    use std::io::Write as _;
     let text = cmd_script(launcher, handoff).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -127,20 +128,13 @@ pub fn write_cmd_script(launcher: &Path, handoff: &Path) -> io::Result<PathBuf> 
         )
     })?;
     let path = cmd_script_path(handoff);
-    let mut file = create_private(&path)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&path);
-        return Err(error);
-    }
+    session_data::create(&path, text.as_bytes())?;
     Ok(path)
 }
 
 pub fn remove_attempt_files(handoff: &Path) {
-    let _ = std::fs::remove_file(handoff);
-    let _ = std::fs::remove_file(cmd_script_path(handoff));
+    let _ = session_data::remove(handoff);
+    let _ = session_data::remove(&cmd_script_path(handoff));
 }
 
 pub struct AttemptFiles {
@@ -217,52 +211,24 @@ pub fn write_handoff(
     handoff: &Handoff,
     attempt: &AttemptId,
 ) -> io::Result<PathBuf> {
-    use std::io::Write as _;
     let path = handoff_path(session_dir, attempt);
-    let mut file = create_private(&path)?;
-    let written = file
-        .write_all(paneflow_resume_handoff::encode(handoff).as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&path);
-        return Err(error);
-    }
+    session_data::create(&path, paneflow_resume_handoff::encode(handoff).as_bytes())?;
     Ok(path)
-}
-
-#[cfg(unix)]
-fn create_private(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn create_private(path: &Path) -> io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
 }
 
 pub fn remove_handoffs_except(session_dir: &Path, kept: Option<&Path>) {
     let kept_script = kept.map(cmd_script_path);
-    let Ok(entries) = std::fs::read_dir(session_dir) else {
+    let kept_names = [kept, kept_script.as_deref()].map(|path| path.and_then(Path::file_name));
+    let Ok(folder) = session_data::folder(session_dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        if entry
-            .file_name()
+    for name in folder.names().unwrap_or_default() {
+        if name
             .to_str()
             .is_some_and(|name| is_handoff_file(name) || is_cmd_script_file(name))
-            && Some(entry.path().as_path()) != kept
-            && Some(entry.path()) != kept_script
+            && !kept_names.contains(&Some(name.as_os_str()))
         {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = folder.delete_file(&name);
         }
     }
 }

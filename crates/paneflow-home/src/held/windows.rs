@@ -50,19 +50,19 @@ const SHARED_WITH_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DEL
 const SHARED_BUT_NEVER_MOVED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
 #[derive(Debug)]
-pub(crate) struct Folder {
+pub struct Folder {
     handle: File,
     path: PathBuf,
 }
 
 #[derive(Debug)]
-pub(crate) struct NewFile {
+pub struct NewFile {
     handle: File,
     path: PathBuf,
 }
 
 impl NewFile {
-    pub(crate) fn file(&self) -> &File {
+    pub fn file(&self) -> &File {
         &self.handle
     }
 }
@@ -80,16 +80,16 @@ struct Opening {
 }
 
 impl Folder {
-    pub(crate) fn at(path: &Path) -> io::Result<Self> {
+    pub fn at(path: &Path) -> io::Result<Self> {
         Self::opened_where_it_says(path, TO_LIST, SHARED_BUT_NEVER_MOVED)?
             .ok_or_else(|| refused(path, LEADS_ELSEWHERE))
     }
 
-    pub(crate) fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
+    pub fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
         Self::opened_where_it_says(path, TO_LIST, SHARED_WITH_ALL)
     }
 
-    pub(crate) fn to_delete_at(path: &Path) -> io::Result<Self> {
+    pub fn to_delete_at(path: &Path) -> io::Result<Self> {
         Self::opened_where_it_says(path, DELETE | TO_LIST, SHARED_WITH_ALL)?
             .ok_or_else(|| refused(path, LEADS_ELSEWHERE))
     }
@@ -106,17 +106,30 @@ impl Folder {
             path: path.to_path_buf(),
         };
         let found = opened.final_path()?;
-        let is_the_one_asked_for = paneflow_home::is_spelled_inside(path, &found)
-            && paneflow_home::is_spelled_inside(&found, path);
+        let is_the_one_asked_for =
+            crate::is_spelled_inside(path, &found) && crate::is_spelled_inside(&found, path);
         let is_real = is_the_one_asked_for && is_a_real_folder(&opened.handle, path)?;
         Ok(is_real.then_some(opened))
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn led_to(path: &Path) -> io::Result<Self> {
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(TO_LIST)
+            .share_mode(SHARED_WITH_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(|error| failed(path, &error))?;
+        Ok(Self {
+            handle,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub(crate) fn folder(&self, name: &OsStr) -> io::Result<Self> {
+    pub fn folder(&self, name: &OsStr) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
             &Opening {
@@ -128,7 +141,19 @@ impl Folder {
         )
     }
 
-    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+    pub fn movable_folder(&self, name: &OsStr) -> io::Result<Self> {
+        self.only_a_real_folder(
+            name,
+            &Opening {
+                access: TO_LIST,
+                share: SHARED_WITH_ALL,
+                disposition: FILE_OPEN,
+                options: FILE_OPEN_FOR_BACKUP_INTENT,
+            },
+        )
+    }
+
+    pub fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
         self.only_a_real_folder(
             name,
             &Opening {
@@ -149,7 +174,7 @@ impl Folder {
         Ok(Self { handle, path })
     }
 
-    pub(crate) fn file(&self, name: &OsStr) -> io::Result<File> {
+    pub fn file(&self, name: &OsStr) -> io::Result<File> {
         self.regular_file(name, FILE_READ_DATA, SHARED_WITH_ALL)
     }
 
@@ -163,11 +188,11 @@ impl Folder {
         Ok(handle)
     }
 
-    pub(crate) fn to_read(&self, name: &OsStr) -> io::Result<File> {
+    pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         self.whatever_is_at(name, FILE_READ_DATA, SHARED_WITH_ALL)
     }
 
-    pub(crate) fn metadata_of(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
+    pub fn metadata_of(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
         match self.whatever_is_at(name, 0, SHARED_WITH_ALL) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             opened => opened?.metadata().map(Some),
@@ -186,7 +211,7 @@ impl Folder {
         )
     }
 
-    pub(crate) fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
+    pub fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
         self.new_empty_file(name, SHARED_WITH_ALL)
     }
 
@@ -206,7 +231,7 @@ impl Folder {
         })
     }
 
-    pub(crate) fn new_file_like(
+    pub fn new_file_like(
         &self,
         name: &OsStr,
         contents: &[u8],
@@ -215,7 +240,11 @@ impl Folder {
         self.new_file(name, contents)
     }
 
-    pub(crate) fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
+    pub fn new_private_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
+        self.new_file(name, contents)
+    }
+
+    pub fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
         let mut file = self.new_empty_file(name, FILE_SHARE_READ)?;
         if let Err(error) = file.handle.write_all(contents) {
             let error = failed(&file.path, &error);
@@ -225,7 +254,7 @@ impl Folder {
         Ok(file)
     }
 
-    pub(crate) fn publish(
+    pub fn publish(
         &self,
         file: &NewFile,
         name: &OsStr,
@@ -271,11 +300,24 @@ impl Folder {
         Ok(())
     }
 
-    pub(crate) fn discard(&self, file: &NewFile) -> io::Result<()> {
+    pub fn discard(&self, file: &NewFile) -> io::Result<()> {
         delete(&file.handle, &file.path)
     }
 
-    pub(crate) fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
+    pub fn delete_file(&self, name: &OsStr) -> io::Result<()> {
+        let path = self.path.join(name);
+        let file = self.whatever_is_at(name, DELETE, SHARED_WITH_ALL)?;
+        if attributes_of(&file, &path)? & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(refused(&path, "is a folder, not a file"));
+        }
+        delete(&file, &path)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
         use std::io::Read as _;
         let file = match self.regular_file(name, FILE_READ_DATA | DELETE, FILE_SHARE_READ) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
@@ -292,11 +334,11 @@ impl Folder {
         delete(&file, &self.path.join(name)).map(|()| true)
     }
 
-    pub(crate) fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
+    pub fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
         delete(&folder.handle, &folder.path)
     }
 
-    pub(crate) fn delete_whole(&self, folder: &Self) -> io::Result<()> {
+    pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
         let folder = Self {
             handle: folder.handle.try_clone()?,
             path: folder.path.clone(),
@@ -304,7 +346,7 @@ impl Folder {
         folder.delete_with_what_it_holds(None)
     }
 
-    pub(crate) fn delete_with_what_it_holds(self, last: Option<&OsStr>) -> io::Result<()> {
+    pub fn delete_with_what_it_holds(self, last: Option<&OsStr>) -> io::Result<()> {
         let mut names = self.names()?;
         if let Some(last) = last
             && let Some(at) = names
@@ -389,7 +431,7 @@ impl Folder {
         Ok(unsafe { File::from_raw_handle(handle) })
     }
 
-    pub(crate) fn final_path(&self) -> io::Result<PathBuf> {
+    pub fn final_path(&self) -> io::Result<PathBuf> {
         let mut path = vec![0_u16; LONGEST_PATH];
         let length = unsafe {
             GetFinalPathNameByHandleW(
@@ -407,7 +449,7 @@ impl Folder {
         }
     }
 
-    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
         let mut names = Vec::new();
         let mut listing = vec![0_u64; LISTING_UNITS];
         let mut class = FileFullDirectoryRestartInfo;

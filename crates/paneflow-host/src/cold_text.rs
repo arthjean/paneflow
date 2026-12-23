@@ -1,65 +1,63 @@
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use paneflow_config::schema::SessionId;
+use paneflow_home::held::Folder;
+
+use crate::session_data;
 
 pub const FINAL_OUTPUT_FILE: &str = "final-output.txt";
 
 pub const COLD_TEXT_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+
+const LARGEST_TEXT: u64 = crate::runtime::FINAL_TEXT_MAX_BYTES as u64;
 
 pub fn path(home: &Path, session: &SessionId) -> PathBuf {
     paneflow_home::host_session_data_dir_in(home, session.as_str()).join(FINAL_OUTPUT_FILE)
 }
 
 pub fn write(home: &Path, session: &SessionId, text: &str) -> io::Result<u64> {
-    let path = path(home, session);
-    let directory = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the cold text path has no parent",
-        )
-    })?;
-    if !directory.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "the session data directory {} is gone; the final output is not written",
-                directory.display()
-            ),
-        ));
-    }
-    crate::manifest::write_atomically_in_existing_dir(&path, text.as_bytes())?;
+    session_data::replace(&path(home, session), text.as_bytes(), false)?;
     Ok(text.len() as u64)
 }
 
 pub fn read(home: &Path, session: &SessionId) -> Option<String> {
-    let path = path(home, session);
-    let bytes = std::fs::read(&path).ok()?;
-    if bytes.len() > crate::runtime::FINAL_TEXT_MAX_BYTES {
-        return None;
+    read_saved(home, session).ok().flatten()
+}
+
+pub fn read_saved(home: &Path, session: &SessionId) -> io::Result<Option<String>> {
+    match session_data::read(&path(home, session), LARGEST_TEXT) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            })
+            .transpose(),
     }
-    String::from_utf8(bytes).ok()
 }
 
 struct ColdFile {
-    path: PathBuf,
+    session: OsString,
     bytes: u64,
     modified: SystemTime,
 }
 
-fn cold_files(home: &Path) -> Vec<ColdFile> {
-    let root = paneflow_home::host_session_data_root_in(home);
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path().join(FINAL_OUTPUT_FILE);
-            let metadata = std::fs::metadata(&path).ok()?;
+fn cold_files(root: &Folder) -> Vec<ColdFile> {
+    root.names()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|session| {
+            let folder = root.movable_folder(&session).ok()?;
+            let metadata = folder
+                .metadata_of(OsStr::new(FINAL_OUTPUT_FILE))
+                .ok()
+                .flatten()
+                .filter(std::fs::Metadata::is_file)?;
             Some(ColdFile {
-                path,
+                session,
                 bytes: metadata.len(),
                 modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
             })
@@ -67,30 +65,42 @@ fn cold_files(home: &Path) -> Vec<ColdFile> {
         .collect()
 }
 
-pub fn enforce_budget(home: &Path, budget_bytes: u64) -> usize {
-    let mut files = cold_files(home);
-    let mut total: u64 = files.iter().map(|file| file.bytes).sum();
-    if total <= budget_bytes {
+pub fn enforce_budget(
+    home: &Path,
+    budget_bytes: u64,
+    is_a_pane_without_a_sandbox: impl Fn(&OsStr) -> bool,
+) -> usize {
+    let Ok(root) = Folder::led_to(&paneflow_home::host_session_data_root_in(home)) else {
         return 0;
-    }
-    files.sort_by_key(|file| file.modified);
-    let mut evicted = 0;
-    for file in files {
+    };
+    let (mut texts, planted): (Vec<_>, Vec<_>) = cold_files(&root)
+        .into_iter()
+        .partition(|file| file.bytes <= LARGEST_TEXT);
+    let mut evicted = planted
+        .iter()
+        .filter(|file| evict(&root, &file.session))
+        .count();
+    texts.retain(|file| is_a_pane_without_a_sandbox(&file.session));
+    texts.sort_by_key(|file| file.modified);
+    let mut total: u64 = texts.iter().map(|file| file.bytes).sum();
+    for file in texts {
         if total <= budget_bytes {
             break;
         }
-        match std::fs::remove_file(&file.path) {
-            Ok(()) => {
-                total = total.saturating_sub(file.bytes);
-                evicted += 1;
-            }
-            Err(error) => log::warn!(
-                "paneflow-host: cannot evict the final output {}: {error}",
-                file.path.display()
-            ),
-        }
+        total -= file.bytes;
+        evicted += usize::from(evict(&root, &file.session));
     }
     evicted
+}
+
+fn evict(root: &Folder, session: &OsStr) -> bool {
+    let evicted = root
+        .movable_folder(session)
+        .and_then(|folder| folder.delete_file(OsStr::new(FINAL_OUTPUT_FILE)));
+    if let Err(error) = &evicted {
+        log::warn!("paneflow-host: cannot evict a final output: {error}");
+    }
+    evicted.is_ok()
 }
 
 #[cfg(test)]
@@ -121,7 +131,7 @@ mod tests {
         file.set_modified(earlier).unwrap();
         drop(file);
         seed(home.path(), &new, &"n".repeat(600));
-        assert_eq!(enforce_budget(home.path(), 1_000), 1);
+        assert_eq!(enforce_budget(home.path(), 1_000, |_| true), 1);
         assert_eq!(read(home.path(), &old), None);
         assert_eq!(read(home.path(), &new).unwrap().len(), 600);
         assert!(

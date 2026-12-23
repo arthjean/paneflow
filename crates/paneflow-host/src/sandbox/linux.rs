@@ -272,12 +272,7 @@ fn wrap_with(
     })?;
     let helper = plan.helper.clone()?;
     preflight(&bwrap)?;
-    std::fs::create_dir_all(&plan.session_data_dir).map_err(|error| {
-        format!(
-            "cannot prepare {} for the sandbox: {error}",
-            plan.session_data_dir.display()
-        )
-    })?;
+    plan.session_data()?;
     Ok(Wrapped {
         program: bwrap.display().to_string(),
         args: bwrap_args(plan, &helper, shell, args),

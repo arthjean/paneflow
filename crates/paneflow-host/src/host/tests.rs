@@ -617,6 +617,26 @@ fn a_session_finished_yesterday_is_forgotten_and_a_fresh_one_is_kept() {
 }
 
 #[test]
+fn only_a_known_pane_without_a_sandbox_shares_the_budget_of_final_texts() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::new();
+    let ordinary = exited_manifest(home.path(), &workspace, now_ms());
+    let sandboxed = exited_manifest(home.path(), &workspace, now_ms());
+    let path = crate::manifest::manifest_path(home.path(), &sandboxed);
+    let mut manifest = crate::manifest::read_manifest(&path).unwrap();
+    manifest.launch.sandbox = true;
+    crate::manifest::write_manifest(home.path(), &manifest).unwrap();
+    let endpoint = PathBuf::from("test-endpoint");
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    let shares = |name: &str| host.is_a_pane_without_a_sandbox(name.as_ref());
+
+    assert!(shares(ordinary.as_str()));
+    assert!(!shares(sandboxed.as_str()));
+    assert!(!shares(SessionId::new().as_str()));
+    assert!(!shares("not a session"));
+}
+
+#[test]
 fn a_session_interrupted_before_a_week_away_is_still_there_on_return() {
     let home = tempfile::tempdir().unwrap();
     let endpoint = PathBuf::from("test-endpoint");

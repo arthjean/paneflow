@@ -577,13 +577,32 @@ impl SessionHost {
         if let Some(shared) = self.control_shared.get() {
             shared.sweep_streams();
         }
-        let evicted =
-            crate::cold_text::enforce_budget(&self.home, crate::cold_text::COLD_TEXT_BUDGET_BYTES);
+        let evicted = crate::cold_text::enforce_budget(
+            &self.home,
+            crate::cold_text::COLD_TEXT_BUDGET_BYTES,
+            |session| self.is_a_pane_without_a_sandbox(session),
+        );
         if evicted > 0 {
             log::info!(
                 "paneflow-host: evicted {evicted} final output file(s) past the cold budget"
             );
         }
+    }
+
+    fn is_a_pane_without_a_sandbox(&self, session: &std::ffi::OsStr) -> bool {
+        session
+            .to_str()
+            .and_then(|name| SessionId::parse(name).ok())
+            .and_then(|session| {
+                let sessions = self.lock_sessions();
+                let manifest = Arc::clone(&sessions.get(&session)?.manifest);
+                drop(sessions);
+                let manifest = manifest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some(!manifest.launch.sandbox)
+            })
+            .unwrap_or(false)
     }
 
     pub fn wake_followers(&self) {
@@ -3067,7 +3086,10 @@ impl SessionHost {
             .filter(|report| report.outcome == AttemptOutcome::Prepared)
             .and_then(|report| report.attempt.as_ref())
             .is_some_and(|attempt| {
-                crate::resume_launch::handoff_path(&session_dir, attempt).is_file()
+                crate::session_data::holds_file(&crate::resume_launch::handoff_path(
+                    &session_dir,
+                    attempt,
+                ))
             });
         if !never_taken {
             return;

@@ -1,6 +1,6 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, GENERIC_ALL, HANDLE, LocalFree};
@@ -203,6 +203,28 @@ fn grant_sandbox_access(dir: &Path, sid: &str) -> Result<bool, String> {
     outcome
 }
 
+fn prepare_session_data(plan: &SandboxPlan) -> Result<PathBuf, String> {
+    let folder = plan.session_data()?;
+    let temp = plan.session_data_dir.join(PANE_TEMP_DIR_NAME);
+    let failed = |error| format!("cannot prepare {} for the sandbox: {error}", temp.display());
+    let keeps_it_a_folder = folder
+        .new_file(
+            OsStr::new(&paneflow_home::temporary_name_for(OsStr::new("grant"))),
+            b"",
+        )
+        .map_err(failed)?;
+    let granted = match folder.movable_folder(OsStr::new(PANE_TEMP_DIR_NAME)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            folder.new_folder(OsStr::new(PANE_TEMP_DIR_NAME))
+        }
+        opened => opened,
+    }
+    .map_err(failed)
+    .and_then(|_temp| grant_sandbox_access(&plan.session_data_dir, &plan.pane_sid));
+    let _ = folder.discard(&keeps_it_a_folder);
+    granted.map(|_| temp)
+}
+
 pub(super) fn wrap(
     plan: &SandboxPlan,
     workdir: &Workdir,
@@ -212,10 +234,7 @@ pub(super) fn wrap(
     let helper = plan.helper.clone()?;
     restricted_token(&plan.pane_sid, workdir.sid())?;
     grant_sandbox_access(workdir.path(), workdir.sid())?;
-    let temp = plan.session_data_dir.join(PANE_TEMP_DIR_NAME);
-    std::fs::create_dir_all(&temp)
-        .map_err(|error| format!("cannot prepare {} for the sandbox: {error}", temp.display()))?;
-    grant_sandbox_access(&plan.session_data_dir, &plan.pane_sid)?;
+    let temp = prepare_session_data(plan)?;
     let exec = ExecArgs {
         scope_pathname_unix: false,
         unix_allow: Vec::new(),
@@ -551,6 +570,28 @@ mod tests {
             Ok(false),
             "a directory inheriting the grant needs no rewrite of its tree"
         );
+    }
+
+    #[test]
+    fn a_grant_never_crosses_a_link_left_in_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = paneflow_home::strip_verbatim_prefix(dir.path().canonicalize().unwrap());
+        let (granted, outside) = (real.join("granted"), real.join("outside"));
+        std::fs::create_dir_all(outside.join("inside")).unwrap();
+        std::fs::create_dir(&granted).unwrap();
+        paneflow_home::links::link_directory(&outside, &granted.join("link")).unwrap();
+        let pane = &paneflow_home::pane_sandbox_sid("pane");
+
+        assert_eq!(grant_sandbox_access(&granted, pane), Ok(true));
+
+        for untouched in [outside.join("inside"), outside] {
+            assert_eq!(
+                grant_sandbox_access(&untouched, pane),
+                Ok(true),
+                "{} was already open to the pane",
+                untouched.display()
+            );
+        }
     }
 
     #[test]

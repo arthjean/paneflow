@@ -84,6 +84,15 @@ fn found_at(path: &Path) -> Found {
     }
 }
 
+pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let stripped = path.to_str().and_then(|s| {
+        s.strip_prefix(r"\\?\UNC\")
+            .map(|rest| PathBuf::from(format!(r"\\{rest}")))
+            .or_else(|| s.strip_prefix(r"\\?\").map(PathBuf::from))
+    });
+    stripped.unwrap_or(path)
+}
+
 pub fn folder_holds(folder: &Path, path: &Path) -> bool {
     FolderPlace::of(folder).holds(&FolderPlace::of(path))
 }

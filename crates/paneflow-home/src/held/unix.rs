@@ -27,29 +27,29 @@ const A_FOLDER: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW;
 const TO_CREATE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
 
 #[derive(Debug)]
-pub(crate) struct Folder {
+pub struct Folder {
     handle: File,
     path: PathBuf,
 }
 
 #[derive(Debug)]
-pub(crate) struct NewFile {
+pub struct NewFile {
     handle: File,
     path: PathBuf,
 }
 
 impl NewFile {
-    pub(crate) fn file(&self) -> &File {
+    pub fn file(&self) -> &File {
         &self.handle
     }
 }
 
 impl Folder {
-    pub(crate) fn at(path: &Path) -> io::Result<Self> {
+    pub fn at(path: &Path) -> io::Result<Self> {
         Self::to_write_in(path)?.ok_or_else(|| refused(path, "leads to another folder"))
     }
 
-    pub(crate) fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
+    pub fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
         let opened = OpenOptions::new()
             .read(true)
             .custom_flags(ONLY_ITS_PLACE | A_FOLDER)
@@ -67,17 +67,29 @@ impl Folder {
         Ok((folder.final_path()? == path).then_some(folder))
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn led_to(path: &Path) -> io::Result<Self> {
+        let handle = OpenOptions::new()
+            .read(true)
+            .custom_flags(ONLY_ITS_PLACE | libc::O_DIRECTORY)
+            .open(path)
+            .map_err(|error| failed(path, &error))?;
+        Ok(Self {
+            handle,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn final_path(&self) -> io::Result<PathBuf> {
+    pub fn final_path(&self) -> io::Result<PathBuf> {
         std::fs::read_link(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn final_path(&self) -> io::Result<PathBuf> {
+    pub fn final_path(&self) -> io::Result<PathBuf> {
         let mut path = vec![0_u8; libc::PATH_MAX as usize];
         let folder = self.handle.as_raw_fd();
         if unsafe { libc::fcntl(folder, libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
@@ -90,14 +102,18 @@ impl Folder {
         Ok(OsStr::from_bytes(&path[..length]).into())
     }
 
-    pub(crate) fn folder(&self, name: &OsStr) -> io::Result<Self> {
+    pub fn folder(&self, name: &OsStr) -> io::Result<Self> {
         let path = self.path.join(name);
         let handle = open(&self.handle, name, ONLY_ITS_PLACE | A_FOLDER, 0)
             .map_err(|error| failed(&path, &error))?;
         Ok(Self { handle, path })
     }
 
-    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+    pub fn movable_folder(&self, name: &OsStr) -> io::Result<Self> {
+        self.folder(name)
+    }
+
+    pub fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
         let path = self.path.join(name);
         let named = c_name(name).map_err(|error| failed(&path, &error))?;
         let made = unsafe { libc::mkdirat(self.handle.as_raw_fd(), named.as_ptr(), FOLDER_MODE) };
@@ -107,7 +123,7 @@ impl Folder {
         self.folder(name)
     }
 
-    pub(crate) fn file(&self, name: &OsStr) -> io::Result<File> {
+    pub fn file(&self, name: &OsStr) -> io::Result<File> {
         let file = self.to_read(name)?;
         if !file.metadata()?.is_file() {
             return Err(refused(&self.path.join(name), "is not a file"));
@@ -115,19 +131,19 @@ impl Folder {
         Ok(file)
     }
 
-    pub(crate) fn to_read(&self, name: &OsStr) -> io::Result<File> {
+    pub fn to_read(&self, name: &OsStr) -> io::Result<File> {
         open(&self.handle, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)
             .map_err(|error| failed(&self.path.join(name), &error))
     }
 
-    pub(crate) fn metadata_of(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
+    pub fn metadata_of(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
         match self.to_read(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             opened => opened?.metadata().map(Some),
         }
     }
 
-    pub(crate) fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
+    pub fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
         self.new_empty_file(name, OWNER_ONLY)
     }
 
@@ -138,7 +154,7 @@ impl Folder {
         Ok(NewFile { handle, path })
     }
 
-    pub(crate) fn new_file_like(
+    pub fn new_file_like(
         &self,
         name: &OsStr,
         contents: &[u8],
@@ -153,7 +169,12 @@ impl Folder {
         self.filled(file, ready, contents)
     }
 
-    pub(crate) fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
+    pub fn new_private_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
+        let file = self.new_private_file(name)?;
+        self.filled(file, Ok(()), contents)
+    }
+
+    pub fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
         let file = self.new_empty_file(name, FILE_MODE)?;
         self.filled(file, Ok(()), contents)
     }
@@ -171,7 +192,7 @@ impl Folder {
         Ok(file)
     }
 
-    pub(crate) fn publish(
+    pub fn publish(
         &self,
         file: &NewFile,
         name: &OsStr,
@@ -197,11 +218,24 @@ impl Folder {
         Ok(())
     }
 
-    pub(crate) fn discard(&self, file: &NewFile) -> io::Result<()> {
+    pub fn discard(&self, file: &NewFile) -> io::Result<()> {
         self.unlink(file.path.file_name().unwrap_or_default(), 0)
     }
 
-    pub(crate) fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
+    pub fn delete_file(&self, name: &OsStr) -> io::Result<()> {
+        let named = c_name(name)?;
+        if unsafe { libc::unlinkat(self.handle.as_raw_fd(), named.as_ptr(), 0) } != 0 {
+            let error = io::Error::last_os_error();
+            return Err(failed(&self.path.join(name), &error));
+        }
+        Ok(())
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        open(&self.handle, OsStr::new("."), A_FOLDER, 0)?.sync_all()
+    }
+
+    pub fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
         let file = match self.file(name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
             opened => opened?,
@@ -215,14 +249,14 @@ impl Folder {
         self.unlink(name, 0).map(|()| true)
     }
 
-    pub(crate) fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
+    pub fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
         self.unlink(
             folder.path.file_name().unwrap_or_default(),
             libc::AT_REMOVEDIR,
         )
     }
 
-    pub(crate) fn delete_whole(&self, folder: &Self) -> io::Result<()> {
+    pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
         folder.empty()?;
         self.delete_if_empty(folder)
     }
@@ -249,7 +283,7 @@ impl Folder {
         Ok(())
     }
 
-    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
         let again = open(&self.handle, OsStr::new("."), A_FOLDER, 0)
             .map_err(|error| failed(&self.path, &error))?
             .into_raw_fd();

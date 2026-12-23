@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+pub use paneflow_home::strip_verbatim_prefix;
 
 use crate::pointers;
 
@@ -85,13 +85,4 @@ pub fn resolve_repo_root(git_dir: &std::path::Path) -> (Option<std::path::PathBu
     let repo_root = resolve_main_git_dir(git_dir)
         .and_then(|main_git| main_git.parent().map(|p| p.to_path_buf()));
     (repo_root, is_worktree)
-}
-
-pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let stripped = path.to_str().and_then(|s| {
-        s.strip_prefix(r"\\?\UNC\")
-            .map(|rest| PathBuf::from(format!(r"\\{rest}")))
-            .or_else(|| s.strip_prefix(r"\\?\").map(PathBuf::from))
-    });
-    stripped.unwrap_or(path)
 }

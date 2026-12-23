@@ -126,12 +126,7 @@ fn wrap_with(
     }
     let profile = profile(plan);
     preflight(sandbox_exec, &profile)?;
-    std::fs::create_dir_all(&plan.session_data_dir).map_err(|error| {
-        format!(
-            "cannot prepare {} for the sandbox: {error}",
-            plan.session_data_dir.display()
-        )
-    })?;
+    plan.session_data()?;
     let mut wrapped = vec!["-p".to_string(), profile, shell.to_string()];
     wrapped.extend(args.iter().cloned());
     Ok(Wrapped {

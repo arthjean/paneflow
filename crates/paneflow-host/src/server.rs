@@ -3487,7 +3487,11 @@ mod tests {
             ));
         }
         assert_eq!(
-            crate::cold_text::enforce_budget(home.path(), crate::cold_text::COLD_TEXT_BUDGET_BYTES),
+            crate::cold_text::enforce_budget(
+                home.path(),
+                crate::cold_text::COLD_TEXT_BUDGET_BYTES,
+                |_| true
+            ),
             0
         );
         server.stop().unwrap();

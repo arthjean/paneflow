@@ -17,7 +17,6 @@ pub mod directory_env;
 )]
 pub mod fixture;
 pub mod hardening;
-mod held;
 mod pointers;
 mod private_config;
 mod raw_diff;

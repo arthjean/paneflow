@@ -10,4 +10,5 @@ mod ctrl_c;
 mod foreground_walks_unix;
 mod pty_descriptor_inheritance;
 mod pty_signals;
+mod session_data_links;
 mod windows_layer_one;

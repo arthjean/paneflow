@@ -231,10 +231,6 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
     std::fs::create_dir_all(parent)?;
-    write_atomically_in_existing_dir(path, bytes)
-}
-
-pub fn write_atomically_in_existing_dir(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomically_with(path, bytes, false)
 }
 
@@ -347,18 +343,9 @@ pub fn write_hook_seed(
     bytes: &[u8],
     durable: bool,
 ) -> io::Result<PathBuf> {
-    let directory = paneflow_home::host_session_data_dir_in(home, session.as_str());
-    if !directory.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "the session data directory {} is gone; the seed is not written",
-                directory.display()
-            ),
-        ));
-    }
-    let path = directory.join(LAST_HOOK_EVENT_FILE);
-    write_atomically_with(&path, bytes, durable)?;
+    let path =
+        paneflow_home::host_session_data_dir_in(home, session.as_str()).join(LAST_HOOK_EVENT_FILE);
+    crate::session_data::replace(&path, bytes, durable)?;
     Ok(path)
 }
 

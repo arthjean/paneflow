@@ -984,7 +984,7 @@ fn files_of(folder: &Path) -> Vec<String> {
 
 fn link(target: &Path, at: &Path) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-    crate::private_config::link_directory(target, at).unwrap();
+    paneflow_home::links::link_directory(target, at).unwrap();
 }
 
 fn assert_refused_on_windows(outcome: Result<(), String>, reason: &str) {
@@ -1915,7 +1915,7 @@ fn a_repository_swapped_for_another_while_paneflow_waits_is_not_the_one_changed(
         drop(pane);
         assert!(refused.starts_with(SANDBOX_REACHES_IT), "{refused}");
         assert_eq!(state_of(&other), before);
-        crate::private_config::unlink_directory(&repo).unwrap();
+        paneflow_home::links::unlink_directory(&repo).unwrap();
         std::fs::rename(&moved, &repo).unwrap();
     }
 }

@@ -476,7 +476,7 @@ pub(super) fn close_untaken_attempts(
                 .as_ref()
                 .filter(|attempt| attempt.phase == AttemptPhase::Prepared)?;
             let handoff = crate::resume_launch::handoff_path(session_dir, &attempt.id);
-            handoff.is_file().then(|| UntakenAttempt {
+            crate::session_data::holds_file(&handoff).then(|| UntakenAttempt {
                 session: manifest.session.clone(),
                 record: record.id,
                 attempt: attempt.id.clone(),
@@ -839,7 +839,7 @@ impl SessionHost {
     }
 
     pub(super) fn withdraw_untaken_handoff(&self, closed: &UntakenAttempt) {
-        let withdrawn = std::fs::remove_file(&closed.handoff);
+        let withdrawn = crate::session_data::remove(&closed.handoff);
         crate::resume_launch::remove_attempt_files(&closed.handoff);
         if !withdrawn.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
             return;
@@ -1167,7 +1167,7 @@ impl SessionHost {
             .filter(|report| report.attempt.as_ref() == Some(attempt))
             .filter(|report| report.outcome.is_open())
             .ok_or(HostError::ResumeRefused(ResumeRefusal::UnknownAttempt))?;
-        let _ = std::fs::remove_file(crate::resume_launch::cmd_script_path(
+        let _ = crate::session_data::remove(&crate::resume_launch::cmd_script_path(
             &crate::resume_launch::handoff_path(&self.session_data_dir(session), attempt),
         ));
         let mut published = None;

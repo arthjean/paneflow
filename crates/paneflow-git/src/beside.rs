@@ -13,7 +13,6 @@ use crate::hardening::{
     KnownRepository, SANDBOX_REACHES_IT, SETTINGS_PANEFLOW_DECIDES, is_sparse_checkout_setting,
     known_repository, listed_folders, refuse_withheld_filters_in_a_new_checkout,
 };
-use crate::held::{Folder, NewFile};
 use crate::private_config::{Setting, config_file, printed, rendered, replace_all, tracking_in};
 use crate::snapshot::{COPIED_ENTRY, write_private_file};
 use crate::work_tree::{WorkTreeHold, is_a_plain_name, shown};
@@ -23,6 +22,7 @@ use crate::worktree::{
     retry_while_held,
 };
 use crate::worktree_content::path_from_bytes;
+use paneflow_home::held::{Folder, NewFile};
 
 const SMALL_FILE_CAP: u64 = 4 * 1024 * 1024;
 

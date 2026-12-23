@@ -38,6 +38,7 @@ const PROBE_CLAUDE: &str = "PANEFLOW_SANDBOX_PROBE_CLAUDE";
 const PROBE_CODEX: &str = "PANEFLOW_SANDBOX_PROBE_CODEX";
 const PROBE_NEIGHBOR_DIR: &str = "PANEFLOW_SANDBOX_PROBE_NEIGHBOR_DIR";
 const PROBE_NEIGHBOR_FOLDER: &str = "PANEFLOW_SANDBOX_PROBE_NEIGHBOR_FOLDER";
+const PROBE_LINK_TO: &str = "PANEFLOW_SANDBOX_PROBE_LINK_TO";
 const SID_EVERY_SANDBOXED_PANE_USED_TO_SHARE: &str = "S-1-9-1347-0";
 const SANDBOX_SID_OVERRIDE: &str = "PANEFLOW_TEST_SANDBOX_SID";
 const OUTCOME_DEADLINE: Duration = Duration::from_secs(120);
@@ -316,6 +317,24 @@ fn probe_inside_the_windows_sandbox() {
     std::fs::write(out, report.to_string()).unwrap();
 }
 
+#[test]
+#[ignore = "helper subprocess"]
+fn link_its_own_session_folder_from_the_windows_sandbox() {
+    let Some(outside) = std::env::var_os(PROBE_LINK_TO) else {
+        return;
+    };
+    let folder = PathBuf::from(std::env::var_os("PANEFLOW_SESSION_DIR").unwrap());
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::remove_dir_all(&path)
+            .or_else(|_| std::fs::remove_file(&path))
+            .unwrap();
+    }
+    let linked = paneflow_home::links::turn_into_a_link(&folder, Path::new(&outside));
+    let out = std::env::var_os(PROBE_OUT).unwrap();
+    std::fs::write(out, json!({"linked": outcome(linked)}).to_string()).unwrap();
+}
+
 fn wait_for(path: &Path, host: &SessionHost, session: &str) -> Value {
     let deadline = Instant::now() + OUTCOME_DEADLINE;
     loop {
@@ -441,12 +460,21 @@ impl Fixture {
         cwd: Option<&Path>,
         env: BTreeMap<String, String>,
     ) -> Result<paneflow_host::SessionSummary, HostError> {
+        self.create_running(child::name(probe_inside_the_windows_sandbox), cwd, env)
+    }
+
+    fn create_running(
+        &self,
+        probe: &str,
+        cwd: Option<&Path>,
+        env: BTreeMap<String, String>,
+    ) -> Result<paneflow_host::SessionSummary, HostError> {
         self.host.create(CreateSession {
             cwd: cwd.map(|cwd| cwd.display().to_string()),
             shell: Some(probe_shell()),
             args: vec![
                 "--exact".into(),
-                child::name(probe_inside_the_windows_sandbox).into(),
+                probe.into(),
                 "--ignored".into(),
                 "--nocapture".into(),
             ],
@@ -599,6 +627,78 @@ fn a_sandboxed_windows_pane_writes_only_where_it_is_granted_and_reaches_only_its
         json!(ERROR_ACCESS_DENIED),
         "a named pipe made in the sandbox without an access list gets the pipe file system's default, which no restricting SID may write; libuv makes its child pipes that way, so Node and Bun cannot start a piped child and Windows stays unsupported (US-033): {report}"
     );
+}
+
+#[test]
+fn a_sandboxed_windows_pane_that_links_its_session_folder_leads_the_server_nowhere() {
+    let fixture = Fixture::open();
+    let outside =
+        paneflow_home::strip_verbatim_prefix(fixture.outside.path().canonicalize().unwrap());
+    let kept = outside.join(paneflow_host::cold_text::FINAL_OUTPUT_FILE);
+    std::fs::write(&kept, b"kept").unwrap();
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    let out = fixture.cwd.path().join("linked.json");
+    let session = fixture
+        .create_running(
+            child::name(link_its_own_session_folder_from_the_windows_sandbox),
+            Some(fixture.cwd.path()),
+            BTreeMap::from([
+                (PROBE_OUT.to_string(), out.display().to_string()),
+                (PROBE_LINK_TO.to_string(), outside.display().to_string()),
+            ]),
+        )
+        .unwrap()
+        .manifest
+        .session;
+    let report = wait_for(&out, &fixture.host, session.as_str());
+    assert_eq!(
+        report["linked"],
+        json!("ok"),
+        "a pane can turn its own folder into a link"
+    );
+    let deadline = Instant::now() + OUTCOME_DEADLINE;
+    while fixture
+        .host
+        .inspect(&session)
+        .unwrap()
+        .manifest
+        .final_output
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the pane never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let restarted = fixture.host.restart(&session, None);
+    let is_open = is_open_to_a_sandbox(&outside);
+    let kept_text = std::fs::read_to_string(&kept).unwrap();
+    println!(
+        "text kept outside: {kept_text:?}; open to the sandbox: {is_open}; names: {:?}; restart: {:?}",
+        names(),
+        restarted.as_ref().err().map(ToString::to_string)
+    );
+    assert_eq!(kept_text, "kept", "the final text went through the link");
+    assert_eq!(names(), before, "something was made through the link");
+    assert!(
+        !is_open,
+        "the restart opened {} to the pane",
+        outside.display()
+    );
+    match restarted {
+        Err(HostError::SpawnFailed { reason, .. }) => {
+            assert!(reason.contains(session.as_str()), "{reason}");
+        }
+        other => panic!("the pane must not restart in a folder that is a link: {other:?}"),
+    }
+    fixture.host.remove(&session).unwrap();
+    assert_eq!(names(), before);
 }
 
 #[test]

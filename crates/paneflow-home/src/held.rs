@@ -9,16 +9,14 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::{Folder, NewFile};
+pub use unix::{Folder, NewFile};
 #[cfg(windows)]
-pub(crate) use windows::{Folder, NewFile};
-
-use crate::work_tree::shown;
+pub use windows::{Folder, NewFile};
 
 const MOST_TRIES: usize = 8;
 
 impl Folder {
-    pub(crate) fn folder_or_new(&self, name: &OsStr) -> io::Result<(Self, bool)> {
+    pub fn folder_or_new(&self, name: &OsStr) -> io::Result<(Self, bool)> {
         for _ in 0..MOST_TRIES {
             match self.folder(name) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -32,11 +30,11 @@ impl Folder {
         Err(changed(&self.path().join(name)))
     }
 
-    pub(crate) fn read(&self, name: &OsStr, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    pub fn read(&self, name: &OsStr, cap: u64) -> io::Result<Option<Vec<u8>>> {
         Ok(self.read_with_metadata(name, cap)?.map(|(bytes, _)| bytes))
     }
 
-    pub(crate) fn read_with_metadata(
+    pub fn read_with_metadata(
         &self,
         name: &OsStr,
         cap: u64,
@@ -56,6 +54,12 @@ impl Folder {
     }
 }
 
+fn shown(path: &Path) -> String {
+    crate::strip_verbatim_prefix(path.to_path_buf())
+        .display()
+        .to_string()
+}
+
 fn refused(path: &Path, reason: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -68,7 +72,23 @@ fn changed(path: &Path) -> io::Error {
 }
 
 fn failed(path: &Path, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{}: {error}", shown(path)))
+    let kind = if is_in_use(error) {
+        io::ErrorKind::ResourceBusy
+    } else {
+        error.kind()
+    };
+    io::Error::new(kind, format!("{}: {error}", shown(path)))
+}
+
+#[cfg(windows)]
+fn is_in_use(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
+}
+
+#[cfg(unix)]
+fn is_in_use(_error: &io::Error) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -76,11 +96,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::private_config::{link_directory, unlink_directory};
+    use crate::links::{link_directory, unlink_directory};
 
     fn real_folder() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let real = crate::repo::canonicalize_or(dir.path());
+        let real = crate::strip_verbatim_prefix(dir.path().canonicalize().unwrap());
         (dir, real)
     }
 
@@ -145,7 +165,7 @@ mod tests {
         #[cfg(windows)]
         assert!(!swapped);
         #[cfg(windows)]
-        crate::private_config::turn_into_a_link(&inside, &outside).unwrap();
+        crate::links::turn_into_a_link(&inside, &outside).unwrap();
         #[cfg(unix)]
         assert!(swapped);
 
@@ -170,7 +190,7 @@ mod tests {
         assert!(std::fs::rename(real.join("a/b"), real.join("moved")).is_err());
         assert!(std::fs::remove_file(real.join("a/b/lock")).is_err());
         assert!(std::fs::write(real.join("a/b/lock"), "planted").is_err());
-        assert!(crate::private_config::turn_into_a_link(&real.join("a/b"), &outside).is_err());
+        assert!(crate::links::turn_into_a_link(&real.join("a/b"), &outside).is_err());
 
         folder.publish(&file, OsStr::new("n"), false).unwrap();
         assert!(real.join("a/b/n").exists());

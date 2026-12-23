@@ -22,7 +22,7 @@ pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<(
 
 #[cfg(windows)]
 pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
-    match crate::held::Folder::to_delete_at(folder) {
+    match paneflow_home::held::Folder::to_delete_at(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         opened => opened?.delete_with_what_it_holds(last),
     }
@@ -51,7 +51,7 @@ mod tests {
         permissions.set_readonly(true);
         std::fs::set_permissions(&read_only, permissions).unwrap();
         let target = crate::repo::strip_verbatim_prefix(outside.clone());
-        crate::private_config::link_directory(&target, &folder.join("0/link")).unwrap();
+        paneflow_home::links::link_directory(&target, &folder.join("0/link")).unwrap();
 
         delete_folder(&folder, None).unwrap();
 
@@ -68,7 +68,7 @@ mod tests {
         let outside = real.join("outside");
         std::fs::create_dir_all(outside.join("named")).unwrap();
         let target = crate::repo::strip_verbatim_prefix(outside.clone());
-        crate::private_config::link_directory(&target, &real.join("link")).unwrap();
+        paneflow_home::links::link_directory(&target, &real.join("link")).unwrap();
 
         for folder in [real.join("link"), real.join("link/named")] {
             let error = delete_folder(&folder, None).unwrap_err().to_string();
