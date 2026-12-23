@@ -786,15 +786,7 @@ impl Link {
     }
 
     fn required_revision(&self, method: &str, payload: &Value) -> u32 {
-        let action = if method == METHOD_CLIENT_FOLLOW {
-            payload["method"].as_str().unwrap_or(method)
-        } else {
-            method
-        };
-        let history = &self.inner.hello.history;
-        history
-            .request_since(method, payload)
-            .max(history.method_since(action))
+        self.inner.hello.history.request_since(method, payload)
     }
 
     fn send_request(
@@ -964,7 +956,7 @@ impl WeakLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paneflow_api::history::{Revision, unchanged};
+    use paneflow_api::history::Revision;
 
     #[test]
     fn publishing_a_connection_queues_connected_before_a_call_can_report_its_revision() {
@@ -977,11 +969,8 @@ mod tests {
             1,
             1,
             vec![Revision {
-                number: 2,
                 added_methods: &["demo.newer"],
-                up: unchanged,
-                down_result: unchanged,
-                down_event: unchanged,
+                ..Revision::new(2)
             }],
         )
         .expect("test revisions");

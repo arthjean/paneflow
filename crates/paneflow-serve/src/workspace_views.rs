@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use paneflow_api::history::SharedLayouts;
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use paneflow_api::methods::workspace::{
     ModelWorkspace, ViewBounds, ViewChild, ViewLayer, ViewNode, ViewPane, ViewSurface, ViewTab,
@@ -14,6 +16,7 @@ const REVISIONS_PER_MILLISECOND: u64 = 1_000;
 struct Held {
     body: Value,
     revision: u64,
+    structure: Arc<WorkspaceView>,
 }
 
 pub struct ViewBook {
@@ -21,6 +24,7 @@ pub struct ViewBook {
     held: HashMap<WorkspaceId, Held>,
     listed: Option<Value>,
     resumes: HashMap<u64, Value>,
+    layouts: SharedLayouts,
 }
 
 pub const TERMINAL_RESUME_RECORD_CHANGED: &str = "terminal.resume_record_changed";
@@ -148,7 +152,12 @@ impl ViewBook {
             held: HashMap::new(),
             listed: None,
             resumes: HashMap::new(),
+            layouts: SharedLayouts::default(),
         }
+    }
+
+    pub fn layouts(&self) -> &SharedLayouts {
+        &self.layouts
     }
 
     pub fn revision(&self, workspace: WorkspaceId) -> Option<u64> {
@@ -170,7 +179,14 @@ impl ViewBook {
                 self.next = self.next.saturating_add(1);
                 let first = self
                     .held
-                    .insert(workspace.id, Held { body, revision })
+                    .insert(
+                        workspace.id,
+                        Held {
+                            body,
+                            revision,
+                            structure: Arc::new(structure_of(workspace, revision)),
+                        },
+                    )
                     .is_none();
                 if !first || self.listed.is_some() {
                     announced.views.push((workspace.id, revision));
@@ -178,6 +194,14 @@ impl ViewBook {
             }
         }
         self.held.retain(|id, _| present.contains(id));
+        self.layouts.advance(
+            state
+                .workspaces
+                .iter()
+                .filter_map(|workspace| self.held.get(&workspace.id))
+                .map(|held| Arc::clone(&held.structure))
+                .collect(),
+        );
         let mut surfaces = std::collections::HashSet::new();
         let primed = self.listed.is_some();
         for workspace in &state.workspaces {
@@ -286,6 +310,13 @@ fn view_pane(pane: &Pane) -> ViewPane {
 }
 
 pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
+    WorkspaceView {
+        layout: model_workspace(workspace),
+        ..structure_of(workspace, revision)
+    }
+}
+
+fn structure_of(workspace: &Workspace, revision: u64) -> WorkspaceView {
     let tabs = workspace
         .tabs
         .iter()
@@ -306,7 +337,7 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
         title: workspace.title.clone(),
         active_tab_id: workspace.active_tab().map(|tab| tab.id.get()),
         tabs,
-        layout: model_workspace(workspace),
+        layout: ModelWorkspace::default(),
     }
 }
 

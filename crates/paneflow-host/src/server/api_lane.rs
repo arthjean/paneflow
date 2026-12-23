@@ -14,7 +14,8 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use paneflow_api::history::History;
+use paneflow_api::history::{History, Layouts};
+use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
     PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
 };
@@ -83,7 +84,21 @@ const SERVER_NAME: &str = "Paneflow server";
 const METHOD_CLIENT_REPLY: &str = "client.reply";
 const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
-pub(crate) const PERFORM_EVENT: &str = "client.perform";
+pub(crate) const PERFORM_EVENT: &str = events::CLIENT_PERFORM;
+
+fn publish(
+    hub: &Hub,
+    client_id: &str,
+    event: &str,
+    payload: Value,
+    layouts: Option<Layouts>,
+) -> Delivery {
+    debug_assert!(
+        events::is_client_event(event, &payload),
+        "paneflow_api::methods::events does not list {event} {payload}"
+    );
+    hub.publish_at(client_id, event, payload, layouts)
+}
 const APP_KIND: &str = "app";
 const CONTROL_CLAIM: &str = "paneflow-control";
 
@@ -208,9 +223,13 @@ impl ControlShared {
     }
 
     pub(crate) fn new() -> Self {
+        Self::speaking(History::shipped())
+    }
+
+    pub(crate) fn speaking(history: History) -> Self {
         Self {
             owners: Mutex::default(),
-            hub: Hub::new(History::shipped()),
+            hub: Hub::new(history),
             started: Instant::now(),
             pairing: Default::default(),
             hosts: Mutex::new(()),
@@ -271,7 +290,11 @@ impl ControlShared {
         }
         let shared = Arc::downgrade(self);
         let client = client_id.to_string();
-        Box::new(move |frame: Value| {
+        Box::new(move |frame| {
+            let crate::worker_lane::Frame {
+                value: frame,
+                layouts,
+            } = frame;
             if !alive.load(Ordering::Acquire) {
                 return false;
             }
@@ -293,7 +316,7 @@ impl ControlShared {
                 .passes(&frame);
             if passes {
                 let (kind, payload) = attach::delivered(frame);
-                shared.hub.publish(&client, &kind, payload);
+                publish(&shared.hub, &client, &kind, payload, layouts);
             }
             alive.load(Ordering::Acquire)
         })
@@ -314,14 +337,18 @@ impl ControlShared {
         let hub = Arc::clone(&self.hub);
         let client = client_id.to_string();
         let event = method.to_string();
-        Box::new(move |frame: Value| {
+        Box::new(move |frame| {
+            let crate::worker_lane::Frame {
+                value: frame,
+                layouts,
+            } = frame;
             if !alive.load(Ordering::Acquire) {
                 return false;
             }
             if frame.get("type").and_then(Value::as_str) == Some("keepalive") {
                 return true;
             }
-            hub.publish(&client, &event, frame);
+            publish(&hub, &client, &event, frame, layouts);
             alive.load(Ordering::Acquire)
         })
     }
@@ -452,7 +479,8 @@ impl ControlShared {
                 answer,
             },
         );
-        let delivery = self.hub.publish(
+        let delivery = publish(
+            &self.hub,
             &asked.client_id,
             PERFORM_EVENT,
             serde_json::json!({
@@ -460,6 +488,7 @@ impl ControlShared {
                 "action": asked.action,
                 "args": asked.args.unwrap_or(Value::Null),
             }),
+            None,
         );
         if !matches!(delivery, Delivery::Queued { .. }) {
             self.performs().remove(&request);
@@ -580,6 +609,12 @@ pub fn remote_front_door(
 
 fn door(api: HostApi) -> FrontDoor {
     let hub = Arc::clone(&api.shared.hub);
+    let host = Arc::downgrade(&api.host);
+    hub.read_layouts_from(Box::new(move || {
+        host.upgrade()
+            .and_then(|host| host.worker_lane().map(|lane| lane.layouts()))
+            .unwrap_or_default()
+    }));
     let provider = Arc::new(data::HostData {
         host: Arc::clone(&api.host),
         book: Arc::clone(&api.shared.data),
@@ -1321,13 +1356,17 @@ impl HostApi {
         repeat: bool,
     ) -> Result<(), ApiError> {
         let user = *desk.caller.principal == Principal::Window;
-        let publish = |event: &str, mut payload: Value| {
+        let notify = |event: &str, mut payload: Value| {
             if let Some(window) = window_id {
                 payload["window_id"] = window.into();
             }
-            self.shared
-                .hub
-                .publish(desk.caller.client_id, event, payload)
+            publish(
+                &self.shared.hub,
+                desk.caller.client_id,
+                event,
+                payload,
+                None,
+            )
         };
         match outcome {
             BindingOutcome::Unbound => {
@@ -1354,7 +1393,10 @@ impl HostApi {
                     "user": user,
                     "repeat": repeat,
                 });
-                if !matches!(publish("client_action", payload), Delivery::Queued { .. }) {
+                if !matches!(
+                    notify(events::CLIENT_ACTION, payload),
+                    Delivery::Queued { .. }
+                ) {
                     return Err(action_failed(ApiError::new(
                         ErrorCode::ClientUnavailable,
                         "the caller cannot receive this action",
@@ -1362,8 +1404,8 @@ impl HostApi {
                 }
             }
             BindingOutcome::Shown { surface } => {
-                let _ = publish(
-                    "client_shown",
+                let _ = notify(
+                    events::CLIENT_SHOWN,
                     serde_json::json!({"surface_id": surface, "user": user}),
                 );
             }

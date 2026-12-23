@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::{Server, TIMEOUT, default_server, serve_api, wait_until};
-use paneflow_api::history::{History, Revision, unchanged};
+use paneflow_api::history::{EventMessage, History, Layouts, Revision};
 use paneflow_wire::client::{Control, Opened, Received, Upgraded, hello, upgrade};
 use paneflow_wire::control::{
     BACKLOG_EXCEEDED, CLOSE_GOING_AWAY, CLOSE_INVALID_DATA, CLOSE_POLICY, CLOSE_PROTOCOL,
@@ -912,7 +912,7 @@ fn rename(from: &str, to: &str, mut value: Value) -> Value {
     value
 }
 
-fn up_label_to_name(method: &str, payload: Value) -> Value {
+fn up_label_to_name(_: &Layouts, method: &str, payload: Value) -> Value {
     if method == "demo.rename" || method == "demo.notify" {
         rename("label", "name", payload)
     } else {
@@ -920,7 +920,7 @@ fn up_label_to_name(method: &str, payload: Value) -> Value {
     }
 }
 
-fn down_name_to_label(method: &str, result: Value) -> Value {
+fn down_name_to_label(_: &Layouts, method: &str, result: Value) -> Value {
     if method == "demo.rename" {
         rename("name", "label", result)
     } else {
@@ -928,12 +928,14 @@ fn down_name_to_label(method: &str, result: Value) -> Value {
     }
 }
 
-fn down_event_name_to_label(event_type: &str, payload: Value) -> Value {
-    if event_type == "demo.renamed" {
-        rename("name", "label", payload)
-    } else {
-        payload
+fn down_event_name_to_label(_: &Layouts, event: EventMessage) -> Option<EventMessage> {
+    if event.kind != "demo.renamed" {
+        return Some(event);
     }
+    Some(EventMessage {
+        payload: rename("name", "label", event.payload),
+        ..event
+    })
 }
 
 fn test_history() -> History {
@@ -942,18 +944,14 @@ fn test_history() -> History {
         1,
         vec![
             Revision {
-                number: 2,
                 added_methods: &["demo.newer"],
-                up: unchanged,
-                down_result: unchanged,
-                down_event: unchanged,
+                ..Revision::new(2)
             },
             Revision {
-                number: 3,
-                added_methods: &[],
                 up: up_label_to_name,
                 down_result: down_name_to_label,
                 down_event: down_event_name_to_label,
+                ..Revision::new(3)
             },
         ],
     )
@@ -1032,6 +1030,49 @@ fn an_older_client_has_its_arguments_rewritten_up_and_its_result_and_events_down
     assert_eq!(
         current.event().unwrap()["payload"]["payload"],
         json!({"name": "delta"})
+    );
+}
+
+#[test]
+fn an_older_client_never_sees_an_event_its_revision_lacks_nor_a_gap_in_the_sequence() {
+    let history = History::new(
+        1,
+        1,
+        vec![Revision {
+            added_events: &["demo.appeared"],
+            ..Revision::new(2)
+        }],
+    )
+    .unwrap();
+    let server = serve_api(ControlLimits::default(), history);
+    let mut old = open_with(&server, &hello(1, 1, None));
+    let mut current = open_with(&server, &hello(2, 1, None));
+    let hub = server.hub();
+    for client in [old.client_id(), current.client_id()] {
+        hub.publish(client, "demo.known", json!({}));
+        hub.publish(client, "demo.appeared", json!({}));
+        hub.publish(client, "demo.known", json!({}));
+    }
+    let heard = |client: &mut Control, count: usize| {
+        (0..count)
+            .map(|_| {
+                let event = client.event().unwrap();
+                (event["seq"].clone(), event["payload"]["type"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let known = json!("demo.known");
+    assert_eq!(
+        heard(&mut old, 2),
+        [(json!(1), known.clone()), (json!(2), known.clone())]
+    );
+    assert_eq!(
+        heard(&mut current, 3),
+        [
+            (json!(1), known.clone()),
+            (json!(2), json!("demo.appeared")),
+            (json!(3), known)
+        ]
     );
 }
 

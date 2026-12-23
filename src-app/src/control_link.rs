@@ -503,7 +503,7 @@ mod tests {
     #[gpui::test]
     #[ignore = "run by reconnecting_to_the_same_old_server_keeps_its_restart_notice"]
     fn same_old_server_window(cx: &mut gpui::TestAppContext) {
-        use paneflow_api::history::{History, Revision, unchanged};
+        use paneflow_api::history::{History, Revision};
         crate::app::layout_pins::assert_isolated_home();
         cx.executor().allow_parking();
         let home = paneflow_home::paneflow_home().expect("isolated test home");
@@ -514,11 +514,8 @@ mod tests {
             served.min(),
             served.newest(),
             vec![Revision {
-                number: needed,
                 added_methods: &["demo.newer"],
-                up: unchanged,
-                down_result: unchanged,
-                down_event: unchanged,
+                ..Revision::new(needed)
             }],
         )
         .expect("fixture history");

@@ -64,9 +64,18 @@ pub fn open(home: &Path) -> Result<Server, WorkerError> {
 }
 
 pub fn open_with(home: &Path, launching: Launching) -> Result<Server, WorkerError> {
+    open_speaking(home, launching, paneflow_api::history::History::shipped())
+}
+
+pub fn open_speaking(
+    home: &Path,
+    launching: Launching,
+    history: paneflow_api::history::History,
+) -> Result<Server, WorkerError> {
     let endpoint = paneflow_home::host_endpoint_path(home);
     let host = SessionHost::open(home, &endpoint, Default::default())
         .map_err(|error| WorkerError::Storage(error.to_string()))?;
+    assert!(host.speak(history));
     let mut server = install(&host, launching)?;
     server.listener = Some(
         ServerHandle::spawn(host, endpoint.clone()).map_err(|source| {
@@ -229,7 +238,7 @@ pub fn lane_frames(
             },
             method,
             params,
-            Box::new(move |frame| send.send(frame).is_ok()),
+            Box::new(move |frame| send.send(frame.value).is_ok()),
         )
         .expect("the server starts the follow");
     (header, recv)

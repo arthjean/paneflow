@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use paneflow_api::methods::events::{
-    WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, is_structural_event_type,
+    WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED, attached_event_name, is_structural_event_type,
 };
 use paneflow_api::methods::workspace::{EventScope, WorkspaceAttached};
 use serde_json::Value;
@@ -63,18 +63,12 @@ impl Attachment {
     }
 }
 
-pub(super) const SURFACE_EVENT: &str = "surface_event";
-pub(super) const AGENT_CHANGED: &str = "agent_changed";
-
 pub(super) fn delivered(frame: Value) -> (String, Value) {
     let kind = frame["type"].as_str().unwrap_or_default().to_string();
-    let renamed = if kind.starts_with("terminal.") {
-        SURFACE_EVENT
-    } else if paneflow_api::methods::events::AGENT_EVENT_TYPES.contains(&kind.as_str()) {
-        AGENT_CHANGED
-    } else {
+    let renamed = attached_event_name(&kind).to_string();
+    if renamed == kind {
         return (kind, frame);
-    };
+    }
     let mut payload = serde_json::Map::new();
     for field in ["seq", "ts", "workspace_id", "surface_id", "session"] {
         if let Some(value) = frame.get(field) {
@@ -86,7 +80,7 @@ pub(super) fn delivered(frame: Value) -> (String, Value) {
         "payload".to_string(),
         frame.get("data").cloned().unwrap_or(Value::Null),
     );
-    (renamed.to_string(), Value::Object(payload))
+    (renamed, Value::Object(payload))
 }
 
 #[cfg(test)]

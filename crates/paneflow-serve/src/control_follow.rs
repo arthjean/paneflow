@@ -4,10 +4,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use paneflow_api::Principal;
-use paneflow_host::worker_lane::FrameSink;
+use paneflow_host::worker_lane::{Frame, FrameSink};
 use serde_json::{Value, json};
 
-use crate::event_log::{Delivery, Filter};
+use crate::event_log::{Delivery, Filter, Logged};
 use crate::protocol::{END_WORKER_STOPPING, ERR_EVICTED};
 use crate::registry::{ServeError, registry};
 use crate::server::Worker;
@@ -75,7 +75,7 @@ fn follow_agents(worker: &Arc<Worker>, mut sink: FrameSink) -> Result<Value, Ser
                 Err(RecvTimeoutError::Timeout) => keepalive(),
                 Err(RecvTimeoutError::Disconnected) => break Some("the stream was dropped"),
             };
-            if !sink(frame) {
+            if !sink(frame.into()) {
                 break None;
             }
         };
@@ -83,7 +83,7 @@ fn follow_agents(worker: &Arc<Worker>, mut sink: FrameSink) -> Result<Value, Ser
             worker.bus.unsubscribe(subscription.id);
         }
         if let Some(reason) = reason {
-            sink(end(reason));
+            sink(end(reason).into());
         }
     })?;
     Ok(header)
@@ -121,14 +121,17 @@ fn follow_events(
     let weak = Arc::downgrade(worker);
     let shutdown = Arc::clone(&worker.shutdown);
     spawn("paneflow-follow-events", move || {
-        let parse = |line: &str| serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+        let frame = |logged: &Logged| Frame {
+            value: serde_json::from_str(&logged.line).unwrap_or(Value::Null),
+            layouts: Some(logged.layouts.clone()),
+        };
         let unfollow = |weak: &Weak<Worker>| {
             if let Some(worker) = weak.upgrade() {
                 worker.events.unfollow(subscription.id);
             }
         };
         for logged in &subscription.replay {
-            if !sink(parse(&logged.line)) {
+            if !sink(frame(logged)) {
                 return unfollow(&weak);
             }
         }
@@ -137,17 +140,20 @@ fn follow_events(
                 return unfollow(&weak);
             }
             let alive = match subscription.next(LIVENESS_CHECK) {
-                Delivery::Event(logged) => sink(parse(&logged.line)),
-                Delivery::Quiet => sink(keepalive()),
+                Delivery::Event(logged) => sink(frame(&logged)),
+                Delivery::Quiet => sink(keepalive().into()),
                 Delivery::Overflowed => {
-                    sink(end(
-                        "the follower fell more than 8 MiB behind the event log; follow again with since",
-                    ));
+                    sink(
+                        end(
+                            "the follower fell more than 8 MiB behind the event log; follow again with since",
+                        )
+                        .into(),
+                    );
                     false
                 }
                 Delivery::Closed => {
                     if !shutdown.load(Ordering::Acquire) {
-                        sink(end("the stream was dropped"));
+                        sink(end("the stream was dropped").into());
                     }
                     false
                 }
@@ -191,7 +197,7 @@ fn follow_prompts(
             }
         };
         for frame in &feed.pending {
-            if !sink(frame.clone()) {
+            if !sink(frame.clone().into()) {
                 return unfollow(&weak);
             }
         }
@@ -200,16 +206,16 @@ fn follow_prompts(
                 return unfollow(&weak);
             }
             let alive = match feed.frames.recv_timeout(LIVENESS_CHECK) {
-                Ok(frame) => sink(frame),
+                Ok(frame) => sink(frame.into()),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(worker) = weak.upgrade() {
                         worker.prompts.sweep();
                     }
-                    sink(keepalive())
+                    sink(keepalive().into())
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     if !shutdown.load(Ordering::Acquire) {
-                        sink(end("the stream was dropped"));
+                        sink(end("the stream was dropped").into());
                     }
                     false
                 }
@@ -244,6 +250,7 @@ mod tests {
             &json!({}),
             &Principal::External,
             Box::new(move |frame| {
+                let frame = frame.value;
                 match frame["type"].as_str() {
                     Some("keepalive") => worker.request_shutdown(),
                     Some("end") => {}

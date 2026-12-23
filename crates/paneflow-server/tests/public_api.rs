@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-struct Server {
+pub(crate) struct Server {
     home: PathBuf,
     child: Option<Child>,
 }
 
 impl Server {
-    fn endpoint(&self) -> PathBuf {
+    pub(crate) fn endpoint(&self) -> PathBuf {
         paneflow_home::host_endpoint_path(&self.home)
     }
 }
@@ -46,10 +46,15 @@ impl Drop for Server {
 }
 
 fn start_server(home: &Path) -> Server {
+    start_server_with(home, &[])
+}
+
+pub(crate) fn start_server_with(home: &Path, environment: &[(&str, &Path)]) -> Server {
     let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_paneflow-server")))
         .arg("--home")
         .arg(home)
         .arg("serve")
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

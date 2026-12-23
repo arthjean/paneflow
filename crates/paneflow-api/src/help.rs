@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
 use crate::descriptor::Descriptor;
+use crate::methods::events::{
+    AGENT_CHANGED, CLIENT_PERFORM, EVENT_DROPPED, HOSTS_CHANGED, SURFACE_EVENT,
+};
 
 pub const HELP_PATH: &str = "/api/help";
 pub const LLMS_PATH: &str = "/llms.txt";
@@ -15,15 +18,15 @@ pub const FOLLOWED_EVENT_NOTE: &str = "Sent after client.follow names the stream
 
 pub const EVENTS: &[EventSpec] = &[
     EventSpec {
-        name: "hosts_changed",
+        name: HOSTS_CHANGED,
         summary: "The server saved a new host list. Call hosts.list unless its last hash matches the hash in this event.",
     },
     EventSpec {
-        name: "client.perform",
+        name: CLIENT_PERFORM,
         summary: "A client.perform names this client: run the action and answer with client.reply {request_id, result} or {request_id, error}. The payload carries request_id, action and args.",
     },
     EventSpec {
-        name: "event_dropped",
+        name: EVENT_DROPPED,
         summary: "An event was larger than the message limit and was not delivered. The payload carries event_type and, when known, session_id: re-read the state it concerned.",
     },
     EventSpec {
@@ -35,11 +38,11 @@ pub const EVENTS: &[EventSpec] = &[
         summary: "Sent to every attached client when a workspace is added, removed, renamed, reordered or made active: read workspace.list.",
     },
     EventSpec {
-        name: "surface_event",
+        name: SURFACE_EVENT,
         summary: "Sent to attached clients when a terminal's title, working directory, foreground process, program status, resume record or bell changes, when it exits, or when its session starts or runs again under the same id. A window can name a session in the layout before it starts it: terminal.started tells when to attach. The payload carries surface_id, session, type (the terminal.* event) and payload (its newest value); several changes of one kind in one flush send only the newest.",
     },
     EventSpec {
-        name: "agent_changed",
+        name: AGENT_CHANGED,
         summary: "Sent to attached clients when the agent in a terminal changes state. The payload carries surface_id, session and payload {tool, previous, state}.",
     },
     EventSpec {

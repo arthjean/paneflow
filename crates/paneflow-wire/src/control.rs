@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use paneflow_api::history::History;
+use paneflow_api::history::{EventMessage, History, Layouts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -29,7 +29,7 @@ pub const CLOSE_TOO_LARGE: u16 = 1009;
 pub const BACKLOG_EXCEEDED: &str = "event backlog exceeded";
 pub const KEEPALIVE_TIMEOUT: &str = "keepalive timeout";
 pub const PROTOCOL_ERROR: &str = "protocol error";
-pub const EVENT_DROPPED: &str = "event_dropped";
+pub use paneflow_api::methods::events::EVENT_DROPPED;
 pub const REASON_BUSY: &str = "busy";
 pub const REASON_CONTROL_PENDING: &str = "control_pending";
 
@@ -169,6 +169,7 @@ pub trait Service: Send + Sync + 'static {
 pub enum Delivery {
     Queued { seq: u64 },
     Dropped { seq: u64 },
+    Hidden,
     Closed,
     NoClient,
 }
@@ -303,8 +304,14 @@ impl Outbox {
         }
     }
 
-    fn publish(&self, history: &History, event_type: &str, payload: Value) -> Delivery {
-        let payload = history.down_event(self.revision, event_type, payload);
+    fn publish(&self, history: &History, layouts: &Layouts, event: EventMessage) -> Delivery {
+        let Some(EventMessage {
+            kind: event_type,
+            payload,
+        }) = history.down_event(layouts, self.revision, event)
+        else {
+            return Delivery::Hidden;
+        };
         let mut state = lock(&self.state);
         if state.closing {
             return Delivery::Closed;
@@ -321,7 +328,7 @@ impl Outbox {
             text = json!({
                 "type": "event",
                 "seq": seq,
-                "payload": dropped_event(event_type, &payload),
+                "payload": dropped_event(&event_type, &payload),
             })
             .to_string();
         }
@@ -359,8 +366,11 @@ struct Connected {
     opened: u64,
 }
 
+pub type LayoutSource = Box<dyn Fn() -> Layouts + Send + Sync>;
+
 pub struct Hub {
     history: History,
+    layouts: OnceLock<LayoutSource>,
     outboxes: Mutex<HashMap<String, Connected>>,
     openings: AtomicU64,
 }
@@ -369,6 +379,7 @@ impl Hub {
     pub fn new(history: History) -> Arc<Self> {
         Arc::new(Self {
             history,
+            layouts: OnceLock::new(),
             outboxes: Mutex::new(HashMap::new()),
             openings: AtomicU64::new(0),
         })
@@ -378,12 +389,41 @@ impl Hub {
         &self.history
     }
 
+    pub fn read_layouts_from(&self, source: LayoutSource) {
+        let _ = self.layouts.set(source);
+    }
+
+    fn layouts_for(&self, revision: u32) -> Layouts {
+        self.layouts
+            .get()
+            .filter(|_| self.history.translates(revision))
+            .map(|read| read())
+            .unwrap_or_default()
+    }
+
     pub fn publish(&self, client_id: &str, event_type: &str, payload: Value) -> Delivery {
+        self.publish_at(client_id, event_type, payload, None)
+    }
+
+    pub fn publish_at(
+        &self,
+        client_id: &str,
+        event_type: &str,
+        payload: Value,
+        layouts: Option<Layouts>,
+    ) -> Delivery {
         let outbox = lock(&self.outboxes)
             .get(client_id)
             .map(|connected| Arc::clone(&connected.outbox));
         match outbox {
-            Some(outbox) => outbox.publish(&self.history, event_type, payload),
+            Some(outbox) => outbox.publish(
+                &self.history,
+                &layouts.unwrap_or_else(|| self.layouts_for(outbox.revision)),
+                EventMessage {
+                    kind: event_type.to_string(),
+                    payload,
+                },
+            ),
             None => Delivery::NoClient,
         }
     }
@@ -397,7 +437,14 @@ impl Hub {
             .iter()
             .filter(|outbox| {
                 matches!(
-                    outbox.publish(&self.history, event_type, payload.clone()),
+                    outbox.publish(
+                        &self.history,
+                        &self.layouts_for(outbox.revision),
+                        EventMessage {
+                            kind: event_type.to_string(),
+                            payload: payload.clone(),
+                        },
+                    ),
                     Delivery::Queued { .. } | Delivery::Dropped { .. }
                 )
             })
@@ -688,15 +735,31 @@ impl<S: Service> Api<S> {
                 format!("{method} needs API revision {since}; this connection uses {revision}"),
             ));
         }
-        let payload = history.up(revision, method, payload);
-        let result = self.service.call(Call {
+        let asked = self.hub.layouts_for(revision);
+        let payload = history.up(&asked, revision, method, payload);
+        let answer = self.service.call(Call {
             client_id,
             principal,
             method,
             payload,
             revision,
-        })?;
-        Ok(history.down_result(revision, method, result))
+        });
+        if !history.translates(revision) {
+            return answer;
+        }
+        let layouts = Layouts {
+            before: asked.now,
+            now: self.hub.layouts_for(revision).now,
+        };
+        match answer {
+            Ok(result) => Ok(history.down_result(&layouts, revision, method, result)),
+            Err(mut error) => {
+                error.data = error
+                    .data
+                    .map(|data| history.down_error_data(&layouts, revision, method, data));
+                Err(error)
+            }
+        }
     }
 
     fn sweep_expired(&self, clients: &mut HashMap<String, ClientRecord>) -> Vec<String> {

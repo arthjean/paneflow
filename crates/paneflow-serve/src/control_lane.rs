@@ -243,6 +243,13 @@ impl WorkerLane for ControlLane {
             .checkpoint()
     }
 
+    fn layouts(&self) -> paneflow_api::history::Layouts {
+        self.worker
+            .upgrade()
+            .map(|worker| worker.layout.layouts().current())
+            .unwrap_or_default()
+    }
+
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
         self.worker.upgrade()?.layout.terminal_address(session)
     }

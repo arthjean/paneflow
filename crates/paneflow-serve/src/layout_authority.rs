@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use paneflow_api::history::SharedLayouts;
 use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
@@ -111,6 +112,7 @@ pub struct LayoutAuthority {
     host: crate::core::Core,
     epoch: String,
     core: Mutex<Core>,
+    layouts: SharedLayouts,
     wake: Condvar,
     support: LaunchSupport,
     starter: Arc<dyn SessionStarter>,
@@ -694,7 +696,9 @@ impl LayoutAuthority {
         let stamp = file_stamp(&path);
         let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
         views.refresh(model.state());
+        let layouts = views.layouts().clone();
         Self {
+            layouts,
             home: home.to_path_buf(),
             path,
             host,
@@ -733,6 +737,10 @@ impl LayoutAuthority {
 
     fn lock(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn layouts(&self) -> &SharedLayouts {
+        &self.layouts
     }
 
     pub fn epoch(&self) -> &str {

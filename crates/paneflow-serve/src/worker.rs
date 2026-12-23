@@ -202,7 +202,7 @@ pub(crate) fn assemble(
         broadcast_snapshot: Mutex::new(None),
         usage: Mutex::new(crate::usage::Usage::open(home, now_ms())),
         probe_slots: crate::usage::probe::ProbeSlots::default(),
-        events: crate::event_log::EventLog::new(epoch),
+        events: crate::event_log::EventLog::new(epoch, layout.layouts().clone()),
         held_reports: Mutex::default(),
         config: Arc::new(crate::config_runtime::ConfigRuntime::new(
             home,
@@ -942,7 +942,7 @@ mod tests {
                     method,
                     &json!({}),
                     &paneflow_api::Principal::External,
-                    Box::new(move |frame| send.send(frame).is_ok()),
+                    Box::new(move |frame| send.send(frame.value).is_ok()),
                 )
                 .expect("the follow opens");
                 frames

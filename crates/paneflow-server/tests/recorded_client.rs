@@ -1,0 +1,626 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use paneflow_api::history::{EventMessage, History, Layouts, Revision};
+use paneflow_api::methods::events::client_events;
+use paneflow_wire::client::{Control, Opened};
+use paneflow_wire::link::{Link, LinkHello};
+use serde_json::{Map, Value, json};
+
+use crate::public_api::{Server, start_server_with};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const RECORDING: &str = include_str!("fixtures/client_revision_2.json");
+const INIT_LUA: &str = "\
+paneflow.action{ name = 'dev_layout', title = 'Dev layout', args = { file = 'string' }, run = function(ctx, args) return { file = args and args.file } end }
+paneflow.action{ name = 'slow', title = 'Slow', run = function() paneflow.sleep(1.5) return 'done' end }
+paneflow.action{ name = 'broken', title = 'Broken', run = function() error('it broke') end }
+paneflow.bind('ctrl-alt-b', 'broken')
+paneflow.bind('ctrl-alt-x', 'no_such_action')
+";
+fn type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(number) if number.is_f64() => "number",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn differs(at: &str, expected: &dyn std::fmt::Display, value: &Value) -> Result<(), String> {
+    Err(format!("{at}: recorded {expected}, now {value}"))
+}
+
+const METHODS_WITHOUT_A_SUCCESS: &[(&str, &str)] = &[
+    (
+        "client.dispatch_action",
+        "only a window answers it, through client.perform, and only for the client that started the run",
+    ),
+    (
+        "client.list_actions",
+        "only a window answers it, through client.perform, whose recording holds its result",
+    ),
+    (
+        "layout.adopt",
+        "the server refuses it: it holds the layout, so no client hands one over",
+    ),
+    (
+        "layout.lease_ids",
+        "the server refuses it: it assigns every id itself",
+    ),
+    (
+        "system.counters",
+        "only a window answers it, through client.perform, whose recording holds its result",
+    ),
+    (
+        "worker.shutdown",
+        "a worker inside the server refuses it; server.shutdown stops both",
+    ),
+];
+const EVENTS_NEVER_HEARD: &[(&str, &str)] = &[
+    (
+        "agent.follow/end",
+        "ends the stream of a client that fell too far behind or of a worker that stops, when the connection closes too",
+    ),
+    (
+        "event_dropped",
+        "replaces an event above the message limit, which no recorded action reaches",
+    ),
+    (
+        "events.follow/end",
+        "ends the stream of a client that fell too far behind or of a worker that stops, when the connection closes too",
+    ),
+    ("events.follow/layout.resync", "the server never logs it"),
+    ("layout.resync/layout.resync", "the server never logs it"),
+    (
+        "prompt.follow/end",
+        "ends the stream of a client that fell too far behind or of a worker that stops, when the connection closes too",
+    ),
+];
+
+type Seen = BTreeSet<String>;
+
+#[derive(Default)]
+struct Fields {
+    records: Map<String, Value>,
+    varies: Seen,
+    seen: Seen,
+}
+
+fn same_shape(
+    shape: &Value,
+    value: &Value,
+    at: &str,
+    fields_met: &mut Fields,
+) -> Result<(), String> {
+    match shape {
+        Value::String(expected) if expected.starts_with('&') => {
+            let name = &expected[1..];
+            let record = fields_met.records[name].clone();
+            same_shape(&record, value, name, fields_met).map_err(|change| format!("{at}: {change}"))
+        }
+        Value::String(expected) => match expected.strip_prefix('=') {
+            Some(constant) if value == constant => Ok(()),
+            Some(_) => differs(at, expected, value),
+            None => {
+                let found = type_of(value);
+                let matches = expected.split('|').any(|name| {
+                    name == "any" || name == found || (name == "number" && found == "integer")
+                });
+                if matches {
+                    Ok(())
+                } else {
+                    differs(at, expected, value)
+                }
+            }
+        },
+        Value::Array(item) => match value {
+            Value::Array(values) => values
+                .iter()
+                .try_for_each(|value| same_shape(&item[0], value, &format!("{at}/*"), fields_met)),
+            Value::Null if item.len() > 1 => Ok(()),
+            _ => differs(at, &"an array", value),
+        },
+        Value::Object(shape) => {
+            if value.is_null() && shape.contains_key("?null") {
+                return Ok(());
+            }
+            let Value::Object(fields) = value else {
+                return differs(at, &"an object", value);
+            };
+            same_fields(shape, fields, at, fields_met)
+        }
+        _ => panic!("an unknown shape at {at}: {shape}"),
+    }
+}
+
+fn same_fields(
+    shape: &Map<String, Value>,
+    fields: &Map<String, Value>,
+    at: &str,
+    fields_met: &mut Fields,
+) -> Result<(), String> {
+    for tag in ["type", "kind"] {
+        if let Some(variants) = shape.get(&format!("@{tag}")) {
+            let name = fields.get(tag).and_then(Value::as_str).unwrap_or_default();
+            let variant = variants
+                .get(name)
+                .ok_or_else(|| format!("{at}/{tag}: {name:?} was never recorded"))?;
+            return same_shape(
+                variant,
+                &json!(fields),
+                &format!("{at}<{name}>"),
+                fields_met,
+            );
+        }
+    }
+    if let Some(entry) = shape.get("*") {
+        return fields
+            .iter()
+            .try_for_each(|(_, value)| same_shape(entry, value, &format!("{at}/*"), fields_met));
+    }
+    for (name, value) in fields {
+        let known = shape
+            .get(name)
+            .or_else(|| shape.get(&format!("{name}?")))
+            .ok_or_else(|| format!("{at}/{name}: a field the client never received, {value}"))?;
+        let at = format!("{at}/{name}");
+        same_shape(known, value, &at, fields_met)?;
+        fields_met.seen.insert(at);
+    }
+    shape
+        .keys()
+        .filter(|name| !name.ends_with('?') && *name != "?null" && !fields.contains_key(*name))
+        .find(|name| !fields_met.varies.contains(&format!("{at}/{name}")))
+        .map_or(Ok(()), |name| {
+            Err(format!("{at}/{name}: the field is gone"))
+        })
+}
+
+fn optional_fields(shape: &Value, at: &str, found: &mut Seen) {
+    match shape {
+        Value::Array(item) => optional_fields(&item[0], &format!("{at}/*"), found),
+        Value::Object(shape) => {
+            for (name, shape) in shape {
+                if name == "@type" || name == "@kind" {
+                    for (variant, shape) in shape.as_object().unwrap() {
+                        optional_fields(shape, &format!("{at}<{variant}>"), found);
+                    }
+                    continue;
+                }
+                let at = format!("{at}/{}", name.trim_end_matches('?'));
+                if name.ends_with('?') && shape != "any" {
+                    found.insert(at.clone());
+                }
+                optional_fields(shape, &at, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn event_name(payload: &Value) -> String {
+    let kind = payload["type"].as_str().unwrap_or_default();
+    payload["payload"]["type"]
+        .as_str()
+        .map_or_else(|| kind.to_owned(), |inner| format!("{kind}/{inner}"))
+}
+
+struct Recorded {
+    control: Box<Control>,
+    unheard: Vec<(String, Value)>,
+}
+
+struct Replay<'a> {
+    server: &'a Server,
+    project: &'a Path,
+    recording: Value,
+    clients: BTreeMap<String, Recorded>,
+    methods: HashMap<u64, String>,
+    names: HashMap<String, Value>,
+    device: Option<paneflow_host::pairing::Pending>,
+    changes: BTreeSet<String>,
+    fields: Fields,
+}
+
+impl Replay<'_> {
+    fn new<'a>(server: &'a Server, project: &'a Path) -> Replay<'a> {
+        let recording: Value = serde_json::from_str(RECORDING).unwrap();
+        let varies = recording["varies"].as_object().unwrap().keys();
+        let fields = Fields {
+            records: recording["records"].as_object().unwrap().clone(),
+            varies: varies.cloned().collect(),
+            seen: Seen::new(),
+        };
+        Replay {
+            server,
+            project,
+            recording,
+            fields,
+            clients: BTreeMap::new(),
+            methods: HashMap::new(),
+            names: HashMap::new(),
+            device: None,
+            changes: BTreeSet::new(),
+        }
+    }
+
+    fn compare(&mut self, subject: &str, client: &str, shape: &Value, value: &Value) {
+        if let Err(change) = same_shape(shape, value, subject, &mut self.fields) {
+            self.changes.insert(format!("{client}: {change}"));
+        }
+    }
+
+    fn learn(&mut self, step: &Value, value: &Value) {
+        for (at, name) in step["names"].as_object().into_iter().flatten() {
+            let named = value
+                .pointer(at)
+                .unwrap_or_else(|| panic!("nothing at {at} in {value} for {step}"));
+            self.names
+                .insert(name.as_str().unwrap().to_owned(), named.clone());
+        }
+    }
+
+    fn live(&self, value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(name, value)| (name.clone(), self.live(value)))
+                .collect::<Map<_, _>>()
+                .into(),
+            Value::Array(items) => items.iter().map(|item| self.live(item)).collect(),
+            Value::String(text) if text == "@project" => json!(self.project),
+            Value::String(text) if text == "@pid" => json!(std::process::id()),
+            Value::String(text) if text == "@later" => json!(u32::MAX),
+            Value::String(text) if text == "@declare" => json!(DECLARE),
+            Value::String(text) if text.starts_with('@') => self.names[text].clone(),
+            other => other.clone(),
+        }
+    }
+
+    fn open(&mut self, client: &str, recorded: &Value) {
+        let mut hello = paneflow_wire::client::hello(
+            u32::try_from(recorded["api_revision"].as_u64().unwrap()).unwrap(),
+            u32::try_from(recorded["api_min_revision"].as_u64().unwrap()).unwrap(),
+            None,
+        );
+        hello["client"]["kind"] = recorded["kind"].clone();
+        hello["client"]["actions"] = recorded["actions"].clone();
+        let opened = Control::open(&self.server.endpoint(), &hello, PATIENCE).unwrap();
+        let Opened::Welcome(control) = opened else {
+            panic!("the server refused the recorded {client}");
+        };
+        let client = client.to_owned();
+        let unheard = Vec::new();
+        self.clients.insert(client, Recorded { control, unheard });
+    }
+
+    fn receive(&mut self, client: &str) -> std::io::Result<()> {
+        let recorded = self.clients.get_mut(client).unwrap();
+        let mut event = recorded.control.event()?;
+        let payload = event["payload"].take();
+        let name = event_name(&payload);
+        recorded
+            .unheard
+            .push((name.clone(), payload["payload"].clone()));
+        match self.recording["events"].get(&name).cloned() {
+            Some(shape) => self.compare(&name, client, &shape, &payload["payload"]),
+            None => {
+                self.changes
+                    .insert(format!("{name}: an event the client never received"));
+            }
+        }
+        Ok(())
+    }
+
+    fn hear(&mut self, client: &str, step: &Value) {
+        let name = step["event"].as_str().unwrap();
+        let expected = self.live(&step["with"]);
+        let is_awaited = |heard: &str, payload: &Value| {
+            let mut with = expected.as_object().into_iter().flatten();
+            heard == name && with.all(|(at, value)| payload.pointer(at) == Some(value))
+        };
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let unheard = &mut self.clients.get_mut(client).unwrap().unheard;
+            if let Some(at) = unheard
+                .iter()
+                .position(|(heard, payload)| is_awaited(heard, payload))
+            {
+                let (_, payload) = unheard.remove(at);
+                return self.learn(step, &payload);
+            }
+            if Instant::now() > deadline || self.receive(client).is_err() {
+                panic!(
+                    "{client} no longer hears {step}; changes so far: {:#?}",
+                    self.changes
+                );
+            }
+        }
+    }
+
+    fn step(&mut self, step: &Value) {
+        let client = step["client"].as_str().unwrap();
+        if step["hello"].is_object() {
+            return self.open(client, &step["hello"]);
+        }
+        if step["event"].is_string() {
+            return self.hear(client, step);
+        }
+        if step["device"].is_string() {
+            let link = self.live(&step["device"]);
+            let device = paneflow_host::pairing::Device::generate().unwrap();
+            self.device = Some(device.begin(link.as_str().unwrap(), "Laptop").unwrap());
+            return;
+        }
+        if let Some(paired) = step["paired"].as_bool() {
+            let home = tempfile::tempdir().unwrap();
+            let decided = self.device.take().unwrap().wait(home.path());
+            assert_eq!(decided.is_ok(), paired);
+            return;
+        }
+        if let Some(id) = step["send"].as_u64() {
+            let method = step["method"].as_str().unwrap();
+            self.methods.insert(id, method.to_owned());
+            let params = self.live(&step["params"]);
+            let control = &mut self.clients.get_mut(client).unwrap().control;
+            return control
+                .send_request_with_id(&id.to_string(), method, params)
+                .unwrap();
+        }
+        let control = &mut self.clients.get_mut(client).unwrap().control;
+        if step["welcome"].is_object() {
+            let welcome = control.welcome.clone();
+            self.compare("welcome", client, &step["welcome"], &welcome);
+            return self.learn(step, &welcome);
+        }
+        let id = step["answer"].as_u64().unwrap();
+        let method = self.methods[&id].clone();
+        let answer = control
+            .response(&id.to_string())
+            .unwrap_or_else(|error| panic!("{method} {id} has no answer: {error}"));
+        let caller = format!("{client} {id}");
+        if step["error"].is_null() && answer["error"].is_null() {
+            self.compare(&method, &caller, &step["shape"], &answer["payload"]);
+            self.learn(step, &answer["payload"]);
+        } else if step["error"] == answer["error"]["code"] {
+            self.compare(&method, &caller, &step["shape"], &answer["error"]);
+        } else {
+            self.changes.insert(format!(
+                "{caller}: {method} recorded error {}, now {answer}",
+                step["error"]
+            ));
+        }
+    }
+
+    fn finish(mut self) -> BTreeSet<String> {
+        for client in self.clients.keys().cloned().collect::<Vec<_>>() {
+            let control = &mut self.clients.get_mut(&client).unwrap().control;
+            control.call("system.ping", json!({})).unwrap();
+            control.set_timeout(Duration::from_millis(1));
+            while self.receive(&client).is_ok() {}
+        }
+        let mut recorded = self.fields.varies.clone();
+        let events = self.recording["events"].as_object().unwrap();
+        for (name, shape) in events.iter().chain(&self.fields.records) {
+            optional_fields(shape, name, &mut recorded);
+        }
+        for step in self.recording["steps"].as_array().unwrap() {
+            if let Some(id) = step["answer"].as_u64() {
+                optional_fields(&step["shape"], &self.methods[&id], &mut recorded);
+            }
+        }
+        for field in self.recording["fleeting"].as_object().unwrap().keys() {
+            assert!(recorded.remove(field), "{field} is not an optional field");
+        }
+        for field in recorded.difference(&self.fields.seen) {
+            self.changes
+                .insert(format!("{field}: the optional field never came"));
+        }
+        self.changes
+    }
+}
+
+#[cfg(windows)]
+const DECLARE: &str = r".\declare.cmd";
+#[cfg(unix)]
+const DECLARE: &str = ". ./declare.sh";
+
+#[cfg(windows)]
+fn write_declare_script(project: &Path) {
+    let script = "@echo off\r\n\
+        echo \x1b]0;recorded title\x07\r\n\
+        echo \x07\x1b]7;file:///C:/\x07\x1b]7501;state=working\x1b\\\r\n\
+        set /p wait=\r\n\
+        echo \x1b]7501;state=done\x1b\\\r\n\
+        set /p wait=\r\n\
+        exit 3\r\n";
+    std::fs::write(project.join("declare.cmd"), script).unwrap();
+}
+
+#[cfg(unix)]
+fn write_declare_script(project: &Path) {
+    let script = "printf '\\033]0;recorded title\\007\\007\\033]7;file://localhost/\\007'\n\
+        printf '\\033]7501;state=working\\007'\n\
+        read -r wait\n\
+        printf '\\033]7501;state=done\\007'\n\
+        read -r wait\n\
+        exit 3\n";
+    std::fs::write(project.join("declare.sh"), script).unwrap();
+}
+
+fn wait_for_the_configuration(server: &Server) {
+    let hello = paneflow_wire::client::hello(2, 1, None);
+    let Opened::Welcome(mut control) = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap()
+    else {
+        panic!("the server refused a revision 2 client");
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !control.call("config.status", json!({})).unwrap()["payload"]["loaded_at_ms"].is_u64() {
+        assert!(Instant::now() < deadline, "init.lua never finished loading");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn write_codex_limits(codex: &Path) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let day = codex.join("sessions/2026/12/23");
+    std::fs::create_dir_all(&day).unwrap();
+    let used = json!({
+        "type": "event_msg",
+        "payload": {"type": "token_count", "info": null, "rate_limits": {
+            "limit_id": "codex",
+            "primary": {
+                "used_percent": 12.5,
+                "window_minutes": 10_080,
+                "resets_at": now.as_secs() + 86_400,
+            },
+            "secondary": null,
+            "plan_type": "free",
+        }},
+    });
+    let rollout = day.join("rollout-2026-12-23T10-00-00-a.jsonl");
+    std::fs::write(rollout, format!("{used}\n")).unwrap();
+}
+
+#[test]
+fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_knows() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let config = json!({
+        "default_shell": shell,
+        "shell_integration": false,
+        "server": {"pairing": {"listen": ["127.0.0.1:0"]}},
+    });
+    std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
+    std::fs::write(home.path().join("init.lua"), INIT_LUA).unwrap();
+    write_declare_script(project.path());
+    let agents = tempfile::tempdir().unwrap();
+    let (codex, claude) = (agents.path().join("codex"), agents.path().join("claude"));
+    write_codex_limits(&codex);
+    let server = start_server_with(
+        home.path(),
+        &[("CODEX_HOME", &codex), ("CLAUDE_CONFIG_DIR", &claude)],
+    );
+    wait_for_the_configuration(&server);
+    let mut replay = Replay::new(&server, project.path());
+    let steps = replay.recording["steps"].as_array().unwrap().clone();
+    for step in &steps {
+        replay.step(step);
+    }
+    let changes = replay.finish();
+    assert!(
+        changes.is_empty(),
+        "the revision 2 client no longer understands the server; translate these changes in \
+         crates/paneflow-api/src/history: {changes:#?}"
+    );
+}
+
+fn revision_2_methods() -> BTreeSet<String> {
+    let history = History::shipped();
+    let catalog = paneflow_api::catalog().unwrap();
+    catalog
+        .iter()
+        .filter(|descriptor| descriptor.is_published())
+        .map(|descriptor| descriptor.spec.name)
+        .filter(|name| history.method_since(name) <= 2)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn revision_2_events() -> BTreeSet<String> {
+    let history = History::shipped();
+    let layouts = Layouts::default();
+    client_events()
+        .into_iter()
+        .filter_map(|(kind, inner)| {
+            let kind = kind.to_owned();
+            let payload = inner.map_or(json!({}), |inner| json!({"type": inner}));
+            history.down_event(&layouts, 2, EventMessage { kind, payload })
+        })
+        .map(|event| event_name(&json!({"type": event.kind, "payload": event.payload})))
+        .collect()
+}
+
+fn assert_recorded_or_explained(
+    published: &BTreeSet<String>,
+    recorded: &BTreeSet<String>,
+    never_recorded: &[(&str, &str)],
+) {
+    let explained: BTreeSet<_> = never_recorded
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    let missing: BTreeSet<_> = published.difference(recorded).cloned().collect();
+    assert_eq!(missing, explained);
+}
+
+#[test]
+fn the_recording_holds_a_success_of_every_method_and_every_event_of_revision_2() {
+    let recording: Value = serde_json::from_str(RECORDING).unwrap();
+    let steps = recording["steps"].as_array().unwrap();
+    let mut asked = HashMap::new();
+    let mut answered = BTreeSet::new();
+    let mut heard = BTreeSet::new();
+    for step in steps {
+        if let Some(id) = step["send"].as_u64() {
+            let followed = (step["method"] == "client.follow").then(|| &step["params"]["method"]);
+            let methods = [Some(&step["method"]), followed];
+            asked.insert(id, methods.map(|name| name.and_then(Value::as_str)));
+        } else if let Some(id) = step["answer"].as_u64()
+            && step["error"].is_null()
+        {
+            answered.extend(asked[&id].into_iter().flatten().map(str::to_owned));
+        } else if let Some(event) = step["event"].as_str() {
+            heard.insert(event.to_owned());
+        }
+    }
+    let frozen: BTreeSet<String> = serde_json::from_value(recording["methods"].clone()).unwrap();
+    assert_eq!(revision_2_methods(), frozen);
+    assert_recorded_or_explained(&revision_2_methods(), &answered, METHODS_WITHOUT_A_SUCCESS);
+    assert_recorded_or_explained(&revision_2_events(), &heard, EVENTS_NEVER_HEARD);
+}
+
+#[test]
+fn a_client_newer_than_the_server_speaks_the_common_revision() {
+    let home = tempfile::tempdir().unwrap();
+    let server = start_server_with(home.path(), &[]);
+    let open = |newest| {
+        let hello = paneflow_wire::client::hello(newest, 1, None);
+        match Control::open(&server.endpoint(), &hello, PATIENCE).unwrap() {
+            Opened::Welcome(control) => control,
+            _ => panic!("the server refused a client that speaks 1 to {newest}"),
+        }
+    };
+    let served = paneflow_api::history::API_REVISION;
+    let mut newer = open(served + 5);
+    assert_eq!(newer.welcome["api_revision"], served);
+    let answer = newer.call("client.keymap", json!({})).unwrap();
+    assert!(answer["payload"].is_object(), "{answer}");
+
+    let mut hello = LinkHello::new("app", "newer-client", "9");
+    hello.history = History::new(
+        1,
+        served,
+        vec![Revision {
+            added_methods: &["future.method"],
+            ..Revision::new(served + 1)
+        }],
+    )
+    .unwrap();
+    let link = Link::open(&server.endpoint(), hello, |_, _| {}).unwrap();
+    let refused = link.call("future.method", json!({}), PATIENCE).unwrap_err();
+    assert_eq!(refused.code, "revision_too_low");
+    link.close();
+
+    let mut older = open(1);
+    let refused = older.call("client.keys", json!({})).unwrap();
+    assert_eq!(refused["error"]["code"], "revision_too_low");
+}

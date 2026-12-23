@@ -1,5 +1,6 @@
 use super::*;
 use crate::host::{CellSize, HostError, validate_dimensions};
+use paneflow_api::methods::events::SURFACE_OWNER_CHANGED;
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use serde_json::json;
 
@@ -385,7 +386,7 @@ impl Surface {
                     .and_then(|c| c.alias);
                 event["surface_id"] = json!(alias);
             }
-            shared.hub.publish(&client, "surface_owner_changed", event);
+            super::publish(&shared.hub, &client, SURFACE_OWNER_CHANGED, event, None);
         }
     }
 }

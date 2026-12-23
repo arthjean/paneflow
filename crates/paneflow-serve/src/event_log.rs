@@ -4,7 +4,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use paneflow_api::methods::events::{Event, EventIds};
+use paneflow_api::history::{Layouts, SharedLayouts};
+use paneflow_api::methods::events::{Event, EventIds, is_logged_event_type};
 use serde_json::{Map, Value};
 
 pub const RING_CAPACITY: usize = 1024;
@@ -17,6 +18,7 @@ pub struct Logged {
     pub kind: String,
     pub workspace_id: Option<u64>,
     pub line: String,
+    pub layouts: Layouts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +146,7 @@ struct Inner {
     followers: Vec<Follower>,
     next_follower: u64,
     closed: bool,
+    layouts: SharedLayouts,
 }
 
 pub struct EventLog {
@@ -158,10 +161,13 @@ pub fn fresh_epoch(pid: u32, started_at_ms: u64) -> String {
 }
 
 impl EventLog {
-    pub fn new(epoch: impl Into<String>) -> Self {
+    pub fn new(epoch: impl Into<String>, layouts: SharedLayouts) -> Self {
         Self {
             epoch: epoch.into(),
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(Inner {
+                layouts,
+                ..Inner::default()
+            }),
         }
     }
 
@@ -270,6 +276,10 @@ impl EventLog {
 }
 
 fn append_locked(inner: &mut Inner, kind: &str, ids: EventIds, data: Map<String, Value>) -> u64 {
+    debug_assert!(
+        is_logged_event_type(kind),
+        "paneflow_api::methods::events does not list {kind}"
+    );
     inner.last_seq += 1;
     let seq = inner.last_seq;
     let workspace_id = ids.workspace_id;
@@ -292,6 +302,7 @@ fn append_locked(inner: &mut Inner, kind: &str, ids: EventIds, data: Map<String,
         kind: kind.to_string(),
         workspace_id,
         line,
+        layouts: inner.layouts.current(),
     });
     if inner.ring.len() >= RING_CAPACITY {
         inner.ring.pop_front();
@@ -339,7 +350,7 @@ mod tests {
 
     #[test]
     fn an_appended_event_carries_the_next_seq_a_ts_its_type_ids_and_data() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         assert_eq!(log.append("terminal.bell", session("s"), Map::new()), 1);
         let seq = log.append(
             "pane.created",
@@ -366,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_follower_with_since_replays_exactly_the_missed_events_then_receives_live_ones() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         for _ in 0..5 {
             log.append("terminal.bell", session("s"), Map::new());
         }
@@ -384,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_since_older_than_the_ring_or_another_epoch_is_evicted_with_the_current_position() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         for _ in 0..(RING_CAPACITY + 10) {
             log.append("terminal.bell", session("s"), Map::new());
         }
@@ -420,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_type_and_workspace_filter_sends_only_matching_events_with_their_log_seq() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         let filter = Filter::new(
             Some(&["terminal.*".to_string(), "pane.closed".to_string()]),
             None,
@@ -455,7 +466,7 @@ mod tests {
 
     #[test]
     fn a_follower_more_than_eight_mebibytes_behind_is_dropped_and_others_keep_receiving() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         let stalled = log.follow(None, None, Filter::default()).unwrap();
         let reading = log.follow(None, None, Filter::default()).unwrap();
         let payload = "x".repeat(32 * 1024);
@@ -479,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_closed_log_ends_every_stream() {
-        let log = EventLog::new("e");
+        let log = EventLog::new("e", SharedLayouts::default());
         let subscription = log.follow(None, None, Filter::default()).unwrap();
         log.close();
         assert!(matches!(

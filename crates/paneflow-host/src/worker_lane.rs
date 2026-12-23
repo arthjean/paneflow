@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use paneflow_api::Principal;
+use paneflow_api::history::Layouts;
 use paneflow_peer::PeerIdentity;
 use serde_json::Value;
 
@@ -43,7 +44,21 @@ pub struct TeamSplit<'a> {
     pub cwd: Option<String>,
 }
 
-pub type FrameSink = Box<dyn FnMut(Value) -> bool + Send>;
+pub struct Frame {
+    pub value: Value,
+    pub layouts: Option<Layouts>,
+}
+
+impl From<Value> for Frame {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            layouts: None,
+        }
+    }
+}
+
+pub type FrameSink = Box<dyn FnMut(Frame) -> bool + Send>;
 
 #[derive(Debug, PartialEq)]
 pub enum BindingOutcome {
@@ -66,6 +81,8 @@ pub enum BindingRequest<'a> {
 
 pub trait WorkerLane: Send + Sync {
     fn save_layout(&self) -> Result<(), String>;
+
+    fn layouts(&self) -> Layouts;
 
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;
 

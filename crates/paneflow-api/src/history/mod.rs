@@ -1,4 +1,8 @@
+mod layouts;
+
 use serde_json::Value;
+
+pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
 pub const API_REVISION: u32 = 2;
 pub const API_MIN_REVISION: u32 = 1;
@@ -14,15 +18,48 @@ const FLOATING_OPS: &[&str] = &[
     "close_layer",
 ];
 
-pub type Rewrite = fn(&str, Value) -> Value;
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventMessage {
+    pub kind: String,
+    pub payload: Value,
+}
+
+pub type Rewrite = fn(&Layouts, &str, Value) -> Value;
+pub type EventRewrite = fn(&Layouts, EventMessage) -> Option<EventMessage>;
+pub type Requires = fn(&str, &Value) -> bool;
 
 #[derive(Clone, Copy)]
 pub struct Revision {
     pub number: u32,
     pub added_methods: &'static [&'static str],
+    pub added_events: &'static [&'static str],
+    pub requires: Requires,
     pub up: Rewrite,
     pub down_result: Rewrite,
-    pub down_event: Rewrite,
+    pub down_error_data: Rewrite,
+    pub down_event: EventRewrite,
+}
+
+impl Revision {
+    pub const fn new(number: u32) -> Self {
+        Self {
+            number,
+            added_methods: &[],
+            added_events: &[],
+            requires: |_, _| false,
+            up: unchanged,
+            down_result: unchanged,
+            down_error_data: unchanged,
+            down_event: |_, event| Some(event),
+        }
+    }
+
+    fn adds_event(&self, event: &EventMessage) -> bool {
+        let followed = event.payload.get("type").and_then(Value::as_str);
+        std::iter::once(event.kind.as_str())
+            .chain(followed)
+            .any(|name| self.added_events.contains(&name))
+    }
 }
 
 impl std::fmt::Debug for Revision {
@@ -31,12 +68,26 @@ impl std::fmt::Debug for Revision {
             .debug_struct("Revision")
             .field("number", &self.number)
             .field("added_methods", &self.added_methods)
+            .field("added_events", &self.added_events)
             .finish_non_exhaustive()
     }
 }
 
-pub fn unchanged(_: &str, value: Value) -> Value {
+fn unchanged(_: &Layouts, _: &str, value: Value) -> Value {
     value
+}
+
+fn uses_floating_panes(method: &str, payload: &Value) -> bool {
+    let is_floating_op = |value: &Value| {
+        value["op"]
+            .as_str()
+            .is_some_and(|op| FLOATING_OPS.contains(&op))
+    };
+    method == "layout.apply"
+        && (is_floating_op(&payload["op"])
+            || payload["ops"]
+                .as_array()
+                .is_some_and(|ops| ops.iter().any(is_floating_op)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,11 +139,9 @@ impl History {
             min: API_MIN_REVISION,
             base: 1,
             revisions: vec![Revision {
-                number: FLOATING_PANES_REVISION,
                 added_methods: &["sandbox.trust_folder", "client.keys"],
-                up: unchanged,
-                down_result: unchanged,
-                down_event: unchanged,
+                requires: uses_floating_panes,
+                ..Revision::new(FLOATING_PANES_REVISION)
             }],
         }
     }
@@ -149,20 +198,19 @@ impl History {
     }
 
     pub fn request_since(&self, method: &str, payload: &Value) -> u32 {
-        let is_floating_op = |value: &Value| {
-            value["op"]
-                .as_str()
-                .is_some_and(|op| FLOATING_OPS.contains(&op))
-        };
-        if method == "layout.apply"
-            && (is_floating_op(&payload["op"])
-                || payload["ops"]
-                    .as_array()
-                    .is_some_and(|ops| ops.iter().any(is_floating_op)))
-        {
-            return FLOATING_PANES_REVISION;
-        }
-        self.method_since(method)
+        let followed = (method == "client.follow")
+            .then(|| payload["method"].as_str())
+            .flatten();
+        self.revisions
+            .iter()
+            .filter(|revision| (revision.requires)(method, payload))
+            .map(|revision| revision.number)
+            .chain(followed.map(|stream| self.method_since(stream)))
+            .fold(self.method_since(method), u32::max)
+    }
+
+    pub fn translates(&self, revision: u32) -> bool {
+        revision < self.newest()
     }
 
     fn above(&self, revision: u32) -> impl DoubleEndedIterator<Item = &Revision> {
@@ -171,20 +219,35 @@ impl History {
             .filter(move |candidate| candidate.number > revision)
     }
 
-    pub fn up(&self, from: u32, method: &str, payload: Value) -> Value {
-        self.above(from)
-            .fold(payload, |payload, revision| (revision.up)(method, payload))
-    }
-
-    pub fn down_result(&self, to: u32, method: &str, result: Value) -> Value {
-        self.above(to).rev().fold(result, |result, revision| {
-            (revision.down_result)(method, result)
+    pub fn up(&self, layouts: &Layouts, from: u32, method: &str, payload: Value) -> Value {
+        self.above(from).fold(payload, |payload, revision| {
+            (revision.up)(layouts, method, payload)
         })
     }
 
-    pub fn down_event(&self, to: u32, event_type: &str, payload: Value) -> Value {
-        self.above(to).rev().fold(payload, |payload, revision| {
-            (revision.down_event)(event_type, payload)
+    pub fn down_result(&self, layouts: &Layouts, to: u32, method: &str, result: Value) -> Value {
+        self.above(to).rev().fold(result, |result, revision| {
+            (revision.down_result)(layouts, method, result)
+        })
+    }
+
+    pub fn down_error_data(&self, layouts: &Layouts, to: u32, method: &str, data: Value) -> Value {
+        self.above(to).rev().fold(data, |data, revision| {
+            (revision.down_error_data)(layouts, method, data)
+        })
+    }
+
+    pub fn down_event(
+        &self,
+        layouts: &Layouts,
+        to: u32,
+        event: EventMessage,
+    ) -> Option<EventMessage> {
+        self.above(to).rev().try_fold(event, |event, revision| {
+            if revision.adds_event(&event) {
+                return None;
+            }
+            (revision.down_event)(layouts, event)
         })
     }
 }
@@ -203,7 +266,14 @@ mod tests {
         value
     }
 
-    fn renames_label_to_title(method: &str, payload: Value) -> Value {
+    fn event(kind: &str, payload: Value) -> EventMessage {
+        EventMessage {
+            kind: kind.to_string(),
+            payload,
+        }
+    }
+
+    fn renames_label_to_title(_: &Layouts, method: &str, payload: Value) -> Value {
         if method == "demo.rename" {
             rename("label", "title", payload)
         } else {
@@ -211,20 +281,33 @@ mod tests {
         }
     }
 
-    fn renames_title_to_label(method: &str, value: Value) -> Value {
-        if method == "demo.rename" || method == "demo_renamed" {
+    fn renames_title_to_label(_: &Layouts, method: &str, value: Value) -> Value {
+        if method == "demo.rename" {
             rename("title", "label", value)
         } else {
             value
         }
     }
 
-    fn renames_title_to_name(method: &str, payload: Value) -> Value {
+    fn renames_title_to_name(_: &Layouts, method: &str, payload: Value) -> Value {
         if method == "demo.rename" {
             rename("title", "name", payload)
         } else {
             payload
         }
+    }
+
+    fn calls_the_event_by_its_old_name(
+        layouts: &Layouts,
+        message: EventMessage,
+    ) -> Option<EventMessage> {
+        if message.kind != "demo.titled" {
+            return Some(message);
+        }
+        Some(event(
+            "demo.labeled",
+            renames_title_to_label(layouts, "demo.rename", message.payload),
+        ))
     }
 
     fn two_shape_changes() -> History {
@@ -233,18 +316,17 @@ mod tests {
             1,
             vec![
                 Revision {
-                    number: 2,
                     added_methods: &["demo.added"],
+                    added_events: &["demo.appeared"],
                     up: renames_label_to_title,
                     down_result: renames_title_to_label,
-                    down_event: renames_title_to_label,
+                    down_error_data: renames_title_to_label,
+                    down_event: calls_the_event_by_its_old_name,
+                    ..Revision::new(2)
                 },
                 Revision {
-                    number: 3,
-                    added_methods: &[],
                     up: renames_title_to_name,
-                    down_result: unchanged,
-                    down_event: unchanged,
+                    ..Revision::new(3)
                 },
             ],
         )
@@ -295,46 +377,59 @@ mod tests {
     #[test]
     fn rewrites_apply_each_revision_in_order_up_and_in_reverse_down() {
         let history = two_shape_changes();
+        let layouts = Layouts::default();
+        let up = |from, payload| history.up(&layouts, from, "demo.rename", payload);
+        assert_eq!(up(1, json!({"label": "x"})), json!({"name": "x"}));
+        assert_eq!(up(2, json!({"title": "x"})), json!({"name": "x"}));
+        assert_eq!(up(3, json!({"name": "x"})), json!({"name": "x"}));
         assert_eq!(
-            history.up(1, "demo.rename", json!({"label": "x"})),
-            json!({"name": "x"})
-        );
-        assert_eq!(
-            history.up(2, "demo.rename", json!({"title": "x"})),
-            json!({"name": "x"})
-        );
-        assert_eq!(
-            history.up(3, "demo.rename", json!({"name": "x"})),
-            json!({"name": "x"})
-        );
-        assert_eq!(
-            history.down_result(1, "demo.rename", json!({"title": "x"})),
+            history.down_result(&layouts, 1, "demo.rename", json!({"title": "x"})),
             json!({"label": "x"})
         );
         assert_eq!(
-            history.down_event(1, "demo_renamed", json!({"title": "x"})),
+            history.down_error_data(&layouts, 1, "demo.rename", json!({"title": "x"})),
             json!({"label": "x"})
         );
+        let titled = event("demo.titled", json!({"title": "x"}));
         assert_eq!(
-            history.down_event(3, "demo_renamed", json!({"title": "x"})),
-            json!({"title": "x"})
+            history.down_event(&layouts, 1, titled.clone()),
+            Some(event("demo.labeled", json!({"label": "x"})))
+        );
+        assert_eq!(
+            history.down_event(&layouts, 3, titled.clone()),
+            Some(titled)
         );
         assert_eq!(history.method_since("demo.added"), 2);
     }
 
     #[test]
+    fn an_event_added_later_stays_hidden_however_it_is_delivered() {
+        let history = two_shape_changes();
+        let layouts = Layouts::default();
+        for message in [
+            event("demo.appeared", json!({})),
+            event("events.follow", json!({"type": "demo.appeared"})),
+            event("surface_event", json!({"type": "demo.appeared"})),
+        ] {
+            assert_eq!(history.down_event(&layouts, 1, message.clone()), None);
+            assert_eq!(
+                history.down_event(&layouts, 2, message.clone()),
+                Some(message)
+            );
+        }
+    }
+
+    #[test]
+    fn following_a_stream_needs_the_revision_that_added_the_stream() {
+        let history = two_shape_changes();
+        let since =
+            |stream: &str| history.request_since("client.follow", &json!({"method": stream}));
+        assert_eq!(since("demo.added"), 2);
+        assert_eq!(since("events.follow"), 1);
+    }
+
+    #[test]
     fn a_history_whose_revisions_skip_a_number_is_refused() {
-        let skipped = History::new(
-            1,
-            1,
-            vec![Revision {
-                number: 3,
-                added_methods: &[],
-                up: unchanged,
-                down_result: unchanged,
-                down_event: unchanged,
-            }],
-        );
-        assert!(skipped.is_err());
+        assert!(History::new(1, 1, vec![Revision::new(3)]).is_err());
     }
 }

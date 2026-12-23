@@ -15,6 +15,7 @@ mod legacy_mcp_upgrade;
 mod pane_authorization;
 mod prompt_conformance;
 mod prompt_tokens;
+mod revision_translation;
 mod sandbox_inheritance;
 mod sandboxed_pane_endpoint;
 mod worker_agent_actions;

@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::PoisonError;
 
+use paneflow_api::methods::events::HOSTS_CHANGED;
 use paneflow_api::methods::hosts::{
     ADDRESS_MARK, Host, HostList, LABEL_MAX_CHARS, PAIRED_PREFIX, PutParams, RemoveParams,
     labels_match, paired_endpoint, remote_endpoint,
@@ -156,7 +157,7 @@ impl ControlShared {
             }
             paneflow_home::write_atomically(&path, &bytes).map_err(storage_error)?;
             self.hub
-                .broadcast("hosts_changed", &json!({"hash":list.hash}));
+                .broadcast(HOSTS_CHANGED, &json!({"hash":list.hash}));
         }
         result["hash"] = Value::String(list.hash);
         Ok(result)

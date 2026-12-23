@@ -803,6 +803,14 @@ impl SessionHost {
         )
     }
 
+    pub fn speak(&self, history: paneflow_api::history::History) -> bool {
+        self.control_shared
+            .set(Arc::new(crate::server::api_lane::ControlShared::speaking(
+                history,
+            )))
+            .is_ok()
+    }
+
     #[cfg(test)]
     pub(crate) fn install_control_shared(
         &self,

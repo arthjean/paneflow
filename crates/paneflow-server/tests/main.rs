@@ -45,6 +45,7 @@ mod program_resume_launch;
 mod program_resume_windows;
 mod protocol_listeners;
 mod public_api;
+mod recorded_client;
 #[path = "../../paneflow-host/tests/restore_burst.rs"]
 mod restore_burst;
 #[path = "../../paneflow-host/tests/sandboxed_pane.rs"]
