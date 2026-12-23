@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::command::{GitProfile, git};
+use crate::snapshot::write_private_file;
 
 const WORKTREES: &str = "worktrees";
 
@@ -58,8 +59,7 @@ impl PrivateConfig {
             !(adds_a_worktree && setting.of_one_worktree)
                 || crate::hardening::is_sparse_checkout_setting(&setting.key)
         }))?;
-        let root = crate::snapshot::scratch_path("config").map_err(Error::other)?;
-        std::fs::create_dir(&root)?;
+        let root = crate::snapshot::private_scratch_folder("config")?;
         let root = crate::repo::canonicalize_or(&root);
         let view = root.join(
             if layout.common_dir.file_name() == Some(OsStr::new(".git")) {
@@ -77,7 +77,7 @@ impl PrivateConfig {
             only_reads: layout.only_reads,
         };
         std::fs::create_dir(&private.view)?;
-        std::fs::write(private.config(), &private.written)?;
+        write_private_file(&private.config(), private.written.as_bytes())?;
         if !layout.bare {
             private.copy("HEAD")?;
         }
@@ -114,7 +114,7 @@ impl PrivateConfig {
 
     pub(crate) fn keep(&self, name: &str, contents: &[u8]) -> IoResult<PathBuf> {
         let copy = self.root.join(name);
-        std::fs::write(&copy, contents)?;
+        write_private_file(&copy, contents)?;
         Ok(copy)
     }
 
@@ -124,7 +124,7 @@ impl PrivateConfig {
 
     fn copy(&self, name: &str) -> IoResult<()> {
         match paneflow_home::read_regular_capped(&self.common_dir.join(name), COPIED_FILE_CAP) {
-            Ok(bytes) => std::fs::write(self.view.join(name), bytes),
+            Ok(bytes) => write_private_file(&self.view.join(name), &bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
@@ -159,7 +159,7 @@ impl PrivateConfig {
             return Ok(());
         }
         let before = self.root.join("written");
-        std::fs::write(&before, &self.written).map_err(|error| error.to_string())?;
+        write_private_file(&before, self.written.as_bytes()).map_err(|error| error.to_string())?;
         let known = tracking_in(&before)?;
         for (key, value) in tracking_in(&self.config())?.difference(&known) {
             config_file(&self.common_dir.join("config"), &["--add", key, value])?;
@@ -179,7 +179,7 @@ impl Drop for PrivateConfig {
     }
 }
 
-fn printed(path: &Path) -> Vec<u8> {
+pub(crate) fn printed(path: &Path) -> Vec<u8> {
     let mut text = path.as_os_str().as_encoded_bytes().to_vec();
     if cfg!(windows) {
         for byte in &mut text {
@@ -191,7 +191,7 @@ fn printed(path: &Path) -> Vec<u8> {
     text
 }
 
-fn replace_all(text: &mut Vec<u8>, from: &[u8], to: &[u8]) {
+pub(crate) fn replace_all(text: &mut Vec<u8>, from: &[u8], to: &[u8]) {
     let mut start = 0;
     while let Some(found) = text[start..]
         .windows(from.len())
@@ -219,7 +219,7 @@ pub(crate) fn config_file(file: &Path, args: &[&str]) -> Result<Vec<u8>, String>
     }
 }
 
-fn tracking_in(file: &Path) -> Result<BTreeSet<(String, String)>, String> {
+pub(crate) fn tracking_in(file: &Path) -> Result<BTreeSet<(String, String)>, String> {
     let listed = config_file(file, &["--list", "-z"])?;
     Ok(String::from_utf8_lossy(&listed)
         .split('\0')
@@ -229,7 +229,7 @@ fn tracking_in(file: &Path) -> Result<BTreeSet<(String, String)>, String> {
         .collect())
 }
 
-fn rendered<'a>(settings: impl Iterator<Item = &'a Setting>) -> IoResult<String> {
+pub(crate) fn rendered<'a>(settings: impl Iterator<Item = &'a Setting>) -> IoResult<String> {
     let mut text = String::new();
     for Setting { key, value, .. } in settings {
         let unusable = || {
@@ -276,12 +276,20 @@ pub(crate) fn unlink_directory(link: &Path) -> IoResult<()> {
 
 #[cfg(windows)]
 pub(crate) fn link_directory(target: &Path, link: &Path) -> IoResult<()> {
+    std::fs::create_dir(link)?;
+    turn_into_a_link(link, target).inspect_err(|_| {
+        let _ = std::fs::remove_dir(link);
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn turn_into_a_link(folder: &Path, target: &Path) -> IoResult<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::os::windows::io::AsRawHandle as _;
 
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
@@ -324,11 +332,10 @@ pub(crate) fn link_directory(target: &Path, link: &Path) -> IoResult<()> {
     }
     let size = u32::try_from(point.len()).map_err(too_long)?;
 
-    std::fs::create_dir(link)?;
     let folder = std::fs::OpenOptions::new()
-        .write(true)
+        .access_mode(FILE_WRITE_ATTRIBUTES)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(link)?;
+        .open(folder)?;
     let mut returned = 0;
     let linked = unsafe {
         DeviceIoControl(

@@ -21,6 +21,9 @@ const RAN: &str = "ran-by-the-action";
 const REFUSED: &str = "not available to a sandboxed pane";
 const WRITE_FROM_INSIDE: &str = "write a file from inside the sandbox";
 const LINK_FROM_INSIDE: &str = "link a folder from inside the sandbox";
+const SWAP_FROM_INSIDE: &str = "swap folders for links from inside the sandbox";
+const SWAPPING_STOPS: &str = "swapping-stops";
+const SWAPS: &str = "swaps";
 const SWITCHED_REPO: &str = "PANEFLOW_TEST_SWITCHED_REPO";
 const SWITCHED: &str = "switched to the branch";
 const PROBED: &str = "folders-claude-was-started-for";
@@ -85,19 +88,23 @@ fn session_bound_to(view: &Value, surface: u64) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn link_folder(link: &Path, target: &Path) {
+fn try_to_link_folder(link: &Path, target: &Path) -> bool {
     let made = Command::new("cmd.exe")
         .args(["/d", "/c", "mklink", "/J"])
         .args([link, target])
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    made.status.success()
 }
 
 #[cfg(unix)]
+fn try_to_link_folder(link: &Path, target: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
 fn link_folder(link: &Path, target: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
+    assert!(try_to_link_folder(link, target), "{link:?}");
 }
 
 #[cfg(windows)]
@@ -120,6 +127,71 @@ fn rights_were_granted_on(folder: &Path) -> bool {
 #[cfg(unix)]
 fn rights_were_granted_on(_folder: &Path) -> bool {
     false
+}
+
+fn put_back(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            put_back(&entry.path(), &target)?;
+        } else {
+            std::fs::rename(entry.path(), target)?;
+        }
+    }
+    std::fs::remove_dir(from)
+}
+
+fn swap_folders_for_links(git_dir: &Path, target: &Path, dir: &Path) {
+    let aside = dir.join("aside");
+    let mut swaps = 0;
+    let names = [
+        PathBuf::from("worktrees"),
+        Path::new("refs").join("heads"),
+        PathBuf::from("logs"),
+        PathBuf::from("refs"),
+    ];
+    for name in names.iter().cycle() {
+        if dir.join(SWAPPING_STOPS).exists() {
+            break;
+        }
+        let folder = git_dir.join(name);
+        if std::fs::rename(&folder, &aside).is_err() {
+            continue;
+        }
+        if try_to_link_folder(&folder, &target.join(name)) {
+            swaps += 1;
+            std::thread::sleep(Duration::from_millis(swaps % 7 * 5));
+            wait_for("the end of the link", || {
+                std::fs::remove_dir(&folder)
+                    .or_else(|_| std::fs::remove_file(&folder))
+                    .ok()
+            });
+        }
+        wait_for("the return of the folder", || {
+            put_back(&aside, &folder).ok()
+        });
+        std::thread::sleep(Duration::from_millis(swaps % 5 * 400));
+    }
+    std::fs::write(dir.join(SWAPS), swaps.to_string()).unwrap();
+}
+
+fn files_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_in(&path));
+            found.insert(path, Vec::new());
+        } else {
+            let contents = std::fs::read(&path).unwrap();
+            found.insert(path, contents);
+        }
+    }
+    found
 }
 
 fn relay_command() -> String {
@@ -199,6 +271,12 @@ fn relay_from_inside_the_sandbox() {
                 Path::new(asked["params"]["link"].as_str().unwrap()),
                 Path::new(asked["params"]["target"].as_str().unwrap()),
             );
+            json!({"result": {}})
+        } else if method == SWAP_FROM_INSIDE {
+            let git_dir = PathBuf::from(asked["params"]["git_dir"].as_str().unwrap());
+            let target = PathBuf::from(asked["params"]["target"].as_str().unwrap());
+            let dir = dir.clone();
+            std::thread::spawn(move || swap_folders_for_links(&git_dir, &target, &dir));
             json!({"result": {}})
         } else if let Some(address) = asked["address"].as_str() {
             call_over_the_network(address, method, &asked["params"])
@@ -1537,4 +1615,92 @@ fn a_server_given_its_home_runs_no_hook_of_a_repository_a_sandboxed_pane_can_wri
 
     assert_eq!(bench.recorded_worktrees().len(), 1);
     assert!(!ran.exists());
+}
+
+#[test]
+fn a_worktree_is_created_beside_an_open_sandboxed_pane_that_swaps_folders_meanwhile() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let repo = bench.pane_dir.path().join("repo");
+    let git_dir = repo.join(".git");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let first = text_of(&bench.outside.path().join("first"));
+    git(&repo, &["worktree", "add", "-q", "--detach", &first]);
+    let pane = bench.open_sandboxed_pane();
+    let ran = bench.outside.path().join("ran-by-the-pane");
+    let command = format!("echo ran >> '{}'", text_of(&ran).replace('\\', "/"));
+    let clean = std::fs::read_to_string(git_dir.join("config")).unwrap();
+    let planted = format!(
+        "{clean}\tfsmonitor = \"{command}\"\n[hook \"planted\"]\n\tcommand = {command}\n\tevent = post-checkout\n\tevent = reference-transaction\n"
+    );
+    pane.write(&git_dir.join("config"), &planted);
+    let target = bench.outside.path().join("target");
+    for name in ["worktrees", "refs/heads", "logs"] {
+        std::fs::create_dir_all(target.join(name)).unwrap();
+    }
+    let untouched = files_in(&target);
+    let create = |branch: &str| {
+        bench.try_as_window(
+            "workspace.up",
+            json!({"name": branch, "panes": [{
+                "cwd": repo,
+                "worktree": {"branch": branch},
+                "command": shell(),
+            }]}),
+        )
+    };
+
+    let swapping = pane.call(
+        SWAP_FROM_INSIDE,
+        json!({"git_dir": git_dir, "target": target}),
+    );
+    assert!(swapping["result"].is_object(), "{swapping}");
+    let raced: Vec<_> = (0..6)
+        .map(|number| create(&format!("feat/{number}")).map_err(|error| error.to_string()))
+        .collect();
+    pane.write(&pane.dir.join(SWAPPING_STOPS), "");
+    let swaps: usize = wait_for("the last swap", || {
+        std::fs::read_to_string(pane.dir.join(SWAPS))
+            .ok()?
+            .parse()
+            .ok()
+    });
+    let made = raced.iter().filter(|made| made.is_ok()).count();
+    eprintln!("{swaps} swaps by the pane, {made} of 6 created: {raced:?}");
+
+    assert!(swaps > 0);
+    assert_eq!(files_in(&target), untouched);
+    create("quiet").unwrap();
+    assert!(
+        !ran.exists(),
+        "a command of the pane ran outside its sandbox"
+    );
+    let recorded = bench.recorded_worktrees();
+    assert_eq!(recorded.len(), made + 1, "{recorded:?}");
+    pane.write(&git_dir.join("config"), &clean);
+    git(&repo, &["fsck", "--strict"]);
+    for (branch, path) in &recorded {
+        assert_eq!(
+            std::fs::read_to_string(path.join("a.txt"))
+                .unwrap()
+                .trim_end(),
+            "a"
+        );
+        git(path, &["diff", "--quiet", "HEAD"]);
+        git(
+            path,
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("refs/heads/{branch}"),
+            ],
+        );
+    }
 }

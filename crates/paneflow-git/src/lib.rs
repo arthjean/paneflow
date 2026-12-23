@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod beside;
 pub mod command;
 pub mod confinement;
 pub mod counters;
@@ -14,6 +15,7 @@ pub mod directory_env;
 )]
 pub mod fixture;
 pub mod hardening;
+mod held;
 mod private_config;
 mod raw_diff;
 pub mod repo;

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::worktree;
@@ -34,6 +34,7 @@ pub struct Plan {
     pub setup: Option<String>,
     pub setup_timeout: Duration,
     pub teardown: String,
+    branch_made_at: OnceLock<String>,
 }
 
 impl Plan {
@@ -60,7 +61,12 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
     let git_dir = crate::repo::find_git_dir(&cwd).ok_or_else(|| {
         format!("pane {idx}: cwd '{cwd}' is not inside a git repository (required by `worktree`)")
     })?;
-    let (repo_root, _) = crate::repo::resolve_repo_root(&git_dir);
+    let restricted = crate::hardening::common_dir_of_a_restricted(Path::new(&cwd))
+        .map_err(|error| format!("pane {idx}: {error}"))?;
+    let repo_root = match restricted {
+        Some(common_dir) => common_dir.parent().map(Path::to_path_buf),
+        None => crate::repo::resolve_repo_root(&git_dir).0,
+    };
     let repo_root = repo_root
         .ok_or_else(|| format!("pane {idx}: cannot resolve the repository root from '{cwd}'"))?;
     let legacy_path = worktree::worktree_dir(&repo_root, branch);
@@ -115,6 +121,7 @@ pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {
             .teardown
             .clone()
             .unwrap_or_else(|| "auto".to_string()),
+        branch_made_at: OnceLock::new(),
     })
 }
 
@@ -243,9 +250,9 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
     let Some(create_branch) = plan.create else {
         return Ok(notices);
     };
-    let hold = crate::work_tree::hold(&plan.repo_root, &plan.path)
+    let hold = crate::work_tree::hold_for_a_new_worktree(&plan.repo_root, &plan.path)
         .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
-    worktree::add_held_worktree(
+    let commit = worktree::add_held_worktree(
         &hold,
         &plan.repo_root,
         &plan.branch,
@@ -253,9 +260,12 @@ pub fn execute(plan: &Plan) -> Result<Vec<String>, String> {
         plan.base.as_deref(),
     )
     .map_err(|e| format!("pane {}: {e}", plan.pane_idx))?;
+    if let Some(commit) = commit.filter(|_| create_branch) {
+        let _ = plan.branch_made_at.set(commit);
+    }
 
     if plan.copy_env {
-        let outcome = worktree::copy_include_files(hold.repository(), hold.work_tree());
+        let outcome = worktree::copy_included_files(&hold);
         if !outcome.copied.is_empty() {
             notices.push(format!(
                 "pane {}: copied {} into {}",
@@ -296,10 +306,9 @@ pub fn execute_all<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Result<Prep
             Ok(notices) => prepared.notices.extend(notices),
             Err(error) => {
                 let created: Vec<&Plan> = prepared.created.iter().collect();
-                for notice in rollback(&created) {
-                    log::warn!("{notice}");
-                }
-                return Err(error);
+                let mut reasons = vec![error];
+                reasons.extend(rollback(&created));
+                return Err(reasons.join("; "));
             }
         }
         if plan.creates_worktree() {
@@ -390,6 +399,21 @@ pub fn rollback(plans: &[&Plan]) -> Vec<String> {
                 plan.path.display()
             ));
         }
+        if plan.create != Some(true) {
+            continue;
+        }
+        let deleted = match plan.branch_made_at.get() {
+            Some(commit) => {
+                crate::beside::delete_untouched_branch(&plan.repo_root, &plan.branch, commit)
+            }
+            None => Err("Paneflow does not know the commit it gave it".to_string()),
+        };
+        if let Err(reason) = deleted {
+            notices.push(format!(
+                "pane {}: the new branch '{}' is left ({reason})",
+                plan.pane_idx, plan.branch
+            ));
+        }
     }
     notices
 }
@@ -443,6 +467,7 @@ mod tests {
             setup: None,
             setup_timeout: Duration::from_secs(1),
             teardown: "auto".to_string(),
+            branch_made_at: OnceLock::new(),
         }
     }
 
@@ -511,6 +536,7 @@ mod tests {
             setup: None,
             setup_timeout: Duration::from_secs(1),
             teardown: "auto".to_string(),
+            branch_made_at: OnceLock::new(),
         };
         let mut plans = vec![Some(colliding(0, branch_a)), Some(colliding(1, branch_b))];
 

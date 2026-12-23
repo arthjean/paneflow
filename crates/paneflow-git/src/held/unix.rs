@@ -1,0 +1,293 @@
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+
+use super::{failed, refused};
+
+const FILE_MODE: libc::c_uint = 0o666;
+
+const OWNER_ONLY: libc::c_uint = 0o600;
+
+const EVERY_PERMISSION: u32 = 0o7777;
+
+const FOLDER_MODE: libc::mode_t = 0o777;
+
+#[cfg(target_os = "macos")]
+const ONLY_ITS_PLACE: libc::c_int = 0;
+
+#[cfg(not(target_os = "macos"))]
+const ONLY_ITS_PLACE: libc::c_int = libc::O_PATH;
+
+const A_FOLDER: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+
+const TO_CREATE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+
+#[derive(Debug)]
+pub(crate) struct Folder {
+    handle: File,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
+pub(crate) struct NewFile {
+    handle: File,
+    path: PathBuf,
+}
+
+impl NewFile {
+    pub(crate) fn file(&self) -> &File {
+        &self.handle
+    }
+}
+
+impl Folder {
+    pub(crate) fn at(path: &Path) -> io::Result<Self> {
+        Self::to_write_in(path)?.ok_or_else(|| refused(path, "leads to another folder"))
+    }
+
+    pub(crate) fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(ONLY_ITS_PLACE | A_FOLDER)
+            .open(path);
+        let is_a_link_now = opened
+            .as_ref()
+            .is_err_and(|error| matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)));
+        if is_a_link_now {
+            return Ok(None);
+        }
+        let folder = Self {
+            handle: opened.map_err(|error| failed(path, &error))?,
+            path: path.to_path_buf(),
+        };
+        Ok((folder.final_path()? == path).then_some(folder))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn final_path(&self) -> io::Result<PathBuf> {
+        std::fs::read_link(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn final_path(&self) -> io::Result<PathBuf> {
+        let mut path = vec![0_u8; libc::PATH_MAX as usize];
+        let folder = self.handle.as_raw_fd();
+        if unsafe { libc::fcntl(folder, libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+            return Err(failed(&self.path, &io::Error::last_os_error()));
+        }
+        let length = path
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(path.len());
+        Ok(OsStr::from_bytes(&path[..length]).into())
+    }
+
+    pub(crate) fn folder(&self, name: &OsStr) -> io::Result<Self> {
+        let path = self.path.join(name);
+        let handle = open(&self.handle, name, ONLY_ITS_PLACE | A_FOLDER, 0)
+            .map_err(|error| failed(&path, &error))?;
+        Ok(Self { handle, path })
+    }
+
+    pub(crate) fn new_folder(&self, name: &OsStr) -> io::Result<Self> {
+        let path = self.path.join(name);
+        let named = c_name(name).map_err(|error| failed(&path, &error))?;
+        let made = unsafe { libc::mkdirat(self.handle.as_raw_fd(), named.as_ptr(), FOLDER_MODE) };
+        if made != 0 {
+            return Err(failed(&path, &io::Error::last_os_error()));
+        }
+        self.folder(name)
+    }
+
+    pub(crate) fn file(&self, name: &OsStr) -> io::Result<File> {
+        let file = self.to_read(name)?;
+        if !file.metadata()?.is_file() {
+            return Err(refused(&self.path.join(name), "is not a file"));
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn to_read(&self, name: &OsStr) -> io::Result<File> {
+        open(&self.handle, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)
+            .map_err(|error| failed(&self.path.join(name), &error))
+    }
+
+    pub(crate) fn metadata_of(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
+        match self.to_read(name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            opened => opened?.metadata().map(Some),
+        }
+    }
+
+    pub(crate) fn new_private_file(&self, name: &OsStr) -> io::Result<NewFile> {
+        self.new_empty_file(name, OWNER_ONLY)
+    }
+
+    fn new_empty_file(&self, name: &OsStr, mode: libc::c_uint) -> io::Result<NewFile> {
+        let path = self.path.join(name);
+        let handle =
+            open(&self.handle, name, TO_CREATE, mode).map_err(|error| failed(&path, &error))?;
+        Ok(NewFile { handle, path })
+    }
+
+    pub(crate) fn new_file_like(
+        &self,
+        name: &OsStr,
+        contents: &[u8],
+        existing: &Metadata,
+    ) -> io::Result<NewFile> {
+        let file = self.new_private_file(name)?;
+        let permissions = Permissions::from_mode(existing.mode() & EVERY_PERMISSION);
+        let ready = file
+            .handle
+            .set_permissions(permissions)
+            .map_err(|error| failed(&file.path, &error));
+        self.filled(file, ready, contents)
+    }
+
+    pub(crate) fn new_file(&self, name: &OsStr, contents: &[u8]) -> io::Result<NewFile> {
+        let file = self.new_empty_file(name, FILE_MODE)?;
+        self.filled(file, Ok(()), contents)
+    }
+
+    fn filled(&self, file: NewFile, ready: io::Result<()>, contents: &[u8]) -> io::Result<NewFile> {
+        let written = ready.and_then(|()| {
+            (&file.handle)
+                .write_all(contents)
+                .map_err(|error| failed(&file.path, &error))
+        });
+        if let Err(error) = written {
+            let _ = self.discard(&file);
+            return Err(error);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn publish(
+        &self,
+        file: &NewFile,
+        name: &OsStr,
+        in_place_of_another: bool,
+    ) -> io::Result<()> {
+        let folder = self.handle.as_raw_fd();
+        let from = c_name(file.path.file_name().unwrap_or_default())?;
+        let to = c_name(name)?;
+        let done = unsafe {
+            if in_place_of_another {
+                libc::renameat(folder, from.as_ptr(), folder, to.as_ptr())
+            } else {
+                libc::linkat(folder, from.as_ptr(), folder, to.as_ptr(), 0)
+            }
+        };
+        if done != 0 {
+            let error = io::Error::last_os_error();
+            return Err(failed(&self.path.join(name), &error));
+        }
+        if !in_place_of_another {
+            let _ = self.discard(file);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discard(&self, file: &NewFile) -> io::Result<()> {
+        self.unlink(file.path.file_name().unwrap_or_default(), 0)
+    }
+
+    pub(crate) fn delete_file_holding(&self, name: &OsStr, contents: &[u8]) -> io::Result<bool> {
+        let file = match self.file(name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            opened => opened?,
+        };
+        let mut found = Vec::new();
+        let most = u64::try_from(contents.len()).unwrap_or(u64::MAX);
+        file.take(most.saturating_add(1)).read_to_end(&mut found)?;
+        if found != contents {
+            return Ok(false);
+        }
+        self.unlink(name, 0).map(|()| true)
+    }
+
+    pub(crate) fn delete_if_empty(&self, folder: &Self) -> io::Result<()> {
+        self.unlink(
+            folder.path.file_name().unwrap_or_default(),
+            libc::AT_REMOVEDIR,
+        )
+    }
+
+    pub(crate) fn delete_whole(&self, folder: &Self) -> io::Result<()> {
+        folder.empty()?;
+        self.delete_if_empty(folder)
+    }
+
+    fn empty(&self) -> io::Result<()> {
+        for name in self.names()? {
+            match self.folder(&name) {
+                Ok(inside) => self.delete_whole(&inside)?,
+                Err(_) => self.unlink(&name, 0)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
+        let named = c_name(name)?;
+        let gone = unsafe { libc::unlinkat(self.handle.as_raw_fd(), named.as_ptr(), flags) };
+        if gone != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(failed(&self.path.join(name), &error));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        let again = open(&self.handle, OsStr::new("."), A_FOLDER, 0)
+            .map_err(|error| failed(&self.path, &error))?
+            .into_raw_fd();
+        let listing = unsafe { libc::fdopendir(again) };
+        if listing.is_null() {
+            let error = io::Error::last_os_error();
+            drop(unsafe { File::from_raw_fd(again) });
+            return Err(failed(&self.path, &error));
+        }
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(listing) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsString::from_vec(name.to_vec()));
+            }
+        }
+        unsafe { libc::closedir(listing) };
+        Ok(names)
+    }
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    if name.is_empty() || name.as_bytes().contains(&b'/') {
+        return Err(io::ErrorKind::InvalidFilename.into());
+    }
+    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidFilename.into())
+}
+
+fn open(folder: &File, name: &OsStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
+    let name = c_name(name)?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let handle = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if handle < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(handle) })
+}

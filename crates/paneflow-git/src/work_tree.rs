@@ -19,6 +19,7 @@ const RETRY_DELAY: Duration = Duration::from_millis(50);
 pub struct WorkTreeHold {
     _claim: Option<FolderClaim>,
     restricted: bool,
+    beside_a_pane: bool,
     repository: PathBuf,
     work_tree: PathBuf,
     git_directory: Option<Located>,
@@ -27,6 +28,14 @@ pub struct WorkTreeHold {
 impl WorkTreeHold {
     pub(crate) fn is_restricted(&self) -> bool {
         self.restricted
+    }
+
+    pub(crate) fn git_directory(&self) -> Option<&Located> {
+        self.git_directory.as_ref()
+    }
+
+    pub(crate) fn is_beside_a_pane(&self) -> bool {
+        self.beside_a_pane
     }
 
     pub(crate) fn repository(&self) -> &Path {
@@ -77,11 +86,24 @@ pub(crate) fn hold_for(
     work_tree: &Path,
     patience: Duration,
 ) -> Result<WorkTreeHold, String> {
-    hold_folders(repo, Some(work_tree), patience)
+    hold_folders(repo, Some(work_tree), Purpose::ToChangeIt(patience))
+}
+
+pub(crate) fn hold_for_a_new_worktree(
+    repo: &Path,
+    work_tree: &Path,
+) -> Result<WorkTreeHold, String> {
+    hold_folders(repo, Some(work_tree), Purpose::ToAddAWorktree)
 }
 
 pub(crate) fn hold_git_directory(repo: &Path) -> Result<WorkTreeHold, String> {
-    hold_folders(repo, None, Duration::ZERO)
+    hold_folders(repo, None, Purpose::ToChangeIt(Duration::ZERO))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    ToChangeIt(Duration),
+    ToAddAWorktree,
 }
 
 #[derive(PartialEq, Eq)]
@@ -101,13 +123,17 @@ impl Way {
     }
 
     pub(crate) fn crosses(&self, folders: &[PathBuf]) -> bool {
+        self.crossed(folders).is_some()
+    }
+
+    fn crossed<'a>(&self, folders: &'a [PathBuf]) -> Option<&'a PathBuf> {
         let places: Vec<FolderPlace> = self
             .links
             .iter()
             .chain([&self.real])
             .map(|place| FolderPlace::of(place))
             .collect();
-        folders.iter().any(|folder| {
+        folders.iter().find(|folder| {
             let folder = FolderPlace::of(folder);
             places.iter().any(|place| folder.holds(place))
         })
@@ -147,11 +173,15 @@ impl Found {
         std::iter::once(&self.repository).chain(&self.work_tree)
     }
 
-    fn folders_to_claim(&self) -> Vec<PathBuf> {
-        let work_tree = self
-            .work_tree
+    fn new_worktree(&self) -> Vec<PathBuf> {
+        self.work_tree
             .iter()
-            .flat_map(|way| way.links.iter().chain([&way.real]));
+            .flat_map(|way| way.links.iter().chain([&way.real]))
+            .cloned()
+            .collect()
+    }
+
+    fn folders_to_claim(&self) -> Vec<PathBuf> {
         let apart = self
             .located
             .iter()
@@ -160,8 +190,8 @@ impl Found {
         self.repository
             .links
             .iter()
-            .chain(work_tree)
             .cloned()
+            .chain(self.new_worktree())
             .chain(apart)
             .chain(self.located.iter().flat_map(git_directories_of))
             .collect()
@@ -171,27 +201,42 @@ impl Found {
 fn hold_folders(
     repo: &Path,
     work_tree: Option<&Path>,
-    patience: Duration,
+    purpose: Purpose,
 ) -> Result<WorkTreeHold, String> {
     let named = work_tree.unwrap_or(repo);
     let Some(home) = state_home() else {
         return Ok(WorkTreeHold {
             _claim: None,
             restricted: false,
+            beside_a_pane: false,
             repository: repo.to_path_buf(),
             work_tree: named.to_path_buf(),
             git_directory: None,
         });
     };
-    let deadline = Instant::now() + patience;
-    let (found, claimed) = loop {
+    let deadline = Instant::now()
+        + match purpose {
+            Purpose::ToChangeIt(patience) => patience,
+            Purpose::ToAddAWorktree => PATIENCE,
+        };
+    let (found, claimed, beside_a_pane) = loop {
         let found = Found::from(repo, work_tree);
         #[cfg(test)]
         crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheClaim);
         let left = deadline.saturating_duration_since(Instant::now());
-        let claimed = claim_folders(&home, Claimant::GitAction, &found.folders_to_claim(), left);
+        let claim = |folders: &[PathBuf], patience| {
+            claim_folders(&home, Claimant::GitAction, folders, patience)
+        };
+        let whole = found.folders_to_claim();
+        let (claimed, beside_a_pane) = match purpose {
+            Purpose::ToChangeIt(_) => (claim(&whole, left), false),
+            Purpose::ToAddAWorktree => match claim(&whole, Duration::ZERO) {
+                Err(ClaimError::Held(_)) => (claim(&found.new_worktree(), Duration::ZERO), true),
+                claimed => (claimed, false),
+            },
+        };
         if Found::from(repo, work_tree) == found {
-            break (found, claimed);
+            break (found, claimed, beside_a_pane);
         }
         drop(claimed);
         if Instant::now() >= deadline {
@@ -209,11 +254,36 @@ fn hold_folders(
     if let Some((link, folder)) = found.ways().find_map(|way| way.leaves(&folders)) {
         return Err(leads_out(link, folder));
     }
-    let restricted = !known
+    if beside_a_pane {
+        if let Err(ClaimError::Held(folder)) = &claimed {
+            return Err(reached_by_a_pane(
+                named,
+                &format!("a sandboxed pane is open in {}", shown(folder)),
+            ));
+        }
+        if !known {
+            return Err(format!(
+                "a sandboxed pane is open in {}, and Paneflow cannot tell which folders such panes can write. Close that pane, then try again",
+                shown(repo)
+            ));
+        }
+        let new_worktree = found.work_tree.as_ref();
+        if let Some(folder) = new_worktree.and_then(|way| way.crossed(&folders)) {
+            return Err(reached_by_a_pane(
+                named,
+                &format!(
+                    "sandboxed panes were opened in {}, and one is open in the repository",
+                    shown(folder)
+                ),
+            ));
+        }
+    }
+    let restricted = beside_a_pane
+        || !known
         || is_restricted(repo, &folders)
         || found
             .ways()
-            .any(|way| is_restricted(&way.real, &folders) || way.crosses(&folders));
+            .any(|way| is_restricted(&way.real, &folders) || way.crossed(&folders).is_some());
     let claim = match claimed {
         Ok(claim) => Some(claim),
         Err(ClaimError::Io(error)) if !restricted => {
@@ -229,6 +299,7 @@ fn hold_folders(
         return Ok(WorkTreeHold {
             _claim: claim,
             restricted,
+            beside_a_pane,
             repository: repo.to_path_buf(),
             work_tree: named.to_path_buf(),
             git_directory: found.located,
@@ -240,7 +311,7 @@ fn hold_folders(
             "{SANDBOX_REACHES_IT}, and it changed while Paneflow checked it"
         ));
     }
-    if let Some(located) = &accepted {
+    if let Some(located) = accepted.as_ref().filter(|_| !beside_a_pane) {
         refuse_links_in_the_directories_of(located)?;
     }
     let Found {
@@ -251,6 +322,7 @@ fn hold_folders(
     Ok(WorkTreeHold {
         _claim: claim,
         restricted,
+        beside_a_pane,
         work_tree: work_tree.map_or_else(|| repository.real.clone(), |way| way.real),
         repository: repository.real,
         git_directory: accepted,
@@ -369,6 +441,13 @@ fn not_claimed(error: ClaimError) -> String {
             "{SANDBOX_REACHES_IT}, and Paneflow cannot tell whether one is open there: {error}"
         ),
     }
+}
+
+fn reached_by_a_pane(new_worktree: &Path, why: &str) -> String {
+    format!(
+        "{why}, so a pane could change the new worktree at {} while Git writes it. Choose another worktrees folder, or close that pane, then try again",
+        shown(new_worktree)
+    )
 }
 
 pub(crate) fn shown(path: &Path) -> String {

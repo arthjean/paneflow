@@ -29,7 +29,7 @@ const LFS_DRIVER: &str = "lfs";
 
 const POINTER_FILE_CAP: u64 = 64 * 1024;
 
-const SETTINGS_PANEFLOW_DECIDES: &[(&str, &str)] = &[
+pub(crate) const SETTINGS_PANEFLOW_DECIDES: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
     ("core.protectHFS", "true"),
     ("core.protectNTFS", "true"),
@@ -159,6 +159,8 @@ const HARMLESS_SETTINGS_OF_A_NAME: &[(&str, &str, Values)] = &[
         Values::Word(&["all", "dirty", "none", "untracked"]),
     ),
 ];
+
+const SECTIONS_NO_CHECKOUT_NEEDS: &[&str] = &["credential", "http", "include", "includeif", "url"];
 
 const FORMAT_VERSION: &str = "core.repositoryformatversion";
 
@@ -440,6 +442,17 @@ pub(crate) fn accepted_in(folder: &Path) -> Result<Option<Located>, String> {
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn common_dir_of_a_restricted(folder: &Path) -> Result<Option<PathBuf>, String> {
+    let repository = Repository::at(folder);
+    let Some(reached) = reached_from_a_sandbox(&repository) else {
+        return Ok(None);
+    };
+    accepted(&repository, &reached, false)
+        .map_err(|error| error.to_string())?
+        .map(|(located, _)| Some(located.common_dir))
+        .ok_or_else(|| reached.refusal("it is not a git repository").to_string())
+}
+
 fn named_directory(command: &Command, key: &str, option: &str, cwd: &Path) -> Option<PathBuf> {
     let from_env = command
         .get_envs()
@@ -529,15 +542,7 @@ pub(crate) fn withhold_repository_commands(
     else {
         return Err(reached.refusal("it changed while Paneflow checked it"));
     };
-    let mut rules = Vec::new();
-    for (key, named) in &configured.rules {
-        let read = rules_in(named, &found_again).map_err(|reason| {
-            reached.refusal(format!(
-                "its {key} names {named:?}, which Paneflow does not read: {reason}"
-            ))
-        })?;
-        rules.push((*key, read));
-    }
+    let rules = read_rules(&configured, &found_again, &reached)?;
     let Located {
         git_dir,
         common_dir,
@@ -636,7 +641,36 @@ pub(crate) fn refuse_files_of_withheld_filters(
     if withheld.is_empty() {
         return Ok(());
     }
-    let named = files_of_a_filter(&repository, files, &withheld).map_err(|error| {
+    refuse_a_file_of(&repository, files, &withheld, &reached)
+}
+
+pub(crate) fn refuse_withheld_filters_in_a_new_checkout(
+    private_git_dir: &Path,
+    commit: &str,
+    withheld: &BTreeSet<String>,
+) -> Result<(), String> {
+    if withheld.is_empty() {
+        return Ok(());
+    }
+    let repository = Repository {
+        cwd: private_git_dir.to_path_buf(),
+        git_dir: Some(private_git_dir.to_path_buf()),
+        work_tree: None,
+    };
+    let reached = Reached {
+        because: SANDBOX_REACHES_IT.to_string(),
+    };
+    let files = FilteredFiles::WrittenByANewCheckoutOf(commit);
+    refuse_a_file_of(&repository, files, withheld, &reached)
+}
+
+fn refuse_a_file_of(
+    repository: &Repository,
+    files: FilteredFiles<'_>,
+    withheld: &BTreeSet<String>,
+    reached: &Reached,
+) -> Result<(), String> {
+    let named = files_of_a_filter(repository, files, withheld).map_err(|error| {
         reached
             .refusal(format!(
                 "Paneflow cannot tell which files use the filters its own configuration sets ({}): {error}",
@@ -809,7 +843,9 @@ fn ask<'a>(
 ) -> Result<Vec<u8>, String> {
     let args: Vec<&str> = args.into_iter().collect();
     let mut query = git(GitProfile::Probe, &args);
-    query.current_dir(&repository.cwd);
+    query
+        .current_dir(&repository.cwd)
+        .env("GIT_NO_LAZY_FETCH", "1");
     if let Some(git_dir) = &repository.git_dir {
         query.env("GIT_DIR", git_dir);
     }
@@ -863,7 +899,50 @@ struct Configured {
     work_tree: Option<String>,
     bare: bool,
     settings: Vec<Setting>,
+    settings_of_the_user: Vec<Setting>,
     rules: BTreeMap<&'static str, String>,
+}
+
+pub(crate) struct KnownRepository {
+    pub located: Located,
+    pub settings: Vec<Setting>,
+    pub settings_of_the_user: Vec<Setting>,
+    pub rules: Vec<(&'static str, Vec<u8>)>,
+    pub withheld_filters: BTreeSet<String>,
+}
+
+pub(crate) fn known_repository(folder: &Path) -> Result<KnownRepository, String> {
+    let reached = Reached {
+        because: SANDBOX_REACHES_IT.to_string(),
+    };
+    let (located, configured) = accepted(&Repository::at(folder), &reached, false)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{} is not a git repository", folder.display()))?;
+    let rules = read_rules(&configured, &located, &reached).map_err(|error| error.to_string())?;
+    Ok(KnownRepository {
+        located,
+        settings: configured.settings,
+        settings_of_the_user: configured.settings_of_the_user,
+        rules,
+        withheld_filters: configured.filters,
+    })
+}
+
+fn read_rules(
+    configured: &Configured,
+    located: &Located,
+    reached: &Reached,
+) -> Result<Vec<(&'static str, Vec<u8>)>, ProcError> {
+    let read = |(key, named): (&&'static str, &String)| {
+        rules_in(named, located)
+            .map(|rules| (*key, rules))
+            .map_err(|reason| {
+                reached.refusal(format!(
+                    "its {key} names {named:?}, which Paneflow does not read: {reason}"
+                ))
+            })
+    };
+    configured.rules.iter().map(read).collect()
 }
 
 fn rules_in(named: &str, located: &Located) -> Result<Vec<u8>, String> {
@@ -920,6 +999,7 @@ impl Configured {
         query
             .current_dir(&located.git_dir)
             .env("GIT_DIR", &located.git_dir);
+        crate::directory_env::apply(&mut query);
         crate::command::record_spawn(&query);
         let output = paneflow_process::run_with_timeout(
             query,
@@ -939,6 +1019,11 @@ impl Configured {
         let mut configured = Self::default();
         let fields: Vec<&[u8]> = listing.split(|byte| *byte == 0).collect();
         for [scope, entry] in fields.as_chunks::<2>().0 {
+            if SCOPES_OF_THE_USER.contains(scope) {
+                configured
+                    .settings_of_the_user
+                    .extend(setting_of_the_user(entry));
+            }
             if !REPOSITORY_CONFIG_SCOPES
                 .iter()
                 .any(|repository| repository.as_bytes() == *scope)
@@ -994,6 +1079,22 @@ impl Configured {
     }
 }
 
+const SCOPES_OF_THE_USER: &[&[u8]] = &[b"system", b"global"];
+
+fn setting_of_the_user(entry: &[u8]) -> Option<Setting> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    let (key, value) = match entry.split_once('\n') {
+        Some((key, value)) => (key, Some(value)),
+        None => (entry, None),
+    };
+    let (section, _) = key.split_once('.')?;
+    (!SECTIONS_NO_CHECKOUT_NEEDS.contains(&section)).then(|| Setting {
+        key: key.to_string(),
+        value: value.map(str::to_string),
+        of_one_worktree: false,
+    })
+}
+
 fn is_true(value: &str) -> bool {
     ["true", "yes", "on"]
         .iter()
@@ -1044,9 +1145,7 @@ pub(crate) fn state_home() -> Option<PathBuf> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .or_else(|| {
-            std::env::var_os(paneflow_home::HOME_ENV).and_then(|_| paneflow_home::paneflow_home())
-        })
+        .or_else(|| paneflow_home::paneflow_home().filter(|at| !paneflow_home::is_default_home(at)))
         .or_else(|| Some(crate::fixture::private_temp_root().join("home")))
 }
 
@@ -1083,6 +1182,8 @@ pub(crate) enum Moment {
     BeforeTheClaim,
     BeforeTheFolderIsOpened,
     BeforeTheFileIsWritten,
+    WhilePublishing,
+    BetweenSteps,
 }
 
 #[cfg(test)]

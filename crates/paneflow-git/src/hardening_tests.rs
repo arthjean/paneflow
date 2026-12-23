@@ -11,6 +11,9 @@ const EVENTS: [&str; 3] = [
     "reference-transaction",
 ];
 
+#[path = "beside_tests.rs"]
+mod beside;
+
 struct Bench {
     dir: tempfile::TempDir,
 }
@@ -1104,8 +1107,8 @@ fn an_open_sandboxed_pane_stops_every_action_on_the_files_it_can_reach() {
         worktree::switch_checkout(&repo, "other", None),
         switch_branch(&repo, "other").map(drop),
         worktree::create_branch_here(&repo, &repo, "feat/y"),
-        worktree::create_branch_checkout(&repo, "feat/z", None).map(drop),
         worktree::snapshot_and_remove(&repo, &checkout).map(drop),
+        worktree::remove_worktree(&repo, &checkout),
         worktree::restore_snapshot(&repo, &snapshot).map(drop),
         worktree::delete_snapshot(&repo, &snapshot),
     ] {

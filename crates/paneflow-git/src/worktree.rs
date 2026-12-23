@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
+use crate::beside::CheckedOut;
 use crate::command::{GitProfile, git};
 use crate::confinement::{links_that_lead_out, refuse_a_way_out};
 use crate::hardening::{
@@ -11,9 +12,9 @@ use crate::hardening::{
 };
 use crate::work_tree::{self, WorkTreeHold};
 
-const GIT_DEADLINE: Duration = Duration::from_secs(10);
-const ADD_DEADLINE: Duration = Duration::from_secs(120);
-const STDOUT_CAP: u64 = 256 * 1024;
+pub(crate) const GIT_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const ADD_DEADLINE: Duration = Duration::from_secs(120);
+pub(crate) const STDOUT_CAP: u64 = 256 * 1024;
 const REMOVE_ATTEMPTS: usize = 6;
 const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -62,13 +63,16 @@ fn write_owner_marker(worktree_path: &Path, repo_root: &Path, branch: &str) -> R
             worktree_path.display()
         )
     })?;
-    let contents = format!(
+    std::fs::write(&marker, owner_marker(repo_root, branch))
+        .map_err(|e| format!("cannot write owner marker {}: {e}", marker.display()))
+}
+
+fn owner_marker(repo_root: &Path, branch: &str) -> String {
+    format!(
         "owner=paneflow\nrepo_root={}\nbranch={}\n",
         repo_root.display(),
         branch
-    );
-    std::fs::write(&marker, contents)
-        .map_err(|e| format!("cannot write owner marker {}: {e}", marker.display()))
+    )
 }
 
 pub fn managed_worktree_from_record(
@@ -800,11 +804,11 @@ fn kept_worktree_message(path: &Path, error: &str) -> String {
     format!("{} was kept: {error}", path.display())
 }
 
-fn run_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
+pub(crate) fn run_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
     git_in(GitProfile::UserAction, repo, args, deadline)
 }
 
-fn probe_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
+pub(crate) fn probe_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
     git_in(GitProfile::Probe, repo, args, deadline)
 }
 
@@ -952,11 +956,22 @@ pub struct PreparedCheckout {
 pub fn prepare_branch_checkout(repo_root: &Path, branch: &str) -> Result<PreparedCheckout, String> {
     let entries = list_worktrees(repo_root)?;
     match plan_branch_checkout(&entries, repo_root, branch)? {
-        BranchCheckout::Existing(path) => Ok(PreparedCheckout {
-            path,
-            created: false,
-            include_failures: Vec::new(),
-        }),
+        BranchCheckout::Existing(path) => {
+            let is_the_main_one = entries.first().is_some_and(|main| main.path == path);
+            if !is_the_main_one {
+                registered_git_dir(repo_root, &path).map_err(|error| {
+                    format!(
+                        "{} cannot be opened: {error}. {HOW_TO_CLEAR_IT}",
+                        path.display()
+                    )
+                })?;
+            }
+            Ok(PreparedCheckout {
+                path,
+                created: false,
+                include_failures: Vec::new(),
+            })
+        }
         BranchCheckout::Create(path) => {
             if path.exists() {
                 return Err(format!(
@@ -964,9 +979,9 @@ pub fn prepare_branch_checkout(repo_root: &Path, branch: &str) -> Result<Prepare
                     path.display()
                 ));
             }
-            let hold = work_tree::hold(repo_root, &path)?;
+            let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
             add_held_worktree(&hold, repo_root, branch, false, None)?;
-            let include_failures = copy_include_files(hold.repository(), hold.work_tree()).failures;
+            let include_failures = copy_included_files(&hold).failures;
             Ok(PreparedCheckout {
                 path,
                 created: true,
@@ -1022,9 +1037,9 @@ pub fn create_branch_checkout(
             path.display()
         ));
     }
-    let hold = work_tree::hold(repo_root, &path)?;
+    let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
     add_held_worktree(&hold, repo_root, branch, true, base)?;
-    let include_failures = copy_include_files(hold.repository(), hold.work_tree()).failures;
+    let include_failures = copy_included_files(&hold).failures;
     Ok(PreparedCheckout {
         path,
         created: true,
@@ -1079,9 +1094,28 @@ pub fn create_detached_checkout(
             path.display()
         ));
     }
-    let hold = work_tree::hold(repo_root, &path)?;
+    let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
+    add_detached_worktree(&hold, repo_root, &sha, &label)?;
+    let include_failures = copy_included_files(&hold).failures;
+    Ok(PreparedCheckout {
+        path,
+        created: true,
+        include_failures,
+    })
+}
+
+fn add_detached_worktree(
+    hold: &WorkTreeHold,
+    repo_root: &Path,
+    sha: &str,
+    label: &str,
+) -> Result<(), String> {
+    if hold.is_beside_a_pane() {
+        let owner = owner_marker(repo_root, label);
+        return crate::beside::add(hold, &CheckedOut::Detached(sha), &owner).map(drop);
+    }
     let (held_repo, held_path) = (hold.repository(), hold.work_tree());
-    refuse_files_of_withheld_filters(held_repo, FilteredFiles::WrittenByANewCheckoutOf(&sha))?;
+    refuse_files_of_withheld_filters(held_repo, FilteredFiles::WrittenByANewCheckoutOf(sha))?;
     if let Some(parent) = held_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -1089,20 +1123,15 @@ pub fn create_detached_checkout(
     let path_s = held_path.to_string_lossy();
     run_git(
         held_repo,
-        &["worktree", "add", "--detach", &path_s, &sha],
+        &["worktree", "add", "--detach", &path_s, sha],
         ADD_DEADLINE,
     )?;
-    keep_sparse_checkout(&hold, held_repo, held_path);
-    if let Err(e) = write_owner_marker(held_path, repo_root, &label) {
-        let _ = remove_held_checkout(&hold, held_repo, held_path, Removal::OnlyIfClean);
+    keep_sparse_checkout(hold, held_repo, held_path);
+    if let Err(e) = write_owner_marker(held_path, repo_root, label) {
+        let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
-    let include_failures = copy_include_files(held_repo, held_path).failures;
-    Ok(PreparedCheckout {
-        path,
-        created: true,
-        include_failures,
-    })
+    Ok(())
 }
 
 pub fn switch_checkout(repo_root: &Path, branch: &str, base: Option<&str>) -> Result<(), String> {
@@ -1168,8 +1197,8 @@ pub fn add_worktree(
     create_branch: bool,
     base: Option<&str>,
 ) -> Result<(), String> {
-    let hold = work_tree::hold(repo_root, path)?;
-    add_held_worktree(&hold, repo_root, branch, create_branch, base)
+    let hold = work_tree::hold_for_a_new_worktree(repo_root, path)?;
+    add_held_worktree(&hold, repo_root, branch, create_branch, base).map(drop)
 }
 
 pub(crate) fn add_held_worktree(
@@ -1178,8 +1207,16 @@ pub(crate) fn add_held_worktree(
     branch: &str,
     create_branch: bool,
     base: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let base = base.map(str::trim).filter(|b| !b.is_empty());
+    if hold.is_beside_a_pane() {
+        let checked_out = if create_branch {
+            CheckedOut::NewBranch { name: branch, base }
+        } else {
+            CheckedOut::Branch(branch)
+        };
+        return crate::beside::add(hold, &checked_out, &owner_marker(repo_root, branch)).map(Some);
+    }
     let checked_out = if create_branch {
         base.unwrap_or("HEAD")
     } else {
@@ -1209,7 +1246,8 @@ pub(crate) fn add_held_worktree(
         let _ = remove_held_checkout(hold, held_repo, held_path, Removal::OnlyIfClean);
         return Err(e);
     }
-    Ok(())
+    let commit = || resolve_base_commit(held_repo, Some(&format!("refs/heads/{branch}"))).ok();
+    Ok(create_branch.then(commit).flatten())
 }
 
 pub fn is_clean(worktree_path: &Path) -> Result<bool, String> {
@@ -1261,7 +1299,7 @@ pub fn prune(repo_root: &Path) -> Result<(), String> {
     .map(|_| ())
 }
 
-const INCLUDE_FILE: &str = ".worktreeinclude";
+pub(crate) const INCLUDE_FILE: &str = ".worktreeinclude";
 const DEFAULT_INCLUDES: &[&str] = &["AGENTS.override.md"];
 
 pub fn parse_worktree_include(contents: &str) -> Vec<String> {
@@ -1286,20 +1324,31 @@ pub fn parse_worktree_include(contents: &str) -> Vec<String> {
 }
 
 fn default_include_entries(src_root: &Path) -> Vec<String> {
-    let mut entries: Vec<String> = Vec::new();
-    if let Ok(dir) = std::fs::read_dir(src_root) {
-        for entry in dir.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(".env") && entry.path().is_file() {
-                entries.push(name);
-            }
-        }
-    }
-    entries.extend(DEFAULT_INCLUDES.iter().map(|s| s.to_string()));
-    entries
+    let files = std::fs::read_dir(src_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned());
+    included_by_default(files)
 }
 
-fn ensure_real_dirs(root: &Path, rel_dir: &Path) -> std::io::Result<()> {
+pub(crate) fn included_by_default(files: impl Iterator<Item = String>) -> Vec<String> {
+    files
+        .filter(|name| name.starts_with(".env"))
+        .chain(DEFAULT_INCLUDES.iter().map(|name| (*name).to_string()))
+        .collect()
+}
+
+pub(crate) fn copy_included_files(hold: &WorkTreeHold) -> IncludeCopy {
+    if hold.is_beside_a_pane() {
+        crate::beside::copy_include_files(hold)
+    } else {
+        copy_include_files(hold.repository(), hold.work_tree())
+    }
+}
+
+pub(crate) fn ensure_real_dirs(root: &Path, rel_dir: &Path) -> std::io::Result<()> {
     let mut dir = root.to_path_buf();
     for component in rel_dir.components() {
         dir.push(component);
@@ -1381,7 +1430,7 @@ fn copy_regular_file(src: &Path, dst: &Path, meta: &std::fs::Metadata) -> std::i
     copy_into_new_file(&mut input, dst, meta.permissions())
 }
 
-fn copy_into_new_file(
+pub(crate) fn copy_into_new_file(
     input: &mut impl std::io::Read,
     dst: &Path,
     permissions: std::fs::Permissions,
@@ -1592,7 +1641,8 @@ pub fn close_teardown(
     outcome
 }
 
-const OWNER_MARKER_FILE: &str = "paneflow-owner";
+pub(crate) const HOW_TO_CLEAR_IT: &str = "To clear it, save what you need from that folder and delete the folder. If 'git worktree list' still shows it, run 'git worktree unlock <path>' with that path if it is locked, then 'git worktree prune'";
+pub(crate) const OWNER_MARKER_FILE: &str = "paneflow-owner";
 const GITDIR_FILE_CAP: u64 = 64 * 1024;
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
