@@ -4,28 +4,29 @@ use crate::pointers;
 
 pub fn read_capped(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let file = pointers::look(path, |path| std::fs::File::open(path))?;
     let mut content = String::new();
     file.take(limit).read_to_string(&mut content)?;
     Ok(content)
 }
 
 pub fn find_git_dir(cwd: &str) -> Option<std::path::PathBuf> {
+    let folders = pointers::Folders::known();
     let mut search_dir = std::path::Path::new(cwd);
-    let git_path = loop {
+    let (git_path, is_a_directory) = loop {
         let candidate = search_dir.join(".git");
-        if let Ok(found) = candidate.symlink_metadata() {
+        if let Ok(found) = folders.look(&candidate, std::path::Path::symlink_metadata) {
             if found.is_symlink() {
                 pointers::refuse_a_way_to_a_share(&candidate).ok()?;
             }
-            if candidate.exists() {
-                break candidate;
+            if let Ok(found) = folders.look(&candidate, std::path::Path::metadata) {
+                break (candidate, found.is_dir());
             }
         }
         search_dir = search_dir.parent()?;
     };
 
-    if git_path.is_dir() {
+    if is_a_directory {
         return Some(git_path);
     }
     let content = pointers::read(&git_path).ok()??;
@@ -35,7 +36,8 @@ pub fn find_git_dir(cwd: &str) -> Option<std::path::PathBuf> {
 }
 
 pub fn canonicalize_or(path: &std::path::Path) -> std::path::PathBuf {
-    strip_verbatim_prefix(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    let real = pointers::look(path, |path| std::fs::canonicalize(path));
+    strip_verbatim_prefix(real.unwrap_or_else(|_| path.to_path_buf()))
 }
 
 pub fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
@@ -81,7 +83,7 @@ pub fn resolve_main_git_dir(git_dir: &std::path::Path) -> Option<std::path::Path
 }
 
 pub fn resolve_repo_root(git_dir: &std::path::Path) -> (Option<std::path::PathBuf>, bool) {
-    let is_worktree = git_dir.join("commondir").is_file();
+    let is_worktree = pointers::is_file(&git_dir.join("commondir"));
     let repo_root = resolve_main_git_dir(git_dir)
         .and_then(|main_git| main_git.parent().map(|p| p.to_path_buf()));
     (repo_root, is_worktree)

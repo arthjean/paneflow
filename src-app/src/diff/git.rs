@@ -350,7 +350,12 @@ fn read_with_metadata(path: &Path) -> FileRead {
 
 fn read_within(path: &Path, timeout: std::time::Duration, read: fn(&Path) -> FileRead) -> FileRead {
     let owned = path.to_path_buf();
-    crate::fs_probe::run_bounded(timeout, move || read(&owned)).unwrap_or_else(|| {
+    let refused_there_too = paneflow_git::shares::refused_on_another_thread();
+    let bounded_read = move || {
+        let _refused = refused_there_too()?;
+        read(&owned)
+    };
+    crate::fs_probe::run_bounded(timeout, bounded_read).unwrap_or_else(|| {
         Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             format!("no answer within {} s", timeout.as_secs()),
@@ -493,6 +498,10 @@ pub fn compute_head_diff(worktree_dir: &Path, options: DiffOptions) -> WorktreeD
     let failed = |error: String| WorktreeDiff {
         error: Some(error),
         ..Default::default()
+    };
+    let _refused = match paneflow_git::shares::refused_where_a_pane_writes(worktree_dir) {
+        Ok(refused) => refused,
+        Err(error) => return failed(error),
     };
     let toplevel = match try_worktree_toplevel(worktree_dir) {
         Ok(Some(toplevel)) => toplevel,

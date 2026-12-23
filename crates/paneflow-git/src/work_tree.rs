@@ -8,13 +8,20 @@ use paneflow_home::{ClaimError, Claimant, FolderClaim, FolderPlace, claim_folder
 use crate::hardening::{
     Located, SANDBOX_REACHES_IT, accepted_in, is_restricted, listed_folders, located_in, state_home,
 };
-use crate::pointers::is_absent;
+use crate::pointers::{is_absent, place_of, refused_unless_on_a_share};
 
 const PATIENCE: Duration = Duration::from_secs(3);
 
 const ONLY_READ_BY_GIT: &[&str] = &["hooks", "info", "modules"];
 
 const MOST_LINKS: usize = 64;
+
+#[cfg(windows)]
+const NETWORK_DEVICES: &[&str] = &[
+    r"\Device\Mup",
+    r"\Device\LanmanRedirector",
+    r"\Device\WebDavRedirector",
+];
 
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -25,6 +32,7 @@ pub struct WorkTreeHold {
     repository: PathBuf,
     work_tree: PathBuf,
     git_directory: Option<Located>,
+    _refused: Option<crate::shares::SharesRefused>,
 }
 
 impl WorkTreeHold {
@@ -126,9 +134,9 @@ impl Hidden {
         let is_apart = listed_folders().is_ok_and(|folders| {
             let parent = self.at.parent().unwrap_or(&self.at);
             let real = real_path_to(parent).join(self.at.file_name().unwrap_or_default());
-            let places = [&self.at, &real].map(|at| FolderPlace::of(at));
+            let places = [&self.at, &real].map(|at| place_of(at));
             !folders.iter().any(|folder| {
-                let folder = FolderPlace::of(folder);
+                let folder = place_of(folder);
                 places.iter().any(|place| folder.holds(place))
             })
         });
@@ -187,10 +195,10 @@ impl Way {
             .links
             .iter()
             .chain([&self.real])
-            .map(|place| FolderPlace::of(place))
+            .map(|place| place_of(place))
             .collect();
         folders.iter().find(|folder| {
-            let folder = FolderPlace::of(folder);
+            let folder = place_of(folder);
             places.iter().any(|place| folder.holds(place))
         })
     }
@@ -203,10 +211,10 @@ impl Way {
         if folders.is_empty() || self.is_spelled_where_it_is() {
             return None;
         }
-        let real = FolderPlace::of(&self.real);
+        let real = place_of(&self.real);
         folders.iter().find_map(|folder| {
-            let place = FolderPlace::of(folder);
-            let holds = |link: &&PathBuf| place.holds(&FolderPlace::of(link));
+            let place = place_of(folder);
+            let holds = |link: &&PathBuf| place.holds(&place_of(link));
             let inside = self.links.iter().chain(&self.passed).find(holds)?;
             (!place.holds(&real)).then_some((inside.as_path(), folder.as_path()))
         })
@@ -265,6 +273,16 @@ impl Found {
     }
 }
 
+fn refuse_a_restricted_share(repo: &Path) -> Result<(), String> {
+    let is_a_restricted_share = cfg!(windows)
+        && crate::pointers::is_on_a_share(repo)
+        && listed_folders().is_ok_and(|folders| is_restricted(repo, &folders));
+    if is_a_restricted_share {
+        accepted_in(repo)?;
+    }
+    Ok(())
+}
+
 fn hold_folders(
     repo: &Path,
     work_tree: Option<&Path>,
@@ -279,8 +297,10 @@ fn hold_folders(
             repository: repo.to_path_buf(),
             work_tree: named.to_path_buf(),
             git_directory: None,
+            _refused: None,
         });
     };
+    refuse_a_restricted_share(repo)?;
     let deadline = Instant::now()
         + match purpose {
             Purpose::ToChangeIt(patience) => patience,
@@ -373,8 +393,10 @@ fn hold_folders(
             repository: repo.to_path_buf(),
             work_tree: named.to_path_buf(),
             git_directory: found.located,
+            _refused: None,
         });
     }
+    let refused = crate::shares::refused_here()?;
     let accepted = accepted_in(&found.repository.real)?;
     if accepted != found.located {
         return Err(format!(
@@ -396,6 +418,7 @@ fn hold_folders(
         work_tree: work_tree.map_or_else(|| repository.real.clone(), |way| way.real),
         repository: repository.real,
         git_directory: accepted,
+        _refused: Some(refused),
     })
 }
 
@@ -405,7 +428,11 @@ fn followed(path: &Path) -> Followed {
     let mut hidden = None;
     let mut way = without_substituted_drives(path.to_path_buf());
     while links.len() < MOST_LINKS {
-        let (link, target, below) = match first_readable_link_in(&way) {
+        let found = {
+            let _refused = refused_unless_on_a_share(&way);
+            first_readable_link_in(&way)
+        };
+        let (link, target, below) = match found {
             Ok(Some(found)) => found,
             Ok(None) => break,
             Err(unseen) => {
@@ -442,6 +469,24 @@ fn without_substituted_drives(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(not(windows))]
+pub(crate) fn is_on_a_network_drive(_: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(crate) fn is_on_a_network_drive(path: &Path) -> bool {
+    let path = without_substituted_drives(path.to_path_buf());
+    let starts_on_a_share =
+        path.to_string_lossy().starts_with(r"\\") && drive_letter_of(&path).is_none();
+    starts_on_a_share
+        || device_behind_the_drive_of(&path).is_some_and(|device| {
+            NETWORK_DEVICES
+                .iter()
+                .any(|network| device.starts_with(network))
+        })
+}
+
 #[cfg(windows)]
 fn without_substituted_drives(mut path: PathBuf) -> PathBuf {
     for _ in 0..MOST_LINKS {
@@ -455,29 +500,40 @@ fn without_substituted_drives(mut path: PathBuf) -> PathBuf {
 
 #[cfg(windows)]
 fn behind_its_substituted_drive(path: &Path) -> Option<PathBuf> {
-    use std::path::{Component, Prefix};
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-
-    const LONGEST_TARGET: u32 = 32 * 1024;
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return None;
-    };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return None;
-    };
-    let drive = [letter.into(), b':'.into(), 0];
-    let mut target = vec![0_u16; LONGEST_TARGET as usize];
-    let length = unsafe { QueryDosDeviceW(drive.as_ptr(), target.as_mut_ptr(), LONGEST_TARGET) };
-    let target = target[..length as usize].split(|unit| *unit == 0).next()?;
-    let target = String::from_utf16(target).ok()?;
+    let target = device_behind_the_drive_of(path)?;
     let folder = target.strip_prefix(r"\??\")?;
     let folder = match folder.strip_prefix(r"UNC\") {
         Some(share) => format!(r"\\{share}\"),
         None => format!(r"{folder}\"),
     };
+    let mut components = path.components();
+    components.next();
     let below = components.as_path();
     Some(PathBuf::from(folder).join(below.strip_prefix(r"\").unwrap_or(below)))
+}
+
+#[cfg(windows)]
+fn drive_letter_of(path: &Path) -> Option<u8> {
+    use std::path::{Component, Prefix};
+    match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn device_behind_the_drive_of(path: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+
+    const LONGEST_TARGET: u32 = 32 * 1024;
+    let drive = [drive_letter_of(path)?.into(), b':'.into(), 0];
+    let mut target = vec![0_u16; LONGEST_TARGET as usize];
+    let length = unsafe { QueryDosDeviceW(drive.as_ptr(), target.as_mut_ptr(), LONGEST_TARGET) };
+    let target = target[..length as usize].split(|unit| *unit == 0).next()?;
+    String::from_utf16(target).ok()
 }
 
 #[cfg(windows)]
@@ -604,7 +660,8 @@ pub(crate) fn unreadable(path: &Path, error: &std::io::Error) -> String {
     )
 }
 
-fn real_path_to(path: &Path) -> PathBuf {
+pub(crate) fn real_path_to(path: &Path) -> PathBuf {
+    let _refused = refused_unless_on_a_share(path);
     path.ancestors()
         .find_map(|existing| {
             let real = std::fs::canonicalize(existing).ok()?;

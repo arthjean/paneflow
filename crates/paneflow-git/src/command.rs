@@ -5,6 +5,8 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use paneflow_process::{Launch, NoNetworkShares};
+
 use crate::hardening::Withheld;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +257,35 @@ fn withhold_commands_named_by_the_repository(
     Ok(withheld)
 }
 
+pub fn launch_where_a_pane_may_write(command: Command, folder: &Path) -> Result<Launch, String> {
+    if crate::hardening::a_sandbox_reaches(folder) {
+        without_network_shares(command)
+    } else {
+        Ok(command.into())
+    }
+}
+
+fn without_network_shares(command: Command) -> Result<Launch, String> {
+    crate::shares::refuse_settings_kept_there(&command)?;
+    Ok(Launch::without_network_shares(command))
+}
+
+fn launch(
+    command: Command,
+    withheld: Option<&Withheld>,
+) -> Result<Launch, paneflow_process::ProcError> {
+    if withheld.is_some() || NoNetworkShares::already_on_this_thread() {
+        without_network_shares(command).map_err(|reason| {
+            paneflow_process::ProcError::Refused(format!(
+                "{}, and {reason}",
+                crate::hardening::SANDBOX_REACHES_IT
+            ))
+        })
+    } else {
+        Ok(command.into())
+    }
+}
+
 fn finished(
     withheld: Option<Withheld>,
     mut output: paneflow_process::BoundedOutput,
@@ -342,6 +373,7 @@ fn query_filter_drivers(
         query.current_dir(dir);
     }
     record_spawn(&query);
+    let query = launch(query, None)?;
     let output =
         paneflow_process::run_with_timeout(query, FILTER_QUERY_DEADLINE, FILTER_QUERY_STDOUT_CAP)?;
     let base = cwd.and_then(git_working_base);
@@ -570,6 +602,7 @@ pub fn run(
     crate::directory_env::apply(&mut command);
     let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
+    let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_keeping_stderr_tail(command, deadline, stdout_cap)
         .map(|output| finished(withheld, output))
 }
@@ -582,6 +615,7 @@ pub fn run_keeping_stdout_head(
     crate::directory_env::apply(&mut command);
     let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
+    let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_keeping_stdout_head(command, deadline, stdout_cap)
         .map(|(output, truncated)| (finished(withheld, output), truncated))
 }
@@ -595,6 +629,7 @@ pub fn run_feeding_stdin_keeping_stdout_head(
     crate::directory_env::apply(&mut command);
     let withheld = withhold_commands_named_by_the_repository(&mut command)?;
     record_spawn(&command);
+    let command = launch(command, withheld.as_ref())?;
     paneflow_process::run_with_timeout_feeding_stdin_keeping_stdout_head(
         command, stdin, deadline, stdout_cap,
     )

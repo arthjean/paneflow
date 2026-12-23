@@ -5,15 +5,15 @@ use std::process::Command;
 use std::time::Duration;
 
 use paneflow_home::FolderPlace;
-use paneflow_process::ProcError;
+use paneflow_process::{Launch, ProcError};
 
 use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
 use crate::pointers::{
-    is_absent, place_named_in, refuse_if_a_pane_could_hide, refuse_shares_git_would_read,
-    without_line_end,
+    is_absent, is_on_a_share, is_there, place_named_in, place_of, refuse_if_a_pane_could_hide,
+    refuse_shares_git_would_read, refused_unless_on_a_share, without_line_end,
 };
 use crate::private_config::{Layout, PrivateConfig, Setting};
 use crate::work_tree::Hidden;
@@ -237,9 +237,28 @@ impl Repository {
         }
     }
 
+    fn refuse_a_share(&self) -> Result<(), String> {
+        let named = std::iter::once(&self.cwd).chain(&self.git_dir);
+        let on_a_share = cfg!(windows)
+            .then(|| {
+                named.into_iter().find(|path| {
+                    is_on_a_share(path) || is_on_a_share(&crate::work_tree::Way::to(path).real)
+                })
+            })
+            .flatten();
+        on_a_share.map_or(Ok(()), |path| {
+            Err(format!(
+                "{} is not on a local drive. Paneflow keeps Git off network shares there. Move the \
+                 repository to a local drive, or trust the folder in Settings, Worktrees",
+                crate::work_tree::shown(path)
+            ))
+        })
+    }
+
     fn discovered_roots(&self) -> Vec<PathBuf> {
-        real_path(&self.cwd)
-            .ancestors()
+        let cwd = real_path(&self.cwd);
+        let _refused = refused_unless_on_a_share(&cwd);
+        cwd.ancestors()
             .filter(|dir| dir.join(".git").symlink_metadata().is_ok())
             .map(Path::to_path_buf)
             .collect()
@@ -265,10 +284,8 @@ impl Repository {
         self.discovered_roots().into_iter().find_map(|root| {
             let root = crate::repo::strip_verbatim_prefix(root);
             let git_dir = crate::worktree::repo_git_dir(&root)?;
-            git_dir
-                .join("HEAD")
-                .symlink_metadata()
-                .is_ok()
+            is_there(&git_dir.join("HEAD"))
+                .unwrap_or_default()
                 .then_some((git_dir, root))
         })
     }
@@ -293,13 +310,16 @@ impl Repository {
             }
         }
         read_by_git.extend(work_tree.clone());
-        let work_tree = work_tree.map(|dir| FolderPlace::of(&real_path(&dir)));
-        let place_of = |path: &PathBuf| FolderPlace::of(&real_path(path));
-        let as_named = FolderPlace::of(&self.cwd);
-        let read_by_git: Vec<FolderPlace> =
-            read_by_git.iter().map(place_of).chain([as_named]).collect();
+        let work_tree = work_tree.map(|dir| place_of(&real_path(&dir)));
+        let real_place_of = |path: &PathBuf| place_of(&real_path(path));
+        let as_named = place_of(&self.cwd);
+        let read_by_git: Vec<FolderPlace> = read_by_git
+            .iter()
+            .map(real_place_of)
+            .chain([as_named])
+            .collect();
         folders.iter().any(|folder| {
-            let folder = FolderPlace::of(folder);
+            let folder = place_of(folder);
             read_by_git.iter().any(|path| folder.holds(path))
                 || work_tree
                     .as_ref()
@@ -446,6 +466,10 @@ fn accepted(
     reached: &Reached,
     only_reads: bool,
 ) -> Result<Option<(Located, Configured)>, ProcError> {
+    let _refused = crate::shares::refused_here().map_err(|reason| reached.refusal(reason))?;
+    repository
+        .refuse_a_share()
+        .map_err(|reason| reached.refusal(reason))?;
     let located = repository
         .located(only_reads)
         .map_err(|reason| reached.refusal(reason))?;
@@ -542,6 +566,7 @@ fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
 pub(crate) struct Withheld {
     private: Option<PrivateConfig>,
     _claim: Option<paneflow_home::FolderClaim>,
+    _refused: crate::shares::SharesRefused,
 }
 
 impl Withheld {
@@ -561,11 +586,14 @@ pub(crate) fn withhold_repository_commands(
     };
     let only_reads = is_probe(command);
     let refused = |reason: String| reached.refusal(reason);
+    let shares = crate::shares::refused_here().map_err(refused)?;
+    repository.refuse_a_share().map_err(refused)?;
     let Some(located) = repository.located(only_reads).map_err(refused)? else {
         command.env("GIT_DIR", crate::command::no_repository());
         return Ok(Some(Withheld {
             private: None,
             _claim: None,
+            _refused: shares,
         }));
     };
     let claim = if only_reads {
@@ -639,6 +667,7 @@ pub(crate) fn withhold_repository_commands(
     Ok(Some(Withheld {
         private: Some(private),
         _claim: claim,
+        _refused: shares,
     }))
 }
 
@@ -1060,18 +1089,20 @@ impl Configured {
             .current_dir(&located.git_dir)
             .env("GIT_DIR", &located.git_dir)
             .env("GIT_WORK_TREE", &located.git_dir);
+        crate::directory_env::apply(&mut query);
         Self::parse(&Self::listed_by(query, reached)?).map_err(|reason| reached.refusal(reason))
     }
 
-    fn listed_by(mut query: Command, reached: &Reached) -> Result<Vec<u8>, ProcError> {
-        crate::directory_env::apply(&mut query);
+    fn listed_by(query: Command, reached: &Reached) -> Result<Vec<u8>, ProcError> {
         crate::command::record_spawn(&query);
         let output = paneflow_process::run_with_timeout(
-            query,
+            Launch::without_network_shares(query),
             CONFIG_QUERY_DEADLINE,
             CONFIG_QUERY_STDOUT_CAP,
         )?;
         if !output.status.success() {
+            crate::shares::refuse_the_file_git_cannot_read(&output.stderr)
+                .map_err(|reason| reached.refusal(reason))?;
             return Err(reached.refusal(format!(
                 "its configuration cannot be read: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -1160,6 +1191,9 @@ fn settings_of_the_user(located: &Located, reached: &Reached) -> Result<Vec<Sett
                 .current_dir(&located.git_dir)
                 .env("GIT_DIR", &located.git_dir)
                 .env("GIT_COMMON_DIR", &apart);
+            crate::directory_env::apply(&mut query);
+            crate::shares::refuse_settings_kept_there(&query)
+                .map_err(|reason| reached.refusal(reason))?;
             Configured::listed_by(query, reached)
         });
     let _ = std::fs::remove_dir_all(&apart);

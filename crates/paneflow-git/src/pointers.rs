@@ -1,9 +1,10 @@
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Result as IoResult};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use paneflow_home::FolderPlace;
+use paneflow_process::NoNetworkShares;
 
 use crate::hardening::{Located, SANDBOX_REACHES_IT, listed_folders};
 use crate::work_tree::{Hidden, first_readable_link_in, readable, shown};
@@ -22,7 +23,9 @@ pub(crate) fn read(pointer: &Path) -> Result<Option<String>, String> {
 
 pub(crate) fn read_up_to(cap: u64, pointer: &Path) -> Result<Option<String>, String> {
     refuse_a_way_to_a_share(pointer)?;
-    match paneflow_home::read_regular_string_capped(pointer, cap) {
+    match look(pointer, |pointer| {
+        paneflow_home::read_regular_string_capped(pointer, cap)
+    }) {
         Ok(content) => Ok(Some(content)),
         Err(error) if is_absent(&error) => Ok(None),
         Err(error) => Err(cannot_read(pointer, &error)),
@@ -55,13 +58,47 @@ pub(crate) fn leads_to_a_planted_share(link: &Path, target: &Path) -> bool {
     Folders::known().refuse_a_share(link, target).is_err()
 }
 
-pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> IoResult<PathBuf> {
     refuse_a_way_to_a_share(path).map_err(std::io::Error::other)?;
-    std::fs::canonicalize(path)
+    look(path, |path| std::fs::canonicalize(path))
+}
+
+pub(crate) fn look<T>(path: &Path, ask: impl Fn(&Path) -> IoResult<T>) -> IoResult<T> {
+    Folders::known().look(path, ask)
+}
+
+pub(crate) fn is_file(path: &Path) -> bool {
+    look(path, Path::metadata).is_ok_and(|found| found.is_file())
+}
+
+pub(crate) fn is_dir(path: &Path) -> bool {
+    look(path, Path::metadata).is_ok_and(|found| found.is_dir())
+}
+
+pub(crate) fn may_exist(path: &Path) -> bool {
+    match look(path, Path::metadata) {
+        Ok(_) => true,
+        Err(error) => error.kind() == ErrorKind::PermissionDenied,
+    }
+}
+
+pub(crate) fn place_of(path: &Path) -> FolderPlace {
+    let _refused = refused_unless_on_a_share(path);
+    FolderPlace::of(path)
+}
+
+pub(crate) fn refused_unless_on_a_share(path: &Path) -> Option<NoNetworkShares> {
+    let is_vetted = !cfg!(windows) || is_on_a_share(path);
+    let refused = (!is_vetted).then(NoNetworkShares::on_this_thread)?;
+    refused
+        .inspect_err(|error| {
+            log::error!("git: Paneflow keeps its access to network shares: {error}");
+        })
+        .ok()
 }
 
 pub(crate) fn is_there(path: &Path) -> Result<bool, String> {
-    match path.symlink_metadata() {
+    match look(path, Path::symlink_metadata) {
         Ok(_) => Ok(true),
         Err(error) if is_absent(&error) => Ok(false),
         Err(error) => Err(cannot_read(path, &error)),
@@ -69,8 +106,8 @@ pub(crate) fn is_there(path: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn folder_entries(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let listed = std::fs::read_dir(path).and_then(|entries| {
-        entries
+    let listed = look(path, |path| {
+        std::fs::read_dir(path)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect()
     });
@@ -116,10 +153,10 @@ pub(crate) fn without_line_end(content: &str) -> &str {
     content.trim_end_matches(['\r', '\n'])
 }
 
-struct Folders(Option<Vec<PathBuf>>);
+pub(crate) struct Folders(Option<Vec<PathBuf>>);
 
 impl Folders {
-    fn known() -> Self {
+    pub(crate) fn known() -> Self {
         if cfg!(windows) {
             Self(listed_folders().ok())
         } else {
@@ -131,18 +168,46 @@ impl Folders {
         self.0.as_ref().is_none_or(|folders| !folders.is_empty())
     }
 
+    pub(crate) fn look<T>(&self, path: &Path, ask: impl Fn(&Path) -> IoResult<T>) -> IoResult<T> {
+        if !cfg!(windows)
+            || !self.may_be_planted()
+            || NoNetworkShares::already_on_this_thread()
+            || is_on_a_share(path)
+        {
+            return ask(path);
+        }
+        let refused = NoNetworkShares::on_this_thread()?;
+        let answer = ask(path);
+        let is_denied = |error: &std::io::Error| error.kind() == ErrorKind::PermissionDenied;
+        if !answer.as_ref().is_err_and(is_denied) || self.hold(path) {
+            return answer;
+        }
+        drop(refused);
+        if self.refuse_a_way_to_a_share(path).is_err() {
+            return answer;
+        }
+        ask(path)
+    }
+
+    fn hold(&self, path: &Path) -> bool {
+        let place = place_of(&crate::work_tree::real_path_to(path));
+        self.0
+            .as_ref()
+            .is_none_or(|folders| folders.iter().any(|folder| place_of(folder).holds(&place)))
+    }
+
     fn refuse_a_share(&self, named_in: &Path, named: &Path) -> Result<(), String> {
-        if !self.may_be_planted() || !names_a_share(&named.to_string_lossy()) {
+        if !self.may_be_planted() || !is_on_a_share(named) {
             return Ok(());
         }
         let share = server_and_share(named);
         let parent = named_in.parent().unwrap_or(named_in);
         let is_planted = match (&self.0, self.refuse_a_way_to_a_share(parent)) {
             (Some(folders), Ok(())) => {
-                let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-                let parent = FolderPlace::of(&parent);
+                let real = self.look(parent, |parent| std::fs::canonicalize(parent));
+                let parent = place_of(&real.unwrap_or_else(|_| parent.to_path_buf()));
                 folders.iter().any(|folder| {
-                    FolderPlace::of(folder).holds(&parent) && server_and_share(folder) != share
+                    place_of(folder).holds(&parent) && server_and_share(folder) != share
                 })
             }
             _ => true,
@@ -164,7 +229,10 @@ impl Folders {
         }
         let mut way = path.to_path_buf();
         for _ in 0..MOST_LINKS {
-            let found = first_readable_link_in(&way).map_err(|hidden| hidden.refusal())?;
+            let found = {
+                let _refused = refused_unless_on_a_share(&way);
+                first_readable_link_in(&way).map_err(|hidden| hidden.refusal())?
+            };
             let Some((link, target, below)) = found else {
                 return Ok(());
             };
@@ -239,6 +307,10 @@ fn server_and_share(path: &Path) -> Option<OsString> {
         Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_os_string()),
         _ => None,
     }
+}
+
+pub(crate) fn is_on_a_share(path: &Path) -> bool {
+    names_a_share(&path.to_string_lossy()) || crate::work_tree::is_on_a_network_drive(path)
 }
 
 fn names_a_share(path: &str) -> bool {

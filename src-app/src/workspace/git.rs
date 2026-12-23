@@ -1,6 +1,8 @@
 pub use paneflow_git::repo::{
     canonicalize_or, find_git_dir, normalize_lexically, read_capped, resolve_repo_root,
 };
+use paneflow_git::shares::refused_where_a_pane_writes;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitDiffStats {
     pub files_changed: usize,
@@ -49,6 +51,9 @@ impl GitDiffStats {
         if std::time::Instant::now() >= deadline {
             return Self::unavailable();
         }
+        let Ok(_refused) = refused_where_a_pane_writes(std::path::Path::new(cwd)) else {
+            return Self::unavailable();
+        };
         let Some(toplevel) = worktree_toplevel(std::path::Path::new(cwd)) else {
             return Self::unavailable();
         };
@@ -553,6 +558,9 @@ impl GitLocation {
     }
 
     pub fn probe(cwd: &str) -> Self {
+        let Ok(_refused) = refused_where_a_pane_writes(std::path::Path::new(cwd)) else {
+            return Self::unprobed(cwd);
+        };
         let git_dir = find_git_dir(cwd);
         let (repo_root, is_worktree) = git_dir.as_deref().map_or((None, false), resolve_repo_root);
         let worktree_root =

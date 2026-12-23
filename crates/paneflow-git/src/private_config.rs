@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use paneflow_home::links::{link_directory, unlink_directory};
+use paneflow_process::Launch;
 
 use crate::command::{GitProfile, git};
 use crate::snapshot::write_private_file;
@@ -212,6 +213,7 @@ pub(crate) fn config_file(file: &Path, args: &[&str]) -> Result<Vec<u8>, String>
         .args(args)
         .env("GIT_DIR", crate::command::no_repository());
     crate::command::record_spawn(&command);
+    let command = Launch::without_network_shares(command);
     let output = paneflow_process::run_with_timeout(command, CONFIG_DEADLINE, CONFIG_STDOUT_CAP)
         .map_err(|error| error.to_string())?;
     if output.status.success() {

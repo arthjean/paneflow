@@ -162,7 +162,7 @@ fn repo_name(repo_root: &Path) -> String {
 }
 
 fn repo_identity_key(repo_root: &Path) -> String {
-    std::fs::canonicalize(repo_root)
+    pointers::canonical(repo_root)
         .map(without_verbatim_prefix)
         .unwrap_or_else(|_| repo_root.to_path_buf())
         .to_string_lossy()
@@ -199,7 +199,7 @@ fn in_paneflow_path_form(repo_root: &Path, path: PathBuf) -> PathBuf {
         if let Ok(rest) = path.strip_prefix(&root) {
             return root.join(rest);
         }
-        let Ok(resolved) = std::fs::canonicalize(&root) else {
+        let Ok(resolved) = pointers::canonical(&root) else {
             continue;
         };
         if let Ok(rest) = path.strip_prefix(without_verbatim_prefix(resolved)) {
@@ -260,7 +260,7 @@ pub fn is_paneflow_worktree_dir(repo_root: &Path, branch: &str, path: &Path) -> 
 
 pub fn created_at(worktree_path: &Path) -> Option<SystemTime> {
     owner_marker_path(worktree_path)
-        .and_then(|marker| std::fs::metadata(marker).ok())
+        .and_then(|marker| pointers::look(&marker, Path::metadata).ok())
         .and_then(|meta| meta.modified().ok())
 }
 
@@ -815,7 +815,7 @@ pub fn delete_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<(), Stri
 pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf, String> {
     let entries = list_worktrees(repo_root)?;
     let label = snapshot.label();
-    let path = if !snapshot.path.exists()
+    let path = if !pointers::may_exist(&snapshot.path)
         && has_paneflow_worktree_shape(repo_root, &label, &snapshot.path)
     {
         snapshot.path.clone()
@@ -826,7 +826,7 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
     };
     let hold = work_tree::hold(repo_root, &path)?;
     let (held_repo, held_path) = (hold.repository(), hold.work_tree());
-    if held_path.exists() {
+    if pointers::may_exist(held_path) {
         return Err(format!(
             "{} exists; remove it first, then restore again",
             path.display()
@@ -1188,12 +1188,12 @@ fn remove_checkout(
 }
 
 fn is_registered(repo_root: &Path, worktree_path: &Path) -> Result<bool, String> {
-    let resolved = std::fs::canonicalize(worktree_path).ok();
+    let resolved = pointers::canonical(worktree_path).ok();
     Ok(list_worktrees(repo_root)?.iter().any(|entry| {
         entry.path == worktree_path
             || resolved
                 .as_ref()
-                .is_some_and(|real| std::fs::canonicalize(&entry.path).ok().as_ref() == Some(real))
+                .is_some_and(|real| pointers::canonical(&entry.path).ok().as_ref() == Some(real))
     }))
 }
 
@@ -1227,7 +1227,7 @@ pub fn trim_to_limit(
 ) -> (Vec<PathBuf>, Vec<String>) {
     let mut aged: Vec<(SystemTime, ManagedWorktree)> = candidates
         .into_iter()
-        .filter(|wt| wt.teardown == TeardownPolicy::Auto && wt.path.exists())
+        .filter(|wt| wt.teardown == TeardownPolicy::Auto && pointers::may_exist(&wt.path))
         .map(|wt| (created_at(&wt.path).unwrap_or(SystemTime::UNIX_EPOCH), wt))
         .collect();
     if aged.len() <= keep {
@@ -1459,7 +1459,7 @@ pub fn prepare_branch_checkout(repo_root: &Path, branch: &str) -> Result<Prepare
             })
         }
         BranchCheckout::Create(path) => {
-            if path.exists() {
+            if pointers::may_exist(&path) {
                 return Err(format!(
                     "{} exists but is not a registered worktree; remove it first",
                     path.display()
@@ -1517,7 +1517,7 @@ pub fn create_branch_checkout(
     let path = match plan_branch_checkout(&entries, repo_root, branch)? {
         BranchCheckout::Existing(path) | BranchCheckout::Create(path) => path,
     };
-    if path.exists() {
+    if pointers::may_exist(&path) {
         return Err(format!(
             "{} exists but is not a registered worktree; remove it first",
             path.display()
@@ -1574,7 +1574,7 @@ pub fn create_detached_checkout(
     let path = match plan_branch_checkout(&entries, repo_root, &label)? {
         BranchCheckout::Existing(path) | BranchCheckout::Create(path) => path,
     };
-    if path.exists() {
+    if pointers::may_exist(&path) {
         return Err(format!(
             "{} exists; remove it first or start from another commit",
             path.display()
@@ -2006,7 +2006,7 @@ pub struct WorktreeUsers {
 
 impl WorktreeUsers {
     fn holder(&self, worktree: &Path) -> Option<&'static str> {
-        let resolved = std::fs::canonicalize(worktree).ok();
+        let resolved = pointers::canonical(worktree).ok();
         let inside = |dir: &PathBuf| {
             dir.starts_with(worktree) || resolved.as_ref().is_some_and(|real| dir.starts_with(real))
         };
@@ -2083,7 +2083,7 @@ pub fn teardown_all(worktrees: Vec<ManagedWorktree>) -> Teardown {
             outcome.kept.push(wt);
             continue;
         }
-        if !wt.path.exists() {
+        if !pointers::may_exist(&wt.path) {
             let _ = prune(&wt.repo_root);
             outcome.removed.push(wt.path);
             continue;
@@ -2187,11 +2187,9 @@ pub fn registered_git_dir(repo_root: &Path, worktree_path: &Path) -> Result<Path
         .and_then(|git_dir| crate::repo::resolve_main_git_dir(&git_dir))
         .ok_or_else(|| format!("{} is not a git repository", repo_root.display()))?
         .join("worktrees");
-    let registered = std::fs::read_dir(&registry)
+    let registered = pointers::folder_entries(&registry)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
         .find(|git_dir| is_the_git_dir_of(git_dir, worktree_path))
         .ok_or_else(|| {
             format!(
@@ -2219,7 +2217,7 @@ pub fn legacy_owner_marker_path(worktree_path: &Path) -> PathBuf {
 }
 
 pub fn has_owner_marker(worktree_path: &Path) -> bool {
-    owner_marker_path(worktree_path).is_some_and(|marker| marker.is_file())
+    owner_marker_path(worktree_path).is_some_and(|marker| pointers::is_file(&marker))
         || matches!(
             pointers::read(&legacy_owner_marker_path(worktree_path)),
             Ok(Some(_))
@@ -2249,7 +2247,7 @@ pub fn migrate_owner_marker(worktree_path: &Path) -> bool {
         return false;
     };
     let marker = git_dir.join(OWNER_MARKER_FILE);
-    if !marker.is_file() {
+    if !pointers::is_file(&marker) {
         let Ok(Some(contents)) = pointers::read(&legacy) else {
             return false;
         };
@@ -2295,7 +2293,7 @@ pub fn branch_slug(branch: &str) -> String {
 pub fn repo_git_dir(repo_root: &Path) -> Option<PathBuf> {
     let dot_git = repo_root.join(".git");
     pointers::refuse_a_way_to_a_share(&dot_git).ok()?;
-    if dot_git.is_dir() {
+    if pointers::is_dir(&dot_git) {
         return Some(dot_git);
     }
     worktree_git_dir(repo_root)
@@ -2305,8 +2303,7 @@ pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     if path.starts_with(prefix) {
         return true;
     }
-    let (Ok(path), Ok(prefix)) = (std::fs::canonicalize(path), std::fs::canonicalize(prefix))
-    else {
+    let (Ok(path), Ok(prefix)) = (pointers::canonical(path), pointers::canonical(prefix)) else {
         return false;
     };
     path.starts_with(prefix)
@@ -2320,7 +2317,7 @@ pub fn is_owned_worktree(repo_root: &Path, worktree_path: &Path) -> bool {
         return false;
     };
     path_starts_with(&git_dir, &admin_dir)
-        && owner_marker_path(worktree_path).is_some_and(|marker| marker.is_file())
+        && owner_marker_path(worktree_path).is_some_and(|marker| pointers::is_file(&marker))
 }
 
 pub fn record(

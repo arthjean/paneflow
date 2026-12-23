@@ -7,6 +7,7 @@ use crate::raw_diff::{
     Listing, RAW_RECORD_SIZE_FACTOR, RawRecord, head_is_unborn, in_scope, literal_pathspec,
     parse_raw_z, run_listing,
 };
+use crate::shares::as_on_this_thread;
 use crate::snapshot::{IndexEntry, IndexSnapshot};
 use crate::submodules::{IgnoreSubmodules, SubmodulePolicy};
 use crate::worktree_content::{hash_worktree_files, path_from_bytes};
@@ -75,6 +76,7 @@ impl Status {
 }
 
 pub fn status(cwd: &Path, options: &StatusOptions, deadline: Instant) -> Result<Status, String> {
+    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     status_nested(cwd, options, 0, deadline)
 }
 
@@ -233,10 +235,13 @@ pub(crate) fn status_nested(
     };
     let pathspec = literal_pathspec(prefix);
     let (staged, worktree, untracked) = std::thread::scope(|scope| {
-        let staged =
-            scope.spawn(|| staged_records(&snapshot, options, pathspec.as_ref(), deadline));
+        let staged = scope.spawn(as_on_this_thread(|| {
+            staged_records(&snapshot, options, pathspec.as_ref(), deadline)
+        }));
         let untracked = (options.untracked == UntrackedFiles::All).then(|| {
-            scope.spawn(|| untracked_paths(&snapshot, options, pathspec.as_ref(), deadline))
+            scope.spawn(as_on_this_thread(|| {
+                untracked_paths(&snapshot, options, pathspec.as_ref(), deadline)
+            }))
         });
         let worktree = worktree_records(&snapshot, options, pathspec.as_ref(), deadline);
         (joined(staged), worktree, untracked.map(joined))

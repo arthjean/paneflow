@@ -182,6 +182,8 @@ fn lookup(
     space_env: &[(String, String)],
 ) -> Result<Option<PullRequest>, ()> {
     let cmd = pr_list_command(repo_root, branch, space_env);
+    let cmd = paneflow_git::command::launch_where_a_pane_may_write(cmd, repo_root)
+        .map_err(|error| log::warn!("pull requests of {}: {error}", repo_root.display()))?;
     let out = paneflow_process::run_with_timeout(cmd, DEADLINE, STDOUT_CAP).map_err(|_| ())?;
     if !out.status.success() {
         log::debug!(

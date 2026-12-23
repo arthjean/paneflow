@@ -35,6 +35,7 @@ pub fn diff_stat_listing(
     deadline: Instant,
     stdout_cap: u64,
 ) -> Result<RawListing, String> {
+    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     let (_, records, truncated) =
         records_against(cwd, base, Flavor::DiffStat, deadline, stdout_cap)?;
     let fitting = records_within(&records, stdout_cap);
@@ -63,6 +64,7 @@ pub fn name_status_listing(
     stdout_cap: u64,
 ) -> Result<Vec<u8>, String> {
     let over_cap = || format!("the worktree diff is over {stdout_cap} bytes");
+    let _refused = crate::shares::refused_where_a_pane_writes(cwd)?;
     let (snapshot, records, truncated) = records_against(
         cwd,
         base,

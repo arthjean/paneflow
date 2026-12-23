@@ -4,12 +4,16 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::marker::PhantomData;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod without_shares;
 
 const STDERR_CAP: u64 = 64 * 1024;
 const TAP_CHUNK: usize = 4 * 1024;
@@ -159,8 +163,135 @@ pub fn spawned_programs() -> Vec<String> {
         .clone()
 }
 
+pub struct NoNetworkShares {
+    _on_this_thread: PhantomData<*const ()>,
+}
+
+impl NoNetworkShares {
+    pub fn on_this_thread() -> io::Result<Self> {
+        #[cfg(windows)]
+        without_shares::refuse_on_this_thread()?;
+        Ok(Self {
+            _on_this_thread: PhantomData,
+        })
+    }
+
+    pub fn already_on_this_thread() -> bool {
+        #[cfg(windows)]
+        return without_shares::are_refused_on_this_thread();
+        #[cfg(not(windows))]
+        false
+    }
+}
+
+impl Drop for NoNetworkShares {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        without_shares::allow_again_on_this_thread();
+    }
+}
+
+#[cfg(windows)]
+static LAUNCHES: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn start(command: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    let _handles_stay_apart = LAUNCHES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
+}
+
+pub struct Launch {
+    command: Command,
+    without_network_shares: bool,
+}
+
+struct Pipes {
+    stdin: Option<Box<dyn Write + Send>>,
+    stdout: Box<dyn Read + Send>,
+    stderr: Box<dyn Read + Send>,
+}
+
+impl Launch {
+    pub fn without_network_shares(command: Command) -> Self {
+        Self {
+            command,
+            without_network_shares: true,
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        feeds_stdin: bool,
+        cleanup: mpsc::Sender<CleanupResources>,
+    ) -> Result<(RunningProcess, Pipes), ProcError> {
+        #[cfg(windows)]
+        if self.without_network_shares {
+            count_spawn(&self.command);
+            let tree = ProcessTree {
+                job: windows_job::Job::new().map_err(ProcError::ProcessTree)?,
+            };
+            let started = without_shares::start_in(&tree.job, &self.command, feeds_stdin)
+                .map_err(ProcError::Spawn)?;
+            let process = RunningProcess {
+                child: Some(Process::WithoutShares(started.process)),
+                tree,
+                reader: None,
+                cleanup,
+            };
+            let pipes = Pipes {
+                stdin: started.stdin.map(|pipe| Box::new(pipe) as _),
+                stdout: Box::new(started.stdout),
+                stderr: Box::new(started.stderr),
+            };
+            return Ok((process, pipes));
+        }
+        #[cfg(not(windows))]
+        let _ = self.without_network_shares;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.command.creation_flags(CREATE_NO_WINDOW);
+        }
+        self.command
+            .stdin(if feeds_stdin {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_process_tree(&mut self.command);
+        count_spawn(&self.command);
+        let mut child = start(&mut self.command).map_err(ProcError::Spawn)?;
+        let (stdin, stdout, stderr) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let process = RunningProcess::new(child, cleanup)?;
+        let pipes = Pipes {
+            stdin: stdin.map(|pipe| Box::new(pipe) as _),
+            stdout: stdout
+                .map(|pipe| Box::new(pipe) as _)
+                .ok_or_else(|| supervision_error("stdout capture pipe unavailable after spawn"))?,
+            stderr: stderr
+                .map(|pipe| Box::new(pipe) as _)
+                .ok_or_else(|| supervision_error("stderr capture pipe unavailable after spawn"))?,
+        };
+        Ok((process, pipes))
+    }
+}
+
+impl From<Command> for Launch {
+    fn from(command: Command) -> Self {
+        Self {
+            command,
+            without_network_shares: false,
+        }
+    }
+}
+
 pub fn run_with_timeout(
-    cmd: Command,
+    cmd: impl Into<Launch>,
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<BoundedOutput, ProcError> {
@@ -175,7 +306,7 @@ pub fn run_with_timeout(
 }
 
 pub fn run_with_timeout_keeping_stderr_tail(
-    cmd: Command,
+    cmd: impl Into<Launch>,
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<BoundedOutput, ProcError> {
@@ -190,7 +321,7 @@ pub fn run_with_timeout_keeping_stderr_tail(
 }
 
 pub fn run_with_timeout_keeping_stdout_head(
-    cmd: Command,
+    cmd: impl Into<Launch>,
     deadline: Duration,
     stdout_cap: u64,
 ) -> Result<(BoundedOutput, bool), ProcError> {
@@ -208,7 +339,7 @@ pub fn run_with_timeout_keeping_stdout_head(
 }
 
 pub fn run_with_timeout_feeding_stdin_keeping_stdout_head(
-    cmd: Command,
+    cmd: impl Into<Launch>,
     stdin: Vec<u8>,
     deadline: Duration,
     stdout_cap: u64,
@@ -267,7 +398,7 @@ pub fn run_cancelable_tapping_stderr(
 }
 
 fn run_supervised(
-    cmd: Command,
+    cmd: impl Into<Launch>,
     deadline: Duration,
     stdout_cap: u64,
     stderr_tap: Option<StderrTap>,
@@ -286,7 +417,7 @@ fn run_supervised(
 }
 
 fn run_supervised_with_stdin(
-    mut cmd: Command,
+    launch: impl Into<Launch>,
     deadline: Duration,
     stdout_cap: u64,
     stderr_tap: Option<StderrTap>,
@@ -297,43 +428,14 @@ fn run_supervised_with_stdin(
     let stdout_cap = validate_capture_cap(stdout_cap)?;
     let stderr_cap = validate_capture_cap(STDERR_CAP)?;
 
-    cmd.stdin(if stdin_bytes.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    configure_process_tree(&mut cmd);
+    let mut launch = launch.into();
     let cleanup = spawn_cleanup_worker()?;
-    count_spawn(&cmd);
-    let child = cmd.spawn().map_err(ProcError::Spawn)?;
+    let (mut process, pipes) = launch.spawn(stdin_bytes.is_some(), cleanup)?;
     let start = Instant::now();
-    let mut process = RunningProcess::new(child, cleanup)?;
-
-    let stdout_pipe = process
-        .child_mut()?
-        .stdout
-        .take()
-        .ok_or_else(|| supervision_error("stdout capture pipe unavailable after spawn"))?;
-    let stderr_pipe = process
-        .child_mut()?
-        .stderr
-        .take()
-        .ok_or_else(|| supervision_error("stderr capture pipe unavailable after spawn"))?;
 
     if let Some(bytes) = stdin_bytes {
-        let stdin_pipe = process
-            .child_mut()?
+        let stdin_pipe = pipes
             .stdin
-            .take()
             .ok_or_else(|| supervision_error("stdin pipe unavailable after spawn"))?;
         spawn_stdin_feeder(stdin_pipe, bytes)?;
     }
@@ -341,14 +443,14 @@ fn run_supervised_with_stdin(
     let (reader_tx, reader_rx) = mpsc::channel();
     process.attach_reader(reader_rx);
     spawn_bounded_reader(
-        stdout_pipe,
+        pipes.stdout,
         stdout_cap,
         OutputStream::Stdout,
         reader_tx.clone(),
         ReaderMode::from_capture(stdout_capture),
     )?;
     spawn_bounded_reader(
-        stderr_pipe,
+        pipes.stderr,
         stderr_cap,
         OutputStream::Stderr,
         reader_tx,
@@ -433,8 +535,48 @@ fn supervision_error(message: &'static str) -> ProcError {
     ProcError::Supervision(io::Error::other(message))
 }
 
+enum Process {
+    Child(Child),
+    #[cfg(windows)]
+    WithoutShares(std::os::windows::io::OwnedHandle),
+}
+
+impl Process {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Child(child) => child.id(),
+            #[cfg(windows)]
+            Self::WithoutShares(process) => windows_job::id_of(process),
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Child(child) => child.try_wait(),
+            #[cfg(windows)]
+            Self::WithoutShares(process) => windows_job::exit_of(process, Duration::ZERO),
+        }
+    }
+
+    fn wait(&mut self) {
+        match self {
+            Self::Child(child) => drop(child.wait()),
+            #[cfg(windows)]
+            Self::WithoutShares(process) => drop(windows_job::exit_of(process, Duration::MAX)),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Self::Child(child) => drop(child.kill()),
+            #[cfg(windows)]
+            Self::WithoutShares(process) => windows_job::end(process),
+        }
+    }
+}
+
 struct RunningProcess {
-    child: Option<Child>,
+    child: Option<Process>,
     tree: ProcessTree,
     reader: Option<Receiver<ReaderMessage>>,
     cleanup: mpsc::Sender<CleanupResources>,
@@ -446,19 +588,19 @@ impl RunningProcess {
             Ok(tree) => tree,
             Err(source) => {
                 let _ = child.kill();
-                send_cleanup(&cleanup, child, None);
+                send_cleanup(&cleanup, Process::Child(child), None);
                 return Err(ProcError::ProcessTree(source));
             }
         };
         Ok(Self {
-            child: Some(child),
+            child: Some(Process::Child(child)),
             tree,
             reader: None,
             cleanup,
         })
     }
 
-    fn child_mut(&mut self) -> Result<&mut Child, ProcError> {
+    fn child_mut(&mut self) -> Result<&mut Process, ProcError> {
         self.child
             .as_mut()
             .ok_or_else(|| supervision_error("child already consumed"))
@@ -496,7 +638,7 @@ impl Drop for RunningProcess {
 }
 
 struct CleanupResources {
-    child: Child,
+    child: Process,
     reader: Option<Receiver<ReaderMessage>>,
 }
 
@@ -508,7 +650,7 @@ fn spawn_cleanup_worker() -> Result<mpsc::Sender<CleanupResources>, ProcError> {
             let Ok(mut resources) = receiver.recv() else {
                 return;
             };
-            let _ = resources.child.wait();
+            resources.child.wait();
             if let Some(reader) = resources.reader {
                 while reader.recv().is_ok() {}
             }
@@ -519,7 +661,7 @@ fn spawn_cleanup_worker() -> Result<mpsc::Sender<CleanupResources>, ProcError> {
 
 fn send_cleanup(
     sender: &mpsc::Sender<CleanupResources>,
-    child: Child,
+    child: Process,
     reader: Option<Receiver<ReaderMessage>>,
 ) {
     let resources = CleanupResources { child, reader };
@@ -545,12 +687,12 @@ impl ProcessTree {
         })
     }
 
-    fn terminate(&self, child: &mut Child) {
+    fn terminate(&self, child: &mut Process) {
         #[cfg(unix)]
         kill_process_group(self.pid);
         #[cfg(windows)]
         let _ = self.job.terminate();
-        let _ = child.kill();
+        child.kill();
     }
 
     fn disarm(&self) -> io::Result<()> {
@@ -624,23 +766,59 @@ fn kill_process_group(pid: u32) {
 #[cfg(windows)]
 mod windows_job {
     use std::io;
-    use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
+    use std::os::windows::process::ExitStatusExt as _;
+    use std::process::{Child, ExitStatus};
+    use std::time::Duration;
     use win32job::{ExtendedLimitInfo, Job as Win32Job};
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessId, TerminateProcess, WaitForSingleObject,
+    };
+
+    pub(super) fn id_of(process: &OwnedHandle) -> u32 {
+        unsafe { GetProcessId(process.as_raw_handle()) }
+    }
+
+    pub(super) fn exit_of(
+        process: &OwnedHandle,
+        patience: Duration,
+    ) -> io::Result<Option<ExitStatus>> {
+        let patience = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX);
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), patience) } {
+            WAIT_TIMEOUT => return Ok(None),
+            WAIT_OBJECT_0 => {}
+            _ => return Err(io::Error::last_os_error()),
+        }
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(ExitStatus::from_raw(code)))
+    }
+
+    pub(super) fn end(process: &OwnedHandle) {
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    }
 
     pub(super) struct Job(Win32Job);
 
     impl Job {
-        pub(super) fn for_child(child: &Child) -> io::Result<Self> {
+        pub(super) fn new() -> io::Result<Self> {
             let mut limits = ExtendedLimitInfo::default();
             limits.limit_kill_on_job_close();
             let job = Win32Job::create_with_limit_info(&limits)
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            job.assign_process(child.as_raw_handle() as isize)
-                .map_err(|error| io::Error::other(error.to_string()))?;
             Ok(Self(job))
+        }
+
+        pub(super) fn for_child(child: &Child) -> io::Result<Self> {
+            let job = Self::new()?;
+            job.0
+                .assign_process(child.as_raw_handle() as isize)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            Ok(job)
         }
 
         pub(super) fn disarm(&self) -> io::Result<()> {
@@ -695,7 +873,10 @@ impl ReaderMode {
     }
 }
 
-fn spawn_stdin_feeder(mut pipe: ChildStdin, bytes: Vec<u8>) -> Result<(), ProcError> {
+fn spawn_stdin_feeder(
+    mut pipe: impl Write + Send + 'static,
+    bytes: Vec<u8>,
+) -> Result<(), ProcError> {
     thread::Builder::new()
         .name("paneflow-process-stdin".to_string())
         .spawn(move || {
@@ -866,7 +1047,7 @@ fn spawn_detached_into(
     command: &mut Command,
 ) -> io::Result<()> {
     count_spawn(command);
-    let child = command.spawn()?;
+    let child = start(command)?;
     hand_to_reaper(reaper, child);
     Ok(())
 }
@@ -955,14 +1136,13 @@ pub fn spawn_line_session(mut cmd: Command, line_cap: usize) -> Result<LineSessi
     configure_process_tree(&mut cmd);
     let cleanup = spawn_cleanup_worker()?;
     count_spawn(&cmd);
-    let child = cmd.spawn().map_err(ProcError::Spawn)?;
-    let mut process = RunningProcess::new(child, cleanup)?;
-    let child = process.child_mut()?;
+    let mut child = start(&mut cmd).map_err(ProcError::Spawn)?;
     let stdin = child.stdin.take();
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| supervision_error("stdout pipe unavailable after spawn"))?;
+    let process = RunningProcess::new(child, cleanup)?;
     let (sender, lines) = mpsc::channel();
     thread::Builder::new()
         .name("paneflow-process-lines".to_string())
@@ -1151,21 +1331,20 @@ pub fn spawn_stdio_session(mut cmd: Command) -> Result<StdioSession, ProcError> 
     configure_process_tree(&mut cmd);
     let cleanup = spawn_cleanup_worker()?;
     count_spawn(&cmd);
-    let child = cmd.spawn().map_err(|error| {
+    let mut child = start(&mut cmd).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             ProcError::NotFound(error)
         } else {
             ProcError::Spawn(error)
         }
     })?;
-    let mut process = RunningProcess::new(child, cleanup)?;
-    let child = process.child_mut()?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr_pipe = child
         .stderr
         .take()
         .ok_or_else(|| supervision_error("stderr pipe unavailable after spawn"))?;
+    let process = RunningProcess::new(child, cleanup)?;
     let stderr = StderrTail::new();
     let tail = stderr.clone();
     thread::Builder::new()
@@ -1198,7 +1377,7 @@ fn keep_stderr_tail(mut pipe: impl Read, tail: &StderrTail) {
 
 impl StdioSession {
     pub fn id(&self) -> Option<u32> {
-        self.process.child.as_ref().map(Child::id)
+        self.process.child.as_ref().map(Process::id)
     }
 
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
@@ -2146,7 +2325,10 @@ mod tests {
         );
 
         let job = session.process.tree.job.raw_handle();
-        let child = session.process.child.as_ref().unwrap().as_raw_handle();
+        let child = match session.process.child.as_ref().unwrap() {
+            Process::Child(child) => child.as_raw_handle(),
+            Process::WithoutShares(process) => process.as_raw_handle(),
+        };
         let mut in_job = 0;
         assert_ne!(
             unsafe { IsProcessInJob(child.cast(), job, &raw mut in_job) },

@@ -138,12 +138,12 @@ fn unsaved_in_each(
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
     let next = AtomicUsize::new(0);
-    let look = || {
+    let look = || -> Result<_, String> {
         let mut looked = Vec::new();
         loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(repository) = repositories.get(at) else {
-                return looked;
+                return Ok(looked);
             };
             let unsaved = repository.unsaved(0, deadline).map_err(|error| {
                 format!(
@@ -156,13 +156,15 @@ fn unsaved_in_each(
     };
     let mut looked = std::thread::scope(|scope| {
         let workers = REPOSITORIES_AT_ONCE.min(repositories.len());
-        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(look)).collect();
+        let workers: Vec<_> = (0..workers)
+            .map(|_| scope.spawn(crate::shares::as_on_this_thread(look)))
+            .collect();
         workers
             .into_iter()
             .map(|worker| {
                 worker
                     .join()
-                    .map_err(|_| "a check for unsaved work panicked".to_string())
+                    .unwrap_or_else(|_| Err("a check for unsaved work panicked".to_string()))
             })
             .collect::<Result<Vec<_>, String>>()
     })?

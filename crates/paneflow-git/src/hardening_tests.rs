@@ -17,6 +17,10 @@ const EVENTS: [&str; 3] = [
 #[path = "beside_tests.rs"]
 mod beside;
 
+#[cfg(windows)]
+#[path = "shares_tests.rs"]
+mod shares;
+
 struct Bench {
     dir: tempfile::TempDir,
 }

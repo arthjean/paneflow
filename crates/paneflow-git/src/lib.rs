@@ -22,6 +22,7 @@ mod private_config;
 mod raw_diff;
 pub mod repo;
 mod saved_files;
+pub mod shares;
 mod snapshot;
 pub mod status;
 pub mod submodules;
