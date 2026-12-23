@@ -874,6 +874,56 @@ mod tests {
     }
 
     #[test]
+    fn removing_old_project_hooks_never_writes_through_a_link_out_of_a_restricted_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        paneflow_git::hardening::read_sandboxed_folders_from(home.path());
+        let legacy = json!({ "hooks": { "Stop": [{
+            "_paneflow_managed": true,
+            "hooks": [{ "type": "command", "command": "/old/bin/paneflow-ai-hook Stop" }],
+        }] } })
+        .to_string();
+        let victim = outside.path().join("settings.local.json");
+        let backup = outside.path().join("backup");
+        std::fs::write(&victim, &legacy).unwrap();
+        std::fs::write(&backup, "kept").unwrap();
+        let (linked, planted) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        paneflow_git::fixture::link_directory(outside.path(), &linked.path().join(".claude"));
+        let settings = planted.path().join(".claude");
+        std::fs::create_dir(&settings).unwrap();
+        std::fs::write(settings.join("settings.local.json"), &legacy).unwrap();
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as link_file;
+        link_file(&backup, settings.join("settings.local.json.bak")).unwrap();
+        let borrowed = tempfile::tempdir().unwrap();
+        let borrowed_settings = borrowed.path().join(".claude");
+        std::fs::create_dir(&borrowed_settings).unwrap();
+        link_file(&victim, borrowed_settings.join("settings.local.json")).unwrap();
+        let mut workspaces = Vec::new();
+        for project in [linked.path(), planted.path(), borrowed.path()] {
+            paneflow_home::record_sandboxed_folder(home.path(), project).unwrap();
+            workspaces.push(json!({ "title": "p", "cwd": project, "tabs": [] }));
+        }
+        let session = json!({ "version": 3, "active_workspace": 0, "workspaces": workspaces });
+        std::fs::write(home.path().join("session.json"), session.to_string()).unwrap();
+
+        let logs = refresh_integrations_as(home.path(), true);
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), legacy);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "kept");
+        let refused = logs
+            .iter()
+            .filter(|(_, line)| line.contains("leads out of"));
+        assert_eq!(refused.count(), 3, "{logs:?}");
+        assert!(
+            !borrowed_settings.join("settings.local.json.bak").exists(),
+            "a file outside is not copied into the folder"
+        );
+    }
+
+    #[test]
     fn a_debug_refresh_keeps_the_grok_hook_file_of_paneflow_0_16() {
         let home = tempfile::tempdir().unwrap();
         let user = tempfile::tempdir().unwrap();

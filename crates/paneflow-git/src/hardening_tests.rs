@@ -368,7 +368,6 @@ fn a_live_pane_rewrites_the_configuration_after_every_check(planted: Planted) {
 
     let _pane = PaneAtWork::on(move |moment| {
         let config = match (moment, planted) {
-            (Moment::BetweenDeletions | Moment::BeforeTheClaim, _) => return,
             (Moment::BeforeTheCheck, _) => clean.clone(),
             (Moment::BeforeGit, Planted::Configuration) => armed.clone(),
             (Moment::BeforeGit, Planted::IncludedFile) => {
@@ -385,6 +384,7 @@ fn a_live_pane_rewrites_the_configuration_after_every_check(planted: Planted) {
                     clean.replace("repositoryformatversion = 0", "repositoryformatversion = 1");
                 format!("{version}[extensions]\n\tworktreeConfig = true\n")
             }
+            _ => return,
         };
         std::fs::write(git_dir.join("config"), config).unwrap();
     });
@@ -419,7 +419,7 @@ fn a_submodule_rewritten_after_its_check_runs_nothing() {
         let text = match moment {
             Moment::BeforeTheCheck => "[core]\n\trepositoryformatversion = 0\n",
             Moment::BeforeGit => &armed,
-            Moment::BetweenDeletions | Moment::BeforeTheClaim => return,
+            _ => return,
         };
         std::fs::write(&config, text).unwrap();
     });
@@ -1110,6 +1110,90 @@ fn a_removed_worktree_leaves_what_its_links_lead_to() {
     assert!(!checkout.exists());
     assert_eq!(files_of(&outside), ["kept"]);
     assert_eq!(worktree::list_worktrees(&repo).unwrap().len(), 1);
+}
+
+#[test]
+fn a_snapshot_never_stores_what_a_link_out_of_the_worktree_leads_to() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let checkout = give_a_checkout_to_a_sandbox(&bench, &repo);
+    let outside = folder_with_a_file(&bench, "outside");
+    let store = checkout.join("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("stored"), "stored\n").unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "node_modules\n").unwrap();
+    link(&outside, &checkout.join("node_modules/ignored"));
+    link(&outside, &checkout.join("deep/[out]"));
+    link(&store, &checkout.join("inside"));
+    link(&outside, &store.join("out"));
+    link(&checkout, &checkout.join("loop"));
+
+    let snapshot = worktree::snapshot_and_remove(&repo, &checkout)
+        .unwrap()
+        .unwrap();
+
+    let tree = ["ls-tree", "-r", "--name-only", "-z", &snapshot.commit];
+    let stored = fixture::run(&repo, &tree);
+    let stored: Vec<&str> = stored.split_terminator('\0').collect();
+    let expected: &[&str] = if cfg!(windows) {
+        &[".gitattributes", "a.txt", "inside/stored", "store/stored"]
+    } else {
+        &[
+            ".gitattributes",
+            "a.txt",
+            "deep/[out]",
+            "inside",
+            "loop",
+            "store/out",
+            "store/stored",
+        ]
+    };
+    assert_eq!(stored, expected);
+    assert!(!checkout.exists());
+    assert_eq!(files_of(&outside), ["kept"]);
+}
+
+#[test]
+fn a_clean_worktree_whose_only_links_out_are_ignored_leaves_no_snapshot() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let checkout = give_a_checkout_to_a_sandbox(&bench, &repo);
+    std::fs::write(checkout.join("a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "node_modules\n").unwrap();
+    let outside = folder_with_a_file(&bench, "outside");
+    link(&outside, &checkout.join("node_modules/ignored"));
+
+    assert_eq!(worktree::snapshot_and_remove(&repo, &checkout), Ok(None));
+    assert_eq!(files_of(&outside), ["kept"]);
+}
+
+#[test]
+fn a_new_worktree_receives_no_file_from_behind_a_link_out_of_a_restricted_repository() {
+    for restricted in [true, false] {
+        let bench = Bench::new();
+        let _root = scoped_root(bench.at("worktrees"));
+        let repo = bench.repo("repo");
+        let outside = folder_with_a_file(&bench, "outside");
+        link(&outside, &repo.join("out"));
+        std::fs::create_dir(repo.join("in")).unwrap();
+        std::fs::write(repo.join("in/kept"), "kept\n").unwrap();
+        link(&repo.join("in"), &repo.join("inside"));
+        std::fs::write(repo.join(".worktreeinclude"), "inside/kept\nout/kept\n").unwrap();
+        if restricted {
+            bench.give_to_a_sandbox(&repo);
+        }
+
+        let made = worktree::create_branch_checkout(&repo, "feat/x", None).unwrap();
+
+        assert!(made.path.join("inside/kept").exists());
+        assert_eq!(made.path.join("out/kept").exists(), !restricted);
+        assert_eq!(made.include_failures.len(), usize::from(restricted));
+        for failure in made.include_failures {
+            assert!(failure.contains("leads out of"), "{failure}");
+        }
+    }
 }
 
 #[test]

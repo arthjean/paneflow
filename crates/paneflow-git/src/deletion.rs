@@ -25,7 +25,7 @@ pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<(
 pub(crate) use handles::delete_folder;
 
 #[cfg(windows)]
-mod handles {
+pub(crate) mod handles {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
     use std::io;
@@ -36,8 +36,9 @@ mod handles {
 
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
-        FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+        FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+        FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileRenameInformation, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
@@ -61,8 +62,10 @@ mod handles {
 
     const NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
 
-    struct Opened {
-        handle: File,
+    const DELETION: u32 = DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+    pub(crate) struct Opened {
+        pub handle: File,
         shown: PathBuf,
     }
 
@@ -72,9 +75,14 @@ mod handles {
     }
 
     pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
-        let root = match open_at(folder) {
+        let root = match opened_where_it_says(folder, DELETION) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            opened => opened?,
+            opened => opened?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} leads to another folder", folder.display()),
+                )
+            })?,
         };
         let mut names = names_in(&root)?;
         if let Some(last) = last
@@ -96,7 +104,7 @@ mod handles {
                 }
                 continue;
             };
-            let child = open_in(&current.folder, &name)?;
+            let child = open_in(&current.folder, &name, DELETION, FILE_OPEN)?;
             if is_a_real_folder(&child)? {
                 let left = names_in(&child)?;
                 open.push(Emptied {
@@ -115,9 +123,9 @@ mod handles {
         io::Error::new(error.kind(), format!("{}: {error}", shown.display()))
     }
 
-    fn open_at(folder: &Path) -> io::Result<Opened> {
+    pub(crate) fn opened_where_it_says(folder: &Path, access: u32) -> io::Result<Option<Opened>> {
         let handle = std::fs::OpenOptions::new()
-            .access_mode(DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .access_mode(access)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(folder)
@@ -129,16 +137,15 @@ mod handles {
         let found = final_path(&opened)?;
         let is_the_one_asked_for = paneflow_home::is_spelled_inside(folder, &found)
             && paneflow_home::is_spelled_inside(&found, folder);
-        if !is_the_one_asked_for || !is_a_real_folder(&opened)? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{} leads to another folder", folder.display()),
-            ));
-        }
-        Ok(opened)
+        Ok((is_the_one_asked_for && is_a_real_folder(&opened)?).then_some(opened))
     }
 
-    fn open_in(parent: &Opened, name: &OsStr) -> io::Result<Opened> {
+    pub(crate) fn open_in(
+        parent: &Opened,
+        name: &OsStr,
+        access: u32,
+        disposition: u32,
+    ) -> io::Result<Opened> {
         let shown = parent.shown.join(name);
         let mut units: Vec<u16> = name.encode_wide().collect();
         let bytes = u16::try_from(units.len() * 2)
@@ -161,13 +168,13 @@ mod handles {
         let answer = unsafe {
             NtCreateFile(
                 &raw mut handle,
-                DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                access,
                 &raw const attributes,
                 &raw mut status,
                 std::ptr::null(),
                 0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_OPEN,
+                disposition,
                 FILE_OPEN_REPARSE_POINT
                     | FILE_OPEN_FOR_BACKUP_INTENT
                     | FILE_SYNCHRONOUS_IO_NONALERT,
@@ -269,7 +276,7 @@ mod handles {
         }
     }
 
-    fn delete(opened: &Opened) -> io::Result<()> {
+    pub(crate) fn delete(opened: &Opened) -> io::Result<()> {
         let info = FILE_DISPOSITION_INFO_EX {
             Flags: FILE_DISPOSITION_FLAG_DELETE
                 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
@@ -278,13 +285,7 @@ mod handles {
         let Err(error) = dispose(opened, FileDispositionInfoEx, &info) else {
             return Ok(());
         };
-        let unsupported = [
-            ERROR_INVALID_FUNCTION,
-            ERROR_INVALID_PARAMETER,
-            ERROR_NOT_SUPPORTED,
-        ]
-        .map(|code| Some(code.cast_signed()));
-        if unsupported.contains(&error.raw_os_error()) {
+        if is_unsupported(&error) {
             dispose(
                 opened,
                 FileDispositionInfo,
@@ -294,6 +295,61 @@ mod handles {
             Err(error)
         }
         .map_err(|error| failed(&opened.shown, &error))
+    }
+
+    pub(crate) fn rename_in(folder: &Opened, file: &Opened, name: &OsStr) -> io::Result<()> {
+        let flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+        let renamed = set_name(folder, file, name, FileRenameInformationEx, flags);
+        if !renamed.as_ref().is_err_and(is_unsupported) {
+            return renamed;
+        }
+        let replace = FILE_RENAME_REPLACE_IF_EXISTS;
+        set_name(folder, file, name, FileRenameInformation, replace)
+    }
+
+    fn set_name(
+        folder: &Opened,
+        file: &Opened,
+        name: &OsStr,
+        class: i32,
+        flags: u32,
+    ) -> io::Result<()> {
+        const NEW_NAME_OFFSET: usize = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+        let units: Vec<u16> = name.encode_wide().collect();
+        let length = size_of::<FILE_RENAME_INFORMATION>() + size_of_val(units.as_slice());
+        let mut buffer = vec![0_u64; length.div_ceil(size_of::<u64>())];
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        let answer = unsafe {
+            let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+            (*info).Anonymous.Flags = flags;
+            (*info).RootDirectory = folder.handle.as_raw_handle();
+            (*info).FileNameLength =
+                u32::try_from(size_of_val(units.as_slice())).unwrap_or_default();
+            let start = info.cast::<u8>().add(NEW_NAME_OFFSET).cast::<u16>();
+            std::ptr::copy_nonoverlapping(units.as_ptr(), start, units.len());
+            NtSetInformationFile(
+                file.handle.as_raw_handle(),
+                &raw mut status,
+                info.cast(),
+                u32::try_from(length).unwrap_or_default(),
+                class,
+            )
+        };
+        if answer < 0 {
+            let code = unsafe { RtlNtStatusToDosError(answer) };
+            return Err(io::Error::from_raw_os_error(code.cast_signed()));
+        }
+        Ok(())
+    }
+
+    fn is_unsupported(error: &io::Error) -> bool {
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .iter()
+        .any(|code| error.raw_os_error() == Some(code.cast_signed()))
     }
 
     fn dispose<T>(opened: &Opened, class: i32, info: &T) -> io::Result<()> {

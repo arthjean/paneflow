@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::time::SystemTime;
 
+use paneflow_git::confinement::{Refusal, refuse_a_way_out, stage_write};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FileStamp {
     mtime: Option<SystemTime>,
@@ -53,12 +55,15 @@ pub(crate) fn save_blocking(
     contents: &str,
     expected: Option<FileStamp>,
 ) -> Result<FileStamp, SaveFailure> {
+    refuse_a_way_out(path).map_err(SaveFailure::Write)?;
     let before = FileStamp::read(path);
     if changed_since(expected, before) {
         return Err(SaveFailure::ChangedOnDisk(before));
     }
-    let mut staged =
-        paneflow_home::stage_write(path, contents.as_bytes()).map_err(|err| write_error(&err))?;
+    let mut staged = stage_write(path, contents.as_bytes()).map_err(|refusal| match refusal {
+        Refusal::LeadsOut(reason) => SaveFailure::Write(reason),
+        Refusal::Io(err) => write_error(&err),
+    })?;
     let written = staged.metadata().map_err(|err| write_error(&err))?;
     let current = FileStamp::read(path);
     if changed_since(expected, current) {
@@ -114,6 +119,21 @@ mod tests {
             1,
             "the temp file was renamed, not left: {entries:?}"
         );
+    }
+
+    #[test]
+    fn a_save_in_a_restricted_folder_reports_the_stamp_the_file_keeps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        paneflow_git::hardening::read_sandboxed_folders_from(home.path());
+        paneflow_home::record_sandboxed_folder(home.path(), dir.path()).expect("restrict");
+        let path = dir.path().join("main.rs");
+        std::fs::write(&path, "old\n").expect("seed");
+
+        let stamp = save_blocking(&path, "new\n", FileStamp::read(&path)).expect("save");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new\n");
+        assert_eq!(Some(stamp), FileStamp::read(&path));
     }
 
     #[test]

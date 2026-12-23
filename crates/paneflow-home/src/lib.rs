@@ -34,7 +34,10 @@ pub use sandboxed::{
     keep_sandboxed_folder, record_sandboxed_folder, sandbox_can_write, sandboxed_folders_in,
     sandboxed_folders_path_in, trust_sandboxed_folder,
 };
-pub use write::{StagedWrite, resolve_write_target, stage_write, write_atomically};
+pub use write::{
+    StagedWrite, fill_temporary, resolve_write_target, stage_write, temporary_name_for,
+    write_atomically,
+};
 
 pub const HOME_DIR_NAME: &str = if cfg!(debug_assertions) {
     ".paneflow-dev"

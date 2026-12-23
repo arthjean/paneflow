@@ -85,13 +85,13 @@ pub(crate) fn hold_git_directory(repo: &Path) -> Result<WorkTreeHold, String> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Way {
-    links: Vec<PathBuf>,
-    real: PathBuf,
+pub(crate) struct Way {
+    pub links: Vec<PathBuf>,
+    pub real: PathBuf,
 }
 
 impl Way {
-    fn to(path: &Path) -> Self {
+    pub(crate) fn to(path: &Path) -> Self {
         let named = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let (links, end) = followed(&named);
         Self {
@@ -100,7 +100,7 @@ impl Way {
         }
     }
 
-    fn crosses(&self, folders: &[PathBuf]) -> bool {
+    pub(crate) fn crosses(&self, folders: &[PathBuf]) -> bool {
         let places: Vec<FolderPlace> = self
             .links
             .iter()
@@ -113,7 +113,7 @@ impl Way {
         })
     }
 
-    fn leaves<'a>(&self, folders: &'a [PathBuf]) -> Option<(&Path, &'a Path)> {
+    pub(crate) fn leaves<'a>(&self, folders: &'a [PathBuf]) -> Option<(&Path, &'a Path)> {
         if self.links.is_empty() {
             return None;
         }
@@ -370,7 +370,7 @@ fn not_claimed(error: ClaimError) -> String {
     }
 }
 
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     crate::repo::strip_verbatim_prefix(path.to_path_buf())
         .display()
         .to_string()
@@ -384,7 +384,7 @@ fn leads_out(link: &Path, folder: &Path) -> String {
     )
 }
 
-fn unreadable(path: &Path, error: &std::io::Error) -> String {
+pub(crate) fn unreadable(path: &Path, error: &std::io::Error) -> String {
     format!(
         "{SANDBOX_REACHES_IT}, and Paneflow cannot check {} for links: {error}",
         shown(path)
@@ -447,7 +447,7 @@ fn refuse_any_link_in(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn links_and_folders_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn links_and_folders_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let listed = || -> std::io::Result<Vec<PathBuf>> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -482,7 +482,7 @@ fn is_a_link(path: &Path) -> Result<bool, String> {
 }
 
 #[cfg(windows)]
-mod tracked {
+pub(crate) mod tracked {
     use std::collections::BTreeSet;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::os::windows::io::AsRawHandle as _;
@@ -560,12 +560,14 @@ mod tracked {
             for inside in links_and_folders_in(path)? {
                 refuse_any_inside(root, &inside)?;
             }
-        } else if reparse_tag(path).map_err(|error| unreadable(path, &error))?
-            != IO_REPARSE_TAG_SYMLINK
-        {
+        } else if is_a_junction(path).map_err(|error| unreadable(path, &error))? {
             return Err(leads_out(path, root));
         }
         Ok(())
+    }
+
+    pub(crate) fn is_a_junction(path: &Path) -> std::io::Result<bool> {
+        Ok(reparse_tag(path)? != IO_REPARSE_TAG_SYMLINK)
     }
 
     fn reparse_tag(path: &Path) -> std::io::Result<u32> {

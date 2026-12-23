@@ -4447,6 +4447,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "paneflow-agent-config",
+ "paneflow-git",
  "paneflow-home",
  "serde_json",
  "sha2 0.10.9",

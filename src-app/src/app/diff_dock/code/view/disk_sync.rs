@@ -663,6 +663,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_save_never_follows_a_link_out_of_a_restricted_folder(cx: &mut TestAppContext) {
+        let project = tempfile::tempdir().expect("project");
+        let outside = tempfile::tempdir().expect("outside");
+        let home = tempfile::tempdir().expect("home");
+        let victim = outside.path().join("main.rs");
+        std::fs::write(&victim, "one\n").expect("victim");
+        let folder = project.path().join("src");
+        paneflow_git::fixture::link_directory(outside.path(), &folder);
+        paneflow_git::hardening::read_sandboxed_folders_from(home.path());
+        paneflow_home::record_sandboxed_folder(home.path(), project.path()).expect("restrict");
+        let seeded = seeded_view(folder.join("main.rs"), "one\n");
+        let (view, cx) = cx.add_window_view(move |_window, cx| seeded(cx));
+
+        view.update_in(cx, |view, window, cx| {
+            view.selection = CodeSelection::at(4);
+            view.replace_text_in_range(None, "two\n", window, cx);
+            view.save_action(&CeSave, window, cx);
+        });
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+
+        assert_eq!(std::fs::read_to_string(&victim).expect("read"), "one\n");
+        view.update(cx, |view, _cx| {
+            assert!(view.is_dirty());
+            assert_eq!(text_of(view), "one\ntwo\n");
+            let shown = view.save_error.clone().expect("the reason is shown");
+            assert!(shown.contains("leads out of"), "{shown}");
+            assert!(shown.contains("trust the folder"), "{shown}");
+        });
+
+        paneflow_home::trust_sandboxed_folder(home.path(), project.path()).expect("trust");
+        view.update_in(cx, |view, window, cx| {
+            view.save_action(&CeSave, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("read"),
+            "one\ntwo\n"
+        );
+        view.update(cx, |view, _cx| assert!(!view.is_dirty()));
+    }
+
+    #[gpui::test]
     fn a_save_is_refused_when_the_file_changed_underneath(cx: &mut TestAppContext) {
         let (dir, view, cx) = file_view(cx, "one\n", false);
         let path = dir.path().join("main.rs");

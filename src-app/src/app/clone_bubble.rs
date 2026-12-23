@@ -1217,7 +1217,7 @@ fn remove_partial_clone(destination: &std::path::Path) {
         if !destination.exists() {
             return;
         }
-        match std::fs::remove_dir_all(destination) {
+        match paneflow_git::confinement::delete_canceled_clone(destination) {
             Ok(()) => return,
             Err(error) => {
                 log::debug!(
@@ -1237,6 +1237,26 @@ fn remove_partial_clone(destination: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_canceled_clone_deletes_nothing_behind_a_link_out_of_a_restricted_folder() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        paneflow_git::hardening::read_sandboxed_folders_from(home.path());
+        paneflow_home::record_sandboxed_folder(home.path(), project.path()).unwrap();
+        std::fs::create_dir(outside.path().join("clone")).unwrap();
+        let link = project.path().join("link");
+        paneflow_git::fixture::link_directory(outside.path(), &link);
+        let made = project.path().join("clone");
+        std::fs::create_dir_all(made.join(".git")).unwrap();
+
+        remove_partial_clone(&link.join("clone"));
+        remove_partial_clone(&made);
+
+        assert!(outside.path().join("clone").exists());
+        assert!(!made.exists());
+    }
 
     #[test]
     fn the_intro_flies_inside_the_content_and_lands_on_the_resting_pill() {

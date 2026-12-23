@@ -25,6 +25,12 @@ const FIXTURE_IDENTITY: &[(&str, &str)] = &[
 
 const EMPTY_GLOBAL_CONFIG_NAME: &str = "paneflow-tests-empty-gitconfig";
 
+pub fn link_directory(target: &Path, link: &Path) {
+    let target = target.canonicalize().unwrap();
+    let target = crate::repo::strip_verbatim_prefix(target);
+    crate::private_config::link_directory(&target, link).unwrap();
+}
+
 pub fn isolate(command: &mut Command) {
     command
         .env("GIT_CONFIG_GLOBAL", empty_global_config())

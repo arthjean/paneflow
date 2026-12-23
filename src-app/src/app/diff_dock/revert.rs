@@ -137,6 +137,7 @@ fn read_revert_source(path: &Path) -> Result<(Vec<u8>, FileStamp), RevertFailure
 }
 
 pub(super) fn revert_hunk_blocking(request: RevertRequest<'_>) -> Result<FileStamp, RevertFailure> {
+    paneflow_git::confinement::refuse_a_way_out(request.path).map_err(RevertFailure::Refused)?;
     let (bytes, stamp) = read_revert_source(request.path)?;
     if request
         .recorded
@@ -856,6 +857,42 @@ mod tests {
             type_change_message(&entry),
             "entry.txt changed between a file and a symlink; Revert cannot restore it"
         );
+    }
+
+    #[test]
+    fn a_revert_never_writes_through_a_link_out_of_a_restricted_folder() {
+        let dir = repo();
+        let source = dir.path().join("src");
+        std::fs::create_dir(&source).expect("src");
+        std::fs::write(source.join("a.txt"), "one\ntwo\n").expect("base");
+        fixture::commit_all(dir.path(), "base");
+        let outside = tempfile::tempdir().expect("outside");
+        let victim = outside.path().join("a.txt");
+        std::fs::write(&victim, "ONE\ntwo\n").expect("victim");
+        std::fs::remove_dir_all(&source).expect("remove");
+        fixture::link_directory(outside.path(), &source);
+        let home = tempfile::tempdir().expect("home");
+        paneflow_git::hardening::read_sandboxed_folders_from(home.path());
+        paneflow_home::record_sandboxed_folder(home.path(), dir.path()).expect("restrict");
+        let base = file(
+            "src/a.txt",
+            FileChange::Modified,
+            "one\ntwo\n",
+            "ONE\ntwo\n",
+        );
+        let path = source.join("a.txt");
+
+        let refused = revert_hunk_blocking(request(&path, &base, 0, FileStamp::read(&path)));
+
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("read"),
+            "ONE\ntwo\n"
+        );
+        let Err(RevertFailure::Refused(reason)) = refused else {
+            panic!("the reason is given: {refused:?}");
+        };
+        assert!(reason.contains("leads out of"), "{reason}");
+        assert!(reason.contains("trust the folder"), "{reason}");
     }
 
     #[cfg(unix)]

@@ -5,6 +5,7 @@ use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 use crate::command::{GitProfile, git};
+use crate::confinement::{links_that_lead_out, refuse_a_way_out};
 use crate::hardening::{
     FilteredFiles, give_the_sparse_checkout_of, refuse_files_of_withheld_filters,
 };
@@ -317,10 +318,11 @@ impl Checkout<'_> {
     }
 }
 
-pub fn snapshot_worktree(
+fn snapshot_worktree(
     repo_root: &Path,
     worktree_path: &Path,
     recorded_path: &Path,
+    ways_out: &[String],
 ) -> Result<Snapshot, String> {
     let checkout = Checkout {
         path: worktree_path,
@@ -328,16 +330,25 @@ pub fn snapshot_worktree(
     };
     let head = checkout.head()?;
     let branch = checkout.branch();
+    let kept_out: Vec<String> = ways_out
+        .iter()
+        .map(|link| format!(":(exclude,literal){link}"))
+        .collect();
     refuse_files_of_withheld_filters(
         worktree_path,
         FilteredFiles::StoredFrom {
             git_dir: &checkout.git_dir,
+            kept_out: &kept_out,
         },
     )?;
     let index = checkout.git_dir.join("paneflow-snapshot-index");
     let _ = std::fs::remove_file(&index);
     let index_s = index.to_string_lossy().into_owned();
-    let mut add = checkout.git(GitProfile::UserAction, &["add", "-A", "--", "."]);
+    let stored = ["add", "-A", "--", "."];
+    let stored = stored
+        .into_iter()
+        .chain(kept_out.iter().map(String::as_str));
+    let mut add = checkout.git(GitProfile::UserAction, &stored.collect::<Vec<_>>());
     add.env("GIT_INDEX_FILE", &index_s);
     let out = crate::command::run(add, ADD_DEADLINE, STDOUT_CAP)
         .map_err(|error| error.of("git add -A"))?;
@@ -564,10 +575,34 @@ pub fn snapshot_and_remove(
             worktree_path.display()
         ));
     }
-    let snapshot = match is_clean(held_path)? {
-        true => None,
-        false => Some(snapshot_worktree(held_repo, held_path, worktree_path)?),
+    let ways_out = || {
+        if !hold.is_restricted() {
+            return Ok(Vec::new());
+        }
+        let git_dir = registered_git_dir(held_repo, held_path)?;
+        links_that_lead_out(held_path, &git_dir)
     };
+    let left_out = ways_out()?;
+    let snapshot = if left_out.is_empty() && is_clean(held_path)? {
+        None
+    } else {
+        let snapshot = snapshot_worktree(held_repo, held_path, worktree_path, &left_out)?;
+        if ways_out()? != left_out {
+            let _ = delete_snapshot(held_repo, &snapshot);
+            return Err(format!(
+                "the links in {} changed while Paneflow saved it",
+                worktree_path.display()
+            ));
+        }
+        Some(snapshot)
+    };
+    if !left_out.is_empty() {
+        log::warn!(
+            "worktree snapshot of {}: left out what is behind the links {}",
+            worktree_path.display(),
+            left_out.join(", ")
+        );
+    }
     remove_checkout(&hold, held_repo, held_path)?;
     let _ = prune(held_repo);
     remove_empty_repo_dir(repo_root, worktree_path);
@@ -1396,6 +1431,10 @@ pub fn copy_include_files(src_root: &Path, dst_root: &Path) -> IncludeCopy {
             Some(parent) => ensure_real_dirs(dst_root, parent),
             None => Ok(()),
         }
+        .and_then(|()| match src.parent() {
+            Some(parent) => refuse_a_way_out(parent).map_err(std::io::Error::other),
+            None => Ok(()),
+        })
         .and_then(|()| copy_tree(&src, &dst));
         match copied {
             Ok(()) => outcome.copied.push(rel),
@@ -2987,7 +3026,7 @@ mod tests {
                 .expect("untracked file");
         }
 
-        let snapshot = snapshot_worktree(&repo_root, &path, &path)
+        let snapshot = snapshot_worktree(&repo_root, &path, &path, &[])
             .expect("stderr warnings past 64 KiB must not fail the snapshot");
 
         assert_eq!(

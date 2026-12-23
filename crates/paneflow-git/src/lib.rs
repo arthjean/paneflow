@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod command;
+pub mod confinement;
 pub mod counters;
 mod deletion;
 pub mod directory_env;

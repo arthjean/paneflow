@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -107,7 +108,7 @@ pub fn stage_write(path: &Path, contents: &[u8]) -> io::Result<StagedWrite> {
         target,
         committed: false,
     };
-    fill_temporary(file, contents, existing.as_ref())?;
+    fill_temporary(&file, contents, existing.as_ref())?;
     Ok(staged)
 }
 
@@ -121,13 +122,16 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     stage_write(path, contents)?.commit()
 }
 
+pub fn temporary_name_for(name: &OsStr) -> String {
+    let sequence = STAGED_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let name = name.to_string_lossy();
+    format!(".{name}.{}.{sequence}.tmp", std::process::id())
+}
+
 fn create_temporary_beside(directory: &Path, target: &Path) -> io::Result<(PathBuf, File)> {
-    let name = target
-        .file_name()
-        .map_or_else(|| "file".into(), |name| name.to_string_lossy());
+    let name = target.file_name().unwrap_or_else(|| OsStr::new("file"));
     loop {
-        let sequence = STAGED_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temporary = directory.join(format!(".{name}.{}.{sequence}.tmp", std::process::id()));
+        let temporary = directory.join(temporary_name_for(name));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -143,8 +147,8 @@ fn create_temporary_beside(directory: &Path, target: &Path) -> io::Result<(PathB
     }
 }
 
-fn fill_temporary(
-    mut file: File,
+pub fn fill_temporary(
+    mut file: &File,
     contents: &[u8],
     existing: Option<&fs::Metadata>,
 ) -> io::Result<()> {

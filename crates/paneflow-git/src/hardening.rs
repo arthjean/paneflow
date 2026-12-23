@@ -23,6 +23,8 @@ const FILE_QUERY_STDOUT_CAP: u64 = 256 * 1024 * 1024;
 
 pub(crate) const SANDBOX_REACHES_IT: &str = "a sandboxed pane can write this repository";
 
+const CHECK_IGNORE: &str = "check-ignore";
+
 const LFS_DRIVER: &str = "lfs";
 
 const POINTER_FILE_CAP: u64 = 64 * 1024;
@@ -603,7 +605,10 @@ pub(crate) fn withhold_repository_commands(
 pub(crate) enum FilteredFiles<'a> {
     WrittenBySwitchingTo(&'a str),
     WrittenByANewCheckoutOf(&'a str),
-    StoredFrom { git_dir: &'a Path },
+    StoredFrom {
+        git_dir: &'a Path,
+        kept_out: &'a [String],
+    },
 }
 
 pub(crate) fn refuse_files_of_withheld_filters(
@@ -615,7 +620,7 @@ pub(crate) fn refuse_files_of_withheld_filters(
         git_dir: None,
         work_tree: None,
     };
-    if let FilteredFiles::StoredFrom { git_dir } = files {
+    if let FilteredFiles::StoredFrom { git_dir, .. } = files {
         repository.git_dir = Some(git_dir.to_path_buf());
         repository.work_tree = Some(folder.to_path_buf());
     } else if let Some(root) = repository.discovered_roots().into_iter().next() {
@@ -670,8 +675,10 @@ fn files_of_a_filter(
             let target = resolved_commit(repository, target)?;
             (files_in(repository, &target)?, vec![Some(target)])
         }
-        FilteredFiles::StoredFrom { .. } => {
-            let stored = ["ls-files", "-z", "-c", "-o", "--exclude-standard"];
+        FilteredFiles::StoredFrom { kept_out, .. } => {
+            let stored = ["ls-files", "-z", "-c", "-o", "--exclude-standard", "--"];
+            let kept_out = kept_out.iter().map(String::as_str);
+            let stored = stored.into_iter().chain(["."]).chain(kept_out);
             (ask(repository, stored, None)?, vec![None])
         }
     };
@@ -819,7 +826,8 @@ fn ask<'a>(
     if truncated {
         return Err(format!("git {} listed too much to check", args[0]));
     }
-    if !output.status.success() {
+    let found_nothing = args[0] == CHECK_IGNORE && output.status.code() == Some(1);
+    if !output.status.success() && !found_nothing {
         return Err(format!(
             "git {} failed: {}",
             args[0],
@@ -827,6 +835,26 @@ fn ask<'a>(
         ));
     }
     Ok(output.stdout)
+}
+
+#[cfg(windows)]
+pub(crate) fn ignored_among(
+    checkout: &Path,
+    git_dir: &Path,
+    names: &[String],
+) -> Result<BTreeSet<String>, String> {
+    if names.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let repository = Repository {
+        cwd: checkout.to_path_buf(),
+        git_dir: Some(git_dir.to_path_buf()),
+        work_tree: Some(checkout.to_path_buf()),
+    };
+    let query = [CHECK_IGNORE, "--no-index", "-z", "--stdin"];
+    let ignored = ask(&repository, query, Some(names.join("\0").into_bytes()))?;
+    let ignored = String::from_utf8_lossy(&ignored);
+    Ok(ignored.split('\0').map(str::to_string).collect())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1053,6 +1081,8 @@ pub(crate) enum Moment {
     BeforeGit,
     BetweenDeletions,
     BeforeTheClaim,
+    BeforeTheFolderIsOpened,
+    BeforeTheFileIsWritten,
 }
 
 #[cfg(test)]
@@ -1062,6 +1092,14 @@ type LivePane = Box<dyn Fn(Moment)>;
 thread_local! {
     static LIVE_PANE: std::cell::RefCell<Option<LivePane>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn while_a_live_pane<T>(act: impl Fn(Moment) + 'static, run: impl FnOnce() -> T) -> T {
+    LIVE_PANE.set(Some(Box::new(act)));
+    let outcome = run();
+    LIVE_PANE.set(None);
+    outcome
 }
 
 #[cfg(test)]
