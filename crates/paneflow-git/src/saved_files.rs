@@ -210,6 +210,9 @@ impl<'a> Inside<'a> {
             return Ok(*known);
         }
         let named = self.checkout.join(&folder);
+        if let Some(hidden) = crate::work_tree::Way::to(&named).hidden {
+            return Err(hidden.refusal());
+        }
         let leads_to_a_share = crate::pointers::refuse_a_way_to_a_share(&named).is_err();
         let is_inside = !leads_to_a_share
             && match std::fs::canonicalize(&named) {

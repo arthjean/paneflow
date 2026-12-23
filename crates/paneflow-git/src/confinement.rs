@@ -151,6 +151,28 @@ fn opened_where_it_says(folder: &Path) -> Result<Folder, Refusal> {
     })
 }
 
+fn make_folder(folder: &Path) -> Result<(), Refusal> {
+    #[cfg(test)]
+    crate::hardening::act_as_a_live_pane(crate::hardening::Moment::BeforeTheFolderIsOpened);
+    let mut missing = Vec::new();
+    let mut at = folder;
+    let mut held = loop {
+        match (opened_where_it_says(at), at.parent(), at.file_name()) {
+            (Err(Refusal::Io(error)), Some(parent), Some(name))
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                missing.push(name);
+                at = parent;
+            }
+            (opened, ..) => break opened?,
+        }
+    };
+    while let Some(name) = missing.pop() {
+        held = held.folder_or_new(name)?.0;
+    }
+    Ok(())
+}
+
 fn read_file(path: &Path) -> Result<Vec<u8>, Refusal> {
     let Some(real) = real_path_in_a_restricted_folder(path).map_err(Refusal::LeadsOut)? else {
         return Ok(std::fs::read(path)?);
@@ -173,7 +195,10 @@ pub fn write_file(path: &Path, contents: &[u8]) -> Result<(), Refusal> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)?;
+        match real_path_in_a_restricted_folder(parent).map_err(Refusal::LeadsOut)? {
+            Some(real) => make_folder(&real)?,
+            None => std::fs::create_dir_all(parent)?,
+        }
     }
     Ok(stage_write(path, contents)?.commit()?)
 }
@@ -206,6 +231,9 @@ fn real_path_in_a_restricted_folder(path: &Path) -> Result<Option<PathBuf>, Stri
         return Ok(None);
     }
     let way = Way::to(path);
+    if let Some(hidden) = way.hidden {
+        return Err(hidden.refusal());
+    }
     let folders = match folders {
         Ok(folders) => folders,
         Err(error) => {

@@ -266,11 +266,9 @@ pub(crate) fn leads_out_of(toplevel: &Path, submodule: &Path) -> bool {
     let has_a_link = below
         .ancestors()
         .filter(|path| !path.as_os_str().is_empty())
-        .any(|path| {
-            toplevel
-                .join(path)
-                .symlink_metadata()
-                .is_ok_and(|found| found.is_symlink())
+        .any(|path| match toplevel.join(path).symlink_metadata() {
+            Ok(found) => found.is_symlink(),
+            Err(error) => !crate::pointers::is_absent(&error),
         });
     if !has_a_link || !crate::hardening::a_sandbox_reaches(toplevel) {
         return false;

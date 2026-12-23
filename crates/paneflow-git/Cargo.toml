@@ -26,5 +26,8 @@ windows-sys = { version = "0.59", features = ["Wdk_Foundation", "Wdk_Storage_Fil
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Security_Authorization"] }
+
 [lints]
 workspace = true

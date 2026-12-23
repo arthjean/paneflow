@@ -37,8 +37,8 @@ pub use sandboxed::{
     sandboxed_folders_path_in, trust_sandboxed_folder,
 };
 pub use write::{
-    StagedWrite, fill_temporary, resolve_write_target, stage_write, temporary_name_for,
-    write_atomically,
+    StagedWrite, delete_unfinished_writes, fill_temporary, resolve_write_target, stage_write,
+    temporary_name_for, write_atomically, writer_of_a_temporary,
 };
 
 pub const HOME_DIR_NAME: &str = if cfg!(debug_assertions) {

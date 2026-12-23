@@ -189,6 +189,39 @@ fn one_server_process_serves_host_and_worker_on_api_control() {
 }
 
 #[test]
+fn a_starting_server_deletes_only_the_unfinished_writes_a_crash_left() {
+    let home = tempfile::tempdir().expect("a home");
+    let old = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    let place = |name: &str, is_old: bool| {
+        let path = home.path().join(name);
+        let file = std::fs::File::create(&path).expect("a file");
+        if is_old {
+            file.set_modified(old).expect("an old file");
+        }
+        path
+    };
+    let left_by_a_crash = place(".session.json.12.0.tmp", true);
+    let kept = [
+        place(".session.json.12.1.tmp", false),
+        place("notes.12.0.tmp", true),
+    ];
+
+    let server = start_server(home.path());
+    worker_identity(home.path());
+    let deadline = Instant::now() + PATIENCE;
+    while left_by_a_crash.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the file of a crash is still there"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert!(kept.iter().all(|path| path.exists()));
+    stop_server(server);
+}
+
+#[test]
 fn a_second_server_on_the_same_home_exits_non_zero_naming_the_running_server() {
     let home = tempfile::tempdir().expect("a home");
     let first = start_server(home.path());

@@ -224,6 +224,7 @@ fn serve(
         }
     };
     let _copy = paneflow_serve::server_copy::retain_running_copy(home);
+    paneflow_home::delete_unfinished_writes(home);
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Some(owner) = owner
         && let Err(error) =

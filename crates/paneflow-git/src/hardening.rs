@@ -11,8 +11,12 @@ use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
-use crate::pointers::{place_named_in, refuse_shares_git_would_read, without_line_end};
+use crate::pointers::{
+    is_absent, place_named_in, refuse_if_a_pane_could_hide, refuse_shares_git_would_read,
+    without_line_end,
+};
 use crate::private_config::{Layout, PrivateConfig, Setting};
+use crate::work_tree::Hidden;
 
 const CONFIG_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -241,6 +245,22 @@ impl Repository {
             .collect()
     }
 
+    fn refuse_a_hidden_git_directory_below(&self, root: Option<&Path>) -> Result<(), String> {
+        if root == Some(self.cwd.as_path()) {
+            return Ok(());
+        }
+        let cwd = crate::repo::strip_verbatim_prefix(real_path(&self.cwd));
+        for dir in cwd.ancestors().take_while(|dir| Some(*dir) != root) {
+            let dot_git = dir.join(".git");
+            if let Err(error) = dot_git.symlink_metadata()
+                && !is_absent(&error)
+            {
+                refuse_if_a_pane_could_hide(Hidden::new(&dot_git, &error))?;
+            }
+        }
+        Ok(())
+    }
+
     fn discovered(&self) -> Option<(PathBuf, PathBuf)> {
         self.discovered_roots().into_iter().find_map(|root| {
             let root = crate::repo::strip_verbatim_prefix(root);
@@ -275,7 +295,9 @@ impl Repository {
         read_by_git.extend(work_tree.clone());
         let work_tree = work_tree.map(|dir| FolderPlace::of(&real_path(&dir)));
         let place_of = |path: &PathBuf| FolderPlace::of(&real_path(path));
-        let read_by_git: Vec<FolderPlace> = read_by_git.iter().map(place_of).collect();
+        let as_named = FolderPlace::of(&self.cwd);
+        let read_by_git: Vec<FolderPlace> =
+            read_by_git.iter().map(place_of).chain([as_named]).collect();
         folders.iter().any(|folder| {
             let folder = FolderPlace::of(folder);
             read_by_git.iter().any(|path| folder.holds(path))
@@ -299,10 +321,14 @@ impl Repository {
                 let work_tree = self.work_tree.as_deref().filter(|_| !only_reads);
                 Located::at(git_dir, work_tree).map(Some)
             }
-            None => self
-                .discovered()
-                .map(|(git_dir, root)| Located::at(&git_dir, Some(&root)))
-                .transpose(),
+            None => {
+                let discovered = self.discovered();
+                let root = discovered.as_ref().map(|(_, root)| root.as_path());
+                self.refuse_a_hidden_git_directory_below(root)?;
+                discovered
+                    .map(|(git_dir, root)| Located::at(&git_dir, Some(&root)))
+                    .transpose()
+            }
         }
     }
 }
@@ -1002,7 +1028,7 @@ fn rules_in(named: &str, located: &Located) -> Result<Vec<u8>, String> {
         if !on_a_drive {
             return Err("it is not on a local drive".to_string());
         }
-        if crate::work_tree::a_link_leads_to(&path) {
+        if crate::work_tree::a_link_leads_to(&path).map_err(|hidden| hidden.refusal())? {
             return Err("a link leads to it".to_string());
         }
     }

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::access_rights::Hidden;
 use crate::fixture::link_directory;
 use crate::hardening::{Moment, read_sandboxed_folders_from, while_a_live_pane};
 
@@ -205,6 +206,65 @@ fn a_file_swapped_for_a_link_during_the_write_is_not_written_through() {
 }
 
 #[test]
+fn a_link_hidden_by_its_access_rights_is_neither_followed_nor_taken_for_a_folder() {
+    let bench = Bench::new();
+    let link = bench.at("project/hidden/link");
+    std::fs::create_dir(bench.at("project/hidden")).unwrap();
+    std::fs::create_dir(bench.at("outside/clone")).unwrap();
+    link_directory(&bench.at("outside"), &link);
+    let hidden = Hidden::link(&link);
+
+    let written = [
+        write_file(&link.join("a.txt"), b"new\n"),
+        write_file(&link.join("made/a.txt"), b"new\n"),
+        copy_file(&bench.at("project/src/a.txt"), &link.join("b.txt")),
+    ];
+    let deleted = delete_canceled_clone(&link.join("clone"));
+    let checked = refuse_a_way_out(&link.join("a.txt"));
+
+    assert_eq!(files_of(&bench.at("outside")), ["a.txt", "clone"]);
+    assert_eq!(bench.read("outside/a.txt"), "old\n");
+    let refusals = written
+        .map(|written| written.unwrap_err().to_string())
+        .into_iter()
+        .chain([deleted.unwrap_err(), checked.unwrap_err()]);
+    for refused in refusals {
+        assert!(refused.contains("cannot check"), "{refused}");
+    }
+    drop(hidden);
+    let refused = refuse_a_way_out(&link).unwrap_err();
+    assert!(refused.contains("leads out"), "{refused}");
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_receives_no_new_folder() {
+    let bench = Bench::new();
+    let swap = swap_for_a_link_out(&bench, Moment::BeforeTheFolderIsOpened);
+    let swapped = std::cell::Cell::new(false);
+    let swap_once = move |now| {
+        if now == Moment::BeforeTheFolderIsOpened && !swapped.replace(true) {
+            swap(now);
+        }
+    };
+
+    let written = while_a_live_pane(swap_once, || {
+        write_file(&bench.at("project/src/made/deep/a.txt"), b"new\n")
+    });
+
+    bench.assert_outside_is_untouched();
+    assert!(written.is_err());
+}
+
+#[test]
+fn a_missing_folder_is_made_in_a_restricted_folder() {
+    let bench = Bench::new();
+
+    write_file(&bench.at("project/made/deep/a.txt"), b"new\n").unwrap();
+
+    assert_eq!(bench.read("project/made/deep/a.txt"), "new\n");
+}
+
+#[test]
 fn a_canceled_clone_is_deleted_only_where_it_was_made() {
     let bench = Bench::new();
     let clone = bench.at("project/clone");
@@ -219,6 +279,103 @@ fn a_canceled_clone_is_deleted_only_where_it_was_made() {
 
     assert!(refused.contains("leads out of"), "{refused}");
     assert!(bench.at("outside/clone/kept").exists());
+}
+
+const KEEP_WRITING: &str = "PANEFLOW_TEST_KEEP_WRITING_IN";
+
+const VERSION_LENGTH: usize = 4 * 1024 * 1024;
+
+#[test]
+fn a_save_another_test_kills() {
+    let Some(dir) = std::env::var_os(KEEP_WRITING).map(PathBuf::from) else {
+        return;
+    };
+    read_sandboxed_folders_from(&dir.join("home"));
+    for version in b"ab".iter().copied().cycle() {
+        for folder in ["project/src", "outside"] {
+            let file = dir.join(folder).join("a.txt");
+            write_file(&file, &vec![version; VERSION_LENGTH]).unwrap();
+        }
+    }
+}
+
+fn temporaries_in(folder: &Path) -> Vec<String> {
+    let is_temporary = |name: &String| paneflow_home::writer_of_a_temporary(name).is_some();
+    files_of(folder).into_iter().filter(is_temporary).collect()
+}
+
+fn kill_a_save_in(bench: &Bench, folder: &str) -> Vec<String> {
+    let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "confinement::tests::a_save_another_test_kills"])
+        .env(KEEP_WRITING, bench.dir.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let is_saved = |name: &str| {
+        let length = bench.at(name).metadata().map_or(0, |found| found.len());
+        length == VERSION_LENGTH as u64
+    };
+    while !(is_saved("project/src/a.txt")
+        && is_saved("outside/a.txt")
+        && !temporaries_in(&bench.at(folder)).is_empty())
+    {
+        assert!(writer.try_wait().unwrap().is_none());
+        assert!(std::time::Instant::now() < deadline);
+    }
+    writer.kill().unwrap();
+    writer.wait().unwrap();
+    let left = temporaries_in(&bench.at(folder));
+    for name in &left {
+        let written_by = paneflow_home::writer_of_a_temporary(name);
+        assert_eq!(written_by, Some(writer.id()), "{name}");
+        assert!(name.starts_with(".a.txt."), "{name}");
+    }
+    left
+}
+
+#[test]
+fn a_save_killed_on_the_way_leaves_a_whole_file_and_a_temporary_named_after_it() {
+    for folder in ["project/src", "outside"] {
+        let mut kills_during_a_save = 0;
+        for _ in 0..100 {
+            let bench = Bench::new();
+            let left = kill_a_save_in(&bench, folder);
+            for file in ["project/src/a.txt", "outside/a.txt"] {
+                let saved = std::fs::read(bench.at(file)).unwrap();
+                assert_eq!(saved.len(), VERSION_LENGTH, "{file}");
+                assert!(saved.iter().all(|byte| *byte == saved[0]), "{file}");
+            }
+            write_file(&bench.at(folder).join("a.txt"), b"after\n").unwrap();
+            assert_eq!(bench.read(&format!("{folder}/a.txt")), "after\n");
+            kills_during_a_save += left.len();
+            if kills_during_a_save >= 3 {
+                break;
+            }
+        }
+        assert!(kills_during_a_save >= 3, "{folder}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replaced_file_gets_the_access_rights_it_gets_in_an_ordinary_folder() {
+    use crate::access_rights::{give, rights_of};
+    let bench = Bench::new();
+    let mut rights = Vec::new();
+    for folder in ["project/src", "outside"] {
+        let file = bench.at(folder).join("a.txt");
+        give(&bench.at(folder), "D:P(A;OICI;FA;;;WD)(A;OICI;GR;;;BG)").unwrap();
+        give(&file, "D:P(A;;FA;;;WD)(A;;GR;;;AN)").unwrap();
+        let before = rights_of(&file).unwrap();
+
+        write_file(&file, b"new\n").unwrap();
+
+        let after = rights_of(&file).unwrap();
+        assert_ne!(after, before);
+        rights.push(after);
+    }
+    assert_eq!(rights[0], rights[1]);
 }
 
 #[cfg(unix)]

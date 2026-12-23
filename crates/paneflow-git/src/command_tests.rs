@@ -553,6 +553,12 @@ fn a_repository_created_just_before_its_first_probe_queries_its_filters_once_mor
     let tmp = tempfile::tempdir().expect("tempdir");
     committed_repo(tmp.path());
     std::fs::write(tmp.path().join("tracked.txt"), "one\ntwo\nthree\n").expect("edit");
+    std::fs::File::options()
+        .write(true)
+        .open(tmp.path().join(".git").join("config"))
+        .expect("config file")
+        .set_modified(SystemTime::now() + Duration::from_secs(300))
+        .expect("recent mtime");
 
     let created = filter_queries_on_this_thread();
     let _ = probe_status(tmp.path());

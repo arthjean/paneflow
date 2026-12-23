@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,7 @@ use paneflow_home::{ClaimError, Claimant, FolderClaim, FolderPlace, claim_folder
 use crate::hardening::{
     Located, SANDBOX_REACHES_IT, accepted_in, is_restricted, listed_folders, located_in, state_home,
 };
+use crate::pointers::is_absent;
 
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -106,23 +108,73 @@ enum Purpose {
     ToAddAWorktree,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    at: PathBuf,
+    why: String,
+}
+
+impl Hidden {
+    pub(crate) fn new(at: &Path, why: &std::io::Error) -> Self {
+        Self {
+            at: at.to_path_buf(),
+            why: why.to_string(),
+        }
+    }
+
+    pub(crate) fn if_a_pane_could_hide_it(self) -> Option<Self> {
+        let is_apart = listed_folders().is_ok_and(|folders| {
+            let parent = self.at.parent().unwrap_or(&self.at);
+            let real = real_path_to(parent).join(self.at.file_name().unwrap_or_default());
+            let places = [&self.at, &real].map(|at| FolderPlace::of(at));
+            !folders.iter().any(|folder| {
+                let folder = FolderPlace::of(folder);
+                places.iter().any(|place| folder.holds(place))
+            })
+        });
+        (!is_apart).then_some(self)
+    }
+
+    pub(crate) fn refusal(&self) -> String {
+        format!(
+            "a sandboxed pane can write in that folder, and Paneflow cannot check {} for links: {}. Give yourself access to it again, or remove it, then try again",
+            shown(&self.at),
+            self.why
+        )
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct Way {
     pub links: Vec<PathBuf>,
     pub real: PathBuf,
+    pub hidden: Option<Hidden>,
+    passed: Vec<PathBuf>,
 }
 
 impl Way {
     pub(crate) fn to(path: &Path) -> Self {
         let named = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let (links, end) = followed(&named);
+        let Followed {
+            links,
+            mut passed,
+            end,
+            hidden,
+        } = followed(&named);
         let is_planted = links
             .last()
             .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, &end));
-        let real = if is_planted { end } else { real_path_to(&end) };
+        passed.push(crate::repo::normalize_lexically(&end));
+        let real = if is_planted || hidden.is_some() {
+            end
+        } else {
+            real_path_to(&end)
+        };
         Self {
             links,
             real: crate::repo::strip_verbatim_prefix(real),
+            hidden,
+            passed,
         }
     }
 
@@ -143,18 +195,29 @@ impl Way {
         })
     }
 
+    fn is_spelled_where_it_is(&self) -> bool {
+        self.links.is_empty() && self.passed == [self.real.as_path()]
+    }
+
     pub(crate) fn leaves<'a>(&self, folders: &'a [PathBuf]) -> Option<(&Path, &'a Path)> {
-        if self.links.is_empty() {
+        if folders.is_empty() || self.is_spelled_where_it_is() {
             return None;
         }
         let real = FolderPlace::of(&self.real);
         folders.iter().find_map(|folder| {
             let place = FolderPlace::of(folder);
             let holds = |link: &&PathBuf| place.holds(&FolderPlace::of(link));
-            let inside = self.links.iter().find(holds)?;
+            let inside = self.links.iter().chain(&self.passed).find(holds)?;
             (!place.holds(&real)).then_some((inside.as_path(), folder.as_path()))
         })
     }
+}
+
+struct Followed {
+    links: Vec<PathBuf>,
+    passed: Vec<PathBuf>,
+    end: PathBuf,
+    hidden: Option<Hidden>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -255,6 +318,9 @@ fn hold_folders(
         Ok(folders) => (folders, true),
         Err(_) => (Vec::new(), false),
     };
+    if let Some(hidden) = found.ways().find_map(|way| way.hidden.as_ref()) {
+        return Err(hidden.refusal());
+    }
     if let Some((link, folder)) = found.ways().find_map(|way| way.leaves(&folders)) {
         return Err(leads_out(link, folder));
     }
@@ -333,35 +399,42 @@ fn hold_folders(
     })
 }
 
-#[cfg(windows)]
-pub(crate) fn a_link_leads_to(path: &Path) -> bool {
-    first_link_in(path).is_some()
-}
-
-fn followed(path: &Path) -> (Vec<PathBuf>, PathBuf) {
+fn followed(path: &Path) -> Followed {
     let mut links = Vec::new();
+    let mut passed = Vec::new();
+    let mut hidden = None;
     let mut way = without_substituted_drives(path.to_path_buf());
-    while links.len() < MOST_LINKS
-        && let Some((link, below)) = first_link_in(&way)
-    {
+    while links.len() < MOST_LINKS {
+        let (link, target, below) = match first_readable_link_in(&way) {
+            Ok(Some(found)) => found,
+            Ok(None) => break,
+            Err(unseen) => {
+                hidden = Some(unseen);
+                break;
+            }
+        };
         let parent = link.parent().unwrap_or(&link);
-        let target = std::fs::read_link(&link).map(|target| parent.join(target));
+        let target = parent.join(target);
         let name = link.file_name().unwrap_or_default();
         links.push(crate::repo::strip_verbatim_prefix(
             real_path_to(parent).join(name),
         ));
-        let is_planted = target.as_ref().is_ok_and(|target| {
-            links
-                .last()
-                .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, target))
-        });
-        match target {
-            Ok(target) if is_planted => return (links, target.join(below)),
-            Ok(target) => way = without_substituted_drives(target.join(below)),
-            Err(_) => break,
+        passed.push(link.clone());
+        let is_planted = links
+            .last()
+            .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, &target));
+        way = target.join(below);
+        if is_planted {
+            break;
         }
+        way = without_substituted_drives(way);
     }
-    (links, way)
+    Followed {
+        links,
+        passed,
+        end: way,
+        hidden,
+    }
 }
 
 #[cfg(not(windows))]
@@ -407,7 +480,43 @@ fn behind_its_substituted_drive(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(folder).join(below.strip_prefix(r"\").unwrap_or(below)))
 }
 
-pub(crate) fn first_link_in(path: &Path) -> Option<(PathBuf, PathBuf)> {
+#[cfg(windows)]
+pub(crate) fn a_link_leads_to(path: &Path) -> Result<bool, Hidden> {
+    let mut is_a_link = false;
+    walk(path, |_, _| {
+        is_a_link = true;
+        ControlFlow::Break(())
+    })?;
+    Ok(is_a_link)
+}
+
+pub(crate) fn first_readable_link_in(
+    path: &Path,
+) -> Result<Option<(PathBuf, PathBuf, PathBuf)>, Hidden> {
+    let mut first = None;
+    let mut unreadable = None;
+    walk(path, |link, below| match std::fs::read_link(link) {
+        Ok(target) => {
+            first = Some((link.to_path_buf(), target, below.to_path_buf()));
+            ControlFlow::Break(())
+        }
+        Err(error) if is_absent(&error) => ControlFlow::Continue(()),
+        Err(error) => {
+            unreadable = Hidden::new(link, &error).if_a_pane_could_hide_it();
+            if unreadable.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    })?;
+    unreadable.map_or(Ok(first), Err)
+}
+
+fn walk(
+    path: &Path,
+    mut at_a_link: impl FnMut(&Path, &Path) -> ControlFlow<()>,
+) -> Result<(), Hidden> {
     let mut components = path.components();
     let mut at = PathBuf::new();
     while let Some(component) = components.next() {
@@ -416,14 +525,24 @@ pub(crate) fn first_link_in(path: &Path) -> Option<(PathBuf, PathBuf)> {
             continue;
         }
         at.push(component);
-        let is_a_link = at
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.file_type().is_symlink());
-        if is_a_link {
-            return Some((at, components.as_path().to_path_buf()));
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
+        match at.symlink_metadata() {
+            Ok(found) if found.file_type().is_symlink() => {
+                if at_a_link(&at, components.as_path()).is_break() {
+                    return Ok(());
+                }
+            }
+            Err(error) if !is_absent(&error) => {
+                if let Some(hidden) = Hidden::new(&at, &error).if_a_pane_could_hide_it() {
+                    return Err(hidden);
+                }
+            }
+            _ => {}
         }
     }
-    None
+    Ok(())
 }
 
 pub(crate) fn claim_to_write_in(located: &Located) -> Result<FolderClaim, String> {

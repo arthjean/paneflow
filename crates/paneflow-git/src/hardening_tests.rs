@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::access_rights::{self, Hidden};
 use crate::fixture;
 use crate::worktree::{self, test_support::scoped_root};
 
@@ -1189,6 +1192,244 @@ fn a_new_worktree_never_goes_through_a_link_in_a_restricted_folder() {
     }
 
     assert_eq!(files_of(&outside), ["kept"]);
+}
+
+fn hidden_link_out_of_a_pane(bench: &Bench) -> (PathBuf, Hidden) {
+    let pane = bench.at("pane");
+    let hidden = pane.join("hidden").join("link");
+    link(&folder_with_a_file(bench, "outside"), &hidden);
+    bench.give_to_a_sandbox(&pane);
+    let hidden = Hidden::link(&hidden);
+    (pane.join("hidden").join("link"), hidden)
+}
+
+#[test]
+fn a_new_worktree_never_goes_through_a_link_hidden_by_its_access_rights() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let (link, _hidden) = hidden_link_out_of_a_pane(&bench);
+    let _root = scoped_root(link);
+
+    let made = worktree::create_branch_checkout(&repo, "feat/x", None).map(drop);
+
+    assert_eq!(files_of(&bench.at("outside")), ["kept"], "{made:?}");
+    let refused = made.unwrap_err();
+    assert!(refused.contains("cannot check"), "{refused}");
+    let named = Path::new("pane").join("hidden").join("link");
+    assert!(refused.contains(&named.display().to_string()), "{refused}");
+}
+
+#[test]
+fn a_harmless_unreadable_folder_above_a_pane_does_not_end_the_check() {
+    let ways: &[bool] = if cfg!(windows) {
+        &[false, true]
+    } else {
+        &[false]
+    };
+    for &is_a_link in ways {
+        let bench = Bench::new();
+        let repo = bench.repo("repo");
+        let corp = bench.at("top").join("corp");
+        if is_a_link {
+            std::fs::create_dir(bench.at("disk")).unwrap();
+            link(&bench.at("disk"), &corp);
+        }
+        let pane = corp.join("pane");
+        let way_out = pane.join("hidden").join("link");
+        link(&folder_with_a_file(&bench, "outside"), &way_out);
+        bench.give_to_a_sandbox(&std::fs::canonicalize(&pane).unwrap());
+        let _hidden = Hidden::link(&way_out);
+        let _corp = Hidden::link(&corp);
+        let _root = scoped_root(way_out);
+
+        let made = worktree::create_branch_checkout(&repo, "feat/x", None).map(drop);
+
+        let outside = files_of(&bench.at("outside"));
+        assert_eq!(outside, ["kept"], "{is_a_link}: {made:?}");
+        let refused = made.unwrap_err();
+        assert!(refused.contains("cannot check"), "{is_a_link}: {refused}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_link_above_a_pane_that_is_seen_but_not_read_does_not_end_the_check() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let corp = bench.at("top").join("corp");
+    std::fs::create_dir(bench.at("disk")).unwrap();
+    link(&bench.at("disk"), &corp);
+    let way_out = corp.join("pane").join("hidden").join("link");
+    link(&folder_with_a_file(&bench, "outside"), &way_out);
+    bench.give_to_a_sandbox(&bench.at("disk").join("pane"));
+    let _hidden = Hidden::link(&way_out);
+    let _corp = access_rights::Unreadable::link(&corp);
+    let _root = scoped_root(way_out);
+
+    let made = worktree::create_branch_checkout(&repo, "feat/x", None).map(drop);
+
+    assert_eq!(files_of(&bench.at("outside")), ["kept"], "{made:?}");
+    let refused = made.unwrap_err();
+    assert!(refused.contains("cannot check"), "{refused}");
+}
+
+struct RestlessPane {
+    changes: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    pane: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RestlessPane {
+    fn at_work_on(pane: &Path, link: &Path) -> Self {
+        let changes = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (counted, stopped) = (Arc::clone(&changes), Arc::clone(&stop));
+        let [pane, link] = [pane, link].map(Path::to_path_buf);
+        let act = move || {
+            let hidden = link.parent().unwrap().to_path_buf();
+            let above = pane.parent().unwrap().to_path_buf();
+            let [aside, folder] = ["aside", "folder"].map(|name| hidden.join(name));
+            let made_meanwhile = std::cell::Cell::new(0);
+            let put_back = |from: &Path| {
+                std::fs::rename(from, &link).or_else(|error| {
+                    made_meanwhile.set(made_meanwhile.get() + 1);
+                    let made = hidden.join(format!("made-{}", made_meanwhile.get()));
+                    std::fs::rename(&link, made).and(Err(error))
+                })
+            };
+            let changes: [&dyn Fn() -> std::io::Result<()>; 8] = [
+                &|| access_rights::hide(&link, &hidden),
+                &|| access_rights::show(&link, &hidden),
+                &|| std::fs::rename(&link, &aside),
+                &|| put_back(&folder),
+                &|| access_rights::hide(&pane, &above),
+                &|| access_rights::show(&pane, &above),
+                &|| std::fs::rename(&link, &folder),
+                &|| put_back(&aside),
+            ];
+            while !stopped.load(Ordering::SeqCst) {
+                for change in changes {
+                    while change().is_err() && !stopped.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let _ = access_rights::show(&pane, &above);
+            for at in [&link, &aside, &folder] {
+                let _ = access_rights::show(at, &hidden);
+            }
+        };
+        Self {
+            changes,
+            stop,
+            pane: Some(std::thread::spawn(act)),
+        }
+    }
+
+    fn changes(&self) -> usize {
+        self.changes.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for RestlessPane {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(pane) = self.pane.take() {
+            let _ = pane.join();
+        }
+    }
+}
+
+#[test]
+fn a_pane_that_changes_its_folders_during_the_checks_gets_no_write_outside_and_no_free_folder() {
+    const CHECKS_WITH_THE_PANE_AT_WORK: usize = 200;
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let outside = folder_with_a_file(&bench, "outside");
+    let pane = bench.at("above").join("pane");
+    let hidden = pane.join("hidden").join("link");
+    link(&outside, &hidden);
+    std::fs::create_dir(pane.join("hidden").join("folder")).unwrap();
+    bench.give_to_a_sandbox(&pane);
+    let _open = beside::claim_as_a_pane(&bench.home(), &pane);
+    let restless = RestlessPane::at_work_on(&pane, &hidden);
+    let deadline = std::time::Instant::now() + Duration::from_secs(240);
+    let mut refusals = std::collections::BTreeMap::new();
+    let mut at_work = [0; 3];
+    let mut number = 0;
+
+    while at_work
+        .iter()
+        .any(|checks| *checks < CHECKS_WITH_THE_PANE_AT_WORK)
+    {
+        assert!(std::time::Instant::now() < deadline, "{at_work:?}");
+        let before = restless.changes();
+        let checkout = hidden.join("x");
+        let held = if number % 50 == 0 {
+            crate::work_tree::hold_for_a_new_worktree(&repo, &checkout)
+        } else {
+            crate::work_tree::hold_for(&repo, &checkout, Duration::ZERO)
+        };
+        number += 1;
+        let after_the_hold = restless.changes();
+        let refused = held
+            .map(drop)
+            .expect_err("a folder of the pane was taken for a free one");
+        for reason in [
+            "leads out",
+            "cannot check",
+            "pane is open in",
+            "changed while",
+        ] {
+            if refused.contains(reason) {
+                *refusals.entry(reason).or_insert(0) += 1;
+            }
+        }
+        let written = crate::confinement::write_file(&hidden.join("made/a.txt"), b"new\n");
+        let after_the_write = restless.changes();
+        let can_write = paneflow_home::sandbox_can_write(&bench.home(), &hidden).unwrap();
+        let after_the_look = restless.changes();
+        assert!(can_write, "a folder of the pane was taken for a free one");
+        assert_eq!(files_of(&outside), ["kept"], "{written:?}");
+        let looks = [before, after_the_hold, after_the_write, after_the_look];
+        for (checks, look) in at_work.iter_mut().zip(looks.windows(2)) {
+            *checks += usize::from(look[1] > look[0]);
+        }
+    }
+
+    drop(restless);
+    eprintln!("{at_work:?} checks with the pane at work, {refusals:?}");
+    assert!(!refusals.is_empty());
+}
+
+#[test]
+fn a_folder_hidden_outside_every_restricted_folder_stops_nothing() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    bench.give_to_a_sandbox(&folder_with_a_file(&bench, "pane"));
+    let folder = bench.at("mine/worktrees");
+    std::fs::create_dir_all(&folder).unwrap();
+    let _hidden = Hidden::link(&folder);
+
+    let hold = crate::work_tree::hold(&repo, &folder.join("x")).unwrap();
+
+    assert!(!hold.is_restricted());
+}
+
+#[test]
+fn a_repository_whose_git_directory_is_hidden_is_not_taken_for_the_one_above() {
+    let bench = Bench::new();
+    let repo = bench.repo("repo");
+    let nested = repo.join("pane/nested");
+    fixture::committed_repo(&nested, &[("a.txt", "a\n")]);
+    bench.give_to_a_sandbox(&repo);
+    let _hidden = Hidden::link(&nested.join(".git"));
+
+    let refused = worktree::switch_checkout(&nested, "other", None).unwrap_err();
+
+    assert!(refused.contains("cannot check"), "{refused}");
+    assert_eq!(std::fs::read(repo.join("a.txt")).unwrap(), b"a\n");
 }
 
 #[test]

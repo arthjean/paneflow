@@ -1,5 +1,8 @@
 use std::ffi::OsString;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+
+const SHORT_NAME_MARK: char = '~';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
@@ -7,10 +10,26 @@ struct Identity {
     file: u128,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Known(Identity),
+    Missing,
+    Hidden,
+}
+
 #[derive(Debug)]
 struct Step {
-    identity: Option<Identity>,
+    found: Found,
     name: OsString,
+}
+
+impl Step {
+    fn may_be(&self, other: &Self) -> bool {
+        let is_hidden = self.found == Found::Hidden || other.found == Found::Hidden;
+        let is_shortened = |step: &Self| step.name.to_string_lossy().contains(SHORT_NAME_MARK);
+        self.name == other.name
+            || cfg!(windows) && is_hidden && (is_shortened(self) || is_shortened(other))
+    }
 }
 
 #[derive(Debug)]
@@ -25,7 +44,7 @@ impl FolderPlace {
             .ancestors()
             .filter(|step| !step.as_os_str().is_empty())
             .map(|step| Step {
-                identity: identity_of(step),
+                found: found_at(step),
                 name: comparable(step.file_name().map_or(step, Path::new)).into_os_string(),
             })
             .collect();
@@ -34,18 +53,34 @@ impl FolderPlace {
 
     pub fn holds(&self, other: &Self) -> bool {
         self.steps_up.is_empty()
-            || (0..other.steps_up.len()).any(|step| other.known_from(step).eq(self.known_from(0)))
+            || (0..other.steps_up.len()).any(|step| self.is_at(&other.steps_up[step..]))
     }
 
-    fn known_from(&self, step: usize) -> impl Iterator<Item = Result<Identity, &OsString>> {
-        let mut is_known = false;
-        self.steps_up[step..].iter().map_while(move |step| {
-            if is_known {
-                return None;
+    fn is_at(&self, steps_up: &[Step]) -> bool {
+        for (own, other) in self.steps_up.iter().zip(steps_up) {
+            if let (Found::Known(own), Found::Known(other)) = (own.found, other.found) {
+                return own == other;
             }
-            is_known = step.identity.is_some();
-            Some(step.identity.ok_or(&step.name))
-        })
+            if !own.may_be(other) {
+                return false;
+            }
+        }
+        self.steps_up.len() == steps_up.len()
+    }
+}
+
+fn found_at(path: &Path) -> Found {
+    match identity_of(path) {
+        Ok(identity) => Found::Known(identity),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+            ) =>
+        {
+            Found::Missing
+        }
+        Err(_) => Found::Hidden,
     }
 }
 
@@ -82,17 +117,17 @@ fn comparable(path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn identity_of(path: &Path) -> Option<Identity> {
+fn identity_of(path: &Path) -> io::Result<Identity> {
     use std::os::unix::fs::MetadataExt as _;
-    let found = path.symlink_metadata().ok()?;
-    Some(Identity {
+    let found = path.symlink_metadata()?;
+    Ok(Identity {
         volume: found.dev(),
         file: found.ino().into(),
     })
 }
 
 #[cfg(windows)]
-fn identity_of(path: &Path) -> Option<Identity> {
+fn identity_of(path: &Path) -> io::Result<Identity> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -102,8 +137,7 @@ fn identity_of(path: &Path) -> Option<Identity> {
     let opened = std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .ok()?;
+        .open(path)?;
     let mut found: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     let read = unsafe {
         GetFileInformationByHandleEx(
@@ -113,7 +147,10 @@ fn identity_of(path: &Path) -> Option<Identity> {
             std::mem::size_of::<FILE_ID_INFO>() as u32,
         )
     };
-    (read != 0).then(|| Identity {
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Identity {
         volume: found.VolumeSerialNumber,
         file: u128::from_le_bytes(found.FileId.Identifier),
     })
@@ -165,6 +202,40 @@ mod tests {
         assert!(!folder_holds(&folder, &outside));
         assert!(!is_the_same_folder(&folder, &outside));
         assert!(folder_holds(&folder, &folder.join("inside")));
+    }
+
+    #[test]
+    fn a_folder_that_shows_or_hides_its_identity_between_two_looks_stays_the_same_place() {
+        let known = |file| Found::Known(Identity { volume: 1, file });
+        let place = |steps: &[(Found, &str)]| FolderPlace {
+            steps_up: steps
+                .iter()
+                .map(|(found, name)| Step {
+                    found: *found,
+                    name: name.into(),
+                })
+                .collect(),
+        };
+        let parent = (known(1), "parent");
+        let looks = [known(2), Found::Hidden, Found::Missing];
+        for before in looks {
+            for after in looks {
+                let folder = place(&[(before, "pane"), parent]);
+                let inside = place(&[(known(3), "inside"), (after, "pane"), parent]);
+                assert!(folder.holds(&inside), "{before:?} then {after:?}");
+                assert!(!inside.holds(&folder), "{before:?} then {after:?}");
+                let beside = place(&[(known(4), "beside"), parent]);
+                assert!(!folder.holds(&beside), "{before:?}");
+                let elsewhere = place(&[(after, "pane"), (known(5), "elsewhere")]);
+                assert_eq!(
+                    folder.holds(&elsewhere),
+                    before == known(2) && after == known(2)
+                );
+            }
+        }
+        let folder = place(&[(Found::Hidden, "the folder of a pane"), parent]);
+        let shortened = place(&[(Found::Hidden, "thefol~1"), parent]);
+        assert_eq!(folder.holds(&shortened), cfg!(windows));
     }
 
     #[cfg(windows)]

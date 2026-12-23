@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use paneflow_home::FolderPlace;
 
 use crate::hardening::{Located, SANDBOX_REACHES_IT, listed_folders};
-use crate::work_tree::{first_link_in, readable, shown};
+use crate::work_tree::{Hidden, first_readable_link_in, readable, shown};
 
 const POINTER_CAP: u64 = 64 * 1024;
 
@@ -90,11 +90,12 @@ pub(crate) fn refuse_shares_git_would_read(located: &Located) -> Result<(), Stri
     let read_by_git = [&located.git_dir, &located.common_dir, &objects];
     for path in read_by_git.into_iter().map(|folder| folder_entries(folder)) {
         for path in path? {
-            let is_a_link = path
-                .symlink_metadata()
-                .is_ok_and(|found| found.is_symlink());
-            if is_a_link {
-                folders.refuse_a_way_to_a_share(&path)?;
+            match path.symlink_metadata() {
+                Ok(found) if found.is_symlink() => folders.refuse_a_way_to_a_share(&path)?,
+                Err(error) if !is_absent(&error) => {
+                    refuse_if_a_pane_could_hide(Hidden::new(&path, &error))?;
+                }
+                _ => {}
             }
         }
     }
@@ -163,10 +164,8 @@ impl Folders {
         }
         let mut way = path.to_path_buf();
         for _ in 0..MOST_LINKS {
-            let Some((link, below)) = first_link_in(&way) else {
-                return Ok(());
-            };
-            let Ok(target) = std::fs::read_link(&link) else {
+            let found = first_readable_link_in(&way).map_err(|hidden| hidden.refusal())?;
+            let Some((link, target, below)) = found else {
                 return Ok(());
             };
             self.refuse_a_share(&link, &target)?;
@@ -220,6 +219,12 @@ impl Folders {
     }
 }
 
+pub(crate) fn refuse_if_a_pane_could_hide(hidden: Hidden) -> Result<(), String> {
+    hidden
+        .if_a_pane_could_hide_it()
+        .map_or(Ok(()), |hidden| Err(hidden.refusal()))
+}
+
 fn still_in_time(deadline: Instant) -> Result<(), String> {
     if Instant::now() < deadline {
         return Ok(());
@@ -253,7 +258,7 @@ fn names_a_share(path: &str) -> bool {
     }
 }
 
-fn is_absent(error: &std::io::Error) -> bool {
+pub(crate) fn is_absent(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename

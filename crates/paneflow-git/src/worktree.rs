@@ -1111,13 +1111,13 @@ fn restricted_checkout_to_delete(
     let git_dir = registered_git_dir(repo_root, worktree_path)?;
     let git_dir = hold.named_worktree(git_dir.file_name().unwrap_or_default())?;
     let shown = worktree_path.display();
-    if git_dir.join("locked").symlink_metadata().is_ok() {
+    if pointers::is_there(&git_dir.join("locked"))? {
         return Err(format!(
             "{shown} is locked; unlock it with git worktree unlock"
         ));
     }
     if removal == Removal::OnlyIfClean {
-        if git_dir.join("modules").symlink_metadata().is_ok() {
+        if pointers::is_there(&git_dir.join("modules"))? {
             return Err(format!("{shown} contains submodules"));
         }
         if !is_clean(worktree_path)? {

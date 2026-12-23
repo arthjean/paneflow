@@ -76,11 +76,15 @@ pub fn sandboxed_folders_in(home: &Path) -> io::Result<Vec<PathBuf>> {
 
 pub fn sandbox_can_write(home: &Path, path: &Path) -> io::Result<bool> {
     let folders = sandboxed_folders_in(home)?;
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let place = FolderPlace::of(&path);
-    Ok(folders
-        .iter()
-        .any(|folder| FolderPlace::of(folder).holds(&place)))
+    if folders.is_empty() {
+        return Ok(false);
+    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let places = [path, &real].map(FolderPlace::of);
+    Ok(folders.iter().any(|folder| {
+        let folder = FolderPlace::of(folder);
+        places.iter().any(|place| folder.holds(place))
+    }))
 }
 
 pub fn record_sandboxed_folder(home: &Path, folder: &Path) -> io::Result<()> {

@@ -31,7 +31,7 @@ fn open_a_pane_in(bench: &Bench, folder: &Path) -> paneflow_home::FolderClaim {
     claim_as_a_pane(&bench.home(), folder)
 }
 
-fn claim_as_a_pane(home: &Path, folder: &Path) -> paneflow_home::FolderClaim {
+pub(super) fn claim_as_a_pane(home: &Path, folder: &Path) -> paneflow_home::FolderClaim {
     let pane = paneflow_home::Claimant::SandboxedPane {
         session: "pane",
         folder_sid: None,

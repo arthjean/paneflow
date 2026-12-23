@@ -3,8 +3,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const MAX_LINK_HOPS: usize = 40;
+
+const LONGEST_WRITE: Duration = Duration::from_secs(60 * 60);
+
+const LONGEST_CLEANUP: Duration = Duration::from_secs(1);
 
 static STAGED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -128,6 +133,64 @@ pub fn temporary_name_for(name: &OsStr) -> String {
     format!(".{name}.{}.{sequence}.tmp", std::process::id())
 }
 
+pub fn writer_of_a_temporary(name: &str) -> Option<u32> {
+    let named = name.strip_prefix('.')?;
+    let marked_at_the_end = named.strip_suffix(".tmp");
+    let (rest, sequence) = marked_at_the_end.unwrap_or(named).rsplit_once('.')?;
+    let (rest, writer) = rest.rsplit_once('.')?;
+    let replaced = match marked_at_the_end {
+        Some(_) => rest,
+        None => rest.strip_suffix(".tmp")?,
+    };
+    sequence.parse::<u64>().ok()?;
+    writer.parse().ok().filter(|_| !replaced.is_empty())
+}
+
+pub fn delete_unfinished_writes(home: &Path) {
+    delete_unfinished_writes_within(home, LONGEST_CLEANUP);
+}
+
+fn delete_unfinished_writes_within(home: &Path, patience: Duration) {
+    let started = Instant::now();
+    let mut folders: Vec<PathBuf> = ["", "host", "host/sessions", "pairing", "serve", "usage"]
+        .iter()
+        .map(|folder| home.join(folder))
+        .collect();
+    let shells = fs::read_dir(home.join("shell")).into_iter().flatten();
+    folders.extend(
+        shells
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path()),
+    );
+    let entries = folders
+        .iter()
+        .filter(|folder| crate::sandbox_can_write(home, folder).is_ok_and(|can_write| !can_write))
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flatten()
+        .flatten();
+    for entry in entries {
+        if started.elapsed() >= patience {
+            return;
+        }
+        let is_a_temporary = entry
+            .file_name()
+            .to_str()
+            .and_then(writer_of_a_temporary)
+            .is_some();
+        if is_a_temporary && entry.metadata().is_ok_and(|found| is_unfinished(&found)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn is_unfinished(temporary: &fs::Metadata) -> bool {
+    temporary.is_file()
+        && temporary
+            .modified()
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > LONGEST_WRITE))
+}
+
 fn create_temporary_beside(directory: &Path, target: &Path) -> io::Result<(PathBuf, File)> {
     let name = target.file_name().unwrap_or_else(|| OsStr::new("file"));
     loop {
@@ -190,6 +253,98 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn only_a_temporary_file_paneflow_names_tells_its_writer() {
+        let named = temporary_name_for(OsStr::new("a.b.json"));
+        assert_eq!(writer_of_a_temporary(&named), Some(std::process::id()));
+        assert_eq!(writer_of_a_temporary(".a.json.tmp.12.3"), Some(12));
+        for other in [
+            "a.json.12.3.tmp",
+            ".a.json.tmp",
+            ".a.json.3.tmp",
+            ".a.json.x.3.tmp",
+            ".a.json.12.3",
+            ".12.3.tmp",
+            ".tmp.12.3",
+            ".a.tmp.b.12.3",
+            "session.json",
+        ] {
+            assert_eq!(writer_of_a_temporary(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_old_temporary_files_leave_the_home() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let old = std::time::SystemTime::now() - LONGEST_WRITE * 2;
+        let place = |folder: &str, name: &str, is_old: bool| {
+            let path = home.path().join(folder).join(name);
+            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            let file = File::create(&path).expect("file");
+            if is_old {
+                file.set_modified(old).expect("age");
+            }
+            path
+        };
+        let left_by_a_crash = [
+            place("", ".session.json.12.0.tmp", true),
+            place("host/sessions", ".s.json.tmp.12.0", true),
+            place("shell/bash", ".bashrc.12.0.tmp", true),
+        ];
+        let kept = [
+            place("", ".session.json.12.1.tmp", false),
+            place("", "session.json", true),
+            place("worktrees/repo", ".a.txt.12.0.tmp", true),
+        ];
+
+        delete_unfinished_writes(home.path());
+
+        assert!(left_by_a_crash.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn a_cleanup_out_of_time_leaves_the_rest_to_the_next_start() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let old = std::time::SystemTime::now() - LONGEST_WRITE * 2;
+        for number in 0..20 {
+            let left = home.path().join(format!(".session.json.12.{number}.tmp"));
+            let file = File::create(left).expect("file");
+            file.set_modified(old).expect("age");
+        }
+        let left = || fs::read_dir(home.path()).expect("home").count();
+
+        delete_unfinished_writes_within(home.path(), Duration::ZERO);
+        assert_eq!(left(), 20);
+
+        delete_unfinished_writes_within(home.path(), Duration::MAX);
+        assert_eq!(left(), 0);
+    }
+
+    #[test]
+    fn nothing_is_deleted_by_its_path_where_a_sandboxed_pane_can_write() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let place = |folder: &str| {
+            let path = home.path().join(folder).join(".a.json.12.0.tmp");
+            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            let old = std::time::SystemTime::now() - LONGEST_WRITE * 2;
+            let file = File::create(&path).expect("file");
+            file.set_modified(old).expect("age");
+            path
+        };
+        let in_the_data_of_a_pane = place("host/session-data/s");
+        let in_a_folder_given_to_a_pane = place("shell/bash");
+        let elsewhere = place("shell/zsh");
+        let given = home.path().join("shell").join("bash");
+        crate::record_sandboxed_folder(home.path(), &given).expect("record");
+
+        delete_unfinished_writes(home.path());
+
+        assert!(in_the_data_of_a_pane.exists());
+        assert!(in_a_folder_given_to_a_pane.exists());
+        assert!(!elsewhere.exists());
     }
 
     #[test]
