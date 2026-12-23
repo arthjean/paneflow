@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_host::HostClient;
+use paneflow_host::host::{CreatedSession, InheritedSandbox};
 use paneflow_host::protocol::ClientHello;
 
 const LAUNCH_FLOOR: Duration = Duration::from_millis(700);
@@ -14,32 +15,19 @@ const HOST_CLIENT: &str = "paneflow-serve-typing";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Typed {
-    pub session: SessionId,
     pub command: Option<String>,
     pub prompt: Option<String>,
 }
 
 impl Typed {
-    pub fn new(
-        session: SessionId,
-        command: Option<String>,
-        prompt: Option<String>,
-    ) -> Option<Self> {
+    pub fn new(command: Option<String>, prompt: Option<String>) -> Option<Self> {
         let command = command.filter(|text| !text.is_empty());
         let prompt = prompt.filter(|text| !text.is_empty());
-        (command.is_some() || prompt.is_some()).then_some(Self {
-            session,
-            command,
-            prompt,
-        })
+        (command.is_some() || prompt.is_some()).then_some(Self { command, prompt })
     }
 
-    pub fn from_definition(session: SessionId, definition: &SurfaceDefinition) -> Option<Self> {
-        Self::new(
-            session,
-            definition.command.clone(),
-            definition.prompt.clone(),
-        )
+    pub fn from_definition(definition: &SurfaceDefinition) -> Option<Self> {
+        Self::new(definition.command.clone(), definition.prompt.clone())
     }
 }
 
@@ -51,14 +39,19 @@ pub fn prompt_input(prompt: &str) -> String {
     }
 }
 
-pub fn type_when_settled(core: crate::core::Core, typed: Typed) {
+pub fn type_when_settled(
+    core: crate::core::Core,
+    created: CreatedSession,
+    asked_from: Option<InheritedSandbox>,
+    typed: Typed,
+) {
     let spawned = std::thread::Builder::new()
         .name("paneflow-serve-typing".into())
         .spawn(move || {
-            if let Err(error) = type_now(&core, &typed) {
+            if let Err(error) = type_now(&core, &created, asked_from.as_ref(), &typed) {
                 log::warn!(
                     "paneflow-serve: the launch input for session {} was not typed: {error}",
-                    typed.session
+                    created.session()
                 );
             }
         });
@@ -67,14 +60,24 @@ pub fn type_when_settled(core: crate::core::Core, typed: Typed) {
     }
 }
 
-fn type_now(core: &crate::core::Core, typed: &Typed) -> Result<(), String> {
+fn type_now(
+    core: &crate::core::Core,
+    created: &CreatedSession,
+    asked_from: Option<&InheritedSandbox>,
+    typed: &Typed,
+) -> Result<(), String> {
+    let write = |bytes: &[u8]| {
+        core.host()
+            .type_into_created(created, asked_from, bytes)
+            .map_err(|error| error.to_string())
+    };
     let mut client = core
         .connect(&ClientHello::local(HOST_CLIENT))
         .map_err(|error| error.to_string())?;
     if let Some(command) = &typed.command {
         let settled = wait_for_settle(
             &mut client,
-            &typed.session,
+            created.session(),
             LAUNCH_FLOOR,
             LAUNCH_MAX,
             LAUNCH_POLL,
@@ -82,17 +85,17 @@ fn type_now(core: &crate::core::Core, typed: &Typed) -> Result<(), String> {
         if !settled {
             log::warn!(
                 "paneflow-serve: session {} still producing output after {LAUNCH_MAX:?}; launch command sent best-effort",
-                typed.session
+                created.session()
             );
         }
         let mut bytes = command.as_bytes().to_vec();
         bytes.push(b'\r');
-        write(&mut client, &typed.session, &bytes)?;
+        write(&bytes)?;
     }
     if let Some(prompt) = &typed.prompt {
         let settled = wait_for_settle(
             &mut client,
-            &typed.session,
+            created.session(),
             PREFILL_FLOOR,
             PREFILL_MAX,
             PREFILL_POLL,
@@ -100,24 +103,12 @@ fn type_now(core: &crate::core::Core, typed: &Typed) -> Result<(), String> {
         if !settled {
             log::warn!(
                 "paneflow-serve: session {} still producing output after {PREFILL_MAX:?}; prompt prefilled best-effort",
-                typed.session
+                created.session()
             );
         }
-        write(&mut client, &typed.session, prompt_input(prompt).as_bytes())?;
+        write(prompt_input(prompt).as_bytes())?;
     }
     Ok(())
-}
-
-fn write(client: &mut HostClient, session: &SessionId, bytes: &[u8]) -> Result<(), String> {
-    let generation = client
-        .inspect(session)
-        .map_err(|error| error.to_string())?
-        .manifest
-        .generation;
-    client
-        .input(session, generation, bytes)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
 }
 
 fn output_mark(client: &mut HostClient, session: &SessionId) -> Option<String> {
@@ -152,9 +143,8 @@ mod tests {
 
     #[test]
     fn nothing_to_type_schedules_nothing() {
-        let session = SessionId::new();
-        assert_eq!(Typed::new(session.clone(), None, Some(String::new())), None);
-        let typed = Typed::new(session, Some("claude".into()), None).expect("a command");
+        assert_eq!(Typed::new(None, Some(String::new())), None);
+        let typed = Typed::new(Some("claude".into()), None).expect("a command");
         assert_eq!(typed.prompt, None);
     }
 

@@ -1415,27 +1415,79 @@ impl SessionHost {
         let paneflow_api::Principal::Pane { session, .. } = caller else {
             return None;
         };
+        Self::sandbox_of_pane(&self.lock_sessions(), session)
+    }
+
+    fn sandbox_of_pane(
+        sessions: &BTreeMap<SessionId, SessionRecord>,
+        session: &str,
+    ) -> Option<InheritedSandbox> {
         let strictest = InheritedSandbox {
             profile: paneflow_config::schema::ProfileSandbox { unix_scope: true },
             folder: None,
         };
-        let Ok(session) = SessionId::parse(session) else {
-            return Some(strictest);
-        };
-        let sessions = self.lock_sessions();
-        let Some(record) = sessions.get(&session) else {
+        let Some(record) = SessionId::parse(session)
+            .ok()
+            .and_then(|session| sessions.get(&session))
+        else {
             return Some(strictest);
         };
         let manifest = record
             .manifest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        manifest.launch.sandbox.then(|| InheritedSandbox {
-            profile: paneflow_config::schema::ProfileSandbox {
-                unix_scope: manifest.launch.sandbox_unix_scope,
-            },
-            folder: manifest.launch.sandbox_folder.clone(),
-        })
+        InheritedSandbox::of(&manifest.launch)
+    }
+
+    pub fn refuse_write_to_wider_sandbox(
+        &self,
+        writer: &paneflow_api::Principal,
+        target: &SessionId,
+    ) -> Result<(), HostError> {
+        if !writer.is_pane() {
+            return Ok(());
+        }
+        self.refuse_wider_sandbox_among(&self.lock_sessions(), writer, target)
+    }
+
+    fn refuse_wider_sandbox_among(
+        &self,
+        sessions: &BTreeMap<SessionId, SessionRecord>,
+        writer: &paneflow_api::Principal,
+        target: &SessionId,
+    ) -> Result<(), HostError> {
+        let paneflow_api::Principal::Pane { session, .. } = writer else {
+            return Ok(());
+        };
+        let Some(own) = Self::sandbox_of_pane(sessions, session) else {
+            return Ok(());
+        };
+        if session == target.as_str() {
+            return Ok(());
+        }
+        self.refuse_wider_than(&own, sessions, target)
+    }
+
+    fn refuse_wider_than(
+        &self,
+        own: &InheritedSandbox,
+        sessions: &BTreeMap<SessionId, SessionRecord>,
+        target: &SessionId,
+    ) -> Result<(), HostError> {
+        let Some(record) = sessions.get(target) else {
+            return Ok(());
+        };
+        let shown = InheritedSandbox::of(
+            &record
+                .manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .launch,
+        );
+        if shown.is_some_and(|other| own.is_as_wide_as(&other, &self.home)) {
+            return Ok(());
+        }
+        Err(HostError::WiderSandbox(target.clone()))
     }
 
     pub fn sandboxes_of(&self, sessions: &[SessionId]) -> HashMap<SessionId, InheritedSandbox> {
@@ -1845,7 +1897,15 @@ impl SessionHost {
         Ok(json!({"accepted": true}))
     }
 
-    pub fn create(&self, mut request: CreateSession) -> Result<SessionSummary, HostError> {
+    pub fn create(&self, request: CreateSession) -> Result<SessionSummary, HostError> {
+        self.create_noting(request, &mut None)
+    }
+
+    pub fn create_noting(
+        &self,
+        mut request: CreateSession,
+        created_as: &mut Option<CreatedSession>,
+    ) -> Result<SessionSummary, HostError> {
         let requested = Instant::now();
         let respond_by = requested + self.timings.launch_response_budget;
         let write_by = requested + self.timings.launch_write_window();
@@ -1990,6 +2050,10 @@ impl SessionHost {
             self.persistence.reserve_final(&record.durability);
             durability = Arc::clone(&record.durability);
             sessions.insert(session.clone(), record);
+            *created_as = Some(CreatedSession {
+                session: session.clone(),
+                record: Arc::downgrade(&manifest),
+            });
         }
         let session_dir = self.session_data_dir(&session);
         let prepared = std::fs::create_dir_all(&session_dir)
@@ -3277,30 +3341,77 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         op: impl FnOnce(&SessionRuntime) -> Result<T, RuntimeError>,
     ) -> Result<T, HostError> {
+        let runtime = Self::live_runtime(&self.lock_sessions(), session, generation)?;
+        op(&runtime).map_err(HostError::from)
+    }
+
+    fn with_writable_runtime<T>(
+        &self,
+        target: WriteTarget<'_>,
+        op: impl FnOnce(&Arc<SessionRuntime>) -> Result<T, RuntimeError>,
+    ) -> Result<T, HostError> {
         let runtime = {
             let sessions = self.lock_sessions();
-            let record = sessions
-                .get(session)
-                .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
-            if let Some(requested) = generation {
-                let current = record.generation();
-                if requested != current {
-                    return Err(HostError::GenerationMismatch {
-                        session: session.clone(),
-                        current,
-                        requested,
-                    });
-                }
-            }
-            if record.launch.is_some() {
-                return Err(HostError::LaunchPending(session.clone()));
-            }
-            record
-                .runtime
-                .clone()
-                .ok_or_else(|| HostError::SessionNotLive(session.clone()))?
+            let runtime = Self::live_runtime(&sessions, target.session, target.generation)?;
+            self.refuse_wider_sandbox_among(&sessions, target.writer, target.session)?;
+            runtime
         };
         op(&runtime).map_err(HostError::from)
+    }
+
+    pub fn type_into_created(
+        &self,
+        created: &CreatedSession,
+        asked_from: Option<&InheritedSandbox>,
+        bytes: &[u8],
+    ) -> Result<(), HostError> {
+        let session = &created.session;
+        for chunk in bytes.chunks(crate::protocol::DATA_CHUNK_RAW_BYTES) {
+            let runtime = {
+                let sessions = self.lock_sessions();
+                let same = sessions.get(session).is_some_and(|record| {
+                    std::ptr::eq(Arc::as_ptr(&record.manifest), created.record.as_ptr())
+                });
+                if !same {
+                    return Err(HostError::SessionNotFound(session.clone()));
+                }
+                let runtime = Self::live_runtime(&sessions, session, None)?;
+                if let Some(own) = asked_from {
+                    self.refuse_wider_than(own, &sessions, session)?;
+                }
+                runtime
+            };
+            runtime.input_from(chunk.to_vec(), InputOrigin::Typed)?;
+            self.settle_started_attempt(session);
+        }
+        Ok(())
+    }
+
+    fn live_runtime(
+        sessions: &BTreeMap<SessionId, SessionRecord>,
+        session: &SessionId,
+        generation: Option<SessionGeneration>,
+    ) -> Result<Arc<SessionRuntime>, HostError> {
+        let record = sessions
+            .get(session)
+            .ok_or_else(|| HostError::SessionNotFound(session.clone()))?;
+        if let Some(requested) = generation {
+            let current = record.generation();
+            if requested != current {
+                return Err(HostError::GenerationMismatch {
+                    session: session.clone(),
+                    current,
+                    requested,
+                });
+            }
+        }
+        if record.launch.is_some() {
+            return Err(HostError::LaunchPending(session.clone()));
+        }
+        record
+            .runtime
+            .clone()
+            .ok_or_else(|| HostError::SessionNotLive(session.clone()))
     }
 
     pub fn checkpoint(
@@ -3541,17 +3652,14 @@ impl SessionHost {
 
     pub(crate) fn surface_event(
         &self,
-        session: &SessionId,
-        generation: SessionGeneration,
+        target: WriteTarget<'_>,
         event: crate::surface_event::Event,
         origin: InputOrigin,
     ) -> Result<usize, HostError> {
         let paste = matches!(event, crate::surface_event::Event::Paste { .. });
-        let count = self.with_live_runtime(session, Some(generation), |runtime| {
-            runtime.surface_event(event)
-        })?;
+        let count = self.with_writable_runtime(target, |runtime| runtime.surface_event(event))?;
         if paste && count != 0 && origin == InputOrigin::Typed {
-            self.settle_started_attempt(session);
+            self.settle_started_attempt(target.session);
         }
         Ok(count)
     }
@@ -3562,23 +3670,51 @@ impl SessionHost {
         generation: Option<SessionGeneration>,
         bytes: Vec<u8>,
     ) -> Result<usize, HostError> {
-        self.input_from(session, generation, bytes, InputOrigin::Typed)
+        let target = WriteTarget {
+            writer: &paneflow_api::Principal::Window,
+            session,
+            generation,
+        };
+        self.input_from(target, bytes, InputOrigin::Typed)
     }
 
     pub fn input_from(
         &self,
-        session: &SessionId,
-        generation: Option<SessionGeneration>,
+        target: WriteTarget<'_>,
         bytes: Vec<u8>,
         origin: InputOrigin,
     ) -> Result<usize, HostError> {
-        let written = self.with_live_runtime(session, generation, |runtime| {
-            runtime.input_from(bytes, origin)
-        })?;
+        let written =
+            self.with_writable_runtime(target, |runtime| runtime.input_from(bytes, origin))?;
         if origin == InputOrigin::Typed {
-            self.settle_started_attempt(session);
+            self.settle_started_attempt(target.session);
         }
         Ok(written)
+    }
+
+    pub(crate) fn paste_from(
+        &self,
+        target: WriteTarget<'_>,
+        body: Vec<u8>,
+    ) -> Result<std::sync::Weak<SessionRuntime>, HostError> {
+        self.with_writable_runtime(target, |runtime| {
+            runtime.input_from(body, InputOrigin::Program)?;
+            Ok(Arc::downgrade(runtime))
+        })
+    }
+
+    pub(crate) fn submit_paste(
+        &self,
+        target: WriteTarget<'_>,
+        pasted_into: &std::sync::Weak<SessionRuntime>,
+    ) -> Result<(), HostError> {
+        self.with_writable_runtime(target, |runtime| {
+            if !std::ptr::eq(Arc::as_ptr(runtime), pasted_into.as_ptr()) {
+                return Err(RuntimeError::NotLive);
+            }
+            runtime.input_from(b"\r".to_vec(), InputOrigin::Program)?;
+            Ok(())
+        })
     }
 
     pub fn bind_runtime(

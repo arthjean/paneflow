@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
+use paneflow_api::Principal;
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
     fence_search_matches, fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback,
@@ -12,7 +13,7 @@ use paneflow_ipc_client::send_text::{
 };
 use serde_json::{Value, json};
 
-use crate::host::{HostError, SessionHost, SessionSummary};
+use crate::host::{HostError, SessionHost, SessionSummary, WriteTarget};
 use crate::manifest::HookRecord;
 use crate::protocol::InputOrigin;
 use crate::runtime_observer::RuntimeObservation;
@@ -292,6 +293,7 @@ fn input_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
 
 pub fn authorize_session_write(
     host: &SessionHost,
+    caller: &Principal,
     permissions: ControlPermissions,
     method: &str,
     params: &Value,
@@ -304,7 +306,9 @@ pub fn authorize_session_write(
                 .and_then(Value::as_str)
                 .map(SessionId::parse)
             {
-                Some(Ok(target)) => authorize_write_scope(host, params, permissions, &target),
+                Some(Ok(target)) => {
+                    authorize_write_scope(host, caller, params, permissions, &target)
+                }
                 _ => Ok(()),
             }
         }
@@ -331,10 +335,12 @@ fn caller_scope(host: &SessionHost, params: &Value) -> Result<Option<ReadScope>,
 
 pub fn authorize_write_scope(
     host: &SessionHost,
+    caller: &Principal,
     params: &Value,
     permissions: ControlPermissions,
     target: &SessionId,
 ) -> Result<(), ControlError> {
+    host.refuse_write_to_wider_sandbox(caller, target)?;
     match params.get("scope").map(Value::as_str) {
         None | Some(Some(SCOPE_WORKSPACE)) => {}
         Some(Some(SCOPE_ALL)) => {
@@ -371,21 +377,21 @@ pub fn authorize_write_scope(
 
 fn submit_after_echo(
     host: &SessionHost,
-    session: &SessionId,
-    generation: Option<SessionGeneration>,
+    target: WriteTarget<'_>,
+    pasted_into: &std::sync::Weak<crate::runtime::SessionRuntime>,
     before: u64,
 ) -> Result<(), ControlError> {
     let floor = host.submit_paste_delay();
     let cap = floor + SUBMIT_ECHO_EXTRA;
     std::thread::sleep(floor);
     let mut waited = floor;
-    while submit_echo_tick(before, output_generation(host, session), waited, cap)
+    while submit_echo_tick(before, output_generation(host, target.session), waited, cap)
         == SubmitTick::Wait
     {
         std::thread::sleep(SUBMIT_ECHO_POLL);
         waited += SUBMIT_ECHO_POLL;
     }
-    host.input_from(session, generation, b"\r".to_vec(), InputOrigin::Program)?;
+    host.submit_paste(target, pasted_into)?;
     Ok(())
 }
 
@@ -397,34 +403,34 @@ pub(crate) struct Delivered {
 
 pub(crate) fn deliver_text(
     host: &SessionHost,
-    session: &SessionId,
-    generation: Option<SessionGeneration>,
+    target: WriteTarget<'_>,
     text: &str,
     paste_param: Option<bool>,
     submit: bool,
     agent_target: bool,
 ) -> Result<Delivered, ControlError> {
-    let before = output_generation(host, session).unwrap_or_default();
-    let terminal_bracketed_paste = host.bracketed_paste_enabled(session)?;
+    let before = output_generation(host, target.session).unwrap_or_default();
+    let terminal_bracketed_paste = host.bracketed_paste_enabled(target.session)?;
     let paste = resolve_paste_mode(paste_param, submit, agent_target, terminal_bracketed_paste);
     let paste = resolve_send_text_body_mode(text, paste_param, paste, terminal_bracketed_paste)
         .map_err(|message| ControlError::Params(message.to_string()))?;
+    let mut pasted_into = None;
     if !text.is_empty() {
         let body = if paste && terminal_bracketed_paste {
             bracketed_paste_frame(text)
         } else {
             text.to_string()
         };
-        host.input_from(session, generation, body.into_bytes(), InputOrigin::Program)?;
+        pasted_into = Some(host.paste_from(target, body.into_bytes())?);
     }
-    let submit_mode = match (submit, paste && !text.is_empty()) {
+    let submit_mode = match (submit, pasted_into.filter(|_| paste)) {
         (false, _) => Value::Null,
-        (true, true) => {
-            submit_after_echo(host, session, generation, before)?;
+        (true, Some(pasted_into)) => {
+            submit_after_echo(host, target, &pasted_into, before)?;
             json!("deferred_paste_cr")
         }
-        (true, false) => {
-            host.input_from(session, generation, b"\r".to_vec(), InputOrigin::Program)?;
+        (true, None) => {
+            host.input_from(target, b"\r".to_vec(), InputOrigin::Program)?;
             json!("inline_cr")
         }
     };
@@ -541,6 +547,7 @@ fn authorize_scoped_session(
 
 pub fn dispatch(
     host: &SessionHost,
+    caller: &Principal,
     aliases: &mut ConnectionAliases,
     permissions: ControlPermissions,
     method: &str,
@@ -555,11 +562,20 @@ pub fn dispatch(
     if !CONTROL_METHODS.contains(&method) {
         return None;
     }
-    Some(answer(host, aliases, permissions, method, params, now_ms))
+    Some(answer(
+        host,
+        caller,
+        aliases,
+        permissions,
+        method,
+        params,
+        now_ms,
+    ))
 }
 
 fn answer(
     host: &SessionHost,
+    caller: &Principal,
     aliases: &mut ConnectionAliases,
     permissions: ControlPermissions,
     method: &str,
@@ -723,7 +739,7 @@ fn answer(
                 .collect();
             Ok(json!({"agents": agents}))
         }
-        "pane.write" => crate::agent_write::pane_write(host, permissions, params, now_ms),
+        "pane.write" => crate::agent_write::pane_write(host, caller, permissions, params, now_ms),
         "surface.send_keystroke" => {
             send_keystroke_gate(permissions)?;
             let keystroke = params
@@ -738,7 +754,7 @@ fn answer(
             }
             let input = crate::keystroke::parse(keystroke).map_err(ControlError::Params)?;
             let session = resolve_session(aliases, params)?;
-            authorize_write_scope(host, params, permissions, &session)?;
+            authorize_write_scope(host, caller, params, permissions, &session)?;
             let generation = Some(host.inspect(&session)?.manifest.generation);
             let bytes = host.encode_key(&session, generation, input)?;
             if bytes.is_empty() {
@@ -752,7 +768,12 @@ fn answer(
                      submit=true (`paneflow send --submit`) instead"
                 )));
             }
-            host.input_from(&session, generation, bytes, InputOrigin::Program)?;
+            let target = WriteTarget {
+                writer: caller,
+                session: &session,
+                generation,
+            };
+            host.input_from(target, bytes, InputOrigin::Program)?;
             Ok(json!({"sent": true}))
         }
         "surface.send_text" => {
@@ -772,7 +793,7 @@ fn answer(
                 ));
             }
             let session = resolve_session(aliases, params)?;
-            authorize_write_scope(host, params, permissions, &session)?;
+            authorize_write_scope(host, caller, params, permissions, &session)?;
             let summary = host.inspect(&session)?;
             let generation = Some(summary.manifest.generation);
             let agent_tool = agent_target_tool(&summary);
@@ -783,8 +804,11 @@ fn answer(
                 .unwrap_or(false);
             let delivered = deliver_text(
                 host,
-                &session,
-                generation,
+                WriteTarget {
+                    writer: caller,
+                    session: &session,
+                    generation,
+                },
                 text,
                 paste_param,
                 submit,

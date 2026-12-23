@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use paneflow_api::methods::events::PublishedEvent;
 use paneflow_api::methods::layout::HOST_UNREACHABLE;
 use paneflow_config::schema::SessionId;
+use paneflow_host::host::CreatedSession;
 use paneflow_host::protocol::{ClientHello, METHOD_AGENT_EVENT};
 use paneflow_host::{
     CreateSession, HostClient, HostError, HostTimings, ServerHandle, SessionHost, SessionSummary,
@@ -63,7 +64,7 @@ impl SessionLink for StagedLink {
         self.host.exists(session)
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
+    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
         let moment = self.moments.lock().unwrap().pop_front();
         match moment.unwrap_or(Moment::Ordinary) {
             Moment::Ordinary => self.host.create(request),

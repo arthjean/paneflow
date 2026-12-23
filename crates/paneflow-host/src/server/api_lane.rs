@@ -41,6 +41,7 @@ use super::{
     result_envelope, resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope,
     stop_serving,
 };
+use crate::host::WriteTarget;
 use crate::protocol::ClientHello;
 use crate::worker_lane::{BindingOutcome, LaneCaller};
 
@@ -718,10 +719,46 @@ fn authorize_perform(
             paneflow_api::Refusal::ScopeRefused,
         )));
     }
+    #[cfg(debug_assertions)]
+    if performed == <paneflow_api::methods::debug::ScrollReplay as paneflow_api::Method>::SPEC.name
+    {
+        refuse_replay_in_wider_sandbox(host, principal, &args)?;
+    }
     if let Some(fields) = params.as_object_mut() {
         fields.insert("args".to_string(), args);
     }
     Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn refuse_replay_in_wider_sandbox(
+    host: &SessionHost,
+    principal: &Principal,
+    args: &Value,
+) -> Result<(), ApiError> {
+    let Some(surface) = args["surface_id"].as_u64() else {
+        return Ok(());
+    };
+    if host.sandbox_inherited_from(principal).is_none() {
+        return Ok(());
+    }
+    let shown = host.worker_lane().and_then(|lane| {
+        host.list(None)
+            .into_iter()
+            .map(|summary| summary.manifest.session)
+            .find(|session| {
+                lane.terminal_address(session.as_str())
+                    .is_some_and(|(_, shown)| shown == surface)
+            })
+    });
+    let Some(session) = shown else {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            format!("surface {surface} shows no terminal of this server"),
+        ));
+    };
+    host.refuse_write_to_wider_sandbox(principal, &session)
+        .map_err(|error| api_error(&error_to_envelope(&Value::Null, error.into())))
 }
 
 impl SessionHost {
@@ -1219,8 +1256,14 @@ impl HostApi {
             .lane
             .surface_session(workspace, surface)
             .ok_or_else(no_matching_surface)?;
-        crate::control::authorize_write_scope(&self.host, &desk.scope, desk.permissions, &session)
-            .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
+        crate::control::authorize_write_scope(
+            &self.host,
+            desk.caller.principal,
+            &desk.scope,
+            desk.permissions,
+            &session,
+        )
+        .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
         let generation =
             input_generation(&self.host, &session, attachment).ok_or_else(no_matching_surface)?;
         Ok((session, generation))
@@ -1362,8 +1405,12 @@ impl HostApi {
         let written = !bytes.is_empty();
         if written {
             let origin = crate::protocol::InputOrigin::of_principal(desk.caller.principal);
-            host.input_from(&session, Some(generation), bytes, origin)
-                .map_err(failed)?;
+            let target = WriteTarget {
+                writer: desk.caller.principal,
+                session: &session,
+                generation: Some(generation),
+            };
+            host.input_from(target, bytes, origin).map_err(failed)?;
         }
         Ok(KeyResult {
             handled: true,
@@ -1968,7 +2015,7 @@ impl HostApi {
                 .worker_lane()
                 .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
                 .ok_or_else(missing)?;
-            crate::control::authorize_write_scope(host, &scope, permissions, &session)
+            crate::control::authorize_write_scope(host, principal, &scope, permissions, &session)
                 .map_err(|error| api_error(&super::control_error_to_envelope(&id, error)))?;
             let origin = crate::protocol::InputOrigin::of_principal(principal);
             let generation =
@@ -1976,8 +2023,13 @@ impl HostApi {
             if let crate::surface_event::Event::Pointer { grid, .. } = &mut event {
                 *grid = self.pointer_grid(call.client_id, &session, generation);
             }
+            let target = WriteTarget {
+                writer: principal,
+                session: &session,
+                generation: Some(generation),
+            };
             let count = host
-                .surface_event(&session, generation, event, origin)
+                .surface_event(target, event, origin)
                 .map_err(|error| match error {
                     crate::HostError::SessionNotFound(_)
                     | crate::HostError::SessionNotLive(_)

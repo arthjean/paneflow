@@ -15,7 +15,7 @@ use crate::control::{
     ControlError, ControlPermissions, agent_status_value, authorize_write_scope, deliver_text,
     foreground_runtime, output_generation, surface_name,
 };
-use crate::host::{SessionHost, SessionSummary};
+use crate::host::{SessionHost, SessionSummary, WriteTarget};
 
 pub const METHOD_PANE_WRITE: &str = "pane.write";
 pub const METHOD_APPROVAL_FOLLOW: &str = "approval.follow";
@@ -461,6 +461,7 @@ fn live_occurrences(host: &SessionHost) -> HashSet<AgentOccurrence> {
 
 pub fn pane_write(
     host: &SessionHost,
+    caller: &paneflow_api::Principal,
     permissions: ControlPermissions,
     params: &Value,
     now_ms: u64,
@@ -496,7 +497,7 @@ pub fn pane_write(
     if let Some(scope) = params.get("scope") {
         scoped["scope"] = scope.clone();
     }
-    authorize_write_scope(host, &scoped, permissions, &target)?;
+    authorize_write_scope(host, caller, &scoped, permissions, &target)?;
 
     let source_summary = host.inspect(&source)?;
     let target_summary = host.inspect(&target)?;
@@ -583,8 +584,12 @@ pub fn pane_write(
         provenance_line(&source_summary),
         sanitize_relayed_text(text)
     );
-    let generation = Some(target_summary.manifest.generation);
-    let delivered = deliver_text(host, &target, generation, &body, Some(true), submit, true)?;
+    let written_to = WriteTarget {
+        writer: caller,
+        session: &target,
+        generation: Some(target_summary.manifest.generation),
+    };
+    let delivered = deliver_text(host, written_to, &body, Some(true), submit, true)?;
     log::info!(
         "paneflow-host: pane.write relayed {} bytes from session {source} to session {target}",
         body.len()

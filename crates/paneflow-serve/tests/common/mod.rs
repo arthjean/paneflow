@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use paneflow_config::schema::SessionId;
 use paneflow_host::CreateSession;
+use paneflow_host::host::CreatedSession;
 use paneflow_serve::launcher::{LaunchError, LaunchSupport, SessionLink, SessionStarter};
 
 struct AcceptingStarter;
@@ -28,7 +29,7 @@ impl SessionLink for RefusingLink {
         Ok(false)
     }
 
-    fn create(&mut self, _: &CreateSession) -> Result<(), LaunchError> {
+    fn create(&mut self, _: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
         Err(LaunchError::Refused(REFUSAL.to_string()))
     }
 }
@@ -44,8 +45,8 @@ impl SessionLink for AcceptingLink {
         Ok(false)
     }
 
-    fn create(&mut self, _: &CreateSession) -> Result<(), LaunchError> {
-        Ok(())
+    fn create(&mut self, _: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+        Ok(None)
     }
 }
 

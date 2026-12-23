@@ -337,7 +337,7 @@ impl WorkerLane for ControlLane {
             managed_worktree: None,
             worktree: None,
         };
-        crate::structural::team_split(&worker, split.leader, params)
+        crate::structural::team_split(&worker, split.leader, split.leader_sandbox, params)
             .map_err(lane_error)?
             .get("surface_id")
             .and_then(Value::as_u64)

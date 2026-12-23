@@ -57,7 +57,8 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
     fn create(
         &mut self,
         request: &paneflow_host::CreateSession,
-    ) -> Result<(), paneflow_serve::launcher::LaunchError> {
+    ) -> Result<Option<paneflow_host::host::CreatedSession>, paneflow_serve::launcher::LaunchError>
+    {
         if self.0.refuses.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(paneflow_serve::launcher::LaunchError::Refused(
                 "the shell does not start".to_string(),
@@ -68,7 +69,7 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
             .lock()
             .expect("the record")
             .push(request.clone());
-        Ok(())
+        Ok(None)
     }
 }
 

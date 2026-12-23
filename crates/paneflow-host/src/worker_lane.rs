@@ -34,6 +34,7 @@ impl LaneError {
 
 pub struct TeamSplit<'a> {
     pub leader: &'a Principal,
+    pub leader_sandbox: Option<crate::host::InheritedSandbox>,
     pub anchor: u64,
     pub side_by_side: bool,
     pub command: String,

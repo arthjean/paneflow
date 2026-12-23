@@ -16,7 +16,7 @@ use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
     Acquaintance, CellSize, CreateSession, HostError, PEER_LAUNCH_SETTLE_DEADLINE, Placement,
-    ResumeRequest, SessionAppearance, SessionHost,
+    ResumeRequest, SessionAppearance, SessionHost, WriteTarget,
 };
 use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
@@ -622,13 +622,21 @@ fn answer_request(
     typed_input: bool,
     client: &str,
 ) -> Result<Value, Value> {
-    crate::control::authorize_session_write(host, permissions, method, params)
+    crate::control::authorize_session_write(host, caller, permissions, method, params)
         .map_err(|error| control_error_to_envelope(id, error))?;
     let answered = {
         let mut aliases = aliases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::control::dispatch(host, &mut aliases, permissions, method, params, now_ms())
+        crate::control::dispatch(
+            host,
+            caller,
+            &mut aliases,
+            permissions,
+            method,
+            params,
+            now_ms(),
+        )
     };
     match answered {
         Some(Ok(result)) => Ok(result),
@@ -1142,6 +1150,17 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
         ),
         DispatchError::Host(error) => {
             let code = match &error {
+                HostError::WiderSandbox(_) => {
+                    return error_envelope(
+                        id,
+                        paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+                        error.to_string(),
+                        Some(json!({
+                            "reason": paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
+                            "principal": "pane",
+                        })),
+                    );
+                }
                 HostError::SessionNotFound(_) => ERR_SESSION_NOT_FOUND,
                 HostError::SessionExists { .. } | HostError::InvalidRequest(_) => {
                     ERR_INVALID_PARAMS
@@ -1368,7 +1387,12 @@ fn dispatch(
                 .ok_or_else(|| DispatchError::Params("missing data".to_string()))?;
             let bytes = protocol::decode_data(data).map_err(DispatchError::Params)?;
             let origin = protocol::InputOrigin::of_session_input(attaches, params);
-            let accepted = host.input_from(&session, generation, bytes, origin)?;
+            let target = WriteTarget {
+                writer: caller,
+                session: &session,
+                generation,
+            };
+            let accepted = host.input_from(target, bytes, origin)?;
             Ok(json!({"accepted_bytes": accepted}))
         }
         "session.runtime.bind" => {
@@ -2794,8 +2818,12 @@ mod tests {
         client
             .input_from(&session, generation, b" ", protocol::InputOrigin::Program)
             .unwrap();
-        crate::control::deliver_text(&host, &session, Some(generation), " ", None, false, false)
-            .unwrap();
+        let target = WriteTarget {
+            writer: &Principal::External,
+            session: &session,
+            generation: Some(generation),
+        };
+        crate::control::deliver_text(&host, target, " ", None, false, false).unwrap();
         assert_eq!(
             declared(),
             done,

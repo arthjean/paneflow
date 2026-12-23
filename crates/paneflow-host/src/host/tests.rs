@@ -163,6 +163,39 @@ fn a_title_the_shell_sets_keeps_the_name_the_pane_was_created_with() {
     host.stop(&session, None).unwrap();
 }
 
+#[test]
+fn a_launch_command_follows_its_session_through_a_restart_but_not_to_a_replacement() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = home.path().join("host.sock");
+    let host = SessionHost::open(home.path(), &endpoint, HostTimings::default()).unwrap();
+    let mut created = None;
+    host.create_noting(shell_request(80, 24), &mut created)
+        .unwrap();
+    let created = created.expect("the creation reports the session it made");
+    let session = created.session().clone();
+    let shows = |text: &str| host.text(&session).unwrap().text.contains(text);
+
+    host.stop(&session, None).unwrap();
+    host.restart(&session, None).unwrap();
+    host.type_into_created(&created, None, b"echo after-a-restart\r")
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || shows(
+        "after-a-restart"
+    )));
+
+    host.stop(&session, None).unwrap();
+    host.remove(&session).unwrap();
+    let mut again = shell_request(80, 24);
+    again.session = Some(session.clone());
+    host.create(again).unwrap();
+    let refused = host.type_into_created(&created, None, b"echo into-a-replacement\r");
+    assert!(
+        matches!(refused, Err(HostError::SessionNotFound(_))),
+        "{refused:?}"
+    );
+    host.stop(&session, None).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_process_named_fx_becomes_an_agent_only_once_it_reports_app_fx() {

@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paneflow_config::schema::{SessionId, SurfaceDefinition, WorkspaceId};
-use paneflow_host::protocol::{ClientHello, ERR_LAUNCH_PENDING, ERR_SESSION_NOT_FOUND};
-use paneflow_host::{CellSize, CreateSession, HostClient, SessionAppearance};
+use paneflow_host::host::CreatedSession;
+use paneflow_host::protocol::{ClientHello, ERR_SESSION_NOT_FOUND};
+use paneflow_host::{CellSize, CreateSession, HostClient, HostError, SessionAppearance};
 use paneflow_launch::cwd::{CONFINE_TIMEOUT, SpawnCwd};
 use paneflow_layout::{ClosedRecord, State, SurfaceId, SurfaceKind, UndoHistory, Workspace};
 
@@ -57,7 +58,7 @@ impl LaunchError {
 
 pub trait SessionLink {
     fn exists(&mut self, session: &SessionId) -> Result<bool, LaunchError>;
-    fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError>;
+    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError>;
 }
 
 pub trait SessionStarter: Send + Sync {
@@ -74,20 +75,28 @@ impl HostStarter {
     }
 }
 
-struct HostLink(HostClient);
+struct HostLink {
+    core: crate::core::Core,
+    client: HostClient,
+}
 
 impl SessionStarter for HostStarter {
     fn connect(&self) -> Result<Box<dyn SessionLink>, LaunchError> {
         self.core
             .connect(&ClientHello::local(HOST_CLIENT))
-            .map(|client| Box::new(HostLink(client)) as Box<dyn SessionLink>)
+            .map(|client| {
+                Box::new(HostLink {
+                    core: self.core.clone(),
+                    client,
+                }) as Box<dyn SessionLink>
+            })
             .map_err(|error| LaunchError::Unreachable(error.to_string()))
     }
 }
 
 impl SessionLink for HostLink {
     fn exists(&mut self, session: &SessionId) -> Result<bool, LaunchError> {
-        match self.0.inspect(session) {
+        match self.client.inspect(session) {
             Ok(_) => Ok(true),
             Err(error) if error.code() == Some(ERR_SESSION_NOT_FOUND) => Ok(false),
             Err(error) if error.is_connection_loss() => {
@@ -97,13 +106,14 @@ impl SessionLink for HostLink {
         }
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
-        match self.0.create(request) {
-            Ok(_) => Ok(()),
-            Err(error) if error.code() == Some(ERR_LAUNCH_PENDING) => Ok(()),
-            Err(error) if error.is_connection_loss() => {
-                Err(LaunchError::Unreachable(error.to_string()))
-            }
+    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
+        let mut created = None;
+        match self
+            .core
+            .host()
+            .create_noting(request.clone(), &mut created)
+        {
+            Ok(_) | Err(HostError::LaunchPending(_)) => Ok(created),
             Err(error) => Err(LaunchError::Refused(error.to_string())),
         }
     }

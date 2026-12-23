@@ -748,8 +748,13 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                         .collect(),
                     call.authority.may_spawn(),
                 )?;
-                for typed in outcome.to_type {
-                    crate::typing::type_when_settled(worker.core.clone(), typed);
+                for (created, typed) in outcome.to_type {
+                    crate::typing::type_when_settled(
+                        worker.core.clone(),
+                        created,
+                        call.authority.sandbox.clone(),
+                        typed,
+                    );
                 }
                 if let Some(error) = outcome.launch_error {
                     return Err(error);

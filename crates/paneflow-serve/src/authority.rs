@@ -8,6 +8,7 @@ use paneflow_api::methods::config::InvokeContext;
 use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
 use paneflow_api::{Decision, Descriptor, Gates, Principal, Refusal};
+use paneflow_host::host::InheritedSandbox;
 use serde_json::Value;
 
 use crate::protocol::{ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
@@ -21,11 +22,16 @@ pub(crate) struct Authority {
     pub(crate) principal: Principal,
     pub(crate) gates: Gates,
     pub(crate) switches: Gates,
+    pub(crate) sandbox: Option<InheritedSandbox>,
 }
 
 impl Authority {
     pub(crate) const fn may_spawn(&self) -> bool {
         self.gates.orchestration
+    }
+
+    pub(crate) fn refuse_in_sandbox(&self, what: &str) -> Result<(), ServeError> {
+        refuse_from(self.sandbox.as_ref(), &self.principal, what)
     }
 
     pub(crate) const fn spawns_in_own_workspace_only(&self) -> bool {
@@ -99,12 +105,16 @@ pub(crate) fn refuse_in_sandbox(
     principal: &Principal,
     what: &str,
 ) -> Result<(), ServeError> {
-    if worker
-        .core
-        .host()
-        .sandbox_inherited_from(principal)
-        .is_none()
-    {
+    let sandbox = worker.core.host().sandbox_inherited_from(principal);
+    refuse_from(sandbox.as_ref(), principal, what)
+}
+
+fn refuse_from(
+    sandbox: Option<&InheritedSandbox>,
+    principal: &Principal,
+    what: &str,
+) -> Result<(), ServeError> {
+    if sandbox.is_none() {
         return Ok(());
     }
     Err(ServeError {
@@ -125,8 +135,9 @@ pub(crate) fn authorize_call(
     descriptor: &Descriptor,
     params: &mut Value,
 ) -> Result<Authority, ServeError> {
+    let sandbox = worker.core.host().sandbox_inherited_from(principal);
     if REFUSED_IN_SANDBOX.contains(&descriptor.name()) {
-        refuse_in_sandbox(worker, principal, descriptor.name())?;
+        refuse_from(sandbox.as_ref(), principal, descriptor.name())?;
     }
     let policy = worker.policy.current();
     let (grants, generation) = worker.caller_grants(principal);
@@ -147,6 +158,7 @@ pub(crate) fn authorize_call(
                 principal: principal.clone(),
                 gates,
                 switches: switches_for(&policy, principal, gates),
+                sandbox,
             })
         }
     }

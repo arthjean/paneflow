@@ -20,6 +20,7 @@ use paneflow_config::schema::{
     TabSession, WorkspaceSession,
 };
 use paneflow_host::CreateSession;
+use paneflow_host::host::CreatedSession;
 use paneflow_serve::launcher::{LaunchError, SessionLink, SessionStarter};
 use paneflow_serve::layout_authority::{ConnectionId, LayoutAuthority};
 use serde_json::{Value, json};
@@ -76,13 +77,13 @@ impl SessionLink for FakeLink {
             .any(|request| request.session.as_ref() == Some(session)))
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
+    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
         let mut recorded = self.0.lock().unwrap();
         if let Some(message) = &recorded.refuse {
             return Err(LaunchError::Refused(message.clone()));
         }
         recorded.created.push(request.clone());
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -503,7 +504,7 @@ impl SessionLink for ObservingLink {
         Ok(false)
     }
 
-    fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
+    fn create(&mut self, request: &CreateSession) -> Result<Option<CreatedSession>, LaunchError> {
         let authority = self.authority.get().and_then(std::sync::Weak::upgrade);
         let snapshot = authority.expect("the authority is up").snapshot();
         let surface = *self.surface.get().expect("the surface is reserved");
@@ -515,7 +516,7 @@ impl SessionLink for ObservingLink {
             .lock()
             .unwrap()
             .push((sighting, request.session.clone().expect("a named session")));
-        Ok(())
+        Ok(None)
     }
 }
 

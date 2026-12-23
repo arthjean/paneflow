@@ -37,8 +37,8 @@ impl crate::launcher::SessionLink for Accepting {
     fn create(
         &mut self,
         _: &paneflow_host::CreateSession,
-    ) -> Result<(), crate::launcher::LaunchError> {
-        Ok(())
+    ) -> Result<Option<paneflow_host::host::CreatedSession>, crate::launcher::LaunchError> {
+        Ok(None)
     }
 }
 

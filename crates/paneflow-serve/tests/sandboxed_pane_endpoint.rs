@@ -92,15 +92,11 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
             "{method}: {refused}"
         );
     }
-    let child = paneflow_serve::structural::inherit_sandbox(
-        worker.worker(),
-        &paneflow_api::Principal::Pane {
-            session: session.to_string(),
-            workspace: Some(workspace.to_string()),
-        },
-        None,
-    )
-    .unwrap();
+    let own = core.sandbox_inherited_from(&paneflow_api::Principal::Pane {
+        session: session.to_string(),
+        workspace: Some(workspace.to_string()),
+    });
+    let child = paneflow_serve::structural::inherit_sandbox(own.as_ref(), None).unwrap();
     assert_eq!(
         child
             .get(paneflow_config::schema::SANDBOX_REQUEST_ENV)
@@ -109,11 +105,11 @@ fn the_worker_serves_a_sandboxed_pane_on_its_own_endpoint_while_the_pane_lives()
         "a pane a sandboxed pane splits is sandboxed too"
     );
     assert_eq!(
-        paneflow_serve::structural::inherit_sandbox(
-            worker.worker(),
-            &paneflow_api::Principal::External,
-            None
-        ),
+        core.sandbox_inherited_from(&paneflow_api::Principal::External),
+        None
+    );
+    assert_eq!(
+        paneflow_serve::structural::inherit_sandbox(None, None),
         None
     );
     let shared = paneflow_home::host_endpoint_path(home.path());

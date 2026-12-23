@@ -25,6 +25,7 @@ use crate::launcher::{
 };
 use crate::registry::ServeError;
 use crate::typing::Typed;
+use paneflow_host::host::CreatedSession;
 
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 pub const MAX_LAYOUT_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -121,6 +122,7 @@ pub struct LayoutAuthority {
 
 pub struct ApplyOutcome {
     pub applied: AppliedOp,
+    pub created: Vec<(SurfaceId, CreatedSession)>,
     pub launch_error: Option<ServeError>,
 }
 
@@ -132,7 +134,7 @@ pub struct BatchOutcome {
     pub revisions: BTreeMap<String, u64>,
     pub ids: BTreeMap<String, u64>,
     pub events: Vec<PublishedEvent>,
-    pub to_type: Vec<Typed>,
+    pub to_type: Vec<(CreatedSession, Typed)>,
     pub launch_error: Option<ServeError>,
 }
 
@@ -234,6 +236,7 @@ struct AheadSession {
     surface: SurfaceId,
     workspace: Option<paneflow_layout::WorkspaceId>,
     session: SessionId,
+    created: Option<CreatedSession>,
     binds: bool,
 }
 
@@ -277,7 +280,7 @@ impl LaunchesAhead {
 #[derive(Default)]
 struct BoundAhead {
     events: Vec<PublishedEvent>,
-    sessions: Vec<(SurfaceId, SessionId)>,
+    created: Vec<(SurfaceId, CreatedSession)>,
     launch_error: Option<ServeError>,
 }
 
@@ -1082,6 +1085,7 @@ impl LayoutAuthority {
                     revisions: None,
                     ids: None,
                 },
+                created: bound.created,
                 launch_error: bound.launch_error,
             });
         };
@@ -1187,10 +1191,11 @@ impl LayoutAuthority {
             let session = named.unwrap_or_default();
             self.lock().unplaced.insert(session.clone());
             match self.create_session(link.as_mut(), state, surface, session.clone(), inputs) {
-                Ok(_) => ahead.started.push(AheadSession {
+                Ok((_, created)) => ahead.started.push(AheadSession {
                     surface,
                     workspace: workspace_of(state, surface),
                     session,
+                    created,
                     binds,
                 }),
                 Err(error) => {
@@ -1245,7 +1250,9 @@ impl LayoutAuthority {
                         &applied.scopes,
                         applied.revision,
                     ));
-                    bound.sessions.push((*surface, started.session));
+                    bound
+                        .created
+                        .extend(started.created.map(|created| (*surface, created)));
                 }
                 Err(error) => {
                     let cause = refusal_cause(core.model.state(), &bind, error);
@@ -1411,7 +1418,7 @@ impl LayoutAuthority {
         surface: SurfaceId,
         session: SessionId,
         inputs: LaunchInputs,
-    ) -> Result<Vec<String>, ServeError> {
+    ) -> Result<(Vec<String>, Option<CreatedSession>), ServeError> {
         let prepared = crate::launcher::prepare(
             &self.home,
             &self.support,
@@ -1434,17 +1441,19 @@ impl LayoutAuthority {
             .exists(&session)
             .and_then(|known| {
                 if known {
-                    Ok(())
+                    Ok(None)
                 } else {
                     link.create(&prepared.request)
                 }
             })
             .map_err(|error| launch_refused(&error));
-        if let Err(error) = created {
-            self.lock().launching.remove(&session);
-            return Err(error);
+        match created {
+            Ok(created) => Ok((prepared.notices, created)),
+            Err(error) => {
+                self.lock().launching.remove(&session);
+                Err(error)
+            }
         }
-        Ok(prepared.notices)
     }
 
     pub fn launch(
@@ -1506,7 +1515,7 @@ impl LayoutAuthority {
             .starter
             .connect()
             .map_err(|error| launch_refused(&error))?;
-        let notices = self.create_session(link.as_mut(), &state, surface, session, inputs)?;
+        let (notices, _) = self.create_session(link.as_mut(), &state, surface, session, inputs)?;
         Ok(Launched {
             revision: self.revision(),
             events: Vec::new(),
@@ -1891,11 +1900,11 @@ impl LayoutAuthority {
         events.extend(Self::settle_views(&mut core));
         log_events(&events);
         let to_type = bound
-            .sessions
+            .created
             .into_iter()
-            .filter_map(|(surface, session)| {
+            .filter_map(|(surface, created)| {
                 let known = core.model.state().surface(surface)?;
-                Typed::from_definition(session, &known.definition)
+                Some((created, Typed::from_definition(&known.definition)?))
             })
             .collect();
         let touched: BTreeSet<u64> = events
@@ -2219,7 +2228,10 @@ mod tests {
             Ok(false)
         }
 
-        fn create(&mut self, request: &CreateSession) -> Result<(), LaunchError> {
+        fn create(
+            &mut self,
+            request: &CreateSession,
+        ) -> Result<Option<CreatedSession>, LaunchError> {
             let authority = self.authority.get().and_then(Weak::upgrade);
             let authority = authority.expect("the authority is up");
             let mut core = authority.lock();
@@ -2231,7 +2243,7 @@ mod tests {
                 "a sweep would stop a terminal that waits for the others"
             );
             started.extend(request.session.clone());
-            Ok(())
+            Ok(None)
         }
     }
 

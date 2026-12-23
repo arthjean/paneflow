@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use paneflow_config::schema::{SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SANDBOX_REQUEST_PANEFLOW};
-use paneflow_host::protocol::ClientHello;
+use paneflow_host::protocol::{ClientHello, encode_data};
 use paneflow_host::tmux_compat::TEAM_ENV;
 use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::Endpoint;
@@ -35,6 +35,8 @@ const HIDDEN: &str = "cannot tell whether a program";
 const LEFT_RUNNING: &str = "that is no longer open still runs";
 const BEAT: &str = "beat";
 const END_THE_BEAT: &str = "end-the-beat";
+const WIDER_SANDBOX: &str = "this pane is sandboxed and cannot write to session";
+const TYPED_BY_THE_USER: &str = "typed-by-the-user";
 const LONGEST_BEATING: Duration = Duration::from_secs(300);
 
 fn shell() -> &'static str {
@@ -251,7 +253,10 @@ fn relay_from_inside_the_sandbox() {
     let Some(dir) = std::env::var_os(PROBE_DIR).map(PathBuf::from) else {
         return;
     };
-    let endpoint = PathBuf::from(std::env::var_os("PANEFLOW_PANE_HOST_ENDPOINT").unwrap());
+    let endpoint = std::env::var_os("PANEFLOW_PANE_HOST_ENDPOINT").map_or_else(
+        || paneflow_home::host_endpoint_path(&paneflow_home::paneflow_home().unwrap()),
+        PathBuf::from,
+    );
     let mut client =
         HostClient::connect(&endpoint, &ClientHello::control("sandbox-requests")).unwrap();
     for round in 0.. {
@@ -516,6 +521,7 @@ impl Bench {
                 "default_shell": shell(),
                 "shell_integration": false,
                 "ipc": {"orchestration": true, "scripting": true},
+                "submit_paste_delay_ms": 5000,
                 "server": {"listen": ["tcp://127.0.0.1:0"], "allow_anonymous": true},
                 "worktrees": {"dir": outside.path().join("worktrees")},
             })
@@ -527,6 +533,12 @@ impl Bench {
             format!(
                 "paneflow.action{{ name = 'launch', title = 'Launch', agents = true, run = function()\n\
                  assert(paneflow.exec({{ {:?}, {:?}, 'echo ran>>{RAN}' }}, {{ cwd = {:?} }}).ok)\n\
+                 end }}\n\
+                 paneflow.action{{ name = 'type', title = 'Type', agents = true, args = {{ session = 'string', text = 'string' }}, run = function(ctx, args)\n\
+                 for _, row in ipairs(assert(paneflow.call('surface.list', {{}})).surfaces) do\n\
+                 if row.session == args.session then\n\
+                 assert(paneflow.call('surface.send_text', {{ surface_id = row.surface_id, text = args.text }}))\n\
+                 end end\n\
                  end }}\n\
                  paneflow.bind('x','launch')",
                 shell(),
@@ -674,23 +686,46 @@ impl Bench {
     }
 
     fn open_sandboxed_pane(&self) -> SandboxedPane<'_> {
+        self.open_relay(
+            "sandboxed",
+            json!({SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW}),
+        );
+        self.sandboxed_pane_in(self.pane_dir.path().to_path_buf())
+    }
+
+    fn open_ordinary_pane(&self) -> SandboxedPane<'_> {
+        self.open_relay("ordinary", json!({}));
+        let pane = self.asking_pane_in("ordinary", self.pane_dir.path().to_path_buf());
+        assert!(!self.launched_sandboxed(&pane.session));
+        pane
+    }
+
+    fn open_relay(&self, title: &str, mut env: Value) {
+        env[PROBE_DIR] = json!(self.pane_dir.path());
+        env[TEAM_ENV] = json!(TEAM);
         self.as_window(
             "workspace.create",
             json!({
-                "name": "sandboxed",
+                "name": title,
                 "cwd": self.pane_dir.path(),
                 "layout": {"type": "pane", "surfaces": [{
                     "command": relay_command(),
                     "cwd": self.pane_dir.path(),
-                    "env": {
-                        SANDBOX_REQUEST_ENV: SANDBOX_REQUEST_PANEFLOW,
-                        PROBE_DIR: text_of(self.pane_dir.path()),
-                        TEAM_ENV: TEAM,
-                    },
+                    "env": env,
                 }]},
             }),
         );
-        self.sandboxed_pane_in(self.pane_dir.path().to_path_buf())
+    }
+
+    fn first_session_started_since(&self, before: &std::collections::BTreeSet<String>) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(session) = self.sessions().difference(before).next() {
+                return session.clone();
+            }
+            assert!(Instant::now() < deadline, "no session started");
+            std::thread::yield_now();
+        }
     }
 
     fn open_sandboxed_pane_in_a_worktree_of(&self, repo: &Path) -> SandboxedPane<'_> {
@@ -728,33 +763,117 @@ impl Bench {
             .collect()
     }
 
-    fn sandboxed_pane_in(&self, dir: PathBuf) -> SandboxedPane<'_> {
+    fn terminal_in(&self, title: &str) -> Terminal {
         let listed = self.as_window("workspace.list", json!({}));
         let workspace = listed["workspaces"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["title"] == "sandboxed")
+            .find(|row| row["title"] == title)
             .and_then(|row| row["workspace_id"].as_u64())
             .unwrap();
-        let (surface, session) = wait_for("the pane's session", || {
+        wait_for("the pane's session", || {
             let view = self.as_window("workspace.view", json!({"workspace_id": workspace}));
             let surface = &view["tabs"][0]["panes"][0]["surfaces"][0];
-            Some((
-                surface["surface_id"].as_u64()?,
-                surface["session"].as_str()?.to_string(),
-            ))
-        });
+            Some(Terminal {
+                workspace,
+                surface: surface["surface_id"].as_u64()?,
+                session: surface["session"].as_str()?.to_string(),
+            })
+        })
+    }
+
+    fn open_shell(&self, title: &str, cwd: &Path, sandbox: Option<&str>) -> Terminal {
+        let env = sandbox.map_or_else(
+            || json!({}),
+            |profile| json!({SANDBOX_REQUEST_ENV: profile}),
+        );
+        self.as_window(
+            "workspace.create",
+            json!({"name": title, "cwd": cwd, "layout": {
+                "type": "pane", "surfaces": [{"cwd": cwd, "env": env}],
+            }}),
+        );
+        let opened = self.terminal_in(title);
+        assert_eq!(self.launched_sandboxed(&opened.session), sandbox.is_some());
+        self.prompt_of(&opened.session);
+        opened
+    }
+
+    fn text(&self, session: &str) -> String {
+        let read = self.as_window("session.text", json!({"session": session}));
+        read["text"].as_str().unwrap().trim_end().to_string()
+    }
+
+    fn prompt_of(&self, session: &str) -> String {
+        wait_for("the shell's prompt", || {
+            let shown = self.text(session);
+            shown.ends_with(['>', '$', '#', '%']).then_some(shown)
+        })
+    }
+
+    fn put_an_unsandboxed_shell_in_place_of(&self, session: &str) {
+        self.end(session);
+        self.as_window("session.remove", json!({"session": session}));
+        self.as_window(
+            "session.create",
+            json!({"session": session, "shell": shell(), "cwd": self.pane_dir.path()}),
+        );
+        assert!(!self.launched_sandboxed(session));
+    }
+
+    fn accept_pastes(&self, session: &str) -> String {
+        let command = if cfg!(windows) {
+            "prompt $E[?2004h$G\r"
+        } else {
+            "PS1='> '; printf '\\033[?2004h'\r"
+        };
+        self.as_window(
+            "session.input",
+            json!({"session": session, "data": encode_data(command.as_bytes())}),
+        );
+        wait_for("a prompt that accepts pastes", || {
+            let shown = self.text(session);
+            shown.ends_with("\n>").then_some(shown)
+        })
+    }
+
+    fn typed_since(&self, before: &str, session: &str) -> String {
+        self.as_window(
+            "session.input",
+            json!({"session": session, "data": encode_data(TYPED_BY_THE_USER.as_bytes())}),
+        );
+        wait_for("the text the user typed", || {
+            let shown = self.text(session);
+            shown.ends_with(TYPED_BY_THE_USER).then(|| {
+                let typed = shown.strip_prefix(before).unwrap_or(&shown);
+                typed.trim_start().to_string()
+            })
+        })
+    }
+
+    fn sandboxed_pane_in(&self, dir: PathBuf) -> SandboxedPane<'_> {
+        let pane = self.asking_pane_in("sandboxed", dir);
+        assert!(self.launched_sandboxed(&pane.session));
+        pane
+    }
+
+    fn asking_pane_in(&self, title: &str, dir: PathBuf) -> SandboxedPane<'_> {
+        let Terminal {
+            workspace,
+            surface,
+            session,
+        } = self.terminal_in(title);
         let pane = SandboxedPane {
             bench: self,
             dir,
             workspace,
             surface,
+            session: session.clone(),
         };
         let caller = pane.call("system.whoami", json!({}));
         assert_eq!(caller["result"]["principal"], "pane", "{caller}");
         assert_eq!(caller["result"]["session"], session, "{caller}");
-        assert!(self.launched_sandboxed(&session));
         pane
     }
 
@@ -785,8 +904,27 @@ impl Bench {
         self.as_window("workspace.select", json!({"index": front["index"]}));
     }
 
+    fn session_on_screen(&self) -> String {
+        let view = self.as_window("layout.view", json!({}));
+        let state = &view["view"]["state"];
+        let front = state["active_workspace"].as_u64().unwrap() as usize;
+        let list = self.as_window("workspace.list", json!({}));
+        let workspace = list["workspaces"][front]["workspace_id"].as_u64().unwrap();
+        let shown = self.as_window("workspace.view", json!({"workspace_id": workspace}));
+        let session = &shown["tabs"][0]["panes"][0]["surfaces"][0]["session"];
+        session.as_str().unwrap().to_string()
+    }
+
     fn end(&self, session: &str) {
-        self.as_window("session.stop", json!({"session": session}));
+        wait_for("the stop of the session", || {
+            match self.try_as_window("session.stop", json!({"session": session})) {
+                Ok(_) => Some(()),
+                Err(error) => {
+                    assert!(error.contains("still starting"), "{error}");
+                    None
+                }
+            }
+        });
         wait_for("the end of the session", || {
             let inspected = self.as_window("session.inspect", json!({"session": session}));
             (inspected["live"] == false).then_some(())
@@ -851,14 +989,33 @@ impl Drop for Bench {
     }
 }
 
+struct Terminal {
+    workspace: u64,
+    surface: u64,
+    session: String,
+}
+
 struct SandboxedPane<'a> {
     bench: &'a Bench,
     dir: PathBuf,
     workspace: u64,
     surface: u64,
+    session: String,
 }
 
 impl SandboxedPane<'_> {
+    fn relay_to(&self, target: &Terminal) -> Value {
+        self.call(
+            "pane.write",
+            json!({
+                "source_session": self.session,
+                "session": target.session,
+                "text": "relayed",
+                "scope": "all",
+            }),
+        )
+    }
+
     fn call(&self, method: &str, params: Value) -> Value {
         self.ask(method, json!({"method": method, "params": params}))
     }
@@ -871,6 +1028,17 @@ impl SandboxedPane<'_> {
     }
 
     fn ask(&self, method: &str, request: Value) -> Value {
+        let round = self.start_asking(request);
+        self.answer(method, round)
+    }
+
+    fn answer(&self, method: &str, round: usize) -> Value {
+        wait_for(&format!("the sandboxed pane's {method} answer"), || {
+            read_json(&self.dir.join(format!("answer-{round}.json")))
+        })
+    }
+
+    fn start_asking(&self, request: Value) -> usize {
         let round = self.bench.round.replace(self.bench.round.get() + 1);
         let dir = &self.dir;
         std::fs::write(
@@ -878,9 +1046,7 @@ impl SandboxedPane<'_> {
             request.to_string(),
         )
         .unwrap();
-        wait_for(&format!("the sandboxed pane's {method} answer"), || {
-            read_json(&dir.join(format!("answer-{round}.json")))
-        })
+        round
     }
 
     fn write(&self, path: &Path, contents: &str) {
@@ -1256,6 +1422,602 @@ fn a_sandboxed_pane_opens_panes_only_in_its_own_folder_and_the_user_opens_them_a
         json!({"shell": shell(), "cwd": keys, "sandbox": true}),
     );
     assert!(bench.folders_opened_to_sandboxes().contains(&real(&keys)));
+}
+
+struct Outside<'a> {
+    bench: &'a Bench,
+    panes: Vec<(&'static str, Terminal, String)>,
+}
+
+impl<'a> Outside<'a> {
+    fn open(bench: &'a Bench) -> Self {
+        let elsewhere = bench.outside.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let panes = [
+            ("not sandboxed", bench.pane_dir.path(), None),
+            (
+                "sandboxed elsewhere",
+                elsewhere.as_path(),
+                Some(SANDBOX_REQUEST_PANEFLOW),
+            ),
+        ]
+        .into_iter()
+        .map(|(title, cwd, sandbox)| {
+            let pane = bench.open_shell(title, cwd, sandbox);
+            let prompt = bench.prompt_of(&pane.session);
+            (title, pane, prompt)
+        })
+        .collect();
+        Self { bench, panes }
+    }
+
+    fn receive_nothing_from(&self, attempts: impl Fn(&Terminal) -> Vec<Value>) {
+        for (title, pane, prompt) in &self.panes {
+            let answers = attempts(pane);
+            assert_eq!(
+                self.bench.typed_since(prompt, &pane.session),
+                TYPED_BY_THE_USER,
+                "a sandboxed pane wrote into the pane {title}: {answers:?}"
+            );
+            for answer in &answers {
+                assert!(
+                    said(answer).contains(WIDER_SANDBOX),
+                    "{title}: {answer} in {answers:?}"
+                );
+            }
+        }
+    }
+}
+
+fn key_on(pane: &Terminal, letter: &str) -> Value {
+    json!({
+        "workspace_id": pane.workspace,
+        "surface_id": pane.surface,
+        "key": letter_key(letter),
+    })
+}
+
+fn letter_key(letter: &str) -> Value {
+    json!({
+        "key": format!("key_{letter}"), "mods": "", "consumed_mods": "", "text": letter,
+        "unshifted_codepoint": u32::from(letter.chars().next().unwrap()),
+        "composing": false, "action": "press",
+    })
+}
+
+#[test]
+fn a_sandboxed_pane_types_only_into_panes_its_sandbox_covers() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let inside = bench.pane_dir.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    let every_way_to_type = |target: &Terminal| {
+        let session = &target.session;
+        let input = json!({"session": session, "data": encode_data(b"a")});
+        vec![
+            pane.call("session.input", input.clone()),
+            pane.call_over_the_network("session.input", input),
+            pane.call(
+                "surface.send_text",
+                json!({"session": session, "text": "b", "scope": "all"}),
+            ),
+            pane.call(
+                "surface.send_keystroke",
+                json!({"session": session, "keystroke": "c", "scope": "all"}),
+            ),
+        ]
+    };
+    Outside::open(&bench).receive_nothing_from(every_way_to_type);
+
+    for (title, folder) in [
+        ("the same sandbox", bench.pane_dir.path()),
+        ("a stricter sandbox", inside.as_path()),
+    ] {
+        let covered = bench.open_shell(title, folder, Some(SANDBOX_REQUEST_PANEFLOW));
+        let prompt = bench.prompt_of(&covered.session);
+        let answers = every_way_to_type(&covered);
+        assert_eq!(
+            bench.typed_since(&prompt, &covered.session),
+            format!("aabc{TYPED_BY_THE_USER}"),
+            "{title}: {answers:?}"
+        );
+    }
+    let itself = pane.call(
+        "session.input",
+        json!({"session": pane.session, "data": encode_data(b"a")}),
+    );
+    assert_eq!(itself["result"]["accepted_bytes"], 1, "{itself}");
+}
+
+#[test]
+fn a_sandboxed_pane_sends_keys_and_events_only_to_surfaces_its_sandbox_covers() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let paste = |target: &Terminal| {
+        pane.call(
+            "surface.event",
+            json!({
+                "workspace_id": target.workspace,
+                "surface_id": target.surface,
+                "event": {"type": "paste", "payload": {"text": "d"}},
+            }),
+        )
+    };
+    let several = |target: &Terminal| {
+        pane.call(
+            "client.keys",
+            json!({
+                "workspace_id": target.workspace,
+                "surface_id": target.surface,
+                "keys": [{"key": letter_key("f")}],
+            }),
+        )
+    };
+    Outside::open(&bench).receive_nothing_from(|target| {
+        let typed = several(target);
+        let first = typed["result"]["answers"][0]["error"]["message"].clone();
+        vec![
+            paste(target),
+            pane.call("client.key", key_on(target, "e")),
+            json!({"refused": first}),
+        ]
+    });
+
+    let covered = bench.open_shell(
+        "the same sandbox",
+        bench.pane_dir.path(),
+        Some(SANDBOX_REQUEST_PANEFLOW),
+    );
+    let prompt = bench.prompt_of(&covered.session);
+    let answers = [
+        paste(&covered),
+        pane.call("client.key", key_on(&covered, "e")),
+        several(&covered),
+    ];
+    assert_eq!(
+        bench.typed_since(&prompt, &covered.session),
+        format!("def{TYPED_BY_THE_USER}"),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn a_sandboxed_pane_is_refused_a_relayed_message_before_the_user_is_asked() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    Outside::open(&bench).receive_nothing_from(|target| vec![pane.relay_to(target)]);
+
+    let covered = bench.open_shell(
+        "the same sandbox",
+        bench.pane_dir.path(),
+        Some(SANDBOX_REQUEST_PANEFLOW),
+    );
+    let asked = pane.relay_to(&covered);
+    assert!(asked["result"]["request"].is_u64(), "{asked}");
+}
+
+#[test]
+fn an_allowed_pair_gives_a_sandboxed_pane_no_way_out_of_its_sandbox() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    for (title, target, _) in &Outside::open(&bench).panes {
+        let prompt = bench.accept_pastes(&target.session);
+        let asked = bench.as_window(
+            "pane.write",
+            json!({
+                "source_session": pane.session,
+                "session": target.session,
+                "text": "asked",
+                "scope": "all",
+            }),
+        );
+        bench.as_window(
+            "approval.decide",
+            json!({"id": asked["request"], "decision": "allow"}),
+        );
+        let answer = pane.relay_to(target);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            bench.text(&target.session),
+            prompt,
+            "an allowed pair let a sandboxed pane write into the pane {title}: {answer}"
+        );
+        assert!(said(&answer).contains(WIDER_SANDBOX), "{title}: {answer}");
+    }
+}
+
+#[test]
+fn a_sandboxed_pane_stops_reaching_a_session_that_comes_back_without_its_sandbox() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let session = "00000000-0000-4000-8000-000000000002";
+    let start = |sandbox: bool| {
+        bench.as_window(
+            "session.create",
+            json!({
+                "session": session,
+                "shell": shell(),
+                "cwd": bench.pane_dir.path(),
+                "sandbox": sandbox,
+            }),
+        );
+        bench.prompt_of(session)
+    };
+    let input = json!({"session": session, "data": encode_data(b"a")});
+    start(true);
+    let reached = pane.call("session.input", input.clone());
+    assert_eq!(reached["result"]["accepted_bytes"], 1, "{reached}");
+
+    bench.as_window("session.stop", json!({"session": session}));
+    bench.as_window("session.remove", json!({"session": session}));
+    let prompt = start(false);
+    let answer = pane.call("session.input", input);
+    assert_eq!(
+        bench.typed_since(&prompt, session),
+        TYPED_BY_THE_USER,
+        "{answer}"
+    );
+    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
+}
+
+#[test]
+fn a_sandboxed_pane_sends_no_team_keys_to_a_session_that_carries_the_number_of_its_surface() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let first_in_order = "00000000-0000-4000-8000-000000000001";
+    let own = bench.as_window("session.inspect", json!({"session": pane.session}));
+    bench.as_window(
+        "session.create",
+        json!({
+            "session": first_in_order,
+            "workspace": own["workspace"],
+            "shell": shell(),
+            "cwd": bench.outside.path(),
+            "env": {"PANEFLOW_SURFACE_ID": pane.surface.to_string()},
+        }),
+    );
+    let prompt = bench.prompt_of(first_in_order);
+    let answer = pane.call(
+        "tmux.compat",
+        json!({
+            "team": TEAM,
+            "surface_id": pane.surface,
+            "argv": ["send-keys", "-t", "%0", "-l", "g"],
+        }),
+    );
+    assert_eq!(
+        bench.typed_since(&prompt, first_in_order),
+        TYPED_BY_THE_USER,
+        "{answer}"
+    );
+    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
+}
+
+#[test]
+fn a_launch_command_of_a_sandboxed_pane_reaches_no_session_outside_its_sandbox() {
+    const LEAKED: &str = "leaked-out-of-the-sandbox";
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let command = format!("echo {LEAKED}");
+    let layout = json!({"type": "pane", "surfaces": [{"command": command}]});
+    let mut replaced = Vec::new();
+    for (method, params) in [
+        (
+            "surface.split",
+            json!({"direction": "vertical", "surface_id": pane.surface, "command": command}),
+        ),
+        (
+            "surface.split",
+            json!({"direction": "vertical", "surface_id": pane.surface, "prompt": command}),
+        ),
+        (
+            "workspace.create",
+            json!({"name": "child", "layout": layout}),
+        ),
+        (
+            "workspace.up",
+            json!({"name": "child", "panes": [{"command": command}]}),
+        ),
+    ] {
+        bench.show_a_workspace_with_one_pane();
+        let before = bench.sessions();
+        let answer = pane.call(method, params);
+        let started: Vec<String> = bench.sessions().difference(&before).cloned().collect();
+        let [child] = started.as_slice() else {
+            panic!("{method} starts one pane, not {started:?}: {answer}");
+        };
+        assert!(bench.launched_sandboxed(child), "{method}");
+        bench.put_an_unsandboxed_shell_in_place_of(child);
+        replaced.push((method, child.clone()));
+    }
+    bench.show_a_workspace_with_one_pane();
+    let shown = bench.session_on_screen();
+    assert!(!bench.launched_sandboxed(&shown));
+    let restored = pane.call("workspace.restore_layout", json!({"layout": layout}));
+    assert_eq!(restored["result"]["panes"], 1, "{restored}");
+    assert_eq!(
+        bench.session_on_screen(),
+        shown,
+        "the restored pane keeps the program"
+    );
+    replaced.push(("workspace.restore_layout", shown));
+    std::thread::sleep(Duration::from_secs(5));
+    let reached: Vec<_> = replaced
+        .iter()
+        .filter(|(_, session)| bench.text(session).contains(LEAKED))
+        .collect();
+    assert!(
+        reached.is_empty(),
+        "a sandboxed pane ran a command outside its sandbox: {reached:?}"
+    );
+}
+
+fn commands_run_after_the_asking_pane_is_gone(panes: usize, method: &str, request: Params) {
+    let bench = Bench::open();
+    let pane = bench.open_ordinary_pane();
+    let before = bench.sessions();
+    let params = request(&pane);
+    pane.start_asking(json!({"method": method, "params": params}));
+    bench.first_session_started_since(&before);
+    bench.as_window("session.stop", json!({"session": pane.session}));
+    bench.as_window("session.remove", json!({"session": pane.session}));
+    wait_for(&format!("{panes} launch commands of {method}"), || {
+        let started = bench.sessions();
+        let ran = started
+            .difference(&before)
+            .filter(|session| {
+                bench
+                    .try_as_window("session.text", json!({"session": session}))
+                    .is_ok_and(|read| {
+                        read["text"]
+                            .as_str()
+                            .unwrap()
+                            .replace('\n', "")
+                            .contains(RAN)
+                    })
+            })
+            .count();
+        (ran == panes).then_some(())
+    });
+}
+
+type Params = fn(&SandboxedPane<'_>) -> Value;
+
+#[test]
+fn every_pane_of_a_workspace_runs_its_command_after_the_asking_pane_is_gone() {
+    commands_run_after_the_asking_pane_is_gone(8, "workspace.up", |_| {
+        let panes = vec![json!({"command": format!("echo {RAN}")}); 8];
+        json!({"name": "children", "panes": panes})
+    });
+}
+
+#[test]
+fn a_split_runs_its_command_after_the_asking_pane_is_gone() {
+    commands_run_after_the_asking_pane_is_gone(1, "surface.split", |pane| {
+        json!({
+            "direction": "vertical",
+            "surface_id": pane.surface,
+            "command": format!("echo {RAN}"),
+        })
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_teammate_runs_its_command_after_the_leader_is_gone() {
+    commands_run_after_the_asking_pane_is_gone(1, "tmux.compat", |pane| {
+        json!({
+            "team": TEAM,
+            "surface_id": pane.surface,
+            "argv": ["split-window", "-h", format!("echo {RAN}")],
+        })
+    });
+}
+
+#[test]
+fn a_launch_command_keeps_the_sandbox_of_the_pane_that_asked_when_both_are_replaced() {
+    const PANES: usize = 30;
+    const LEAKED: &str = "leaked-out-of-the-sandbox";
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let before = bench.sessions();
+    let panes = vec![json!({"command": format!("echo {LEAKED}")}); PANES];
+    pane.start_asking(json!({
+        "method": "workspace.up",
+        "params": {"name": "children", "panes": panes},
+    }));
+    let child = bench.first_session_started_since(&before);
+    let seen = bench.sessions().len();
+    wait_for("the launch that follows the child's", || {
+        (bench.sessions().len() > seen).then_some(())
+    });
+    bench.put_an_unsandboxed_shell_in_place_of(&child);
+    bench.put_an_unsandboxed_shell_in_place_of(&pane.session);
+    let refused = format!("the launch input for session {child} was not typed");
+    let log = bench.outside.path().join("server.log");
+    wait_for("the end of the launch command of the first pane", || {
+        let shown = bench.text(&child);
+        assert!(
+            !shown.contains(LEAKED),
+            "a sandboxed pane ran a command outside its sandbox: {shown}"
+        );
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains(&refused)
+            .then_some(())
+    });
+}
+
+#[test]
+fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell(
+        "the same sandbox",
+        bench.pane_dir.path(),
+        Some(SANDBOX_REQUEST_PANEFLOW),
+    );
+    bench.accept_pastes(&target.session);
+    let round = pane.start_asking(json!({"method": "surface.send_text", "params": {
+        "session": target.session, "text": "pasted", "paste": true, "submit": true, "scope": "all",
+    }}));
+    wait_for("the pasted text", || {
+        bench
+            .text(&target.session)
+            .ends_with("pasted")
+            .then_some(())
+    });
+    bench.put_an_unsandboxed_shell_in_place_of(&target.session);
+    let prompt = bench.prompt_of(&target.session);
+    let answer = pane.answer("surface.send_text", round);
+    assert_eq!(
+        bench.typed_since(&prompt, &target.session),
+        TYPED_BY_THE_USER,
+        "{answer}"
+    );
+    assert_eq!(
+        bench.text(&target.session),
+        format!("{prompt}{TYPED_BY_THE_USER}"),
+        "an Enter ran the line of another session: {answer}"
+    );
+    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
+}
+
+#[test]
+fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell(
+        "the same sandbox",
+        bench.pane_dir.path(),
+        Some(SANDBOX_REQUEST_PANEFLOW),
+    );
+    bench.accept_pastes(&target.session);
+    pane.start_asking(json!({"method": "surface.send_text", "params": {
+        "session": target.session, "text": "pasted", "paste": true, "submit": true, "scope": "all",
+    }}));
+    wait_for("the pasted text", || {
+        bench
+            .text(&target.session)
+            .ends_with("pasted")
+            .then_some(())
+    });
+    bench.put_an_unsandboxed_shell_in_place_of(&target.session);
+    bench.put_an_unsandboxed_shell_in_place_of(&pane.session);
+    let prompt = bench.prompt_of(&target.session);
+    assert_eq!(
+        bench.typed_since(&prompt, &target.session),
+        TYPED_BY_THE_USER
+    );
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(
+        bench.text(&target.session),
+        format!("{prompt}{TYPED_BY_THE_USER}"),
+        "an Enter ran the line of another session"
+    );
+}
+
+#[test]
+fn a_sandboxed_pane_runs_a_shortcut_action_only_on_panes_its_sandbox_covers() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let run = |action: &str, target: &Terminal| {
+        pane.call(
+            "client.action",
+            json!({
+                "action": action,
+                "workspace_id": target.workspace,
+                "surface_id": target.surface,
+            }),
+        )
+    };
+    Outside::open(&bench).receive_nothing_from(|target| vec![run("clear_scroll_history", target)]);
+    let covered = bench.open_shell(
+        "the same sandbox",
+        bench.pane_dir.path(),
+        Some(SANDBOX_REQUEST_PANEFLOW),
+    );
+    let answer = run("clear_scroll_history", &covered);
+    assert_eq!(answer["result"]["handled"], true, "{answer}");
+}
+
+#[test]
+fn an_action_of_the_user_types_nothing_for_a_sandboxed_pane() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell("not sandboxed", bench.outside.path(), None);
+    let prompt = bench.prompt_of(&target.session);
+    let typing = json!({
+        "name": "type",
+        "args": {"session": target.session, "text": "h"},
+    });
+    let answer = pane.call("action.invoke", typing.clone());
+    assert!(refused_as(&answer, REFUSED), "{answer}");
+    bench.as_window("action.invoke", typing);
+    assert_eq!(
+        bench.typed_since(&prompt, &target.session),
+        format!("h{TYPED_BY_THE_USER}"),
+        "only the user's own run of the action types"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_sandboxed_pane_replays_scrolling_only_over_terminals_its_sandbox_covers() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let replay = |surface: u64| {
+        pane.call(
+            "client.perform",
+            json!({
+                "client_id": "no-such-client",
+                "action": "scroll_replay",
+                "args": {"surface_id": surface, "events": [], "scope": "all"},
+            }),
+        )
+    };
+    Outside::open(&bench).receive_nothing_from(|target| vec![replay(target.surface)]);
+    let own = replay(pane.surface);
+    assert!(refused_as(&own, "no-such-client"), "{own}");
 }
 
 #[test]

@@ -10,11 +10,11 @@ use paneflow_layout::{
 };
 use serde_json::{Value, json};
 
-use crate::authority::refuse_in_sandbox;
 use crate::layout_authority::orchestration_refused;
 use crate::registry::{Call, ServeError};
 use crate::server::Worker;
 use crate::typing::Typed;
+use paneflow_host::host::{CreatedSession, InheritedSandbox};
 
 const MAX_NAME_LEN: usize = 64;
 const DEFAULT_SPACE_NAME: &str = "Default";
@@ -246,11 +246,10 @@ fn env_map(env: Option<paneflow_api::methods::EnvMap>) -> Option<HashMap<String,
 }
 
 pub fn inherit_sandbox(
-    worker: &Worker,
-    principal: &paneflow_api::Principal,
+    sandbox: Option<&InheritedSandbox>,
     env: Option<HashMap<String, String>>,
 ) -> Option<HashMap<String, String>> {
-    let Some(inherited) = worker.core.host().sandbox_inherited_from(principal) else {
+    let Some(inherited) = sandbox else {
         return env;
     };
     let mut env = env.unwrap_or_default();
@@ -272,24 +271,14 @@ pub fn inherit_sandbox(
 }
 
 fn cwd_or_sandbox_folder(
-    worker: &Worker,
-    principal: &paneflow_api::Principal,
+    sandbox: Option<&InheritedSandbox>,
     cwd: Option<String>,
 ) -> Option<String> {
-    cwd.filter(|cwd| !cwd.trim().is_empty()).or_else(|| {
-        worker
-            .core
-            .host()
-            .sandbox_inherited_from(principal)?
-            .default_cwd()
-    })
+    cwd.filter(|cwd| !cwd.trim().is_empty())
+        .or_else(|| sandbox?.default_cwd())
 }
 
-fn inherit_sandbox_in_layout(
-    worker: &Worker,
-    principal: &paneflow_api::Principal,
-    node: LayoutNode,
-) -> LayoutNode {
+fn inherit_sandbox_in_layout(sandbox: Option<&InheritedSandbox>, node: LayoutNode) -> LayoutNode {
     match node {
         LayoutNode::Pane { surfaces } => {
             let surfaces = if surfaces.is_empty() {
@@ -309,8 +298,8 @@ fn inherit_sandbox_in_layout(
                             return definition;
                         }
                         SurfaceDefinition {
-                            env: inherit_sandbox(worker, principal, definition.env.clone()),
-                            cwd: cwd_or_sandbox_folder(worker, principal, definition.cwd.clone()),
+                            env: inherit_sandbox(sandbox, definition.env.clone()),
+                            cwd: cwd_or_sandbox_folder(sandbox, definition.cwd.clone()),
                             ..definition
                         }
                     })
@@ -328,7 +317,7 @@ fn inherit_sandbox_in_layout(
             ratios,
             children: children
                 .into_iter()
-                .map(|child| inherit_sandbox_in_layout(worker, principal, child))
+                .map(|child| inherit_sandbox_in_layout(sandbox, child))
                 .collect(),
         },
     }
@@ -336,6 +325,7 @@ fn inherit_sandbox_in_layout(
 
 struct Built {
     state: State,
+    created: HashMap<SurfaceId, CreatedSession>,
     launch_error: Option<ServeError>,
 }
 
@@ -361,6 +351,7 @@ fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     )?;
     Ok(Built {
         state: worker.layout.current_state(),
+        created: outcome.created.into_iter().collect(),
         launch_error: outcome.launch_error,
     })
 }
@@ -371,16 +362,22 @@ fn session_of(state: &State, surface: SurfaceId) -> Option<SessionId> {
 
 fn type_into(
     worker: &Arc<Worker>,
-    state: &State,
+    asked_from: Option<&InheritedSandbox>,
+    created: &HashMap<SurfaceId, CreatedSession>,
     surface: SurfaceId,
     command: Option<String>,
     prompt: Option<String>,
 ) {
-    let Some(session) = session_of(state, surface) else {
+    let Some(created) = created.get(&surface) else {
         return;
     };
-    if let Some(typed) = Typed::new(session, command, prompt) {
-        crate::typing::type_when_settled(worker.core.clone(), typed);
+    if let Some(typed) = Typed::new(command, prompt) {
+        crate::typing::type_when_settled(
+            worker.core.clone(),
+            created.clone(),
+            asked_from.cloned(),
+            typed,
+        );
     }
 }
 
@@ -481,7 +478,7 @@ fn split(
         return Err(invalid("worktree and managed_worktree are exclusive"));
     }
     if params.worktree.is_some() || params.managed_worktree.is_some() {
-        refuse_in_sandbox(worker, &authority.principal, "a worktree")?;
+        authority.refuse_in_sandbox("a worktree")?;
     }
     let state = worker.layout.current_state();
     let (ws_index, anchor_tab, anchor) = anchor_pane(&state, params.surface_id)?;
@@ -520,7 +517,7 @@ fn split(
     };
     let split_cwd = match &created {
         Some((_, cwd)) => Some(cwd.display().to_string()),
-        None => cwd_or_sandbox_folder(worker, &authority.principal, params.cwd.clone()),
+        None => cwd_or_sandbox_folder(authority.sandbox.as_ref(), params.cwd.clone()),
     };
     let tabs: Vec<(TabId, Option<PathBuf>)> = ws
         .tabs
@@ -540,7 +537,7 @@ fn split(
     let pane = PaneId(worker.layout.reserve_id());
     let definition = terminal_definition(
         decision.cwd.as_deref(),
-        inherit_sandbox(worker, &authority.principal, env_map(params.env)),
+        inherit_sandbox(authority.sandbox.as_ref(), env_map(params.env)),
         params.command.clone(),
         None,
         label_of(params.label.as_ref(), params.name.as_ref()),
@@ -607,7 +604,14 @@ fn split(
         worker.pane_grants.record_spawn(parent, child.as_str());
     }
     let launch_error = built.launch_error.take();
-    type_into(worker, &built.state, surface, params.command, params.prompt);
+    type_into(
+        worker,
+        authority.sandbox.as_ref(),
+        &built.created,
+        surface,
+        params.command,
+        params.prompt,
+    );
     let ws_index = built
         .state
         .workspace_index(workspace_id)
@@ -701,12 +705,14 @@ pub(crate) fn surface_rename(
 pub(crate) fn team_split(
     worker: &Arc<Worker>,
     leader: &paneflow_api::Principal,
+    leader_sandbox: Option<InheritedSandbox>,
     params: surface::SplitParams,
 ) -> Result<Value, ServeError> {
     let authority = crate::authority::Authority {
         principal: leader.clone(),
         gates: paneflow_api::Gates::OPEN,
         switches: paneflow_api::Gates::OPEN,
+        sandbox: leader_sandbox,
     };
     let raw = Value::Null;
     surface_split(
@@ -1073,11 +1079,12 @@ fn plant_into(
 
 fn type_planted(
     worker: &Arc<Worker>,
-    state: &State,
+    asked_from: Option<&InheritedSandbox>,
+    created: &HashMap<SurfaceId, CreatedSession>,
     terminals: Vec<(SurfaceId, Option<String>, Option<String>)>,
 ) {
     for (surface, command, prompt) in terminals {
-        type_into(worker, state, surface, command, prompt);
+        type_into(worker, asked_from, created, surface, command, prompt);
     }
 }
 
@@ -1092,8 +1099,8 @@ pub(crate) fn workspace_create(
         return Err(orchestration_refused("workspace.create"));
     }
     let layout =
-        layout.map(|layout| inherit_sandbox_in_layout(worker, &call.authority.principal, layout));
-    let cwd = cwd_or_sandbox_folder(worker, &call.authority.principal, params.cwd)
+        layout.map(|layout| inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout));
+    let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), params.cwd)
         .as_deref()
         .map(canonical_cwd)
         .transpose()?;
@@ -1120,7 +1127,7 @@ pub(crate) fn workspace_create(
             &LayoutNode::Pane {
                 surfaces: vec![terminal_definition(
                     cwd.as_deref(),
-                    inherit_sandbox(worker, &call.authority.principal, None),
+                    inherit_sandbox(call.authority.sandbox.as_ref(), None),
                     None,
                     None,
                     None,
@@ -1164,7 +1171,12 @@ pub(crate) fn workspace_create(
         1
     };
     let launch_error = built.launch_error.take();
-    type_planted(worker, &built.state, planted.terminals);
+    type_planted(
+        worker,
+        call.authority.sandbox.as_ref(),
+        &built.created,
+        planted.terminals,
+    );
     answer(
         launch_error,
         json!({"index": index, "title": name, "panes": panes}),
@@ -1181,7 +1193,7 @@ pub(crate) fn workspace_restore_layout(
     if layout_needs_orchestration(&layout) && !call.authority.may_spawn() {
         return Err(orchestration_refused("workspace.restore_layout"));
     }
-    let mut layout = inherit_sandbox_in_layout(worker, &call.authority.principal, layout);
+    let mut layout = inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout);
     layout.adopt_surface_names();
     let needed = layout.leaf_count();
     if needed == 0 || needed > paneflow_layout::MAX_PANES {
@@ -1208,7 +1220,12 @@ pub(crate) fn workspace_restore_layout(
         },
     )?;
     let launch_error = built.launch_error.take();
-    type_planted(worker, &built.state, planted.terminals);
+    type_planted(
+        worker,
+        call.authority.sandbox.as_ref(),
+        &built.created,
+        planted.terminals,
+    );
     answer(
         launch_error,
         json!({"restored": true, "panes": workspace_pane_count(&built.state, index)}),
@@ -1285,14 +1302,14 @@ pub(crate) fn workspace_up(
             )));
         }
         if spec.worktree.is_some() || spec.managed_worktree.is_some() {
-            refuse_in_sandbox(worker, &call.authority.principal, "a worktree")?;
+            call.authority.refuse_in_sandbox("a worktree")?;
         }
         requests.push(
             spec.worktree
                 .clone()
                 .map(|request| crate::worktrees::request_of(request, spec.cwd.clone())),
         );
-        let cwd = cwd_or_sandbox_folder(worker, &call.authority.principal, spec.cwd)
+        let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), spec.cwd)
             .as_deref()
             .filter(|_| spec.worktree.is_none())
             .map(canonical_cwd)
@@ -1309,7 +1326,7 @@ pub(crate) fn workspace_up(
             cwd,
             command: spec.command,
             prompt: spec.prompt,
-            env: inherit_sandbox(worker, &call.authority.principal, env_map(spec.env)),
+            env: inherit_sandbox(call.authority.sandbox.as_ref(), env_map(spec.env)),
             focus: spec.focus.unwrap_or(false),
             label,
             worktree: worktree_of(spec.managed_worktree.as_ref()),
@@ -1434,7 +1451,11 @@ pub(crate) fn workspace_up(
         .or_else(|| planned.iter().find_map(|pane| pane.cwd.clone()))
         .unwrap_or_else(paneflow_launch::cwd::implicit_launch_cwd);
     let workspace_id = WorkspaceId(worker.layout.reserve_id());
-    let launch_error = apply(
+    let Built {
+        created,
+        launch_error,
+        ..
+    } = apply(
         worker,
         Op::CreateWorkspace {
             workspace: NewWorkspace {
@@ -1450,8 +1471,7 @@ pub(crate) fn workspace_up(
             },
             select: false,
         },
-    )?
-    .launch_error;
+    )?;
     prepared.keep();
     for (tab, preset, focus) in presets {
         if let Some(pane) = focus {
@@ -1471,6 +1491,7 @@ pub(crate) fn workspace_up(
         Some(pane) => apply(worker, Op::FocusPane { pane })?,
         None => Built {
             state: worker.layout.current_state(),
+            created: HashMap::new(),
             launch_error: None,
         },
     };
@@ -1479,7 +1500,14 @@ pub(crate) fn workspace_up(
         .workspace_index(workspace_id)
         .ok_or_else(|| ServeError::internal("the new workspace is missing from the model"))?;
     for (i, pane) in planned.into_iter().enumerate() {
-        type_into(worker, &built.state, surfaces[i], pane.command, pane.prompt);
+        type_into(
+            worker,
+            call.authority.sandbox.as_ref(),
+            &created,
+            surfaces[i],
+            pane.command,
+            pane.prompt,
+        );
     }
     let mut opened = json!({
         "index": index,
