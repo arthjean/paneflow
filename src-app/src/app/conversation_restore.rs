@@ -112,6 +112,7 @@ impl PaneFlowApp {
             SplitDirection::Vertical,
             paneflow_config::schema::TerminalSurfaceProfile::Normal,
             SurfaceLaunch {
+                shell: None,
                 command: Some(command),
                 env: launch_env,
                 cwd: None,
@@ -132,8 +133,7 @@ impl PaneFlowApp {
     ) {
         let Some(pane) = self
             .active_workspace()
-            .and_then(|workspace| workspace.active_tab().root.as_ref())
-            .and_then(|root| root.focused_pane(window, cx))
+            .and_then(|workspace| workspace.active_tab().focused_pane(window, cx))
         else {
             return;
         };

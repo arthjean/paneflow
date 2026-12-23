@@ -15,6 +15,13 @@ pub(crate) fn model_direction(direction: SplitDirection) -> Direction {
     }
 }
 
+fn terminal_definition_in(shell: Option<String>) -> SurfaceDefinition {
+    SurfaceDefinition {
+        shell,
+        ..terminal_definition()
+    }
+}
+
 pub(crate) fn terminal_definition() -> SurfaceDefinition {
     SurfaceDefinition {
         surface_type: Some("terminal".to_string()),
@@ -32,8 +39,7 @@ impl PaneFlowApp {
     pub(crate) fn note_layout_focus(&mut self, window: &Window, cx: &App) -> bool {
         let Some(focused) = self
             .active_workspace()
-            .and_then(|ws| ws.active_tab().root.as_ref())
-            .and_then(|root| root.focused_pane(window, cx))
+            .and_then(|ws| ws.active_tab().focused_pane(window, cx))
         else {
             return false;
         };
@@ -41,7 +47,7 @@ impl PaneFlowApp {
             return false;
         };
         let state = self.layout.model.state();
-        let Some((ws, tab)) = state.find_placed_pane(id) else {
+        let Some((ws, tab)) = state.find_pane(id) else {
             return false;
         };
         if state.workspaces[ws].tabs[tab].focused == Some(id) {
@@ -82,23 +88,8 @@ impl PaneFlowApp {
         let Some(target_id) = self.layout.pane_id(target) else {
             return Err("That pane no longer exists".to_string());
         };
-        let source_cwd = launch.cwd.or_else(|| {
-            target
-                .read(cx)
-                .active_terminal_opt()
-                .and_then(|tv| tv.read(cx).terminal.cwd_now())
-        });
-        let spawn = self.new_terminal_cwd(source_cwd);
-        let env = launch.env;
-        let pane = self.layout.reserve_pane(
-            terminal_definition(),
-            Box::new(move |_, ws_id, cx| {
-                super::subscribed_terminal(
-                    cx.new(|cx| TerminalView::spawned(ws_id, spawn, env, profile, cx)),
-                    cx,
-                )
-            }),
-        );
+        let command = launch.command.clone();
+        let pane = self.reserve_terminal_pane(Some(target), profile, launch, cx);
         let surface = pane.surfaces[0].id;
         let applied = self.apply_layout_op(
             Op::Split {
@@ -119,14 +110,86 @@ impl PaneFlowApp {
                 _ => "That pane no longer exists".to_string(),
             });
         }
+        self.launched_terminal(surface, command.as_deref(), cx)
+    }
+
+    fn reserve_terminal_pane(
+        &mut self,
+        source: Option<&Entity<Pane>>,
+        profile: TerminalSurfaceProfile,
+        launch: SurfaceLaunch,
+        cx: &mut Context<Self>,
+    ) -> paneflow_layout::NewPane {
+        let source_cwd = launch.cwd.or_else(|| {
+            source?
+                .read(cx)
+                .active_terminal_opt()
+                .and_then(|tv| tv.read(cx).terminal.cwd_now())
+        });
+        let spawn = self.new_terminal_cwd(source_cwd);
+        let start = crate::terminal::view::SurfaceStart {
+            env: launch.env,
+            shell: launch.shell,
+        };
+        self.layout.reserve_pane(
+            terminal_definition_in(start.shell.clone()),
+            Box::new(move |_, ws_id, cx| {
+                super::subscribed_terminal(
+                    cx.new(|cx| TerminalView::spawned(ws_id, spawn, start, profile, cx)),
+                    cx,
+                )
+            }),
+        )
+    }
+
+    fn launched_terminal(
+        &self,
+        surface: paneflow_layout::SurfaceId,
+        command: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<TerminalView>, String> {
         let Some(PaneSurface::Terminal(terminal)) = self.layout.surface(surface) else {
             return Err("That pane no longer exists".to_string());
         };
-        if let Some(command) = launch.command.as_deref() {
+        if let Some(command) = command {
             terminal.read(cx).send_command(command);
             terminal.update(cx, |view, _cx| view.declare_agent_from_command(command));
         }
         Ok(terminal)
+    }
+
+    pub(crate) fn open_floating_through_model(
+        &mut self,
+        source: Option<&Entity<Pane>>,
+        bounds: paneflow_layout::Bounds,
+        profile: TerminalSurfaceProfile,
+        launch: SurfaceLaunch,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<TerminalView>, String> {
+        self.adopt_layout(cx);
+        let tab = self
+            .active_workspace()
+            .and_then(|ws| self.layout.tab_id(ws.active_tab().id))
+            .ok_or_else(|| "No active tab".to_string())?;
+        let command = launch.command.clone();
+        let pane = self.reserve_terminal_pane(source, profile, launch, cx);
+        let surface = pane.surfaces[0].id;
+        self.apply_layout_op(
+            Op::OpenFloating {
+                tab,
+                pane,
+                bounds,
+                focus: true,
+            },
+            cx,
+        )
+        .map_err(|error| match error {
+            OpError::PaneLimit | OpError::IdsExhausted => {
+                format!("Maximum pane count reached ({MAX_PANES})")
+            }
+            _ => "The floating pane could not be opened".to_string(),
+        })?;
+        self.launched_terminal(surface, command.as_deref(), cx)
     }
 
     pub(crate) fn close_pane_through_model(
@@ -343,12 +406,15 @@ impl PaneFlowApp {
     pub(crate) fn add_surface_through_model(
         &mut self,
         pane: &Entity<Pane>,
+        shell: Option<String>,
         spawner: super::Spawner,
         cx: &mut Context<Self>,
     ) -> Option<PaneSurface> {
         self.adopt_layout(cx);
         let pane = self.layout.pane_id(pane)?;
-        let surface = self.layout.reserve_surface(terminal_definition(), spawner);
+        let surface = self
+            .layout
+            .reserve_surface(terminal_definition_in(shell), spawner);
         let id = surface.id;
         self.apply_layout_op(
             Op::AddSurface {
@@ -430,7 +496,7 @@ impl PaneFlowApp {
             let state = self.layout.model.state();
             state
                 .find_tab(tab)
-                .is_some_and(|(ws, idx)| state.workspaces[ws].tabs[idx].root.is_some())
+                .is_some_and(|(ws, idx)| !state.workspaces[ws].tabs[idx].holds_no_pane())
         };
         self.apply_layout_op(Op::CloseTab { tab, keep_sessions }, cx)
             .ok()?;

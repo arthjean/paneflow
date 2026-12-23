@@ -5,6 +5,8 @@ use gpui::{
 
 use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
+use crate::app::sidebar::space_switcher::{SPACE_TRIGGER_ICON, SpaceMenuAction};
+use crate::app::sidebar::{COMMAND_PALETTE_ICON, SHOW_ACTIVITY_ICON, SidebarHeaderAction};
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 
 pub(crate) const DOCUMENTATION_URL: &str = "https://paneflow.dev/docs";
@@ -12,8 +14,12 @@ pub(crate) const RELEASES_URL: &str = "https://paneflow.dev/releases";
 pub(crate) const AUTOMATIONS_URL: &str = "https://paneflow.dev/docs/scripting";
 pub(crate) const TROUBLESHOOTING_URL: &str = "https://paneflow.dev/docs/troubleshooting";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MainMenuAction {
+    SwitchActivity,
+    CommandPalette,
+    Space(SpaceMenuAction),
+    CustomizeSidebar,
     NewWorkspace,
     Settings,
     Documentation,
@@ -71,9 +77,16 @@ impl PaneFlowApp {
     ) -> AnyElement {
         let handlers = self.menu_handlers(
             cx,
-            |this, action: &MainMenuAction, window, cx| {
+            move |this, action: &MainMenuAction, window, cx| {
                 this.title_bar_menu_open = None;
                 match action {
+                    MainMenuAction::SwitchActivity => this.switch_activity_from_the_main_menu(cx),
+                    MainMenuAction::CommandPalette => this.open_command_palette(window, cx),
+                    MainMenuAction::Space(action) => this.run_space_action(action, window, cx),
+                    MainMenuAction::CustomizeSidebar => {
+                        this.title_bar_customize_menu = Some(anchor);
+                        cx.notify();
+                    }
                     MainMenuAction::NewWorkspace => this.create_workspace_with_picker(window, cx),
                     MainMenuAction::Settings => this.open_settings_window(window, cx),
                     MainMenuAction::Documentation => this.open_help_url(DOCUMENTATION_URL, cx),
@@ -91,16 +104,74 @@ impl PaneFlowApp {
         );
         anchored_menu(
             "title-bar-main-menu",
-            main_menu(),
+            main_menu(self.sidebar_menu_items(cx)),
             anchor,
             handlers,
             window,
             cx,
         )
     }
+
+    pub(crate) fn render_title_bar_customize_menu(
+        &self,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handlers = Self::customize_handlers(cx, |this| this.title_bar_customize_menu = None);
+        anchored_menu(
+            "title-bar-customize-menu",
+            self.customize_sidebar_menu(),
+            anchor,
+            handlers,
+            window,
+            cx,
+        )
+    }
+
+    fn sidebar_menu_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem<MainMenuAction>> {
+        self.sidebar_header_actions_out_of_view(cx)
+            .into_iter()
+            .filter_map(|action| {
+                Some(match action {
+                    SidebarHeaderAction::Activity => {
+                        let (label, key) = if self.activity_toggle_shows_activity() {
+                            ("Show Activity", 'v')
+                        } else {
+                            ("Show Projects", 'p')
+                        };
+                        MenuItem::new(label, MainMenuAction::SwitchActivity)
+                            .icon(SHOW_ACTIVITY_ICON)
+                            .mnemonic(key)
+                    }
+                    SidebarHeaderAction::CommandPalette => {
+                        MenuItem::new("Command Palette", MainMenuAction::CommandPalette)
+                            .icon(COMMAND_PALETTE_ICON)
+                            .mnemonic('c')
+                            .shortcut(
+                                self.shortcut_for_action("open_command_palette")
+                                    .map(Into::into),
+                            )
+                    }
+                    SidebarHeaderAction::Spaces => MenuItem::submenu(
+                        "Switch Space",
+                        self.main_menu_spaces(MainMenuAction::Space, cx),
+                    )
+                    .icon(SPACE_TRIGGER_ICON)
+                    .mnemonic('w'),
+                    SidebarHeaderAction::Customize => {
+                        MenuItem::new("Customize Sidebar…", MainMenuAction::CustomizeSidebar)
+                            .icon(icon::PREFERENCES)
+                            .mnemonic('t')
+                    }
+                    SidebarHeaderAction::NewWorkspace => return None,
+                })
+            })
+            .collect()
+    }
 }
 
-fn main_menu() -> ActionMenu<MainMenuAction> {
+fn main_menu(sidebar_items: Vec<MenuItem<MainMenuAction>>) -> ActionMenu<MainMenuAction> {
     ActionMenu::new()
         .item(
             MenuItem::new("New Workspace", MainMenuAction::NewWorkspace)
@@ -112,6 +183,8 @@ fn main_menu() -> ActionMenu<MainMenuAction> {
                 .icon(icon::SETTINGS)
                 .mnemonic('s'),
         )
+        .separator()
+        .items(sidebar_items)
         .separator()
         .item(
             MenuItem::submenu("Help", help_menu())
@@ -179,7 +252,7 @@ mod tests {
     #[test]
     fn the_main_menu_holds_what_files_and_help_held() {
         assert_eq!(
-            outline(&main_menu()),
+            outline(&main_menu(Vec::new())),
             [
                 "New Workspace",
                 "Settings",

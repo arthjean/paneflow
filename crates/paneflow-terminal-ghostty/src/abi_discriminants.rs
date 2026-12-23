@@ -225,6 +225,8 @@ pub(crate) const READ_DISCRIMINANTS: &[(&str, i64)] = discriminants![
     GhosttySearchData_GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
     GhosttySearchData_GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES,
     GhosttySearchOption_GHOSTTY_SEARCH_OPT_NEEDLE,
+    GhosttySearchOption_GHOSTTY_SEARCH_OPT_SELECT_SCROLL,
+    GhosttySearchScroll_GHOSTTY_SEARCH_SCROLL_NONE,
     GhosttySearchStatus_GHOSTTY_SEARCH_STATUS_COMPLETE,
     GhosttySearchStatus_GHOSTTY_SEARCH_STATUS_FEED_REQUIRED,
     GhosttySearchStatus_GHOSTTY_SEARCH_STATUS_RUNNING,

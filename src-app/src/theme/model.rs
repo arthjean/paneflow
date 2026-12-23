@@ -206,13 +206,6 @@ impl ColorPalette {
         }
     }
 
-    pub fn search_highlight_fill(&self) -> Hsla {
-        Hsla {
-            a: 1.0,
-            ..self.highlight_color
-        }
-    }
-
     pub(crate) fn recompute_selection_foreground(&mut self) {
         let painted = self.background.blend(self.terminal_selection_background);
         let floor = SELECTION_MIN_APCA_CONTRAST + SELECTION_QUANTIZATION_MARGIN;

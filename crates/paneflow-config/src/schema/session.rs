@@ -17,12 +17,6 @@ pub struct SessionState {
     pub workspaces: Vec<WorkspaceSession>,
     #[serde(
         default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_detached_panes"
-    )]
-    pub detached_panes: Vec<DetachedPaneSession>,
-    #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_space_ref"
     )]
@@ -31,19 +25,6 @@ pub struct SessionState {
     pub next_layout_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_revision: Option<u64>,
-}
-
-pub const MAX_DETACHED_PANE_WINDOWS: usize = 16;
-
-fn lenient_detached_panes<'de, D>(deserializer: D) -> Result<Vec<DetachedPaneSession>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let entries = Vec::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(entries
-        .into_iter()
-        .filter_map(|entry| serde_json::from_value(entry).ok())
-        .collect())
 }
 
 fn lenient_space_ref<'de, D>(deserializer: D) -> Result<Option<SpaceId>, D::Error>
@@ -60,38 +41,6 @@ where
             }
         },
     ))
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(tag = "mode", rename = "cli")]
-pub struct DetachedPaneLocation {
-    pub workspace: usize,
-    pub tab: usize,
-    pub leaf: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DetachedPaneSession {
-    pub location: DetachedPaneLocation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout_leaf_count: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane: Option<u64>,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl DetachedPaneSession {
-    pub fn has_valid_bounds(&self) -> bool {
-        self.x.is_finite()
-            && self.y.is_finite()
-            && self.width.is_finite()
-            && self.height.is_finite()
-            && self.width > 0.0
-            && self.height > 0.0
-    }
 }
 
 #[expect(
@@ -159,6 +108,8 @@ pub struct TabSession {
     pub title_source: Option<TabTitleSource>,
     #[serde(default)]
     pub layout: Option<LayoutNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<FloatingLayerSession>,
     #[serde(default)]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +224,7 @@ impl TabSession {
             title: String::new(),
             title_source: None,
             layout: Some(layout),
+            floating: Vec::new(),
             worktree: None,
             worktree_raw: None,
             muted: false,
@@ -284,10 +236,20 @@ impl TabSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DetachedPaneInventoryEntry {
-    pub pane: u64,
-    pub surface_ids: Vec<u64>,
-    pub surfaces: Vec<SurfaceDefinition>,
+pub struct FloatingLayerSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u64>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub minimized: bool,
+    pub layout: LayoutNode,
+    #[serde(default)]
+    pub panes: Vec<u64>,
+    #[serde(default)]
+    pub surfaces: Vec<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -300,8 +262,6 @@ pub struct WorkspaceSession {
     pub cwd: String,
     #[serde(default)]
     pub tabs: Vec<TabSession>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub detached: Vec<DetachedPaneInventoryEntry>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub active_tab: usize,
     #[serde(rename = "layout", default, skip_serializing_if = "Option::is_none")]
@@ -376,7 +336,11 @@ fn durable_identities(
         for layout in ws
             .tabs
             .iter_mut()
-            .filter_map(|tab| tab.layout.as_mut())
+            .flat_map(|tab| {
+                tab.layout
+                    .iter_mut()
+                    .chain(tab.floating.iter_mut().map(|layer| &mut layer.layout))
+            })
             .chain(ws.legacy_layout.as_mut())
         {
             assign_surface_sessions(
@@ -386,14 +350,6 @@ fn durable_identities(
                 &mut assigned,
             );
         }
-    }
-    for pane in state.workspaces.iter_mut().flat_map(|ws| &mut ws.detached) {
-        assign_pane_sessions(
-            &mut pane.surfaces,
-            assign_missing_sessions,
-            &mut seen_sessions,
-            &mut assigned,
-        );
     }
     assigned
 }
@@ -442,7 +398,7 @@ fn assign_pane_sessions(
 
 fn migrate_workspace_v1(ws: &mut WorkspaceSession) {
     let legacy_layout = ws.legacy_layout.take();
-    if !ws.tabs.is_empty() || !ws.detached.is_empty() {
+    if !ws.tabs.is_empty() {
         return;
     }
     let Some(mut root) = legacy_layout else {
@@ -485,6 +441,7 @@ fn demote_panes_to_focused_surface(node: &mut LayoutNode, promoted: &mut Vec<Tab
                     name: None,
                     title,
                     title_source: None,
+                    floating: Vec::new(),
                     layout: Some(LayoutNode::Pane {
                         surfaces: vec![surface],
                     }),

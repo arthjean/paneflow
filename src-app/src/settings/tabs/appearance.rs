@@ -106,10 +106,6 @@ impl PaneFlowApp {
                 &search::BACKGROUND_STYLE,
                 self.render_background_style_select(ink, ui, cx),
             )
-            .row(
-                &search::APP_ICON,
-                self.render_app_icon_row(window, ink, ui, cx),
-            )
             .into_rows();
 
         let reduce_motion = self.cached_config.reduce_motion_enabled();
@@ -468,7 +464,7 @@ impl PaneFlowApp {
         );
     }
 
-    fn render_app_icon_row(
+    pub(super) fn render_app_icon_row(
         &self,
         window: &gpui::Window,
         ink: Ink,

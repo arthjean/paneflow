@@ -14,7 +14,7 @@ use crate::keybindings::ShortcutTable;
 pub(crate) struct RemoteHosts {
     hosts: Vec<RemoteHost>,
     current: Option<view::Route>,
-    detached_refusal: Option<String>,
+    refusal: Option<String>,
 }
 
 mod view;
@@ -146,7 +146,6 @@ impl RemoteHost {
             Incoming::Connected(connected) => {
                 self.delay = Duration::ZERO;
                 sync.phase = Phase::Live;
-                sync.reset_detached();
                 sync.views = connected
                     .views
                     .into_iter()
@@ -166,13 +165,6 @@ impl RemoteHost {
                 workspace,
                 revision,
             } => sync.note_changed(workspace, revision),
-            Incoming::Detached { token, inventory } => {
-                sync.absorb_detached(token, inventory);
-            }
-            Incoming::DetachedChanged {
-                workspace,
-                revision,
-            } => sync.note_detached_changed(workspace, revision),
             Incoming::Listed(rows) => {
                 sync.list_reading = false;
                 sync.absorb_list(rows);
@@ -188,7 +180,6 @@ impl RemoteHost {
                 if let Some(request) = sync.settle(token)
                     && let Some(id) = request.workspace
                 {
-                    sync.refresh_after_detached(&request);
                     sync.expect_the_view_of_a_focus(&request);
                     sync.wanted.insert(id);
                 }
@@ -200,10 +191,9 @@ impl RemoteHost {
                 message,
             } => {
                 if let Some(request) = sync.settle(token) {
-                    if (request.changes_detached() || request.kind == "open_tab")
+                    if request.changes_floating()
                         && let Some(id) = request.workspace
                     {
-                        sync.refresh_after_detached(&request);
                         sync.wanted.insert(id);
                         return Some((
                             id,
@@ -228,8 +218,8 @@ impl RemoteHost {
 }
 
 impl RemoteHosts {
-    pub(super) fn take_detached_refusal(&mut self) -> Option<String> {
-        self.detached_refusal.take()
+    pub(super) fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &RemoteHost> {
@@ -334,7 +324,7 @@ impl RemoteHosts {
                         .as_ref()
                         .is_some_and(|route| route.matches(&item.host.id, workspace))
                 {
-                    self.detached_refusal = Some(message);
+                    self.refusal = Some(message);
                 }
                 if item.sync.link.is_none() && item.reconnecting() {
                     item.start(wake.clone());

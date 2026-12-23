@@ -1,22 +1,20 @@
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Focusable as _, Window};
 
 use crate::PaneFlowApp;
-use crate::layout::{FocusDirection, FocusNav, LayoutTree};
+use crate::layout::{FocusDirection, FocusNav, focus_in_direction};
+use crate::workspace::{Tab, Workspace};
 use crate::{FocusDown, FocusLeft, FocusReturn, FocusRight, FocusUp, JumpNextWaiting};
 
 impl PaneFlowApp {
-    pub(crate) fn nav_root(&self) -> Option<&LayoutTree> {
-        self.active_workspace()
-            .and_then(|ws| ws.active_tab().root.as_ref())
+    pub(crate) fn shown_tab(&self) -> Option<&Tab> {
+        self.active_workspace().map(Workspace::active_tab)
     }
 
     pub(crate) fn pane_grid_mounted(&self) -> bool {
         !self.remote_hosts.active()
             && self.settings_section.is_none()
             && self.diff_dock.maximized.is_none()
-            && self
-                .active_workspace()
-                .is_some_and(|ws| ws.active_tab().root.is_some())
+            && self.shown_tab().is_some_and(Tab::has_panes)
     }
 
     pub(crate) fn focus_active_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -41,7 +39,12 @@ impl PaneFlowApp {
     pub(crate) fn handle_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match window.focus_lost_restore_target(cx) {
             Some(ancestor) => window.focus(&ancestor, cx),
-            None => self.focus_active_pane(window, cx),
+            None => match self.focused_layout_pane().filter(|pane| {
+                self.pane_grid_mounted() && self.shown_tab().is_some_and(|tab| tab.shows_pane(pane))
+            }) {
+                Some(pane) => pane.read(cx).focus_handle(cx).focus(window, cx),
+                None => self.focus_active_pane(window, cx),
+            },
         }
     }
 
@@ -51,9 +54,18 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(root) = self.nav_root() {
-            if matches!(root.focus_in_direction(dir, window, cx), FocusNav::Moved) {
+        if let Some(tab) = self.shown_tab().filter(|tab| tab.has_panes()) {
+            if matches!(
+                focus_in_direction(&tab.placed_trees(), dir, window, cx),
+                FocusNav::Moved
+            ) {
                 self.user_moved_focus |= crate::keybindings::a_user_acts();
+                if let Some(pane) = self
+                    .shown_tab()
+                    .and_then(|tab| tab.focused_pane(window, cx))
+                {
+                    self.raise_floating_window_of(&pane, cx);
+                }
             } else {
                 self.show_toast("No pane in that direction", cx);
             }
@@ -63,8 +75,8 @@ impl PaneFlowApp {
 
     pub(crate) fn claim_the_focused_terminal(&self, window: &Window, cx: &App) {
         if let Some(terminal) = self
-            .nav_root()
-            .and_then(|root| root.focused_pane(window, cx))
+            .shown_tab()
+            .and_then(|tab| tab.focused_pane(window, cx))
             .and_then(|pane| pane.read(cx).active_terminal_opt().cloned())
         {
             terminal.read(cx).claim_terminal();
@@ -84,14 +96,14 @@ impl PaneFlowApp {
         {
             return;
         }
-        let Some(root) = self.nav_root() else {
+        let Some(tab) = self.shown_tab() else {
             return;
         };
-        root.for_each_leaf(&mut |pane| {
+        for pane in tab.shown_panes() {
             if let Some(terminal) = pane.read(cx).active_terminal_opt() {
                 terminal.read(cx).claim_terminal_on_window_resize();
             }
-        });
+        }
     }
 
     pub(crate) fn handle_focus_left(

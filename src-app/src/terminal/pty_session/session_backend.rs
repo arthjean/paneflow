@@ -243,16 +243,16 @@ impl TerminalSessionBackend {
         self.ghostty.selection_range()
     }
 
-    pub(crate) fn bottommost_line(&self) -> Line {
-        self.ghostty.grid_metrics().bottommost_line
-    }
-
     pub(crate) fn search(&self, query: &str, regex: bool) -> crate::search::SearchResult {
         self.search_with_cancel(query, regex, &std::sync::atomic::AtomicBool::new(false))
     }
 
-    pub(crate) fn set_native_search(&self, query: String) -> bool {
-        self.ghostty.set_native_search(query)
+    pub(crate) fn set_native_search(
+        &self,
+        query: String,
+        selection: paneflow_terminal_ghostty::InitialSelection,
+    ) -> bool {
+        self.ghostty.set_native_search(query, selection)
     }
 
     pub(crate) fn select_native_search(&self, previous: bool, generation: u64) -> bool {
@@ -338,10 +338,18 @@ impl TerminalSessionBackend {
         self.ghostty.refresh_appearance()
     }
 
-    pub(crate) fn scroll_to_match(&self, search_match: &crate::search::SearchMatch) -> usize {
+    pub(crate) fn reveal_match(&self, found: &crate::search::SearchMatch) {
         let metrics = self.ghostty.grid_metrics();
-        let target = (metrics.bottommost_line.0 - search_match.start.line.0).max(0) as usize;
-        let _ = self.restore_display_offset(target);
-        target
+        let row = |line: Line| line.0.saturating_sub(metrics.topmost_line.0).max(0) as usize;
+        let history = row(Line(0));
+        let target = paneflow_terminal_ghostty::reveal_viewport_top(
+            row(found.start.line),
+            row(found.end.line),
+            history.saturating_sub(metrics.display_offset),
+            metrics.screen_lines,
+        );
+        if let Some(target) = target {
+            let _ = self.scroll_to_viewport_row(target);
+        }
     }
 }

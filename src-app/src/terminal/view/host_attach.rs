@@ -168,6 +168,7 @@ impl TerminalView {
     ) -> Self {
         let profile = TerminalSurfaceProfile::Normal;
         let launch = HostedLaunch {
+            shell: None,
             workspace_id,
             surface_id,
             profile,

@@ -95,17 +95,19 @@ impl PaneFlowApp {
             return false;
         };
         let ws_id = ws.id;
-        let fills_active_tab =
-            ws.active_tab().root.is_none() && ws.active_tab().saved_layout.is_none();
+        let fills_active_tab = !ws.active_tab().has_panes();
         let cwd = launch.cwd.clone().or_else(|| {
             fills_active_tab
                 .then(|| ws.active_tab().worktree.clone())
                 .flatten()
                 .or_else(|| (!ws.cwd.is_empty()).then(|| std::path::PathBuf::from(&ws.cwd)))
         });
-        let terminal = cx.new(|cx| {
-            TerminalView::with_cwd_env_and_profile(ws_id, cwd, None, launch.env, profile, cx)
-        });
+        let start = crate::terminal::view::SurfaceStart {
+            env: launch.env,
+            shell: launch.shell,
+        };
+        let terminal = cx
+            .new(|cx| TerminalView::with_cwd_env_and_profile(ws_id, cwd, None, start, profile, cx));
         let pane = self.create_pane(terminal.clone(), ws_id, cx);
         let root = LayoutTree::Leaf(pane);
         let opened = self
@@ -632,11 +634,7 @@ pub(crate) fn sync_terminal_visibility(
             let tab_shown = shown == Some(ws_idx) && tab_idx == active_tab;
             for pane_entity in tab.collect_panes() {
                 let pane = pane_entity.read(cx);
-                let pane_shown = tab_shown
-                    && tab
-                        .root
-                        .as_ref()
-                        .is_some_and(|root| root.contains_leaf(&pane_entity));
+                let pane_shown = tab_shown && tab.shows_pane(&pane_entity);
                 let active = pane.active_surface_idx();
                 for (idx, surface) in pane.surfaces().iter().enumerate() {
                     if let Some(terminal) = surface.as_terminal()

@@ -427,7 +427,7 @@ click_only_handlers = {
     "app/diff_dock/mod.rs": (1, "the diff body hit-tests the pointer against the scrollbar, the revert gutter and the row under it"),
     "widgets/editor_scrollbar.rs": (1, "the scrollbar track only stops a click from reaching the editor below"),
     "app/diff_dock/file_chrome.rs": (1, "the breadcrumb chevron anchors its folder menu at the pointer"),
-    "pane.rs": (1, "a click anywhere on the pane header focuses the pane; the header is a drag surface, not a control"),
+    "pane.rs": (1, "a double-click on the pane header maximizes or restores the pane; the header is a drag surface, not a control"),
 }
 pty_writers = (
     "write_program_injected_text",
@@ -632,12 +632,14 @@ def check_app_source(relative, text, legacy_keys):
         clicks = [number for number, line in enumerate(lines_before_test_block(text), 1) if ".on_click(" in line]
         if clicks:
             click_handlers[rel] = (relative, clicks)
-    if rel != "ui_primitives/quick_pick.rs" and not rel.endswith("/ui_primitives/quick_pick.rs"):
+    if not ("/" + rel).endswith(("/ui_primitives/quick_pick.rs", "/ui_primitives/compact_pick.rs")):
         picker = before_first_test_cfg(text)
-        if "row_colors(" in picker:
+        marker = next((marker for marker in ("row_colors(", "expose_option(", "compact_pick::row(") if marker in picker), None)
+        if marker:
             tally["pickers"] += 1
-            if "expose_option(" not in picker or not ("list_box(" in picker or "Role::ListBox" in picker):
-                report(relative, line_at(picker, picker.find("row_colors(")), "a quick pick row must be a list box option inside a list box; expose each row through expose_option and the list through list_box (AU-083)")
+            exposed = "expose_option(" in picker or "compact_pick::row(" in picker
+            if not exposed or not ("list_box(" in picker or "Role::ListBox" in picker):
+                report(relative, line_at(picker, picker.find(marker)), "a quick pick row must be a list box option inside a list box; expose each row through expose_option or compact_pick::row and the list through list_box (AU-083)")
     if rel == declared_status:
         production_part = before_first_test_cfg(text)
         for writer in pty_writers:

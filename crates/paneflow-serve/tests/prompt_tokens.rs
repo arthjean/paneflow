@@ -80,7 +80,6 @@ fn seed_session(home: &Path) {
                 }),
                 ..TabSession::default()
             }],
-            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),
@@ -90,7 +89,6 @@ fn seed_session(home: &Path) {
             muted: false,
             space: None,
         }],
-        detached_panes: Vec::new(),
         active_space: None,
         next_layout_id: Some(20),
         layout_revision: Some(1),

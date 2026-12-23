@@ -381,7 +381,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     let centers: Vec<_> = [
         "pane-btn-split-v",
         "pane-btn-split-h",
-        "pane-btn-detach",
+        "pane-btn-float",
         "pane-btn-maximize",
         "pane-btn-close",
         "toggle-diff-dock",
@@ -450,7 +450,7 @@ fn pin_rounded_panes_rise_into_the_title_row_beside_the_window_controls_card(
     let centers: Vec<_> = [
         "pane-btn-split-v",
         "pane-btn-split-h",
-        "pane-btn-detach",
+        "pane-btn-float",
         "pane-btn-maximize",
         "pane-btn-close",
         "toggle-diff-dock",
@@ -681,6 +681,138 @@ fn pin_a_narrow_sidebar_shows_icon_tiles_under_session_dividers(cx: &mut TestApp
         pane_focused,
         "collapsing the sidebar from the keyboard hands focus back to the pane"
     );
+}
+
+#[gpui::test]
+fn workspace_disclosure_is_visible_only_while_hovered(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(workspace_disclosure_is_visible_only_while_hovered) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let (heading, disclosure, tab, empty_heading, empty_disclosure) = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            app.add_workspace_in(Workspace::with_id(ws_id, "Workspace", pane), None, cx);
+            let empty_id = next_workspace_id_in(None);
+            app.add_workspace_in(
+                Workspace::empty_with_cwd_and_id(empty_id, "Empty workspace", Default::default()),
+                None,
+                cx,
+            );
+            let index = app.workspaces.iter().position(|ws| ws.id == ws_id).unwrap();
+            app.workspaces[index].sidebar_expanded = false;
+            app.sidebar_resize =
+                crate::app::sidebar::SidebarResize::restored(Some(ROOMY_SIDEBAR_WIDTH), false);
+            cx.notify();
+            let tab_id = app.workspaces[index].tabs()[0].id;
+            let selector = |value: String| -> &'static str { Box::leak(value.into_boxed_str()) };
+            (
+                selector(format!("ws-heading-{ws_id}")),
+                selector(format!("ws-disclosure-{ws_id}")),
+                selector(format!("tab-row-{tab_id}")),
+                selector(format!("ws-heading-{empty_id}")),
+                selector(format!("ws-disclosure-{empty_id}")),
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(disclosure).is_none());
+    assert!(cx.debug_bounds(tab).is_none());
+
+    let row = cx.debug_bounds(heading).expect("workspace heading");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let button = cx.debug_bounds(disclosure).expect("hovered disclosure");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(tab).is_some());
+
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(tab).is_none());
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(disclosure).is_none());
+
+    let empty_row = cx
+        .debug_bounds(empty_heading)
+        .expect("empty workspace heading");
+    cx.simulate_mouse_move(empty_row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(empty_disclosure).is_none(),
+        "an empty workspace has nothing to expand"
+    );
+}
+
+#[gpui::test]
+fn workspace_git_counts_make_room_for_actions_on_hover(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(workspace_git_counts_make_room_for_actions_on_hover) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    let selectors = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            app.cached_config.sidebar_show.diffstat = Some(true);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let mut workspace = Workspace::with_id(ws_id, "Workspace", pane);
+            workspace.is_git_repo = true;
+            workspace.git_stats.insertions = 6202;
+            workspace.git_stats.deletions = 6015;
+            app.add_workspace_in(workspace, None, cx);
+            app.sidebar_resize =
+                crate::app::sidebar::SidebarResize::restored(Some(ROOMY_SIDEBAR_WIDTH), false);
+            cx.notify();
+            ["ws-heading", "ws-diffstat", "ws-new-tab", "ws-disclosure"].map(
+                |name| -> &'static str { Box::leak(format!("{name}-{ws_id}").into_boxed_str()) },
+            )
+        })
+    });
+    cx.run_until_parked();
+    let [heading, diffstat, new_tab, disclosure] = selectors;
+    let row = cx.debug_bounds(heading).expect("workspace heading");
+    let resting = cx.debug_bounds(diffstat).expect("Git counts");
+
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let hovered = cx.debug_bounds(diffstat).expect("hovered Git counts");
+    let add_tab = cx.debug_bounds(new_tab).expect("new tab button");
+    let chevron = cx.debug_bounds(disclosure).expect("fold button");
+    assert_eq!(
+        resting.right(),
+        chevron.right(),
+        "the counts use the action slot at rest"
+    );
+    assert_eq!(hovered.size, resting.size);
+    assert!(
+        hovered.right() < add_tab.left(),
+        "the counts clear the buttons"
+    );
+
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds(diffstat), Some(resting));
+    cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
 }
 
 #[gpui::test]
@@ -1010,6 +1142,73 @@ fn pin_a_hidden_sidebar_takes_the_app_icon_with_it_and_leaves_the_menu(cx: &mut 
             "no rule stands beside the menu while no pane shows"
         );
     }
+}
+
+#[gpui::test]
+fn pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show(cx: &mut TestAppContext) {
+    use crate::app::sidebar::SidebarHeaderAction::{
+        Activity, CommandPalette, Customize, NewWorkspace,
+    };
+    if super::ran_in_its_own_home(
+        pin_the_main_menu_takes_the_header_buttons_a_small_sidebar_cannot_show,
+    ) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+    cx.run_until_parked();
+    let moved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| app.read(cx).sidebar_header_actions_out_of_view(cx))
+    };
+    let pick = |key: &str, cx: &mut VisualTestContext| {
+        let trigger = cx.debug_bounds("title-bar-main-menu-trigger").unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).title_bar_menu_open.is_some()));
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).title_bar_menu_open.is_none()));
+    };
+    assert_eq!(moved(cx), [], "a full sidebar shows every button");
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_resize.set_collapsed(true);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        moved(cx),
+        [Activity, CommandPalette, Customize, NewWorkspace]
+    );
+
+    pick("alt-t", cx);
+    assert!(cx.update(|_, cx| app.read(cx).title_bar_customize_menu.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| app.read(cx).title_bar_customize_menu.is_none()));
+
+    pick("alt-c", cx);
+    assert!(cx.update(|_, cx| app.read(cx).command_palette_open));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    pick("alt-v", cx);
+    assert!(
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            app.activity_view_open() && app.primary_sidebar_visible()
+        }),
+        "the activity list comes with the sidebar that holds it"
+    );
+    assert_eq!(moved(cx), []);
 }
 
 #[gpui::test]

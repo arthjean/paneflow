@@ -130,17 +130,6 @@ pub(crate) fn path_is_git_ignored(root: &Path, path: &Path, is_dir: bool) -> boo
         .is_some_and(|gi| gi.matched_path_or_any_parents(path, is_dir).is_ignore())
 }
 
-pub(crate) fn is_hidden_entry(entry: &std::fs::DirEntry) -> bool {
-    is_hidden_name(&entry.path()) || has_windows_hidden_attribute(entry)
-}
-
-fn is_hidden_name(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.starts_with('.'))
-        .unwrap_or(false)
-}
-
 #[cfg(windows)]
 fn has_windows_hidden_attribute(entry: &std::fs::DirEntry) -> bool {
     use std::os::windows::fs::MetadataExt;

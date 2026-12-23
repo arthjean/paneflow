@@ -4,12 +4,12 @@ use crate::common;
 
 use common::{Fixture, effects, session};
 use paneflow_config::schema::{
-    DetachedPaneLocation, DetachedPaneSession, LayoutNode, SessionState, SpaceId,
-    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
+    LayoutNode, SessionState, SpaceId, SurfaceDefinition, TabLayoutIds, TabSession,
+    WorkspaceSession,
 };
 use paneflow_layout::{
-    Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, PaneId, Preset, SplitId,
-    TabId, WorkspaceId, export, load,
+    Bounds, Direction, Edge, Effect, Event, MAX_PANES, NewNode, Node, Op, OpError, PaneId, Preset,
+    SplitId, TabId, WorkspaceId, export, load,
 };
 
 #[test]
@@ -90,7 +90,6 @@ fn current_release_session() -> SessionState {
                     ),
                     TabSession::empty(),
                 ],
-                detached: Vec::new(),
                 active_tab: 0,
                 legacy_layout: None,
                 custom_buttons: Vec::new(),
@@ -111,7 +110,6 @@ fn current_release_session() -> SessionState {
                         surfaces: vec![terminal("d", true)],
                     },
                 )],
-                detached: Vec::new(),
                 active_tab: 0,
                 legacy_layout: None,
                 custom_buttons: Vec::new(),
@@ -122,19 +120,6 @@ fn current_release_session() -> SessionState {
                 space: None,
             },
         ],
-        detached_panes: vec![DetachedPaneSession {
-            location: DetachedPaneLocation {
-                workspace: 0,
-                tab: 0,
-                leaf: 1,
-            },
-            layout_leaf_count: Some(2),
-            pane: None,
-            x: 10.0,
-            y: 20.0,
-            width: 300.0,
-            height: 200.0,
-        }],
         active_space: None,
         next_layout_id: None,
         layout_revision: None,
@@ -149,9 +134,6 @@ fn without_ids(mut state: SessionState) -> SessionState {
         for tab in &mut ws.tabs {
             tab.layout_ids = None;
         }
-    }
-    for detached in &mut state.detached_panes {
-        detached.pane = None;
     }
     state
 }
@@ -177,25 +159,17 @@ fn a_current_release_session_gets_ids_and_exports_back_unchanged() {
     let unique: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
     assert_eq!(unique.len(), ids.len());
     assert!(ids.iter().all(|id| *id > 0 && *id < loaded.model.next_id()));
-    let detached_pane = state.workspaces[0].tabs[0]
-        .root
-        .as_ref()
-        .unwrap()
-        .pane_ids()[1];
-    assert_eq!(loaded.detached.len(), 1);
-    assert_eq!(loaded.detached[0].pane, detached_pane);
-
-    let exported = export(&loaded.model, &loaded.detached);
+    let exported = export(&loaded.model);
     assert_eq!(without_ids(exported), original);
 }
 
 #[test]
 fn stated_ids_and_counter_are_kept() {
     let first = load(&current_release_session());
-    let saved = export(&first.model, &first.detached);
+    let saved = export(&first.model);
     let second = load(&saved);
     assert_eq!(second.reassigned, 0);
-    let mut again = export(&second.model, &second.detached);
+    let mut again = export(&second.model);
     assert!(again.next_layout_id >= saved.next_layout_id);
     again.next_layout_id = saved.next_layout_id;
     assert_eq!(again, saved);
@@ -212,7 +186,7 @@ fn stated_ids_and_counter_are_kept() {
 #[test]
 fn a_duplicated_or_corrupt_id_gets_a_fresh_one_and_loading_succeeds() {
     let first = load(&current_release_session());
-    let mut saved = export(&first.model, &first.detached);
+    let mut saved = export(&first.model);
     let tab_one = saved.workspaces[0].tabs[0].layout_ids.clone().unwrap();
     saved.workspaces[1].layout_id = Some(tab_one.tab);
     saved.workspaces[0].tabs[1].layout_ids = Some(TabLayoutIds {
@@ -1260,7 +1234,7 @@ fn zoom_is_a_flag_that_leaves_the_tree_and_the_export_alone() {
     fx.split("a", Direction::Vertical, "b");
     let unrevised = |model: &paneflow_layout::Model| SessionState {
         layout_revision: None,
-        ..export(model, &[])
+        ..export(model)
     };
     let before = unrevised(&fx.model);
     let tree = fx.model.state().workspaces[0].tabs[0].root.clone();
@@ -1566,30 +1540,40 @@ fn check_invariants(model: &paneflow_layout::Model) {
     assert!(state.workspaces.is_empty() || state.active_workspace < state.workspaces.len());
     for ws in &state.workspaces {
         claim(ws.id.get());
-        assert!(
-            !ws.tabs.is_empty() || !ws.detached.is_empty(),
-            "a workspace without tabs holds no detached pane"
-        );
+        assert!(!ws.tabs.is_empty(), "a workspace holds a tab");
         assert!(
             ws.active_tab < ws.tabs.len().max(1),
             "active tab out of range"
         );
-        for pane in &ws.detached {
-            check_node(&Node::Pane(pane.clone()), &mut claim);
-        }
         for tab in &ws.tabs {
             claim(tab.id.get());
-            let Some(root) = &tab.root else {
-                assert!(tab.focused.is_none() || tab.zoomed.is_none());
-                continue;
-            };
             if let Some(focused) = tab.focused {
-                assert!(root.contains(focused), "focused pane outside its tree");
+                assert!(tab.shows(focused), "focused pane not on screen");
             }
             if let Some(zoomed) = tab.zoomed {
+                let root = tab
+                    .root
+                    .as_ref()
+                    .expect("a tiled zoom without a tiled pane");
                 assert!(root.contains(zoomed), "zoomed pane outside its tree");
             }
-            check_node(root, &mut claim);
+            if let Some(zoomed) = tab.floating_zoomed {
+                assert!(tab.layer_of(zoomed).is_some() && tab.shows(zoomed));
+            }
+            assert!(
+                tab.root.is_some()
+                    || tab.floating.is_empty()
+                    || tab.floating.iter().any(|layer| !layer.minimized),
+                "a tab hides every pane it holds"
+            );
+            if let Some(root) = &tab.root {
+                check_node(root, &mut claim);
+            }
+            for layer in &tab.floating {
+                claim(layer.id.get());
+                assert!(layer.bounds.fits_the_tab());
+                check_node(&layer.root, &mut claim);
+            }
         }
     }
 }
@@ -1620,22 +1604,8 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
     let state = fx.model.state().clone();
     let ws_idx = rng.below(state.workspaces.len());
     let ws = state.workspaces.get(ws_idx)?;
-    if ws.tabs.is_empty() {
-        let tab_id = TabId(fx.model.reserve());
-        let pane = fx.pane(&[format!("n{}", fx.model.next_id()).as_str()]);
-        return Some(Op::OpenTab {
-            workspace: ws.id,
-            tab: paneflow_layout::NewTab {
-                id: tab_id,
-                name: None,
-                worktree: None,
-                root: Some(NewNode::Pane(pane)),
-            },
-            fill_empty_active: false,
-        });
-    }
     let tab = &ws.tabs[rng.below(ws.tabs.len())];
-    let panes: Vec<PaneId> = tab.root.as_ref().map(Node::pane_ids).unwrap_or_default();
+    let panes: Vec<PaneId> = tab.panes().map(|pane| pane.id).collect();
     let pick = |rng: &mut Rng| panes.get(rng.below(panes.len())).copied();
     let direction = if rng.below(2) == 0 {
         Direction::Vertical
@@ -1648,8 +1618,36 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         Edge::After
     };
     let name = format!("n{}", fx.model.next_id());
-    Some(match rng.below(18) {
-        17 => Op::DetachPane { pane: pick(rng)? },
+    let layer = tab
+        .floating
+        .get(rng.below(tab.floating.len()))
+        .map(|layer| layer.id);
+    let bounds = Bounds {
+        x: rng.below(5) as f32 / 10.0,
+        y: rng.below(5) as f32 / 10.0,
+        width: 0.5,
+        height: 0.5,
+    };
+    Some(match rng.below(25) {
+        17 | 18 => Op::FloatPane {
+            pane: pick(rng)?,
+            bounds,
+        },
+        19 => Op::PlaceLayer {
+            layer: layer?,
+            bounds,
+        },
+        20 => Op::RaiseLayer { layer: layer? },
+        21 => Op::MinimizeLayer { layer: layer? },
+        22 => Op::ShowLayer {
+            layer: layer?,
+            focus: rng.below(2) == 0,
+        },
+        23 => Op::CloseLayer {
+            layer: layer?,
+            keep_undo: rng.below(2) == 0,
+        },
+        24 => Op::DockPane { pane: pick(rng)? },
         0..=3 => {
             let target = pick(rng)?;
             let pane = fx.pane(&[name.as_str()]);
@@ -1729,7 +1727,7 @@ fn random_op(fx: &mut Fixture, rng: &mut Rng) -> Option<Op> {
         }
         15 => {
             let pane = pick(rng)?;
-            let surfaces = &tab.root.as_ref()?.pane(pane)?.surfaces;
+            let surfaces = &tab.pane(pane)?.surfaces;
             if rng.below(2) == 0 {
                 let surface = fx.surface(&name);
                 Op::AddSurface {
@@ -1762,14 +1760,18 @@ fn a_thousand_random_ops_keep_every_invariant() {
         let mut rng = Rng(seed);
         let mut applied = 0usize;
         let mut attempts = 0usize;
-        let mut tabless = 0usize;
-        let mut detached = 0usize;
+        let mut floating = 0usize;
+        let mut minimized = 0usize;
         while applied < 1_000 {
             attempts += 1;
             assert!(
                 attempts < 20_000,
                 "only {applied} ops applied for seed {seed}"
             );
+            if fx.model.state().workspaces.is_empty() {
+                let first = format!("n{}", fx.model.next_id());
+                fx.workspace("again", &first);
+            }
             fx.advance(rng.below(3_000) as u64);
             let Some(op) = random_op(&mut fx, &mut rng) else {
                 continue;
@@ -1792,15 +1794,18 @@ fn a_thousand_random_ops_keep_every_invariant() {
                 }
             }
             check_invariants(&fx.model);
-            let workspaces = &fx.model.state().workspaces;
-            tabless += workspaces.iter().filter(|ws| ws.tabs.is_empty()).count();
-            detached += workspaces.iter().map(|ws| ws.detached.len()).sum::<usize>();
+            let layers = fx
+                .model
+                .state()
+                .workspaces
+                .iter()
+                .flat_map(|ws| &ws.tabs)
+                .flat_map(|tab| &tab.floating);
+            floating += layers.clone().count();
+            minimized += layers.filter(|layer| layer.minimized).count();
         }
-        assert!(
-            tabless > 0,
-            "the walk never reached a workspace without tabs"
-        );
-        assert!(detached > 0, "the walk never detached a pane");
+        assert!(floating > 0, "the walk never floated a pane");
+        assert!(minimized > 0, "the walk never minimized a layer");
     }
 }
 

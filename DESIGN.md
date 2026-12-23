@@ -217,9 +217,9 @@ hides the workspace name while Settings is open.
 | Diff dock surface picker | Fills a fresh dock | A centered list 320 wide at most, padding 24: a 13 px Semibold title 12 above three 32 px rows, row gap 2, a 16 px muted icon, content gap 10, the keycap of the row's digit at the right | `src-app/src/app/diff_dock/surface_picker.rs` |
 | Menus and selects | Deferred, anchored under the trigger | Radius 6, list padding 4, item height 26: the menu contract of 5.6, the same in every interface style | `src-app/src/ui_primitives/action_menu.rs`, `src-app/src/settings/components.rs` |
 | Tooltip | After 500 ms of hover, 4 px under the trigger and centered on it, flipped above when the window has no room below, held 4 px inside the window | Radius 4 on `tooltip_background_color` with a 1 px `tooltip_border_color` edge, 6 px horizontal and 2 px vertical inset, Geist 12 px on a 16 px line in `tooltip_text_color`, wrapping past 480 px, a shadow of 4 px blur and 2 px spread in black at 0.05; no fade | `src-app/src/ui_primitives.rs` |
-| Terminal search | Top right of the pane, 8 px inset | Squircle 14 on `surface_hover_color` with a 1 px `divider_color`, 325 by 36, padding 14 left and 4 right, gap 8: the field, a `.*` mark only while regex mode is on, the match count, a 1 px divider, then previous, next and close as 28 px icon buttons | `src-app/src/terminal/view.rs` |
-| File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The command palette panel of 5.7 at 560 wide: the search field, then up to 200 files with a 14 px language icon and the matched characters in Semibold, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 29 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
-| Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | The command palette panel of 5.7 at 420 wide, ten rows before the list scrolls | `src-app/src/terminal/path_picker/` |
+| Terminal find bar | Top right of the pane, 10 px from its top and 16 px from its sides | Squircle 8 on `surface_color` with a 1 px `divider_color`, 320 by 36, shadow 4 down and 12 blur in black at 0.5, padding 12 left and 6 right, gap 4: a 13 px search glyph, the field with its caret trail, the count at 12 px (`3/12`, newest first, `0/0` without a match), a 1 by 18 divider, then previous, next and close as 24 px icon buttons with a tooltip; the arrows drop to 0.45 without a match. One bar for the window: it moves to the terminal you focus and keeps its text once closed. While the field holds text, black at 0.25 covers the terminal except the matches, under the cursor. The current match is a `#f5d161` fill with `#141414` text, the others a 1 px `#f5d161` outline of radius 2 | `src-app/src/terminal/find_bar.rs` |
+| File finder | `secondary-p` outside a terminal or a text field, docked like the command palette | The compact panel of 5.7 at 560 wide, with the keys and completion of the command palette: the search field, then up to 200 files with a 13 px language icon, each path elided from its start so the file name stays visible, the list never running past the window's bottom edge, or one muted 28 px status row (`No matching files.`, `Indexing files…`, `Showing the first 100,000 files.`); an empty query lists the files of this workspace opened from the dock, by frecency | `src-app/src/app/file_finder.rs` |
+| Path picker | Anchored to the terminal cursor: under it, or above it with the field last when the space below cannot hold ten rows | Its own 300 px panel of 5.7, ten rows before the list scrolls, with the field text at the cursor's column | `src-app/src/terminal/path_picker/` |
 | Toast | Bottom right, 18 px inset | Squircle 20 on `surface_hover_color`, minimum width 220, one header row and an optional action row; a one-line toast is too short for 20, so its corner caps at the height limit and reads as a capsule | `src-app/src/app/notifications.rs` |
 | Pane banner | Bottom right of its pane, 16 px inset, 340 wide at most | The Settings dialog surface (`kit::floating_card`): opaque `ink.dialog`, 1 px `dialog_edge`, shadow 6 down and 20 blur, radius 12, padding 16. A 13 px Medium headline on two lines at most, an optional 12 px secondary line truncated from its start (the directory of a resume offer), then 14 below, the actions aligned to the end with gap 8: 28 px pill buttons, the secondary action first and the primary last in `#339cff` under a white label (`kit::Tone::Accent`). Shared by program resume offers, conversation offers and write requests; a write request keeps Deny and Allow both secondary | `src-app/src/terminal/view/conversation.rs`, `src-app/src/terminal/view/program_resume_banner.rs` |
 | Worktree removal dialog | Centered | The card of the unsaved files dialog: squircle at `PANE_CARD_RADIUS`, 460 wide, padding 20 over a 0.55 black scrim, the blocking workspaces, tabs and sessions on `surface_hover_color` at 0.5 on radius 8, one kind word per row at 10 px muted, then `Cancel` and a destructive `Remove` | `src-app/src/app/worktree_remove.rs` |
@@ -271,8 +271,8 @@ Tidepool is the built-in dark default. Default Light is the built-in light defau
 | `accent_color` | Links, selected metadata, the one primary action | `#7fd8c4` | `#0969da` |
 | `danger_color` | Failed agent state, destructive text | `#ff6963` | `#db262e` |
 | `outline_color` | Keyboard focus rings, drawn at 0.35 | `#2f6feb` | `#2f6feb` |
-| `highlight_color` | Search matches: the editor paints it as is, the terminal opaque | `#ffd60a` at 0.45 | `#ffd60a` at 0.45 |
-| `selection_background`, `selection_foreground` | The selected row of a quick pick, the clone bubble's primary action | `#1b3fa2`, `#ffffff` | `#1b3fa2`, `#ffffff` |
+| `highlight_color` | Search matches of the editor | `#ffd60a` at 0.45 | `#ffd60a` at 0.45 |
+| `selection_background`, `selection_foreground` | The clone bubble's primary action | `#1b3fa2`, `#ffffff` | `#1b3fa2`, `#ffffff` |
 | `colors[0..16]` | The sixteen ANSI colors | `#1f2527`, `#de7b73`, `#7cbfa0`, `#d2b071`, `#729fc0`, `#a68fc0`, `#66c2b5`, `#a9b7b7`, `#8d9b9d`, `#ea948d`, `#97d5b7`, `#e3c78e`, `#8fb8d4`, `#bcaad4`, `#86d9cc`, `#e5eded` | `#24292f` `#cf222e` `#116329` `#9d5c00` `#0969da` `#8250df` `#1b7c83` `#6e7781`, bright `#57606a` `#a40e26` `#1a7f37` `#a86a00` `#1f6feb` `#9a5cf0` `#2b8a99` `#8c959f` |
 | `title_bar_color`, `title_bar_inactive_color` | Window chrome; Default paints it with `surface_color` | `#111516` | `#e6e6e9` |
 | `card_color` | Modal cards; a Settings card (`kit::group`) paints white at 0.031 in dark and 0.4 in light inside a `text_color` edge at 0.04 (0.09 in light) instead | `#222628` | `#ffffff` |
@@ -391,13 +391,13 @@ reporting no limits draws the bare track and never tints the capsule.
 | Primary sidebar tab and agent rows | 6 in Surface, 16 in Rounded (half the 32 px row), 8 in Classic | capsule in Rounded: circular corners, so a one-line row is fully round | no border |
 | Primary sidebar header controls | 7 | continuous corner approximation | no border |
 | Primary sidebar Settings button | none | ghost | 36 px square, glyph 18 px for optical balance with the 20 px filter glyph, at 50 % `text_color` over `surface_color`, `text_color` on hover or while Settings is open |
-| Session heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity: the new tab button on hover, the fold chevron on hover while open and always while folded |
+| Workspace heading buttons (new tab, fold) | 4 | round | 22 px ghost, `overlay_tint_color` at 0.10 on hover and 0.20 pressed, glyph 13.33 px at 0.7 opacity. The new tab button appears on heading hover. The fold chevron also appears on hover when the workspace has tabs, in either fold state. Their slots keep the title in place. |
 | Primary sidebar filter | full | capsule | 36 px high, glyph 20 px |
 | Primary sidebar usage capsule | 12 | continuous corner approximation | 36 px high, the Settings button skin |
 | Usage ring | full | stroked circle, round caps | a `text_color` at 0.13 track; 16 px, stroke 2.5 |
 | Primary sidebar inline hover actions | 6 | continuous corner approximation | no border |
 | Sidebar row glyphs revealed on hover (tab close) | the row radius minus the 6 px inset: 10 (full) in Rounded, 2 in Classic | a 20 px target around the 11 px glyph, filled `sidebar_tab_active_background` on hover, 6 px from the row's top, bottom and trailing edge so it sits concentric with the row; with no lane slot the glyph keeps 3.5 px (`SIDEBAR_GLYPH_EDGE_SPACE`) after it for that inset | no border |
-| Tab icon cards, shared row skin, secondary button, terminal search, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card and terminal search, 1 px `divider_color` |
+| Tab icon cards, shared row skin, secondary button, title bar update pill, sidebar update banner, toast action button | 14 | squircle | tab icon card, 1 px `divider_color` |
 | Tooltip | 4 | round | 1 px `tooltip_border_color` |
 | Theme tile | 16 | squircle in both interface styles | 1 px `divider_color` of the active theme; when selected, a 3 px `accent_color` ring of the active theme around it, 2 px off, concentric at 21 |
 | App icon card | 16 | squircle in both interface styles | the plate and selection ring of the theme tile, 88 by 64, filled `text_color` at 0.035 |
@@ -405,7 +405,7 @@ reporting no limits draws the bare track and never tints the capsule.
 | Drop overlay, drop placeholder | 8 | round | drop overlay 2 px blue |
 | Sidebar update banner `Retry` | 24 tall, concentric with the host: 7 in the sidebar banner | squircle | none |
 | Toolbar pill, sidebar branch chip, branch prompt field | 6 | round | none |
-| Icon button (`icon_button_frame`, `icon_button_radius`): the sidebar header, the title bar toggles and menu, the pane header actions and new tab, the dock header and toolbars, the editor, find, files and image toolbars, terminal search, settings `kit::icon_button`, `dismiss_button`, dialog and modal close buttons; branch prompt primary button | 5, through the interface style's corner scale | round | none |
+| Icon button (`icon_button_frame`, `icon_button_radius`): the sidebar header, the title bar toggles and menu, the pane header actions and new tab, the dock header and toolbars, the editor, find, files and image toolbars, terminal find, settings `kit::icon_button`, `dismiss_button`, dialog and modal close buttons; branch prompt primary button | 5, through the interface style's corner scale | round | none |
 | Scrollbar thumb, header chip, filter clear | 3 | round | none |
 
 Squircle means `squircle_fill` and `squircle_border` from
@@ -441,7 +441,7 @@ call site never branches on the style to pick a radius.
 | Sidebar row | margin 8, padding 10 leading, 8 trailing, 6 vertical, minimum height 32, content gap 3, icon-to-title gap 6, title 13.33 px, line height 20, spacing 2 between tabs, radius 6 in Surface, 16 as a capsule in Rounded, 8 in Classic |
 | Session heading | 24 tall for the first workspace, 30 for the others, padding 8 leading, no fill; title 12 px medium in `text_muted_color` (`text_color` when selected), branch and diffstat after it; buttons 22 px with a 2 px gap |
 | Restricted folder mark | the 12 px `shield-sandbox` glyph of a sandboxed tab in `text_muted_color`, after the workspace title and branch, with a tooltip that says why and where to trust the folder; hidden in the compact sidebar |
-| Sidebar header actions | 9 px from the sidebar edge, as many 26 px slots as fit after the title bar's leading controls (at least 64 px), none in the compact layout |
+| Sidebar header actions | 9 px from the sidebar edge, as many 26 px slots as fit after the title bar's leading controls (at least 64 px), none in the compact layout. The main menu lists the ones that do not fit, or all of them while the sidebar is compact or hidden: Show Activity (which opens the sidebar in full), Command Palette, a Switch Space submenu and Customize Sidebar…, which opens its menu in place of the main one |
 | Compact sidebar | below 120 px wide: margin 6 and 8 above the first tile, so the 44 px minimum holds square tiles; tabs are 32 px icon tiles with the tab icon (or a 16 px terminal glyph) centered and the title in a tooltip, and a working tab pulses a `status_working_color` dot (1.4 s, 0.35 to 1); folding does not apply, so a folded workspace shows its tabs too, and an empty one a tile with its name; a 13 px divider stands between two workspaces only, a 1 px `divider_color` line inset 6 with the name in a tooltip, which a click or the arrow keys skip; the title row keeps only the main menu; no header actions, no Agents or activity rows, no filter, no banner; the empty state, a failed worker, a wait for the server (a 16 px `clock` glyph in `text_muted_color` with the step in its tooltip, not a control) and remote workspaces are tiles as well; the footer stacks the usage capsule and Settings, which stays where the full layout puts it |
 | Sidebar server notice | margin 8 with 4 below, the row padding and radius, 11 px text, gap 4. A failure fills with `danger_color` at 0.08 and offers `Retry`. A wait for the server appears only after 3 seconds, on the tab hover fill, with `Waiting for the server` in `text_color` over the current step in `text_muted_color` and no action; while the sidebar is hidden or Settings is open, the same words stand in a toast that stays until the wait ends and gives way to any other toast (`render_worker_notice`, `server_wait.rs`) |
 | Sidebar scrollbar | floating thumb 6 wide, radius 2, 4 px from the right edge and from both ends, at least 24 tall, `overlay_tint_color` at 0.25, shown only when the list overflows; the edge fades stay |
@@ -518,7 +518,7 @@ The glyph box itself sits on whole device pixels (see the icon button fill).
 | 10.7 | Menu row glyph (Lucide at 8 pt) |
 | 11 | Sidebar agent state glyphs (bell, error, pull request) and the thinking matrix |
 | 12 | Small icon button, select chevron, drag ghost, menu check mark |
-| 13 | Medium icon button, filter search, preset logo, path picker recent clock |
+| 13 | Medium icon button, filter search, preset logo |
 | 14 | Title bar sidebar and diff dock toggles, editor logos, sidebar footer banners and gear |
 | 15 | Toast error icon, sidebar folder, sidebar header glyphs |
 | 16 | Sidebar tab icon, callout icon, diff dock tab icon, diff file header chevron, status icon and rename arrow, hunk separator icon, usage ring in the sidebar capsule |
@@ -530,8 +530,8 @@ Code's extensions from the longest compound one (`test.ts` before `ts`), then
 the built-in names, then the built-in extensions, then `default`. Each token
 has a 16 px SVG under `icons/files/light/` and `icons/files/dark/` with its
 colors baked in, and a row takes the folder of its theme (a `background` lighter
-than 0.5 takes `light`). The tree, the dock tabs, the Changes tree, the file
-finder and the path picker share that resolver. Folders keep their chevrons
+than 0.5 takes `light`). The tree, the dock tabs, the Changes tree and the file
+finder share that resolver. Folders keep their chevrons
 and never get an icon. `scripts/generate-file-icons.ts` regenerates both
 folders and the tables from a T3 Code checkout.
 
@@ -554,7 +554,8 @@ changes nothing. It sits in the sidebar capsule at 16 px.
 | Primary sidebar slide | 150 ms | cubic ease-out | Panel inset and gutter follow the width; double-clicking the resize handle glides the width back to the default on the same curve |
 | Resize edge nudge | 220 ms | smoothstep out over the first 32 %, smoothstep home over the rest | `resize_edge`: a drag that reaches the floor or the ceiling of a resizable edge pushes it 5 px past the limit and brings it home, once per visit to the limit however long the pointer is held there; the stored size never leaves its range. Used by the Workspaces sidebar |
 | Resize detent settle | 120 ms | cubic ease-out | `resize_edge`: when a drag catches or leaves a detent, the edge eases over the gap instead of jumping, trailing the pointer by the detent reach at most. Used by the Workspaces sidebar's default width |
-| Workspaces rows | 180 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
+| Workspaces rows | 150 ms | cubic ease-out | `SidebarRowMotion`: folding or unfolding a workspace folder, or filtering the rail, fades each tab row while its measured height grows or shrinks, the group gap below a folder follows the last row, and the folder glyph crossfades between `folder.svg` and `folder-open.svg`; a new toggle retargets from the current state, and a folder seen for the first time rests |
+| Agents section visibility | 240 ms in, 180 ms out | cubic ease-out | The first agent reveals the section from the footer. When the last agent leaves, the section fades as the workspace tree reclaims its height. Reversals start from the current height and opacity. Reduce motion applies visibility immediately. |
 | Workspaces selection | 150 ms | cubic ease-out | `SidebarSelectionMotion`: selecting or releasing a row fades its `accent_color` wash and turns a workspace title to `text_color`; where it touches a selected row, the wash between them fades in and the shared corners square off at the pace of the slower of the two; a new toggle retargets from the current state. Rows closed from a selection fade and fold over 180 ms, through `SidebarRowMotion` in the folder grouping, and are removed 200 ms after the close is confirmed. Reduced motion applies every state at once and removes the rows immediately |
 | Menu reveal | 100 ms | cubic ease-out | `menu_reveal`: every menu, select popup, context menu, and submenu fades in from 0 while dropping 4 px into place; the pane palette's `New branch` form and the branch row it folds back to use the same reveal. No exit animation |
 | Terminal wheel notch | 60 ms time constant alone; within a spin, each notch reached 1.5 smoothed notch gaps after it arrives (8 to 160 ms) | exponential alone; constant speed with an exponential tail within a spin | `paneflow_scroll::NotchGlide` through `terminal::scroll_motion`: a notch glides on Linux and Windows and rests on a whole row; a half-row intent rounds away from its start (D15). macOS notches move their whole rows in one frame, as AppKit does |
@@ -607,7 +608,7 @@ layout and shape language of the whole app. Classic is the default; a config
 that still says `paneflow`, the former name of Rounded, selects Rounded. `ui_primitives/interface_style.rs` holds the
 active style, set at boot, on every config reload, and when the setting
 changes, which also refreshes every window. Color roles, type, spacing outside
-menus and the path picker, and motion are shared by every style.
+menus, and motion are shared by every style.
 
 | Style | Corners | Floating surfaces |
 | --- | --- | --- |
@@ -635,10 +636,11 @@ a value by style; `pick_surface(rounded, surface, classic)` is for a value
 that changes on a surface, such as the menu label size. The generic
 `select_item` row keeps its 12 px text outside a menu.
 
-The command palette and the Clone repository dialog keep the Rounded shape
-in every style: `render_command_palette` and `render_clone_repo` build inside
-`with_rounded_shape`, as do the lazily built rows of the palette list, and
-they read the Rounded constants of `ui_primitives/quick_pick.rs` directly.
+The command palette, the file finder, the Clone repository dialog and the
+prompts of scripts and agents keep the
+Rounded shape in every style: they build inside `with_rounded_shape`, as do
+the lazily built rows of their lists, and they read the constants of
+`ui_primitives/compact_pick.rs` directly.
 
 `surface_corner` maps a design radius from 4.4 to the surface scale at paint
 time, reached through `interface_style::corner`:
@@ -669,8 +671,8 @@ and the composer at radius 12; a menu at radius 14 with 6 px of padding.
 | Design radius (4.4) | Classic radius | Surfaces |
 | --- | --- | --- |
 | 20 and above | 12 | Settings card, dialog, toast, and a pane card outside the edge-to-edge shell |
-| 16 to 19 | 14 | Menu, select popup, path picker panel |
-| 8 to 15 | 6 under 26 px of height, 8 from 26 px | Buttons, sidebar controls, inputs, terminal search, tab icon cards |
+| 16 to 19 | 14 | Menu, select popup |
+| 8 to 15 | 6 under 26 px of height, 8 from 26 px | Buttons, sidebar controls, inputs, terminal find bar, tab icon cards |
 | Under 8 | The design radius, capped at 6 | Header controls, inline actions, badges, chips |
 
 A corner never exceeds half the short side of its surface. Fills and borders
@@ -688,7 +690,6 @@ Classic overrides, each behind `interface_style::pick`, `classic()` or
 | Surface | Classic contract | Source |
 | --- | --- | --- |
 | Menus and context menus | Radius 14, padding 6, rows 28 tall at radius 8 with no gap: 6 plus 8 keeps a row concentric in the surface. Labels are 13 px Medium with a 10 px inset on both sides; shortcuts are 12 px Medium in `text_muted_color`; dividers are `text_color` at 0.12 with the same 10 px inset and 4 px above and below; the submenu chevron is 16 px and overhangs the inset by 4 px. In Geist, 13 px Medium reproduces the label width and stem weight measured on Claude Code desktop, which sets 14 px Medium in the system font. Every value comes from `menu_text_size`, `menu_text_weight`, `menu_row_inset`, `menu_shortcut`, `menu_divider` and `menu_chevron` | `settings/components.rs` |
-| Path picker | The panel takes the menu design radius (14 in Classic), so its radius 8 rows stay concentric in 6 px of padding; rows are 36 px tall with no spacing, and the highlighted row is a `text_color` wash at 0.14 with the regular text colors, not the selection blue | `terminal/path_picker/render.rs` |
 | Toast | Radius 12 on the menu surface with the edge and shadow, padding 14 by 10, one row: the 16 px error glyph, the message in Medium, then the actions as raised buttons in the inverse fill on the trailing edge | `app/notifications.rs` |
 | Window corners | The shell is edge to edge, so a flush pane card, the diff dock card or the Settings panel can sit in a corner of the window. GPUI clips content to rectangles only, so a surface that does rounds that corner itself to 9, the 10 of the client-side window inside its 1 px border, and only where the window draws that corner round (client decorations on that side, not tiled, maximized or fullscreen) and nothing stands between the surface and the window edge: no primary sidebar on the left, no right rail on the right, and the panes in the title band at the top. Every other flush corner stays square. The main window sets which corners qualify on each frame (`title_band::TitleBand::window_corners`), and `flush_corner_radii` reads it | `app/render.rs`, `layout/density.rs`, `window_chrome/title_band.rs` |
 | Pane tabs | Radius 8 instead of the capsule, in the pane and in the dock; the close slot is a radius 4 square | `pane.rs` |
@@ -732,6 +733,7 @@ by at most 5/255 per channel (#66812), and no value below compensates for it.
 | Menus and select popups, every style | 0 8, blur 24, black 0.50 in dark, 0.18 in light | `panel_shadow` in `ui_primitives/action_menu.rs` |
 | Toast, Rounded | 0 6, blur 20, black 0.10, then 0 1, blur 3, black 0.10 | `floating_shadow` in `settings/components.rs`, called by `app/notifications.rs` |
 | Toast, Classic | 0 4, blur 16, black 0.16, then 0 1, blur 4, black 0.12 | `floating_shadow` |
+| Terminal find bar | 0 4, blur 12, black 0.50 | `terminal/find_bar.rs` |
 | Dialog card (`modal_card`), drag ghosts, fleet search, custom buttons dialog | GPUI `shadow_lg`: 0 10, blur 15, spread -3, black 0.10, then 0 4, blur 6, spread -4, black 0.10 | `settings/components.rs`, `app/drag.rs`, `pane_drag.rs`, `app/fleet_search.rs`, `app/custom_buttons_modal.rs` |
 | Clone progress bubble | 0 10, blur 28, black 0.28, scaled by the intro and leave motion | `app/clone_bubble.rs` |
 | Raised button at rest | 0 1, blur 2, its own fill at 0.24, removed while pressed | `raised_skin` in `settings/components.rs` |
@@ -891,8 +893,11 @@ total above one; it goes to that agent, and its tooltip names the space. A
 space color fills a swatch and never tints text. A workspace is a folder row; its tabs are child rows with
 inline rename, hover actions, and reorder by drag. A workspace row shows its
 title, the branch of its checkout with its glyph, and the
-diffstat in `added_color` and `deleted_color`; a tab row shows its title, and the
-same two only for a worktree of its own. A tab row's title is the text of the
+diffstat in `added_color` and `deleted_color`. The workspace diffstat uses the
+action slots at the trailing edge while the heading rests. On hover it shifts
+left as the buttons appear, over the same 150 ms cubic ease-out. Reduce motion
+applies both states instantly. A tab row shows its title, and the same two
+only for a worktree of its own. A tab row's title is the text of the
 tab's focused pane, the first pane when none holds the focus, unless the user
 named the tab: the program's title when the program that set it still runs it,
 else the program's name and its directory (`pwsh ~\dev`). Paneflow
@@ -996,15 +1001,17 @@ lists the same rows with their state word and marks the focused pane
 `Current`. A `paneflow.json` that still holds `sidebar_group_by` loads and
 ignores it.
 
-The Agents section sits between the workspace tree and the footer, with no
-separator. Where the tree or the Agents list scrolls, content hidden past its
+The Agents section sits between the workspace tree and the footer while the
+current scope has agent sessions, including idle sessions. It collapses out of
+the layout when the last session leaves, using the motion from 4.8. Where the
+tree or the Agents list scrolls, content hidden past its
 top or bottom edge fades out over 48 px instead (`scroll_edge_fade`): a
 gradient to the surface color under Themed, and a per-row opacity ramp under
 Blended, whose translucent surface a color gradient cannot erase.
-Nothing fades while the list fits. The section's 36 px header (padding 8
-horizontal) holds a 20 px toggle with no fill, Cerata's section header: the 12 px Lucide chevron (`arrow-down-01.svg`),
-then `Agents` at 12 px Medium 4 px after it, both `text_muted_color` and turning `text_color`
-under the pointer.
+Nothing fades while the list fits. The 30 px Agents header uses the workspace
+heading layout, with `Agents` on the left and the same fold chevron on the
+right. The chevron appears on heading hover in either fold state and shares
+the workspace button's hover and pressed styles.
 The header holds nothing else. `Customize sidebar › Agents › Rows` toggles
 the runtime logo, the workspace suffix and the
 working title's shimmer (`sidebar_show.agent_logo`, `agent_workspace`,
@@ -1017,10 +1024,11 @@ glyph (`layers-01.svg`) (`sidebar_show.agent_all_spaces`, off by default): turne
 section lists every space's agents, the active space's first within each
 status group, and a row from another space ends its workspace suffix with
 ` · ` and that space's name, `Default` for the default space. The suffix
-toggle hides both, and the row's spoken label names the space either way. Clicking the header collapses the section to that
-row, the chevron turning -90 degrees over 180 ms (cubic
-ease-out, instant under `reduce_motion`); nothing expands it on its own, not
-even an agent turning blocked.
+toggle hides both, and the row's spoken label names the space either way.
+Clicking the header or chevron folds or unfolds the list. Its height and
+opacity follow a 150 ms cubic ease-out and retarget from their current values
+if toggled again. Reduce motion applies the change instantly. The chosen fold
+state persists when the list is temporarily empty.
 
 The agents are grouped by the status a row shows, in a fixed order: `Need
 you`, `Error`, `Done`, `Working`, `Idle`, `No status`. A status no agent has
@@ -1058,8 +1066,7 @@ tooltip reads `No OSC 7501 status received. Claude Code reports it from version
 from {agent}.` Before 3 s the row shows no status. The row of the active tab of
 the shown workspace takes the active tint, every other row the hover tint under
 the pointer; a click activates the workspace, the tab and the pane, and writes
-nothing to the PTY. With no agent, one 32 px row reads `No agents running` at
-13 px `text_muted_color`, inset 15.
+nothing to the PTY.
 
 The section's height is its header, its group headers and rows with their
 gaps, and a 4 px bottom margin, capped at 330 px with the list scrolling past
@@ -1069,7 +1076,7 @@ edge, absent when the section is collapsed or empty: under the pointer, or
 while dragging, it shows the vertical resize cursor and a 1 px rule in `text_color`
 at 0.16, invisible at rest, `text_color` at 0.35 while it holds keyboard focus.
 Dragging sets the height between the section header, one group header and one
-row (96 px) and the smallest of 620 px,
+row (90 px) and the smallest of 620 px,
 the content, and the available height minus 120 px kept for the tree, which
 also applies to the automatic height; the header always stays visible.
 Double-clicking the handle returns to the content height. From the focused
@@ -1199,8 +1206,8 @@ There is no separate pane close button; closing the last surface closes the pane
 pill was removed in 0.9; the sidebar carries identity, the pane carries
 title and state.
 
-The 44 px tab bar uses the detached-window style: 32 px
-capsules with a 6 px left inset in docked panes, matching the top inset,
+The 44 px tab bar uses 32 px
+capsules with a 6 px left inset, matching the top inset,
 terminal tiles, full titles with ellipsis, and a 16 px circular
 close slot with a 12 px glyph shown on hover. Only the active tab has a
 resting capsule fill; other tabs gain a background on hover.
@@ -1235,8 +1242,8 @@ lives in the title bar (5.1), not in the pane header. Diff attribution lives in 
 Dragging a surface tab within the layout uses the gray pane drop preview.
 A center drop moves the tab into the target pane; an edge drop splits the
 target with the same surface entity. Moving the last tab removes the source
-pane. Zoomed layouts and detached windows do not accept these tab transfers.
-In docked panes, New tab uses the same 22 px button and 14 px icon dimensions
+pane. Zoomed layouts do not accept these tab transfers.
+New tab uses the same 22 px button and 14 px icon dimensions
 as the actions. New tab, the divider, and the actions hide on unfocused panes
 while retaining their layout space so tabs do not shift when focus changes.
 The status cluster before them (attention dot, declared status or progress
@@ -1251,7 +1258,7 @@ disappears at the 8 tab cap. That menu carries the same presets as the New
 pane palette, Terminal then the visible agents then the workspace custom
 buttons, and launches the chosen one in the active tab's directory. It is
 216 wide on the shared menu geometry from 5.6, and its right edge aligns with
-the chip in both the docked and the detached bar. The `New tab` action keeps
+the chip. The `New tab` action keeps
 opening a terminal directly. Closing the last tab closes the pane. Diff
 panes have no tab bar.
 
@@ -1260,41 +1267,33 @@ overlay, border. Unfocused panes in a multi-pane workspace fade
 under a 0.3 overlay by default. The drop overlay is blue at 0.10 with a 2 px
 blue border, radius 8, margin 8, and a swap variant with its own tint.
 
+#### Floating panes
+
+The pane header ends with split right, split down, float, maximize, minimize
+(floating panes only), and close. Right-clicking the group opens **Pane
+Buttons**, which shows or hides each one. Float and maximize are dimmed when
+the tab holds a single pane. Double-clicking the header maximizes or restores the
+pane, except in the top row, where the header is the title bar of the window.
+
+A floated pane sits over the tiles at its own center, at most 55 % of the tab
+wide and 60 % tall, shifted 28 px while another window has the same origin. A
+window has the pane radius, an opaque `background` fill, and one shadow (0 4 px
+16 px, black at 0.35). The header moves it, as does an Alt or Ctrl drag anywhere
+on it. The outer 6 px resize it, 14 px along each corner, down to 240 by 150 px.
+Moves and resizes stay inside the tab and snap to its edges within 10 px. A
+press raises the window. Docking places the pane after the tiled pane it covers
+most, along that pane's longer side.
+
+Minimized windows line up as 36 px capsules, 88 to 200 px wide, 8 px apart and
+12 px from the corner set by `floating_taskbar_corner`. A capsule shows the
+icon and title of the first pane, a count from two surfaces up, and a close
+button on hover. Dragging one carries the others behind it to the nearest corner.
+
+Motion uses the ease-out cubic of the panes: a window arrives from 87 % scale in
+180 ms, minimizes as an outline that travels to its capsule in 200 ms, and
+returns from 96 % scale in 200 ms. Reduced motion removes all of it.
+
 ### 5.4 Diff dock
-
-#### Detached pane window
-
-A detached pane has one 44px row for the caption and surface tabs. Closing
-the native window returns the pane to its workspace. There is no separate
-return button. Tabs are 32px high, up to 208px wide, with ellipsis and
-horizontal overflow. Only the active tab has a capsule background, with no
-shadow: the `text_color` tint of the sidebar rail in dark themes, the `card_color`
-fill in light ones so the tab reads raised instead of greyed, with a `text_color`
-0.05 hover on the inactive tabs. Its outline is a neutral 1px hairline, pure black
-at 0.08 in light themes and pure white at 0.08 in dark ones, never the accent. The caption has no bottom divider. The unified new-tab button
-has a 32px square hover surface, 7px horizontal margins, and a 20px icon. This
-capsule is a reference-specific exception to the standard squircle row skin.
-Terminal tab icons use a fixed dark terminal tile with a green prompt,
-independent of the shell theme. The body has
-a 7px inset and 10px corners. The original pane header and tab row are hidden.
-The native shell uses the existing colors, tooltips, window
-controls, and platform decoration policy. macOS reserves space for traffic lights;
-Linux respects server decorations and the system button layout.
-Windows separates the surface tabs from the right window controls with a centered
-1px by 16px vertical divider when those controls are visible.
-Detached windows follow the Chrome material setting for their caption and the
-frame around the terminal, including changes made while the window is open.
-They use the main window's platform backdrop policy, with a separate native
-material per macOS window. Terminal material remains a separate setting.
-Dark Windows terminal cards tint the native backdrop with the theme background
-at 35% opacity, behind the terminal text, to keep wallpaper colors subdued.
-
-The initial window is 800 by 600 logical pixels, with a 420 by 280 minimum.
-These compact dimensions are a contextual exception to the main workspace shell.
-Restored bounds are clamped to an available display. Detaching or returning preserves
-terminal state and reflows docked siblings. A fully detached layout shows controls
-to reveal its windows or return its panes. Closing a detached window returns the
-pane, while explicit Close Pane retains its normal destructive meaning.
 
 The dock attaches to a tab, 540 px wide by default, and opens on a surface
 picker: the title `Open a surface` over a list of Changes, Terminal and File,
@@ -1692,7 +1691,7 @@ page, and reduced motion jumps. 15 px under the names a 6 px thumb in
 drags. A card pads 16, 12 at the bottom. Picking a tile sets the theme of that
 appearance (`light_theme` or `dark_theme`) without changing the mode, so the
 window repaints only when the tile's appearance is the one it shows.
-The App icon row shows its four icons (Default, Dawn, Dusk, Gleam) at once, under
+In General, the App icon row shows its four icons (Default, Dawn, Dusk, Gleam) at once, under
 its title: a 40 px icon centered in an 88 by 64 card, 16 px
 apart, wrapping when the page is narrow. The cards share the plate, the
 selection ring and the centered name of the theme tiles, and picking one applies
@@ -1708,7 +1707,7 @@ macOS), and when the pressed chord belongs to another action it reads
 (a `ghost_icon_button` with the undo glyph) sits at the heading's trailing
 edge, shown only while a binding differs from its default, and resets every
 binding at once. Under the heading, 16 px below the heading and 20 px above the first section, the
-page's search field is the `filter_field` of the command palette
+page's search field is the shared `filter_field`
 (`FilterFieldStyle::palette`: a 34 px well of `text_color` at 0.07, radius 9, 14 px
 text) reading `Search by name or keys`, with the clear button and, at its
 trailing edge, a 24 px `Find by keys` toggle inset 5 px on its three sides at
@@ -1978,8 +1977,17 @@ every account, whatever the switches say. Tab reaches the switches after
 `text_color` capsule ring at 0.35, 3 px outside the switch. With no account,
 a single card says so over a link row to Settings › Agents.
 
-The General page holds `Defaults` (the editor, shell and on-quit selects as
-kit rows) and `Notifications` (the native notifications switch).
+The General page holds `Defaults` (the editor and on-quit selects as kit rows)
+and `Notifications` (the native notifications switch).
+
+The Shells page (`settings/tabs/shells.rs`), under Terminal, opens on the page
+description. `Startup Command` holds the `New tabs open` select: Default, the
+shells, then `Custom Command…`, which adds a `Command` row with a mono input
+and `Save`. `Shells` is one kit card with a row per shell: the 18 px mark, the
+name, then the program in mono tertiary (` *` for an administrator shell),
+`Edit` and a remove icon button. `Add Shell…` (primary) and `Reset…` sit 12 px
+under the card. The editor, `Remove` and `Reset` are kit dialogs. The new tab
+menu lists the shells after a separator.
 
 ### 5.6 Menus, selects, tooltips
 
@@ -2035,8 +2043,7 @@ it, and Escape or a press outside closes the menu. Toggles keep the menu
 open. A submenu opens on hover or click 4 px beside its parent, on the side
 that fits in the window, with its first row level with the row that opened
 it.
-Panels that are not menus, the command palette, the pane palette list, the
-theme picker, the clone dialog and the Welcome rows, keep the 28 px
+Panels that are not menus, the pane palette list, the theme picker and the Welcome rows, keep the 28 px
 `select_item` row. Tooltips are squircle 14 on the title
 bar color, padding 8 by 6, small text, shown after 800 ms through
 `delayed_tooltip`.
@@ -2093,15 +2100,24 @@ a detached checkout at the base. The `Create branch
 here…` prompt that names it is a 420 wide card on the overlay surface, radius
 10: a title, one line of context, the name field as a framed input, a `Create branch` button
 filled with `accent_color` at 0.15, and the hint `Enter creates · Esc cancels`. The
-`Clone repository` modal is the menu surface of 5.6, 544 wide, docked 96 from
-the top of the window over a 0.4 black scrim. The command palette docks at the
-same height on its own panel: the menu surface at squircle 13 with padding 6,
-a fixed 560 wide so it never resizes while navigating, then a 34 px search well (the 0.07 `text_color`
-tint on squircle 9, no border, a 14 px glyph and 14 px text; a scope shows as
-a 24 px chip inset 5 on every side), then 29 px rows 2 px apart in a
-`uniform_list` capped at 400. A row is a squircle 8 pill in the selection blue
-when selected, an optional 14 px glyph, the label at 14 px, the current value
-or binding at 13 px muted, and a chevron when it opens a scope or a category.
+command palette docks 96 from the top of the window, with no scrim, on the
+compact panel it shares with the file finder, the `Clone repository` dialog,
+the prompts of scripts and agents, and the path picker (`ui_primitives/compact_pick.rs`): the menu surface at radius 10, a 1 px
+`divider_color` edge and a shadow 6 px down with an 18 px blur at 0.3. It is
+560 wide and never resizes while navigating. The field is a filled well, the
+0.07 `text_color` tint at radius 6, 30 px tall in a 4 px margin, with a 13 px
+muted `tool_search.svg`, 13 px text and a clear button; a scope shows as a
+22 px chip inset 4 on every side. Rows are 28 px tall and touch, in a
+`uniform_list` of fourteen whole rows at most, fewer in a short window. A row
+holds an optional 13 px muted glyph under the field's own, the label at 13 px,
+the current value or binding muted, and a chevron when it opens a scope or a
+category. The selected row takes `overlay_tint_color` at 0.12 at radius 6.
+Matched characters take `text_color` and a medium weight, the others
+`text_muted_color`. The rest of the selected label is written after the typed
+text when it continues it; Tab writes the label in the field, or opens the row
+when it has a chevron. Page Up and Page Down move ten rows, a moving pointer
+selects the row under it without previewing its value, the pointer is the
+arrow, and nothing animates when the panel opens.
 With an empty query the palette opens on its categories (Panes, Tabs,
 Workspaces, Sidebar, Terminal, Markdown, Agents, Appearance, Paneflow), each a
 row with its 14 px glyph and a chevron, hidden when none of its commands
@@ -2111,28 +2127,35 @@ like a scope, with its title as the chip, and its query filters only that
 category; typing at the top level searches every command. Escape or Backspace
 on an empty query steps back one level. Typing filters
 on whole words, arrows move, Enter dispatches, and the palette never lists
-itself. The path picker reuses that panel, 420 wide, anchored to the terminal
-cursor instead of docked: it opens under the cursor, or above it when the
-space below cannot hold ten rows, and then puts the field last and the best
-match nearest the field. A row carries a 14 px `folder.svg` or file-type icon,
-the path at 14 px truncated in the middle, and a 13 px muted `clock.svg` on a
-recently inserted path. With nothing typed it lists the recent paths under the
-pane's working directory, then that folder, folders first. A query without a
-separator matches fuzzily, file names before folders, across at most 100,000
-entries of the working directory walked with its ignore files; a query with a
-separator or a leading `~` lists that folder instead, with dotfiles only for a
-fragment that starts with a dot. Tab completes the selected row into the
-field, Enter inserts it at the cursor through the paste path, relative to the
-working directory or absolute outside it and quoted for the pane's shell, and
-Escape closes. The clone modal is a quick pick: a field reading `Provide repository URL or pick
-a repository source.` over the hairline, then rows on the `select_item` skin
-with a 14 px glyph, the label, and a group name at 11 px muted on the trailing
-edge. With nothing typed the single row is `Clone from GitHub` in the `remote
+itself. The path picker is the same compact panel at the
+terminal cursor, 300 px wide. It opens 4 px under the cursor, or
+above it when the space below cannot hold ten rows and there is more above;
+the field is then last and the rows run upward from it. The field, the
+rows and the match colors are the palette's; the field text sits 35 px in, so
+it starts at the cursor's column, and rows have no icon. Nothing animates when the panel opens or its list
+changes. It lists one folder in alphabetical order, folders and files mixed,
+dotfiles only for a name that starts with a dot. The word before the cursor
+fills the field when it names something in its folder. The panel waits up to
+150 ms for the folder before it shows, and the previous rows stay up to 150 ms
+while another folder loads, so a fast disk never flashes `Loading…`. The rest
+of the selected path is written after the typed text. Tab puts that path in the
+field, and Enter or a click inserts it: only its missing end when it continues
+the word, otherwise the word is erased first. The arrows stop at the ends, Page
+Up and Page Down move ten rows, a moving pointer selects the row under it, and
+Escape, a click outside or the shortcut again closes the panel. Its pointer is
+the arrow. A prompt puts its question in
+Semibold, its optional body and the muted line that names who asks above the
+field, at the field text's size, and keeps the palette's keys; Tab completes a
+choice and never answers. The clone dialog is the palette's compact panel: a field reading `Provide repository URL or pick
+a repository source.`, then its rows with a 13 px glyph, the label, and a muted
+group name on the trailing edge. Enter and a click run the selected row, Tab
+opens GitHub or completes a repository name, and the other keys are the
+palette's. With nothing typed the single row is `Clone from GitHub` in the `remote
 sources` group; a typed URL becomes a `Clone <url>` row and Enter clones it.
 Picking GitHub swaps the field for `Repository name (type to search)` and
 lists the repositories `gh repo list` returns, one row per `owner/name`,
 filtered on whole words; Escape steps back to the sources, then closes.
-An error replaces the rows with one 12 px red line. A running clone replaces
+An error replaces the rows with one 13 px red line. A running clone replaces
 them with a progress block: `Cloning <name>` at 12 px with the percentage at
 11 px muted on the trailing edge, a 4 px full-radius track in the 0.10 `text_color`
 tint filled in `#3fa266` from the left, and an 11 px muted line naming git's
@@ -2243,6 +2266,15 @@ and which may only shrink.
 Shared text inputs use a `text_color` colored insertion caret, 1 px wide and
 vertically centered. Its height is the font size plus 2 px, capped at the
 line height, so it does not span the full input row.
+
+A field that opts in with `TextInput::with_caret_trail` (the path picker) leaves
+a trail when its caret moves. The caret jumps to its new place at once; a
+gradient of `text_color` from 0.025 at the tail to 0.25 at the caret, with a
+radius of 0.2 times the font size, joins it to its old place, and the tail
+catches up in 150 ms on an ease-out cubic. Reduce motion turns the trail off.
+`TextInput::set_completion` draws the rest of a suggested value in
+`text_muted_color` right after the typed text, only while the caret is at the
+end and the value starts with that text, ignoring case.
 
 Form fields use the framed input of `settings::components::input_frame`: a
 squircle of radius 8 filled with `text_color` at 0.03 and outlined at 1 px in

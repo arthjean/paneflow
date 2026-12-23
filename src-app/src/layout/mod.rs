@@ -10,7 +10,9 @@ mod tree;
 pub(crate) use density::{
     CardFrame, PaneDensity, flush_border, flush_fill, flush_outline, grid_edges, morph_corners,
 };
+pub(crate) use navigation::focus_in_direction;
 pub use navigation::{FocusDirection, FocusNav};
+pub(crate) use queries::sync_unfocused_dim;
 pub(crate) use render::SplitPreview;
 #[cfg(test)]
 pub(crate) use tree::DragState;

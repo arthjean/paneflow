@@ -87,12 +87,10 @@ impl PaneFlowApp {
             ws.tabs()
                 .iter()
                 .position(|tab| {
-                    tab.root.as_ref().is_some_and(|root| {
-                        root.any_leaf(&mut |pane| {
-                            pane.read(cx)
-                                .active_terminal_opt()
-                                .is_some_and(|t| *t == *terminal)
-                        })
+                    tab.any_pane(&mut |pane| {
+                        pane.read(cx)
+                            .active_terminal_opt()
+                            .is_some_and(|t| *t == *terminal)
                     })
                 })
                 .map(|tab_idx| (ws_idx, tab_idx))

@@ -11,13 +11,13 @@ use super::lane::{mark_shimmer_drawn, render_lane, render_status_badge};
 use super::*;
 use crate::agent_launcher::TerminalAgent;
 use crate::app::workspace_ops::WorkspaceFocusTarget;
-use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::scroll_edge_fade::{
     EdgeFadeLine, EdgeFadeSurface, edge_faded, scroll_edge_fades,
 };
+use crate::ui_primitives::{AccessibleControlExt as _, AnimatedHoverExt as _, ease_out_cubic};
 use crate::window_state::AgentsSectionState;
 
-pub(super) const AGENTS_HEADER_HEIGHT: f32 = 36.;
+const AGENTS_HEADER_HEIGHT: f32 = SIDEBAR_HEADING_HEIGHT;
 pub(super) const AGENTS_TREE_MIN_HEIGHT: f32 = 120.;
 const AGENTS_LIST_BOTTOM_PADDING: f32 = 4.;
 const AGENTS_HEIGHT_CAP: f32 = 330.;
@@ -30,8 +30,6 @@ const AGENTS_RESIZE_HIT_HEIGHT: f32 = 9.;
 const AGENTS_RESIZE_STEP: f32 = 16.;
 const AGENTS_RESIZE_FOCUS_ALPHA: f32 = 0.35;
 const AGENTS_RESIZE_GROUP: &str = "agents-resize-group";
-const AGENTS_EMPTY_HEIGHT: f32 = 32.;
-const AGENTS_EMPTY_INSET: f32 = 15.;
 const AGENT_LINE_HEIGHT: f32 = SIDEBAR_ROW_PADDING_Y * 2. + SIDEBAR_ROW_LINE_HEIGHT;
 const AGENT_GROUP_HEADER_HEIGHT: f32 = 24.;
 const AGENT_GROUP_SPACING: f32 = SIDEBAR_TITLE_ROW_GAP;
@@ -40,12 +38,9 @@ const AGENT_GROUP_COUNT_GAP: f32 = 6.;
 const AGENT_GROUP_HEADING_LEVEL: usize = 2;
 const AGENT_BADGE_WIDTH: f32 = crate::pane::TAB_BADGE_WIDTH;
 const AGENT_BADGE_HEIGHT: f32 = crate::pane::TAB_BADGE_HEIGHT;
-const AGENTS_CHEVRON_SIZE: f32 = 12.;
-const AGENTS_TOGGLE_HEIGHT: f32 = 20.;
-const AGENTS_TOGGLE_GAP: f32 = 4.;
-const AGENTS_CHEVRON_TURN_SECS: f32 = 0.18;
 const NO_STATUS_GRACE: Duration = Duration::from_secs(3);
-const AGENTS_TOGGLE_GROUP: &str = "agents-section-toggle-group";
+const AGENTS_ENTER_MOTION: Duration = Duration::from_millis(240);
+const AGENTS_EXIT_MOTION: Duration = Duration::from_millis(180);
 pub(super) const AGENT_LOGO_ICON: &str = "icons/chat-bot.svg";
 pub(super) const AGENT_WORKSPACE_ICON: &str = "icons/folder.svg";
 pub(super) const AGENT_ALL_SPACES_ICON: &str = "icons/palette/layers-01.svg";
@@ -73,16 +68,70 @@ struct AgentsResizeDrag {
 }
 
 #[derive(Default)]
+struct AgentsPresence {
+    rows: Rc<Vec<AgentRow>>,
+    shown: Option<bool>,
+    from: f32,
+    motion: Option<(Instant, Duration)>,
+}
+
+impl AgentsPresence {
+    fn amount_at(&self, now: Instant) -> f32 {
+        let target = if self.shown == Some(true) { 1. } else { 0. };
+        let Some((started, span)) = self.motion else {
+            return target;
+        };
+        let elapsed = now.duration_since(started);
+        if elapsed >= span {
+            return target;
+        }
+        let progress = elapsed.as_secs_f32() / span.as_secs_f32();
+        self.from + (target - self.from) * ease_out_cubic(progress)
+    }
+
+    fn update(&mut self, rows: Vec<AgentRow>, now: Instant, reduce_motion: bool) -> f32 {
+        let shown = !rows.is_empty();
+        if shown {
+            self.rows = Rc::new(rows);
+        }
+        let current = self.amount_at(now);
+        if reduce_motion {
+            self.motion = None;
+        } else if self.shown.is_some_and(|previous| previous != shown) {
+            let (span, distance) = if shown {
+                (AGENTS_ENTER_MOTION, 1. - current)
+            } else {
+                (AGENTS_EXIT_MOTION, current)
+            };
+            self.from = current;
+            self.motion = Some((now, span.mul_f32(distance)));
+        } else if self
+            .motion
+            .is_some_and(|(started, span)| now.duration_since(started) >= span)
+        {
+            self.motion = None;
+        }
+        self.shown = Some(shown);
+        let amount = self.amount_at(now);
+        if !shown && amount == 0. && !self.rows.is_empty() {
+            self.rows = Rc::default();
+        }
+        amount
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct AgentsSection {
     collapsed: bool,
     height: Option<f32>,
     resize_drag: Option<AgentsResizeDrag>,
-    turn_from: f32,
-    turn_started: Option<Instant>,
+    fold_from: f32,
+    fold_started: Option<Instant>,
     grace_wake: Option<(Instant, Task<()>)>,
     scroll: ScrollHandle,
     scroll_drag: Option<crate::widgets::scrollbar::ScrollDragState>,
     top_surface: Option<u64>,
+    presence: AgentsPresence,
 }
 
 impl AgentsSection {
@@ -163,27 +212,25 @@ impl AgentsSection {
         }
     }
 
-    fn chevron_turn_at(&self, now: Instant) -> f32 {
+    fn fold_at(&self, now: Instant) -> f32 {
         let to = if self.collapsed { 1. } else { 0. };
-        let Some(started) = self.turn_started else {
+        let Some(started) = self.fold_started else {
             return to;
         };
         let progress =
-            (now.duration_since(started).as_secs_f32() / AGENTS_CHEVRON_TURN_SECS).min(1.);
-        let eased = 1. - (1. - progress).powi(3);
-        self.turn_from + (to - self.turn_from) * eased
+            (now.duration_since(started).as_secs_f32() / SIDEBAR_MOTION.as_secs_f32()).min(1.);
+        self.fold_from + (to - self.fold_from) * ease_out_cubic(progress)
     }
 
-    fn chevron_turning(&self, now: Instant) -> bool {
-        self.turn_started.is_some_and(|started| {
-            now.duration_since(started).as_secs_f32() < AGENTS_CHEVRON_TURN_SECS
-        })
+    fn folding(&self, now: Instant) -> bool {
+        self.fold_started
+            .is_some_and(|started| now.duration_since(started) < SIDEBAR_MOTION)
     }
 
     fn toggle(&mut self, now: Instant, animate: bool) {
-        self.turn_from = self.chevron_turn_at(now);
+        self.fold_from = self.fold_at(now);
         self.collapsed = !self.collapsed;
-        self.turn_started = animate.then_some(now);
+        self.fold_started = animate.then_some(now);
     }
 
     pub(crate) fn collapsed(&self) -> bool {
@@ -465,9 +512,6 @@ pub(super) fn agent_rows(
 }
 
 pub(super) fn agents_content_height(groups: &[AgentGroup<'_>]) -> f32 {
-    if groups.is_empty() {
-        return AGENTS_EMPTY_HEIGHT;
-    }
     groups
         .iter()
         .enumerate()
@@ -491,11 +535,14 @@ pub(super) fn agents_section_height(
     collapsed: bool,
     chosen: Option<f32>,
 ) -> f32 {
+    if groups.is_empty() {
+        return 0.;
+    }
     if collapsed {
         return AGENTS_HEADER_HEIGHT;
     }
     let natural = agents_natural_height(groups);
-    match chosen.filter(|_| !groups.is_empty()) {
+    match chosen {
         Some(height) => height.clamp(
             AGENTS_RESIZE_FLOOR,
             natural.clamp(AGENTS_RESIZE_FLOOR, AGENTS_RESIZE_MAX),
@@ -672,52 +719,59 @@ pub(super) fn agent_surface_location(
 
 fn render_agents_header(
     collapsed: bool,
-    chevron_turn: f32,
     ui: crate::theme::ColorPalette,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Div {
-    let chevron = svg()
-        .size(px(AGENTS_CHEVRON_SIZE))
-        .flex_none()
-        .path("icons/palette/arrow-down-01.svg")
-        .text_color(ui.text_muted_color)
-        .group_hover(AGENTS_TOGGLE_GROUP, move |style| {
-            style.text_color(ui.text_color)
-        })
-        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-            -std::f32::consts::FRAC_PI_2 * chevron_turn,
-        )));
+    let on_toggle = Rc::new(on_toggle);
+    let toggle_from_row = on_toggle.clone();
+    let (icon, label) = if collapsed {
+        ("icons/chevron-right.svg", "Expand Agents")
+    } else {
+        ("icons/chevron-down.svg", "Collapse Agents")
+    };
     div()
-        .h(px(AGENTS_HEADER_HEIGHT))
         .flex_none()
-        .px(px(SIDEBAR_ROW_MARGIN_X))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
         .debug_selector(|| "agents-header".into())
         .child(
-            div()
+            sidebar_heading_shell(false)
                 .id("agents-section-toggle")
-                .group(AGENTS_TOGGLE_GROUP)
-                .h(px(AGENTS_TOGGLE_HEIGHT))
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(AGENTS_TOGGLE_GAP))
-                .text_size(crate::ui_primitives::BODY)
+                .mx(px(SIDEBAR_ROW_MARGIN_X))
+                .text_size(px(SIDEBAR_HEADING_TEXT_SIZE))
+                .line_height(px(SIDEBAR_ROW_LINE_HEIGHT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui.text_muted_color)
                 .cursor_pointer()
-                .hover(move |style| style.text_color(ui.text_color))
                 .debug_selector(|| "agents-toggle".into())
                 .role(Role::Button)
                 .aria_label("Agents")
                 .aria_expanded(!collapsed)
-                .on_activate(move |_, window, cx| on_toggle(window, cx))
-                .child(chevron)
-                .child("Agents"),
+                .on_activate(move |_, window, cx| toggle_from_row(window, cx))
+                .animated_hover_element(move |row, reveal| {
+                    let slot = div()
+                        .flex_none()
+                        .size(px(SIDEBAR_HEADING_BUTTON_SIZE))
+                        .when(reveal > 0., |slot| {
+                            slot.child(sidebar_heading_button(
+                                "agents-disclosure".into(),
+                                icon,
+                                label.into(),
+                                SIDEBAR_HEADING_BUTTON_OPACITY * reveal,
+                                ui,
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_toggle(window, cx);
+                                },
+                            ))
+                        });
+                    row.extend([div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("Agents")
+                        .child(slot)
+                        .into_any_element()]);
+                })
+                .with_motion(SIDEBAR_MOTION, ease_out_cubic),
         )
 }
 
@@ -1074,7 +1128,8 @@ pub(super) struct AgentsSectionFrame<'a> {
     pub(super) cursor: Option<u64>,
     pub(super) collapsed: bool,
     pub(super) chosen_height: Option<f32>,
-    pub(super) chevron_turn: f32,
+    pub(super) fold: f32,
+    pub(super) presence: f32,
     pub(super) scroll: &'a ScrollHandle,
     pub(super) scrollbar: Option<AnyElement>,
     pub(super) resize_handle: Option<AnyElement>,
@@ -1101,20 +1156,6 @@ fn render_agents_list(
         .flex()
         .flex_col()
         .pb(px(AGENTS_LIST_BOTTOM_PADDING));
-    if groups.is_empty() {
-        list = list.child(
-            div()
-                .flex_none()
-                .h(px(AGENTS_EMPTY_HEIGHT))
-                .flex()
-                .items_center()
-                .px(px(AGENTS_EMPTY_INSET))
-                .text_size(crate::ui_primitives::BODY_EMPHASIS)
-                .text_color(ui.text_muted_color)
-                .debug_selector(|| "agents-empty".into())
-                .child("No agents running"),
-        );
-    }
     for (group_index, group) in groups.iter().enumerate() {
         list = list.child(edge_faded(
             render_agent_group_header(group, group_index == 0, ui),
@@ -1139,34 +1180,41 @@ pub(super) fn render_agents_section(
     ui: crate::theme::ColorPalette,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     on_pick: PickAgent,
-) -> gpui::Div {
+) -> Option<gpui::Div> {
     let AgentsSectionFrame {
         groups,
         cursor,
         collapsed,
         chosen_height,
-        chevron_turn,
+        fold,
+        presence,
         scroll,
         scrollbar,
         resize_handle,
         edge_fade,
     } = frame;
+    groups.first()?;
+    let open = 1. - fold;
+    let body_height = agents_section_height(groups, false, chosen_height) - AGENTS_HEADER_HEIGHT;
     let section = div()
         .relative()
-        .h(px(agents_section_height(groups, collapsed, chosen_height)))
-        .min_h(px(AGENTS_HEADER_HEIGHT))
+        .h(px((AGENTS_HEADER_HEIGHT + body_height * open) * presence))
+        .min_h(px(AGENTS_HEADER_HEIGHT * presence))
         .flex_shrink_1()
         .flex()
         .flex_col()
+        .when(presence < 1., |section| {
+            section.overflow_hidden().justify_end().opacity(presence)
+        })
         .debug_selector(|| "agents-section".into())
-        .child(render_agents_header(collapsed, chevron_turn, ui, on_toggle));
-    if collapsed {
-        return section;
+        .child(render_agents_header(collapsed, ui, on_toggle));
+    if open <= 0. {
+        return Some(section);
     }
-    let resize_handle = resize_handle.filter(|_| !groups.is_empty());
+    let resize_handle = resize_handle.filter(|_| !collapsed && open >= 1. && presence >= 1.);
     let fade_line = EdgeFadeLine::default();
     let list = render_agents_list(groups, cursor, scroll, &fade_line, ui, on_pick);
-    section
+    let section = section
         .child(
             div()
                 .relative()
@@ -1174,11 +1222,14 @@ pub(super) fn render_agents_section(
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .overflow_hidden()
+                .opacity(open)
                 .child(list)
                 .child(scroll_edge_fades(scroll.clone(), edge_fade, fade_line))
                 .children(scrollbar),
         )
-        .children(resize_handle)
+        .children(resize_handle);
+    Some(section)
 }
 
 impl PaneFlowApp {
@@ -1186,7 +1237,7 @@ impl PaneFlowApp {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> Option<(gpui::Div, f32)> {
         let now = Instant::now();
         let AgentRows {
             rows,
@@ -1200,26 +1251,50 @@ impl PaneFlowApp {
             cx,
         );
         self.schedule_no_status_wake(grace_deadline, cx);
-        let groups = agent_groups(&rows);
+        let interactive = !rows.is_empty();
+        let (rendered_rows, presence, transitioning) = {
+            let mut section = self.agents_section.borrow_mut();
+            let presence =
+                section
+                    .presence
+                    .update(rows, now, crate::ui_primitives::reduce_motion());
+            (
+                section.presence.rows.clone(),
+                presence,
+                section.presence.motion.is_some(),
+            )
+        };
+        if transitioning {
+            window.request_animation_frame();
+        }
+        let groups = agent_groups(&rendered_rows);
         let top_row = groups
             .first()
             .and_then(|group| group.rows.first())
             .map(|row| row.surface_id);
-        let (collapsed, chosen_height, dragging, chevron_turn, turning, scroll) = {
+        let (collapsed, chosen_height, dragging, fold, folding, scroll) = {
             let mut section = self.agents_section.borrow_mut();
             if section.follow_top_row(top_row) {
                 section.scroll.set_offset(Point::default());
+            }
+            if !interactive {
+                section.resize_drag = None;
+                section.scroll_drag = None;
+                if self.agents_resize_focus.is_focused(window) {
+                    self.sidebar_focus.focus(window, cx);
+                }
             }
             (
                 section.collapsed,
                 section.height,
                 section.resize_drag.is_some(),
-                section.chevron_turn_at(now),
-                section.chevron_turning(now),
+                section.fold_at(now),
+                section.folding(now),
                 section.scroll.clone(),
             )
         };
-        if turning {
+        groups.first()?;
+        if folding {
             window.request_animation_frame();
         }
         let ui = crate::theme::active_palette();
@@ -1266,32 +1341,39 @@ impl PaneFlowApp {
         let pick_app = cx.weak_entity();
         let cursor = self
             .sidebar_agent_cursor()
-            .filter(|_| self.sidebar_focus.is_focused(window));
-        render_agents_section(
+            .filter(|_| interactive && self.sidebar_focus.is_focused(window));
+        let section = render_agents_section(
             AgentsSectionFrame {
                 groups: &groups,
                 cursor,
                 collapsed,
                 chosen_height,
-                chevron_turn,
+                fold,
+                presence,
                 scroll: &scroll,
-                scrollbar,
-                resize_handle: Some(resize_handle),
+                scrollbar: scrollbar.filter(|_| presence >= 1. && interactive),
+                resize_handle: interactive.then_some(resize_handle),
                 edge_fade: self.sidebar_edge_fade_surface(window),
             },
             ui,
             move |_, cx| {
+                if !interactive {
+                    return;
+                }
                 let _ = toggle_app.update(cx, |this, cx| {
                     let collapsed = this.agents_section.borrow().collapsed;
                     this.set_agents_section_collapsed(!collapsed, cx);
                 });
             },
             Rc::new(move |surface_id, window, cx| {
+                if !interactive {
+                    return;
+                }
                 let _ = pick_app.update(cx, |this, cx| {
                     this.focus_agent_surface(surface_id, window, cx);
                 });
             }),
-        )
+        )?
         .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
             let section = this.agents_section.borrow();
@@ -1316,7 +1398,15 @@ impl PaneFlowApp {
                     cx.notify();
                 }
             }),
-        )
+        );
+        Some((section, presence))
+    }
+
+    pub(super) fn reset_agents_presence(&self) {
+        let mut section = self.agents_section.borrow_mut();
+        if section.presence.shown.is_some() {
+            section.presence = AgentsPresence::default();
+        }
     }
 
     fn agents_available_height(&self) -> f32 {
@@ -1564,12 +1654,12 @@ mod tests {
             agents_content_height(&groups),
             (24. + 32. + 2. + 32.) + (8. + 24. + 32.)
         );
-        assert_eq!(agents_section_height(&groups, false, None), 36. + 154. + 4.);
+        assert_eq!(agents_section_height(&groups, false, None), 30. + 154. + 4.);
         assert_eq!(
             agents_section_height(&agent_groups(&rows[..1]), false, None),
-            36. + 24. + 32. + 4.
+            30. + 24. + 32. + 4.
         );
-        assert_eq!(agents_section_height(&[], false, None), 36. + 32. + 4.);
+        assert_eq!(agents_section_height(&[], false, None), 0.);
     }
 
     #[test]
@@ -1585,7 +1675,7 @@ mod tests {
         let groups = agent_groups(&rows);
         assert_eq!(groups.len(), 2);
         let natural = agents_natural_height(&groups);
-        assert_eq!(natural, 36. + 2. * 24. + 6. * 32. + 4. * 2. + 8. + 4.);
+        assert_eq!(natural, 30. + 2. * 24. + 6. * 32. + 4. * 2. + 8. + 4.);
         assert!(natural < AGENTS_HEIGHT_CAP);
         assert_eq!(agents_section_height(&groups, false, None), natural);
     }
@@ -1666,9 +1756,9 @@ mod tests {
             24. + 10. * 32. + 9. * 2.,
             "one group header, ten rows, nine row gaps"
         );
-        assert!(36. + agents_content_height(&groups) + 4. > 330.);
+        assert!(30. + agents_content_height(&groups) + 4. > 330.);
         assert_eq!(agents_section_height(&groups, false, None), 330.);
-        assert_eq!(agents_section_height(&groups, true, None), 36.);
+        assert_eq!(agents_section_height(&groups, true, None), 30.);
     }
 
     #[test]
@@ -1726,37 +1816,34 @@ mod tests {
     }
 
     #[test]
-    fn the_chevron_turns_over_180_ms_and_reverses_from_where_it_stands() {
+    fn the_section_fold_reverses_from_where_it_stands() {
         let now = Instant::now();
         let mut section = AgentsSection::default();
-        assert_eq!(section.chevron_turn_at(now), 0.);
+        assert_eq!(section.fold_at(now), 0.);
 
         section.toggle(now, true);
         assert!(section.collapsed);
-        assert!(section.chevron_turning(now));
-        let midway = section.chevron_turn_at(now + Duration::from_millis(90));
+        assert!(section.folding(now));
+        let midway = section.fold_at(now + SIDEBAR_MOTION / 2);
         assert!(midway > 0. && midway < 1., "{midway}");
-        let settled = now + Duration::from_millis(180);
-        assert_eq!(section.chevron_turn_at(settled), 1.);
-        assert!(!section.chevron_turning(settled));
+        let settled = now + SIDEBAR_MOTION;
+        assert_eq!(section.fold_at(settled), 1.);
+        assert!(!section.folding(settled));
 
-        let reversed_at = now + Duration::from_millis(90);
+        let reversed_at = now + SIDEBAR_MOTION / 2;
         section.toggle(reversed_at, true);
-        assert_eq!(section.chevron_turn_at(reversed_at), midway);
-        assert_eq!(
-            section.chevron_turn_at(reversed_at + Duration::from_millis(180)),
-            0.
-        );
+        assert_eq!(section.fold_at(reversed_at), midway);
+        assert_eq!(section.fold_at(reversed_at + SIDEBAR_MOTION), 0.);
     }
 
     #[test]
-    fn setting_the_collapsed_state_only_turns_the_chevron_on_a_change() {
+    fn setting_the_collapsed_state_only_animates_on_a_change() {
         let now = Instant::now();
         let mut section = AgentsSection::default();
         section.set_collapsed(false, now, true);
-        assert!(!section.collapsed() && !section.chevron_turning(now));
+        assert!(!section.collapsed() && !section.folding(now));
         section.set_collapsed(true, now, true);
-        assert!(section.collapsed() && section.chevron_turning(now));
+        assert!(section.collapsed() && section.folding(now));
     }
 
     #[test]
@@ -1773,11 +1860,11 @@ mod tests {
         let ten = ranked_rows(&[AgentRank::Working; 10]);
         let ten = agent_groups(&ten);
         let natural = agents_natural_height(&ten);
-        assert_eq!(natural, 36. + 24. + 10. * 32. + 9. * 2. + 4.);
+        assert_eq!(natural, 30. + 24. + 10. * 32. + 9. * 2. + 4.);
         assert_eq!(agents_section_height(&ten, false, Some(350.)), 350.);
         assert_eq!(
             agents_section_height(&ten, false, Some(10.)),
-            36. + 24. + 32. + 4.,
+            30. + 24. + 32. + 4.,
             "the floor is the section header, one group header and one row"
         );
         assert_eq!(agents_section_height(&ten, false, Some(900.)), natural);
@@ -1785,10 +1872,10 @@ mod tests {
         let eighteen = agent_groups(&eighteen);
         assert!(agents_natural_height(&eighteen) > 620.);
         assert_eq!(agents_section_height(&eighteen, false, Some(900.)), 620.);
-        assert_eq!(agents_section_height(&ten, true, Some(450.)), 36.);
+        assert_eq!(agents_section_height(&ten, true, Some(450.)), 30.);
         assert_eq!(
             agents_section_height(&[], false, Some(450.)),
-            36. + 32. + 4.,
+            0.,
             "an empty section ignores the chosen height"
         );
     }
@@ -1809,11 +1896,11 @@ mod tests {
         assert!(!section.resize(AgentsResizeInput::Drag(-500.), 330., 589.));
         assert_eq!(section.height, Some(589.));
         assert!(!section.resize(AgentsResizeInput::Drag(2000.), 330., 589.));
-        assert_eq!(section.height, Some(96.));
-        assert!(section.resize(AgentsResizeInput::Release, 96., 589.));
-        assert!(!section.resize(AgentsResizeInput::Release, 96., 589.));
-        assert!(!section.resize(AgentsResizeInput::Drag(0.), 96., 589.));
-        assert_eq!(section.height, Some(96.), "a move after release is ignored");
+        assert_eq!(section.height, Some(90.));
+        assert!(section.resize(AgentsResizeInput::Release, 90., 589.));
+        assert!(!section.resize(AgentsResizeInput::Release, 90., 589.));
+        assert!(!section.resize(AgentsResizeInput::Drag(0.), 90., 589.));
+        assert_eq!(section.height, Some(90.), "a move after release is ignored");
     }
 
     #[test]
@@ -1824,10 +1911,10 @@ mod tests {
         assert!(section.resize(AgentsResizeInput::Step(-16.), 346., 589.));
         assert_eq!(section.height, Some(330.));
         assert!(section.resize(AgentsResizeInput::Floor, 330., 589.));
-        assert_eq!(section.height, Some(96.));
-        assert!(section.resize(AgentsResizeInput::Step(-16.), 96., 589.));
-        assert_eq!(section.height, Some(96.));
-        assert!(section.resize(AgentsResizeInput::Ceiling, 96., 589.));
+        assert_eq!(section.height, Some(90.));
+        assert!(section.resize(AgentsResizeInput::Step(-16.), 90., 589.));
+        assert_eq!(section.height, Some(90.));
+        assert!(section.resize(AgentsResizeInput::Ceiling, 90., 589.));
         assert_eq!(section.height, Some(589.));
         assert!(section.resize(AgentsResizeInput::Fit, 589., 589.));
         assert_eq!(section.height, None);
@@ -1925,13 +2012,14 @@ mod tests {
                         .track_scroll(&self.tree)
                         .debug_selector(|| "tree".into()),
                 )
-                .child(render_agents_section(
+                .children(render_agents_section(
                     AgentsSectionFrame {
                         groups: &groups,
                         cursor: None,
                         collapsed: self.section.collapsed,
                         chosen_height: chosen,
-                        chevron_turn: if self.section.collapsed { 1. } else { 0. },
+                        fold: if self.section.collapsed { 1. } else { 0. },
+                        presence: 1.,
                         scroll: &self.section.scroll,
                         scrollbar: None,
                         resize_handle: Some(handle),
@@ -2002,14 +2090,14 @@ mod tests {
         });
         let (_, cx) = resize_harness(cx, ranked_rows(&[AgentRank::Working; 3]), collapsed, 800.);
         assert!(cx.debug_bounds("agents-resize").is_none());
-        assert_eq!(section_height(cx), px(36.));
+        assert_eq!(section_height(cx), px(30.));
     }
 
     #[gpui::test]
     fn an_empty_section_has_no_handle(cx: &mut TestAppContext) {
         let (_, cx) = resize_harness(cx, Vec::new(), AgentsSection::default(), 800.);
         assert!(cx.debug_bounds("agents-resize").is_none());
-        assert!(cx.debug_bounds("agents-empty").is_some());
+        assert!(cx.debug_bounds("agents-section").is_none());
     }
 
     #[gpui::test]
@@ -2042,7 +2130,7 @@ mod tests {
             Modifiers::default(),
         );
         redraw(cx);
-        let available = 800. - 36. - 55.;
+        let available = 800. - 30. - 55.;
         assert_eq!(
             section_height(cx),
             px(available - 120.),
@@ -2069,7 +2157,7 @@ mod tests {
             Modifiers::default(),
         );
         redraw(cx);
-        assert_eq!(section_height(cx), px(96.));
+        assert_eq!(section_height(cx), px(90.));
         cx.simulate_mouse_up(grip, MouseButton::Left, Modifiers::default());
         redraw(cx);
 
@@ -2112,8 +2200,8 @@ mod tests {
         }
         assert_eq!(press(cx, "up"), px(346.));
         assert_eq!(press(cx, "down"), px(330.));
-        assert_eq!(press(cx, "home"), px(96.));
-        assert_eq!(press(cx, "end"), px(800. - 36. - 55. - 120.));
+        assert_eq!(press(cx, "home"), px(90.));
+        assert_eq!(press(cx, "end"), px(800. - 30. - 55. - 120.));
         assert_eq!(press(cx, "enter"), px(330.));
         assert_eq!(
             view.read_with(cx, |harness, _| harness.persists),
@@ -2133,7 +2221,7 @@ mod tests {
             height: Some(500.),
             collapsed: false,
         });
-        let short = 36. + 120. + 55. + 200.;
+        let short = 30. + 120. + 55. + 200.;
         let (view, cx) = resize_harness(cx, ranked_rows(&[AgentRank::Working; 18]), chosen, short);
         assert_eq!(section_height(cx), px(200.));
         assert_eq!(cx.debug_bounds("tree").expect("tree").size.height, px(120.));
@@ -2144,14 +2232,14 @@ mod tests {
     }
 
     #[test]
-    fn under_reduce_motion_the_chevron_snaps_without_an_animation() {
+    fn under_reduce_motion_the_section_snaps_without_an_animation() {
         let now = Instant::now();
         let mut section = AgentsSection::default();
         section.toggle(now, false);
-        assert!(!section.chevron_turning(now));
-        assert_eq!(section.chevron_turn_at(now), 1.);
+        assert!(!section.folding(now));
+        assert_eq!(section.fold_at(now), 1.);
         section.toggle(now, false);
-        assert_eq!(section.chevron_turn_at(now), 0.);
+        assert_eq!(section.fold_at(now), 0.);
     }
 
     fn workspace_with_agents(
@@ -2647,6 +2735,7 @@ mod tests {
         cursor: Option<u64>,
         scroll: ScrollHandle,
         collapsed: bool,
+        presence: f32,
         height: f32,
         width: f32,
         picks: Rc<RefCell<Vec<u64>>>,
@@ -2670,13 +2759,14 @@ mod tests {
                         .min_h(px(AGENTS_TREE_MIN_HEIGHT))
                         .debug_selector(|| "tree".into()),
                 )
-                .child(render_agents_section(
+                .children(render_agents_section(
                     AgentsSectionFrame {
                         groups: &groups,
                         cursor: self.cursor,
                         collapsed: self.collapsed,
                         chosen_height: None,
-                        chevron_turn: if self.collapsed { 1. } else { 0. },
+                        fold: if self.collapsed { 1. } else { 0. },
+                        presence: self.presence,
                         scroll: &self.scroll,
                         scrollbar: None,
                         resize_handle: None,
@@ -2710,6 +2800,7 @@ mod tests {
             cursor: None,
             scroll: ScrollHandle::new(),
             collapsed,
+            presence: 1.,
             height,
             width: SIDEBAR_WIDTH,
             picks,
@@ -2728,6 +2819,7 @@ mod tests {
             cursor: None,
             scroll: ScrollHandle::new(),
             collapsed: false,
+            presence: 1.,
             height: 800.,
             width: SIDEBAR_WIDTH,
             picks: Rc::new(RefCell::new(Vec::new())),
@@ -2841,12 +2933,12 @@ mod tests {
         );
         assert_eq!(
             section.size.height,
-            px(36. + (24. + 32.) + (8. + 24. + 32. + 2. + 32.) + 4.)
+            px(30. + (24. + 32.) + (8. + 24. + 32. + 2. + 32.) + 4.)
         );
         let header = cx.debug_bounds("agents-header").expect("header");
-        assert_eq!(header.size.height, px(36.));
+        assert_eq!(header.size.height, px(30.));
         let toggle = cx.debug_bounds("agents-toggle").expect("toggle");
-        assert_eq!(toggle.size.height, px(20.));
+        assert_eq!(toggle.size.height, header.size.height);
         assert_eq!(toggle.left(), section.left() + px(8.));
         assert_eq!(toggle.center().y, header.center().y);
 
@@ -2873,7 +2965,6 @@ mod tests {
         assert_eq!(second.top(), error.bottom());
         assert_eq!(third.top() - second.bottom(), px(2.));
         assert_eq!(third.size.height, px(32.));
-        assert!(cx.debug_bounds("agents-empty").is_none());
         for absent in &GROUP_SELECTORS[2..] {
             assert!(
                 cx.debug_bounds(absent).is_none(),
@@ -3195,28 +3286,71 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_empty_section_says_no_agents_running(cx: &mut TestAppContext) {
-        let (cx, _, _) = harness(cx, Vec::new(), false, 800.);
-        let empty = cx.debug_bounds("agents-empty").expect("empty state");
-        assert_eq!(empty.size.height, px(32.));
-        for header in GROUP_SELECTORS {
+    fn the_sidebar_does_not_render_an_empty_agents_section(cx: &mut TestAppContext) {
+        let (view, cx) = sized_harness(cx, ranked_rows(&[AgentRank::Idle]));
+        redraw(cx);
+        assert!(cx.debug_bounds("agents-section").is_some());
+        assert!(cx.debug_bounds("agent-row-1").is_some());
+        view.update(cx, |view, cx| {
+            view.rows.clear();
+            cx.notify();
+        });
+        redraw(cx);
+        for element in ["agents-section", "agents-header", "agents-resize"] {
             assert!(
-                cx.debug_bounds(header).is_none(),
-                "an empty section has no {header}"
+                cx.debug_bounds(element).is_none(),
+                "an empty sidebar has no {element}"
             );
         }
-        assert_eq!(
+        view.update(cx, |view, cx| {
+            view.rows = ranked_rows(&[AgentRank::Working]);
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("agent-row-1").is_some());
+    }
+
+    #[gpui::test]
+    fn agent_presence_grows_and_shrinks_the_section_without_a_jump(cx: &mut TestAppContext) {
+        let (view, cx) = sized_harness(cx, Vec::new());
+        let mut presence = AgentsPresence::default();
+        let start = Instant::now();
+        let mut render = |rows, now, reduce_motion| {
+            let amount = presence.update(rows, now, reduce_motion);
+            view.update(cx, |view, cx| {
+                view.rows.clone_from(&presence.rows);
+                view.presence = amount;
+                cx.notify();
+            });
+            redraw(cx);
             cx.debug_bounds("agents-section")
-                .expect("section")
-                .size
-                .height,
-            px(36. + 32. + 4.)
-        );
+                .map(|bounds| bounds.size.height)
+        };
+        assert!(render(Vec::new(), start, false).is_none());
+        let rows = || ranked_rows(&[AgentRank::Working]);
+        render(rows(), start, false);
+        let entering =
+            render(rows(), start + AGENTS_ENTER_MOTION / 2, false).expect("entering section");
+        let settled = start + Duration::from_secs(2);
+        let full = render(rows(), settled, false).expect("visible section");
+        assert!(entering > px(0.) && entering < full);
+
+        assert_eq!(render(Vec::new(), settled, false), Some(full));
+        let reversing_at = settled + AGENTS_EXIT_MOTION / 2;
+        let exiting = render(Vec::new(), reversing_at, false).expect("exiting section");
+        assert!(exiting > px(0.) && exiting < full);
+        assert_eq!(render(rows(), reversing_at, false), Some(exiting));
+        assert_eq!(render(rows(), reversing_at, true), Some(full));
+        assert!(render(Vec::new(), reversing_at, true).is_none());
+        assert_eq!(render(rows(), reversing_at, true), Some(full));
+
+        render(Vec::new(), reversing_at, false);
+        assert!(render(Vec::new(), reversing_at + Duration::from_secs(2), false).is_none());
     }
 
     #[gpui::test]
     fn a_short_window_keeps_120_px_of_tree_and_the_header(cx: &mut TestAppContext) {
-        let short = 36. + 120. + 55. + 100.;
+        let short = 30. + 120. + 55. + 100.;
         let (cx, _, _) = harness(cx, ranked_rows(&[AgentRank::Working; 10]), false, short);
         let tree = cx.debug_bounds("tree").expect("tree");
         let section = cx.debug_bounds("agents-section").expect("section");
@@ -3227,7 +3361,7 @@ mod tests {
                 .expect("header")
                 .size
                 .height,
-            px(36.)
+            px(30.)
         );
     }
 
@@ -3240,7 +3374,7 @@ mod tests {
                 .expect("section")
                 .size
                 .height,
-            px(36.)
+            px(30.)
         );
         assert!(cx.debug_bounds("agent-row-1").is_none());
     }
@@ -3258,6 +3392,21 @@ mod tests {
         cx.simulate_click(toggle.center(), Modifiers::default());
         assert_eq!(toggles.get(), 1);
         assert_eq!(*picks.borrow(), [2]);
+    }
+
+    #[gpui::test]
+    fn the_agents_disclosure_appears_on_hover_and_toggles_once(cx: &mut TestAppContext) {
+        let (cx, _, toggles) = harness(cx, ranked_rows(&[AgentRank::Working]), true, 800.);
+        cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+        let header = cx.debug_bounds("agents-toggle").expect("header");
+        assert!(cx.debug_bounds("agents-disclosure").is_none());
+        cx.simulate_mouse_move(header.center(), None, Modifiers::default());
+        redraw(cx);
+        let button = cx.debug_bounds("agents-disclosure").expect("chevron");
+        assert_eq!(button.right(), header.right());
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(toggles.get(), 1);
+        cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(false, cx));
     }
 
     #[gpui::test]
@@ -3535,6 +3684,7 @@ mod tests {
             cursor: Some(12),
             scroll: held,
             collapsed: false,
+            presence: 1.,
             height: 900.,
             width: SIDEBAR_WIDTH,
             picks: Rc::new(RefCell::new(Vec::new())),
@@ -3607,6 +3757,7 @@ mod tests {
             cursor: Some(3),
             scroll: ScrollHandle::new(),
             collapsed: false,
+            presence: 1.,
             height: 900.,
             width: SIDEBAR_WIDTH,
             picks: Rc::new(RefCell::new(Vec::new())),

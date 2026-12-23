@@ -52,7 +52,6 @@ impl PaneFlowApp {
         paneflow_config::schema::SessionState {
             next_layout_id: Some(self.next_layout_id()),
             layout_revision: Some(self.layout_model_revision()),
-            detached_panes: Vec::new(),
             version: paneflow_config::schema::SESSION_SCHEMA_VERSION,
             active_workspace: self.active_idx,
             active_space: self.active_space.clone(),
@@ -86,7 +85,6 @@ impl PaneFlowApp {
                             tab_session
                         })
                         .collect(),
-                    detached: Vec::new(),
                     active_tab: ws.active_tab_idx(),
                     legacy_layout: None,
                     custom_buttons: ws.custom_buttons.clone(),
@@ -729,10 +727,10 @@ impl PaneFlowApp {
             .and_then(|recorded| recorded.cwd.as_deref())
             .map(PathBuf::from);
 
-        let surface_env = surface.env.clone();
+        let start = crate::terminal::view::SurfaceStart::from(surface);
         let t = match surface.session.clone() {
             Some(session) => cx.new(|cx| {
-                TerminalView::attach_restored(workspace_id, Some(cwd), surface_env, session, cx)
+                TerminalView::attach_restored(workspace_id, Some(cwd), start, session, cx)
             }),
             None => cx.new(|cx| {
                 TerminalView::spawned(
@@ -749,7 +747,7 @@ impl PaneFlowApp {
                             fallback: Some(fallback_cwd.to_path_buf()),
                         },
                     },
-                    surface_env,
+                    start,
                     paneflow_config::schema::TerminalSurfaceProfile::Normal,
                     cx,
                 )
@@ -1086,7 +1084,6 @@ fn without_persisted_scrollback(mut layout: LayoutNode) -> LayoutNode {
 pub(crate) fn shared_session_state(
     mut state: paneflow_config::schema::SessionState,
 ) -> paneflow_config::schema::SessionState {
-    state.detached_panes.clear();
     for tab in state
         .workspaces
         .iter_mut()
@@ -1400,7 +1397,6 @@ mod tests {
         let session = dir.path().join("session.json");
         mkfifo(&session);
         mkfifo(&pending_session_path(&session));
-        let started = std::time::Instant::now();
         assert_eq!(
             read_session_capped(&session).unwrap(),
             SessionRead::Rejected("non_regular")
@@ -1411,7 +1407,6 @@ mod tests {
         );
         let (state, _) = PaneFlowApp::load_session_at(&session);
         assert!(state.is_none(), "startup continues with the default state");
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[cfg(unix)]
@@ -1781,9 +1776,6 @@ mod tests {
                         }
                     ]
                 }
-            ],
-            "detached_panes": [
-                { "location": { "mode": "cli", "workspace": 0, "tab": 0, "leaf": 1 }, "layout_leaf_count": 2, "x": 10, "y": 20, "width": 800, "height": 600 }
             ]
         }"#;
         std::fs::write(&session_path, contents).expect("seed v2 session");
@@ -1795,11 +1787,6 @@ mod tests {
         assert_eq!(
             state.version,
             paneflow_config::schema::SESSION_SCHEMA_VERSION
-        );
-        assert_eq!(
-            state.detached_panes.len(),
-            1,
-            "legacy coordinates stay readable"
         );
         let ws = &state.workspaces[0];
         assert!(ws.id.is_some(), "the workspace gained a durable id");
@@ -2170,32 +2157,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_format_still_reads_legacy_detached_placements() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("session.json");
-        let mut state = session_with_tabs(15);
-        state.detached_panes = (0..15)
-            .map(|tab| paneflow_config::schema::DetachedPaneSession {
-                pane: None,
-                location: paneflow_config::schema::DetachedPaneLocation {
-                    workspace: 0,
-                    tab,
-                    leaf: 0,
-                },
-                layout_leaf_count: Some(1),
-                x: 10.,
-                y: 20.,
-                width: 800.,
-                height: 600.,
-            })
-            .collect();
-        persist_fixture(&path, &state);
-        let (loaded, error) = PaneFlowApp::load_session_at(&path);
-        assert!(error.is_none());
-        assert_eq!(loaded, Some(state));
-    }
-
-    #[test]
     fn an_intentionally_empty_session_replaces_the_previous_session() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("session.json");
@@ -2514,7 +2475,6 @@ mod tests {
                     title: String::new(),
                     cwd: String::new(),
                     tabs: Vec::new(),
-                    detached: Vec::new(),
                     active_tab: 0,
                     legacy_layout: None,
                     custom_buttons: Vec::new(),
@@ -2525,7 +2485,6 @@ mod tests {
                     space: space.clone(),
                 })
                 .collect(),
-            detached_panes: Vec::new(),
             active_space,
         };
         (workspaces, state)

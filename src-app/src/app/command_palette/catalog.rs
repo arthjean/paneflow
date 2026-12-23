@@ -46,6 +46,7 @@ pub(crate) enum Scope {
     CursorShape,
     MinimumContrast,
     DefaultShell,
+    ListedShell,
     DefaultEditor,
     OnQuit,
     Activity,
@@ -158,6 +159,7 @@ pub(crate) enum Apply {
     Tab(usize),
     Action(&'static str),
     Settings(SettingsSection),
+    Shell(paneflow_config::schema::Shell),
     Surface(u64),
 }
 
@@ -175,6 +177,7 @@ impl Apply {
             | Apply::Tab(_)
             | Apply::Action(_)
             | Apply::Settings(_)
+            | Apply::Shell(_)
             | Apply::Surface(_) => false,
         }
     }
@@ -208,7 +211,7 @@ impl Scope {
             Scope::CellWidth => "Cell width",
             Scope::CursorShape => "Cursor shape",
             Scope::MinimumContrast => "Minimum contrast",
-            Scope::DefaultShell => "Shell",
+            Scope::DefaultShell | Scope::ListedShell => "Shell",
             Scope::DefaultEditor => "Editor",
             Scope::OnQuit => "On quit",
             Scope::Activity => "Activity",
@@ -261,6 +264,7 @@ impl Scope {
                 minimum_contrast_values(&app.cached_config.terminal.clone().unwrap_or_default())
             }
             Scope::DefaultShell => shell_values(app),
+            Scope::ListedShell => listed_shell_values(app),
             Scope::DefaultEditor => editor_values(app),
             Scope::OnQuit => on_quit_values(app),
             Scope::Activity => activity_values(app, cx),
@@ -459,10 +463,11 @@ fn action_values(entries: &[(&str, &'static str)]) -> Vec<ScopeValue> {
         .collect()
 }
 
-const SETTINGS_PAGES: [(&str, SettingsSection); 10] = [
+const SETTINGS_PAGES: [(&str, SettingsSection); 11] = [
     ("General", SettingsSection::General),
     ("Themes", SettingsSection::Appearance),
     ("Terminal", SettingsSection::Terminal),
+    ("Shells", SettingsSection::Shells),
     ("Editor", SettingsSection::Editor),
     ("Workspaces", SettingsSection::Workspaces),
     ("Spaces", SettingsSection::Spaces),
@@ -662,36 +667,27 @@ fn cursor_shape_key(shape: paneflow_config::schema::CursorShapeConfig) -> &'stat
 }
 
 fn shell_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
-    #[cfg(target_os = "windows")]
-    let shells: Vec<(&str, String)> = vec![
-        ("PowerShell", "pwsh.exe".to_string()),
-        ("Windows PowerShell", "powershell.exe".to_string()),
-        ("Command Prompt", "cmd.exe".to_string()),
-        (
-            "Git Bash",
-            crate::terminal::shell::find_windows_git_bash()
-                .unwrap_or_else(|| "bash.exe".to_string()),
-        ),
-    ];
-    #[cfg(not(target_os = "windows"))]
-    let shells: Vec<(&str, String)> = vec![
-        ("zsh", "/bin/zsh".to_string()),
-        ("bash", "/bin/bash".to_string()),
-        ("sh", "/bin/sh".to_string()),
-        ("fish", "/usr/bin/fish".to_string()),
-    ];
-
-    let current = app.cached_config.default_shell.clone().unwrap_or_default();
-    shells
+    crate::app::shells::startup_choices(&app.cached_config)
         .into_iter()
-        .map(|(label, path)| ScopeValue {
-            label: label.to_string(),
-            current: !current.is_empty() && current == path,
+        .map(|choice| ScopeValue {
+            label: choice.label,
+            current: choice.selected,
             apply: Apply::Setting {
                 key: "default_shell",
                 nested: false,
-                value: json!(path),
+                value: choice.value,
             },
+        })
+        .collect()
+}
+
+fn listed_shell_values(app: &PaneFlowApp) -> Vec<ScopeValue> {
+    crate::terminal::shell::available_shells(&app.cached_config)
+        .into_iter()
+        .map(|shell| ScopeValue {
+            label: shell.name.clone(),
+            current: false,
+            apply: Apply::Shell(shell),
         })
         .collect()
 }
@@ -844,12 +840,36 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("focus_down"),
     },
     Command {
-        label: "Detach pane",
-        icon: Some("icons/palette/link-square-02.svg"),
-        keywords: "workspace remove",
+        label: "Float or dock pane",
+        icon: Some("icons/palette/copy-01.svg"),
+        keywords: "floating window undock overlay pop out tile",
         needs: Needs::Workspace,
         section: Section::Panes,
-        kind: Kind::Action("toggle_detached_pane"),
+        kind: Kind::Action("toggle_floating_pane"),
+    },
+    Command {
+        label: "New floating pane",
+        icon: Some("icons/palette/add-square.svg"),
+        keywords: "float window overlay popup scratchpad",
+        needs: Needs::Workspace,
+        section: Section::Panes,
+        kind: Kind::Action("new_floating_pane"),
+    },
+    Command {
+        label: "Minimize or show floating window",
+        icon: Some("icons/palette/arrow-down-01.svg"),
+        keywords: "float hide restore taskbar",
+        needs: Needs::Workspace,
+        section: Section::Panes,
+        kind: Kind::Action("minimize_floating_window"),
+    },
+    Command {
+        label: "Minimize or show all floating windows",
+        icon: Some("icons/palette/arrow-down-double.svg"),
+        keywords: "float hide restore taskbar",
+        needs: Needs::Workspace,
+        section: Section::Panes,
+        kind: Kind::Action("minimize_floating_windows"),
     },
     Command {
         label: "Close pane",
@@ -866,6 +886,14 @@ pub(crate) const COMMANDS: &[Command] = &[
         needs: Needs::Workspace,
         section: Section::Tabs,
         kind: Kind::Action("new_tab"),
+    },
+    Command {
+        label: "New tab with shell",
+        icon: Some("icons/palette/computer-terminal-02.svg"),
+        keywords: "create open command prompt powershell wsl bash zsh admin",
+        needs: Needs::Workspace,
+        section: Section::Tabs,
+        kind: Kind::Scope(Scope::ListedShell),
     },
     Command {
         label: "Switch tab",
@@ -1122,14 +1150,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         needs: Needs::TerminalSearch,
         section: Section::Terminal,
         kind: Kind::Action("search_prev"),
-    },
-    Command {
-        label: "Toggle search regex",
-        icon: Some("icons/palette/regex.svg"),
-        keywords: "find pattern",
-        needs: Needs::TerminalSearch,
-        section: Section::Terminal,
-        kind: Kind::Action("toggle_search_regex"),
     },
     Command {
         label: "Dismiss search",

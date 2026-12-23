@@ -582,6 +582,50 @@ fn pin_placed_terminal_search_routes_font_and_settings_shortcuts(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn pin_escape_closes_the_find_bar_from_the_field_and_from_the_terminal(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_escape_closes_the_find_bar_from_the_field_and_from_the_terminal,
+    ) {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().unwrap();
+    cx.update(crate::keybindings::register_editing_keys);
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    pump_until(&app, cx, "the keymap", |app, _| {
+        app.lua_config_reachable() && app.shortcut_for_action("open_settings").is_some()
+    });
+    let terminal = cx.update(|_, cx| app.read(cx).focused_terminal(cx).unwrap());
+    let escape = |cx: &mut VisualTestContext| {
+        let stroke = crate::keybindings::parse_keystroke("escape").unwrap();
+        cx.update(|window, cx| window.dispatch_keystroke(stroke, cx))
+    };
+
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
+    cx.run_until_parked();
+    cx.simulate_input("a");
+    assert!(escape(cx));
+    pump_until(&app, cx, "Escape in the field", |_, cx| {
+        !terminal.read(cx).search_active()
+    });
+
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::ToggleSearch), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let shell = gpui::Focusable::focus_handle(terminal.read(cx), cx);
+        shell.focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.update(|_, cx| terminal.read(cx).search_active()));
+    escape(cx);
+    pump_until(&app, cx, "Escape in the terminal", |_, cx| {
+        !terminal.read(cx).search_active()
+    });
+    worker.stop();
+}
+
+#[gpui::test]
 fn pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
         pin_azerty_digit_keys_run_their_shortcuts_in_a_terminal_and_outside,
@@ -1145,7 +1189,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
     });
 
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-    let detach = "ctrl-alt-shift-d";
+    let float = "ctrl-alt-shift-d";
     let config = |pane: &str, workspace: &str| {
         json!({
             "default_shell": shell,
@@ -1153,7 +1197,7 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
             "shortcuts": {
                 (pane): "close_pane",
                 (workspace): "close_workspace",
-                (detach): "toggle_detached_pane"
+                (float): "toggle_floating_pane"
             }
         })
         .to_string()
@@ -1431,23 +1475,17 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         menu(cx, "Close Workspace"),
         item("Close Workspace", Some(reloaded[1]))
     );
-    let detach_label = label(detach);
-    pump(cx, "East's detached pane shortcut", &|app, _| {
-        app.shortcut_for_action("toggle_detached_pane") == Some(detach_label.as_str())
+    let float_label = label(float);
+    pump(cx, "East's floating pane shortcut", &|app, _| {
+        app.shortcut_for_action("toggle_floating_pane") == Some(float_label.as_str())
     });
-    press(cx, &[keys[0], detach]);
-    settle(cx, [1, 1]);
+    press(cx, &[keys[0], float]);
+    settle(cx, [2, 1]);
+    let view = remote(0, "workspace.view", json!({"workspace_id": workspace[0]}));
     assert_eq!(
-        remote(
-            0,
-            "workspace.detached",
-            json!({"workspace_id": workspace[0]})
-        )["panes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1,
-        "East's detach chord moved a pane into the server inventory"
+        view["tabs"][0]["floating"].as_array().map(Vec::len),
+        Some(1),
+        "East's float chord lifted a pane into a floating window: {view}"
     );
 
     let locals = |cx: &mut VisualTestContext| {

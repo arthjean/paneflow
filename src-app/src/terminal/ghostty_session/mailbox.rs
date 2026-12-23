@@ -48,7 +48,10 @@ pub(super) enum RuntimeMessage {
         max_cells: usize,
         reply: SyncSender<Result<ghostty::SearchChunk, String>>,
     },
-    SetNativeSearch(String),
+    SetNativeSearch {
+        query: String,
+        selection: ghostty::InitialSelection,
+    },
     SelectNativeSearch {
         previous: bool,
         generation: u64,

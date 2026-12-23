@@ -60,6 +60,17 @@ impl PaneFlowApp {
         .detach();
     }
 
+    pub(crate) fn copy_collected_system_info(&self, window: &Window, cx: &mut Context<Self>) {
+        let probe = SystemInfoProbe::capture(window, &self.self_update.install_method);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let report = cx.background_spawn(async move { probe.resolve() }).await;
+            let _ = this.update(cx, |app: &mut Self, cx: &mut Context<Self>| {
+                app.copy_system_info_report(report.to_string(), cx);
+            });
+        })
+        .detach();
+    }
+
     fn close_system_info_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.system_info_dialog.take() else {
             return;
@@ -78,7 +89,12 @@ impl PaneFlowApp {
         else {
             return;
         };
-        crate::user_clipboard::copy(cx, ClipboardItem::new_string(report.to_string()));
+        let report = report.to_string();
+        self.copy_system_info_report(report, cx);
+    }
+
+    fn copy_system_info_report(&mut self, report: String, cx: &mut Context<Self>) {
+        crate::user_clipboard::copy(cx, ClipboardItem::new_string(report));
         self.show_toast("System info copied to the clipboard", cx);
     }
 

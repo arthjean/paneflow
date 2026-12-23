@@ -228,7 +228,7 @@ recovery actions.
 | D-03 | Replace the worker binary with the candidate build while sessions run | Same as D-02 through the build-replacement route |
 | D-04 | Quit with Keep sessions running, create one more session with `paneflow-server session create`, reopen Paneflow | The restored panes reattach; the extra session, which no view holds, is stopped and `paneflow-server session list` no longer shows it |
 | D-05 | Close a pane restored onto a lost record (the D-01 state) | The pane closes at once without a "may still be running" toast; `paneflow-server session list` no longer shows the record |
-| D-06 | Let a fixture exit with code 0 and with code 3, with and without prior input, in a pane, a detached window, and the diff dock | Passive final view on every surface; no auto-close; explicit close removes it |
+| D-06 | Let a fixture exit with code 0 and with code 3, with and without prior input, in a tiled pane, a floating pane, and the diff dock | Passive final view on every surface; no auto-close; explicit close removes it |
 | D-07 | Reopen a saved layout whose session ended while Paneflow was closed | Bounded final text opens read-only in the pane; evicted text is reported as unavailable |
 | D-08 | Close a pane whose agent is working by shortcut, then a tab, then a workspace | Each closes at once without a dialog; `Cmd/Ctrl+Shift+T` within 5 s reattaches the pane or tab with its agent still running; afterwards `paneflow-server session list` shows none of the closed sessions |
 | D-09 | Stop everything and quit while one fixture ignores termination (`blocked-stdin` plus a held descendant) | Desktop stays open with the unresolved identity, Retry stopping, Keep running and quit, Cancel |

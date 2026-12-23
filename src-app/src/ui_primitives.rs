@@ -1,5 +1,6 @@
 pub(crate) mod action_menu;
 pub(crate) mod animation_clock;
+pub(crate) mod compact_pick;
 pub(crate) mod floating_scrollbar;
 pub(crate) mod interface_style;
 pub(crate) mod quick_pick;

@@ -45,12 +45,7 @@ fn previous_release_session() -> SessionState {
                 tab("pair", split("vertical", &[0.45, 0.55], vec![pane("p16"), pane("p17")])),
                 tab("trio", split("vertical", &[0.2, 0.3, 0.5], vec![pane("p18"), pane("p19"), pane("p20")])),
             ], 0),
-        ],
-        "detached_panes": [{
-            "location": {"mode": "cli", "workspace": 2, "tab": 1, "leaf": 1},
-            "layout_leaf_count": 2,
-            "x": 80.0, "y": 60.0, "width": 720.0, "height": 480.0
-        }]
+        ]
     });
     serde_json::from_value(session).expect("a session written by the previous release")
 }
@@ -128,7 +123,6 @@ fn pin_a_session_saved_by_the_previous_release_restores_unchanged(cx: &mut TestA
         !zoomed,
         "no tab was zoomed in the file and none is after restore"
     );
-    assert!(restored.detached_panes.is_empty());
     assert!(restored.next_layout_id.is_some());
     assert!(
         restored

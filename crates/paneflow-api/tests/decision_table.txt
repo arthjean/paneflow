@@ -47,10 +47,6 @@ workspace.view worker window allowed:instance allowed:instance none
 workspace.view worker pane allowed:instance allowed:instance none
 workspace.view worker external allowed:instance allowed:instance none
 workspace.view worker unverified refused:unverified_caller refused:unverified_caller none
-workspace.detached worker window allowed:instance allowed:instance none
-workspace.detached worker pane allowed:instance allowed:instance none
-workspace.detached worker external allowed:instance allowed:instance none
-workspace.detached worker unverified refused:unverified_caller refused:unverified_caller none
 workspace.attach host window allowed:instance allowed:instance none
 workspace.attach host pane allowed:instance allowed:instance none
 workspace.attach host external allowed:instance allowed:instance none

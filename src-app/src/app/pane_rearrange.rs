@@ -382,6 +382,7 @@ pub(crate) fn pane_grid_frame(
     density: PaneDensity,
     dragging: bool,
     grid_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    floating: Vec<AnyElement>,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
     let app = cx.weak_entity();
@@ -405,6 +406,7 @@ pub(crate) fn pane_grid_frame(
             .left_0()
             .size_full(),
         )
+        .children(floating)
         .when(dragging, |frame| {
             frame.child(
                 canvas(

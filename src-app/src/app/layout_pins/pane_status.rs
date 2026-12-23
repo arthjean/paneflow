@@ -535,6 +535,115 @@ fn pin_the_palette_marks_the_active_tab_unread(cx: &mut TestAppContext) {
     assert_eq!(state(&mut rig, "a"), "error");
 }
 
+fn key_down(key: &'static str) -> gpui::KeyDownEvent {
+    gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(key).expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+#[gpui::test]
+fn pin_the_file_finder_pages_and_completes_the_selected_file(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_file_finder_pages_and_completes_the_selected_file) {
+        return;
+    }
+    let folder = tempfile::tempdir().expect("tempdir");
+    let mut rig = Rig::mount(cx);
+    let idx = rig.workspace("alpha");
+    rig.act(|app, window, cx| {
+        app.workspaces[idx].cwd = folder.path().to_string_lossy().into_owned();
+        app.record_dock_file_open(&folder.path().join("often.rs"));
+        app.record_dock_file_open(&folder.path().join("often.rs"));
+        app.record_dock_file_open(&folder.path().join("once.rs"));
+        app.open_file_finder(window, cx);
+        app.handle_file_finder_key_down(&key_down("pagedown"), window, cx);
+        app.handle_file_finder_key_down(&key_down("tab"), window, cx);
+        assert_eq!(app.file_finder_input.read(cx).value(), "once.rs");
+    });
+}
+
+#[gpui::test]
+fn pin_the_clone_dialog_completes_a_repository_and_follows_its_selection(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_the_clone_dialog_completes_a_repository_and_follows_its_selection,
+    ) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let typed = |app: &PaneFlowApp, cx: &gpui::App| {
+        let clone = app.clone_repo.as_ref().expect("an open dialog");
+        let input = clone.url_input.read(cx);
+        (clone.selected, input.value(), input.completion_shown())
+    };
+    rig.act(|app, window, cx| {
+        app.open_clone_repo(window, cx);
+        let clone = app.clone_repo.as_mut().expect("an open dialog");
+        clone.source = crate::app::clone_repo::CloneSource::GitHub {
+            loading: false,
+            repos: ["octo/first", "octo/second", "octo/third"]
+                .map(|name| crate::app::clone_repo::GitHubRepo {
+                    name_with_owner: name.to_owned(),
+                    url: format!("https://github.com/{name}"),
+                })
+                .to_vec(),
+        };
+        app.handle_clone_repo_key_down(&key_down("pagedown"), window, cx);
+        assert_eq!(typed(app, cx).0, 2);
+        let input = app.clone_repo.as_ref().map(|clone| clone.url_input.clone());
+        input
+            .expect("an open dialog")
+            .update(cx, |input, cx| input.set_value("octo/s", cx));
+    });
+    rig.act(|app, window, cx| {
+        let (selected, _, rest) = typed(app, cx);
+        assert_eq!((selected, rest.as_deref()), (0, Some("econd")));
+        app.handle_clone_repo_key_down(&key_down("tab"), window, cx);
+        assert_eq!(typed(app, cx).1, "octo/second");
+    });
+}
+
+#[gpui::test]
+fn pin_the_palette_keys_complete_a_command_and_open_a_category(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_palette_keys_complete_a_command_and_open_a_category) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    activate(&mut rig);
+    rig.act(|app, window, cx| {
+        app.open_command_palette(window, cx);
+        app.command_palette_filter("mark tab as unr", cx);
+    });
+    rig.act(|app, _, cx| {
+        let input = app.command_palette_input.read(cx);
+        assert_eq!(input.completion_shown().as_deref(), Some("ead"));
+    });
+    let press = |rig: &mut Rig<'_>, key: &'static str| {
+        let event = key_down(key);
+        rig.act(|app, window, cx| app.handle_command_palette_key_down(&event, window, cx));
+    };
+    press(&mut rig, "tab");
+    rig.act(|app, _, cx| {
+        assert_eq!(
+            app.command_palette_input.read(cx).value(),
+            "Mark tab as unread"
+        );
+        app.command_palette_filter("", cx);
+    });
+    let top = rig.act(|app, _, cx| app.command_palette_entries(cx));
+    press(&mut rig, "pagedown");
+    press(&mut rig, "pagedown");
+    let last = rig.act(|app, _, _| app.command_palette_selected);
+    assert_eq!(last, top.len() - 1);
+    press(&mut rig, "tab");
+    rig.act(|app, _, cx| {
+        assert!(app.command_palette_is_open());
+        assert_ne!(app.command_palette_entries(cx), top);
+    });
+}
+
 struct Shown<'a> {
     app: Entity<PaneFlowApp>,
     cx: &'a mut VisualTestContext,

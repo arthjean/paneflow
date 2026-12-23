@@ -36,7 +36,7 @@ impl PaneFlowApp {
         let state = self.layout.model.state();
         let location = state.find_surface(surface)?;
         let ws = state.workspaces.get(location.workspace_index)?;
-        let tab = ws.tabs.get(location.tab_index?)?;
+        let tab = ws.tabs.get(location.tab_index)?;
         tab.worktree.as_ref().map(PathBuf::from)
     }
 
@@ -204,7 +204,7 @@ impl PaneFlowApp {
             TerminalView::spawned(
                 app_ws,
                 spawn,
-                definition.env.clone(),
+                &definition,
                 TerminalSurfaceProfile::Normal,
                 cx,
             )
@@ -239,14 +239,7 @@ impl PaneFlowApp {
             .or_else(|| definition.cwd.clone().map(PathBuf::from));
         let view = crate::layout_ids::assigning_surface(surface.0, || {
             cx.new(|cx| {
-                TerminalView::attach_existing(
-                    app_ws,
-                    cwd,
-                    definition.env.clone(),
-                    session.clone(),
-                    None,
-                    cx,
-                )
+                TerminalView::attach_existing(app_ws, cwd, &definition, session.clone(), None, cx)
             })
         });
         view.update(cx, |view, _| {
@@ -354,8 +347,7 @@ impl PaneFlowApp {
             .workspaces
             .iter()
             .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.root.as_ref())
-            .flat_map(paneflow_layout::Node::panes)
+            .flat_map(paneflow_layout::Tab::panes)
             .flat_map(|pane| pane.surfaces.iter())
             .filter(|surface| surface.session().is_some_and(&holds))
             .map(|surface| surface.id)

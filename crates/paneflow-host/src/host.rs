@@ -1823,7 +1823,13 @@ impl SessionHost {
             .filter(|s| !s.is_empty())
         {
             Some(shell) => shell.to_string(),
-            None => default_shell(),
+            None => {
+                let (shell, args) = default_shell();
+                if request.args.is_empty() {
+                    request.args = args;
+                }
+                shell
+            }
         };
         let cols = request.cols.filter(|c| *c > 0).unwrap_or(DEFAULT_COLS);
         let rows = request.rows.filter(|r| *r > 0).unwrap_or(DEFAULT_ROWS);

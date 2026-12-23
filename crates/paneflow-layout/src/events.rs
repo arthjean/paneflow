@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::ids::{PaneId, SurfaceId, TabId, WorkspaceId};
-use crate::model::{Node, State};
+use crate::model::{Node, State, Tab};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -13,8 +13,8 @@ pub enum Event {
     TabClosed { workspace: WorkspaceId, tab: TabId },
     TabRenamed { tab: TabId },
     TabSelected { workspace: WorkspaceId, tab: TabId },
-    PaneCreated { tab: Option<TabId>, pane: PaneId },
-    PaneClosed { tab: Option<TabId>, pane: PaneId },
+    PaneCreated { tab: TabId, pane: PaneId },
+    PaneClosed { tab: TabId, pane: PaneId },
     PaneFocused { tab: TabId, pane: PaneId },
     SurfaceCreated { pane: PaneId, surface: SurfaceId },
     SurfaceClosed { pane: PaneId, surface: SurfaceId },
@@ -58,14 +58,10 @@ fn tab_workspace(state: &State, tab: TabId) -> Option<WorkspaceId> {
     Some(state.workspaces.get(ws)?.id)
 }
 
-fn pane_owner(state: &State, pane: PaneId) -> Option<(WorkspaceId, Option<TabId>)> {
-    let location = state.find_pane(pane)?;
-    let workspace = state.workspaces.get(location.workspace_index)?;
-    let tab = location
-        .tab_index()
-        .and_then(|tab| workspace.tabs.get(tab))
-        .map(|tab| tab.id);
-    Some((workspace.id, tab))
+fn pane_owner(state: &State, pane: PaneId) -> Option<(WorkspaceId, TabId)> {
+    let (ws, tab) = state.find_pane(pane)?;
+    let workspace = state.workspaces.get(ws)?;
+    Some((workspace.id, workspace.tabs.get(tab)?.id))
 }
 
 impl Event {
@@ -92,18 +88,11 @@ impl Event {
                 tab: Some(tab),
                 ..EventScope::default()
             },
-            Self::PaneFocused { tab, pane } => EventScope {
+            Self::PaneFocused { tab, pane }
+            | Self::PaneCreated { tab, pane }
+            | Self::PaneClosed { tab, pane } => EventScope {
                 workspace: either(&|state| tab_workspace(state, tab)),
                 tab: Some(tab),
-                pane: Some(pane),
-                ..EventScope::default()
-            },
-            Self::PaneCreated { tab, pane } | Self::PaneClosed { tab, pane } => EventScope {
-                workspace: match tab {
-                    Some(tab) => either(&|state| tab_workspace(state, tab)),
-                    None => either(&|state| pane_owner(state, pane).map(|(ws, _)| ws)),
-                },
-                tab,
                 pane: Some(pane),
                 ..EventScope::default()
             },
@@ -133,7 +122,7 @@ fn surface_scope(
     let owner = pane.and_then(|pane| pane_owner(after, pane).or_else(|| pane_owner(before, pane)));
     EventScope {
         workspace: owner.map(|(workspace, _)| workspace),
-        tab: owner.and_then(|(_, tab)| tab),
+        tab: owner.map(|(_, tab)| tab),
         pane,
         surface: Some(surface),
         session: located
@@ -142,18 +131,10 @@ fn surface_scope(
     }
 }
 
-type TabEntry<'a> = (
-    WorkspaceId,
-    Option<&'a str>,
-    Option<PaneId>,
-    Option<&'a Node>,
-    Option<PaneId>,
-);
-
 struct Index<'a> {
     workspaces: BTreeMap<WorkspaceId, &'a str>,
-    tabs: BTreeMap<TabId, TabEntry<'a>>,
-    panes: BTreeMap<PaneId, Option<TabId>>,
+    tabs: BTreeMap<TabId, (WorkspaceId, &'a Tab)>,
+    panes: BTreeMap<PaneId, TabId>,
     surfaces: BTreeMap<SurfaceId, (PaneId, Option<&'a str>)>,
 }
 
@@ -167,25 +148,10 @@ fn index(state: &State) -> Index<'_> {
     for ws in &state.workspaces {
         out.workspaces.insert(ws.id, ws.title.as_str());
         for tab in &ws.tabs {
-            out.tabs.insert(
-                tab.id,
-                (
-                    ws.id,
-                    tab.name.as_deref(),
-                    tab.focused,
-                    tab.root.as_ref(),
-                    tab.zoomed,
-                ),
-            );
-            let Some(root) = &tab.root else {
-                continue;
-            };
-            for pane in root.panes() {
-                out.panes.insert(pane.id, Some(tab.id));
+            out.tabs.insert(tab.id, (ws.id, tab));
+            for pane in tab.panes() {
+                out.panes.insert(pane.id, tab.id);
             }
-        }
-        for pane in &ws.detached {
-            out.panes.insert(pane.id, None);
         }
         for pane in ws.panes() {
             for surface in &pane.surfaces {
@@ -229,12 +195,26 @@ fn same_shape(before: &Node, after: &Node) -> bool {
     }
 }
 
-fn shape_differs(before: Option<&Node>, after: Option<&Node>) -> bool {
-    match (before, after) {
-        (Some(before), Some(after)) => !same_shape(before, after),
-        (None, None) => false,
-        _ => true,
-    }
+fn arranged_alike(before: &Tab, after: &Tab) -> bool {
+    let tiled = match (&before.root, &after.root) {
+        (Some(before), Some(after)) => same_shape(before, after),
+        (None, None) => true,
+        _ => false,
+    };
+    tiled
+        && before.zoomed == after.zoomed
+        && before.floating_zoomed == after.floating_zoomed
+        && before.floating.len() == after.floating.len()
+        && before
+            .floating
+            .iter()
+            .zip(&after.floating)
+            .all(|(before, after)| {
+                before.id == after.id
+                    && before.bounds == after.bounds
+                    && before.minimized == after.minimized
+                    && same_shape(&before.root, &after.root)
+            })
 }
 
 pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
@@ -251,13 +231,13 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             Some(_) => {}
         }
     }
-    for (id, (ws, title, _, _, _)) in &new.tabs {
+    for (id, (ws, tab)) in &new.tabs {
         match old.tabs.get(id) {
             None => events.push(Event::TabCreated {
                 workspace: *ws,
                 tab: *id,
             }),
-            Some((_, previous, _, _, _)) if previous != title => {
+            Some((_, previous)) if previous.name != tab.name => {
                 events.push(Event::TabRenamed { tab: *id });
             }
             Some(_) => {}
@@ -299,7 +279,7 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             });
         }
     }
-    for (id, (ws, _, _, _, _)) in &old.tabs {
+    for (id, (ws, _)) in &old.tabs {
         if !new.tabs.contains_key(id) {
             events.push(Event::TabClosed {
                 workspace: *ws,
@@ -312,20 +292,17 @@ pub(crate) fn diff(before: &State, after: &State) -> Vec<Event> {
             events.push(Event::WorkspaceClosed { workspace: *id });
         }
     }
-    for (id, (_, _, focused, root, zoomed)) in &new.tabs {
-        let Some((_, _, old_focused, old_root, old_zoomed)) = old.tabs.get(id) else {
+    for (id, (_, tab)) in &new.tabs {
+        let Some((_, previous)) = old.tabs.get(id) else {
             continue;
         };
-        if shape_differs(*old_root, *root) || old_zoomed != zoomed {
+        if !arranged_alike(previous, tab) {
             events.push(Event::LayoutChanged { tab: *id });
         }
-        if let Some(pane) = focused
-            && old_focused != focused
+        if let Some(pane) = tab.focused
+            && previous.focused != tab.focused
         {
-            events.push(Event::PaneFocused {
-                tab: *id,
-                pane: *pane,
-            });
+            events.push(Event::PaneFocused { tab: *id, pane });
         }
     }
     let (old_shown, new_shown) = (shown(before), shown(after));

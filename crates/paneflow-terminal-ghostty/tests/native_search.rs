@@ -8,7 +8,7 @@
 ))]
 
 use paneflow_terminal_ghostty::{
-    DisplayTerminal, NativeSearchSnapshot, TerminalAppearance, WindowSize,
+    DisplayTerminal, InitialSelection, NativeSearchSnapshot, TerminalAppearance, WindowSize,
 };
 
 #[allow(
@@ -98,6 +98,42 @@ fn finds_deep_history_and_tracks_selection_through_output() {
     );
     terminal.search_select(true).unwrap();
     assert_eq!(complete(&mut terminal).selected, Some(1));
+}
+
+#[test]
+fn an_unselected_search_stays_put_until_the_first_step_reveals_the_newest_match() {
+    let mut terminal = terminal(80, 10, 10_000);
+    terminal
+        .feed(
+            format!(
+                "marker\r\n{}marker\r\n{}",
+                "filler\r\n".repeat(50),
+                "filler\r\n".repeat(50)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    terminal
+        .start_search("marker", InitialSelection::Unselected)
+        .unwrap();
+    let shown = complete(&mut terminal);
+    assert_eq!((shown.total_matches, shown.selected), (2, None));
+    assert_eq!(terminal.snapshot().unwrap().display_offset, 0);
+
+    terminal.search_select(true).unwrap();
+    let stepped = complete(&mut terminal);
+    assert_eq!(stepped.selected, Some(1));
+    let offset = i32::try_from(terminal.snapshot().unwrap().display_offset).unwrap();
+    assert_eq!(
+        stepped.selected_match.as_ref().unwrap().start.line + offset,
+        2,
+        "the match lands two rows under the top edge"
+    );
+    assert!(
+        stepped
+            .viewport_matches
+            .contains(stepped.selected_match.as_ref().unwrap())
+    );
 }
 
 #[test]

@@ -31,135 +31,6 @@ mod host_attach;
 mod program_resume_restart;
 
 const RENDER_WAKEUP_IMMEDIATELY: bool = true;
-const SEARCH_REGEX_TOGGLE_LABEL: &str = "Regular expression";
-const SEARCH_OVERLAY_WIDTH: f32 = 325.;
-const SEARCH_FIELD_MIN_WIDTH: f32 = 48.;
-const SEARCH_CONTROL_SIZE: f32 = 28.;
-
-fn search_regex_toggle(
-    active: bool,
-    ui: crate::theme::ColorPalette,
-    active_background: gpui::Hsla,
-) -> gpui::Stateful<gpui::Div> {
-    use gpui::{FontWeight, px};
-
-    use crate::ui_primitives::AccessibleControlExt;
-
-    div()
-        .id("search-regex-toggle")
-        .accessible_control(gpui::accesskit::Role::Button, SEARCH_REGEX_TOGGLE_LABEL)
-        .aria_toggled(if active {
-            gpui::accesskit::Toggled::True
-        } else {
-            gpui::accesskit::Toggled::False
-        })
-        .flex_none()
-        .px(px(4.))
-        .rounded(px(4.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if active {
-            ui.text_color
-        } else {
-            ui.text_muted_color.opacity(0.6)
-        })
-        .when(active, |toggle| toggle.bg(active_background))
-        .child(".*")
-}
-
-fn search_overlay_shell(
-    input: gpui::AnyElement,
-    regex_toggle: gpui::AnyElement,
-    status: Option<gpui::AnyElement>,
-    navigation: [gpui::AnyElement; 3],
-) -> gpui::AnyElement {
-    use gpui::px;
-
-    use crate::settings::components::with_alpha;
-    use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
-
-    let ui = crate::theme::active_palette();
-    let field = div()
-        .id("search-field")
-        .flex()
-        .items_center()
-        .flex_1()
-        .min_w(px(SEARCH_FIELD_MIN_WIDTH))
-        .text_size(px(14.))
-        .text_color(ui.text_color)
-        .child(input);
-    let divider = div()
-        .flex_none()
-        .w(px(1.))
-        .h(px(16.))
-        .bg(with_alpha(ui.overlay_tint_color, 0.12));
-    let optional_controls = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .h(px(SEARCH_CONTROL_SIZE))
-        .min_w(px(0.))
-        .flex_shrink_1()
-        .overflow_hidden()
-        .child(div().flex_none().w(px(0.)).h(px(SEARCH_CONTROL_SIZE)))
-        .child(regex_toggle)
-        .children(status)
-        .child(divider);
-    let navigation = div()
-        .flex()
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .children(navigation);
-    let overlay = squircle_skin(
-        div()
-            .id("search-overlay")
-            .occlude()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w(px(SEARCH_OVERLAY_WIDTH))
-            .min_w(px(0.))
-            .flex_shrink_1()
-            .h(px(36.))
-            .pl(px(14.))
-            .pr(px(4.))
-            .gap(px(8.)),
-        "search-overlay",
-        ROW_RADIUS,
-        None,
-        None,
-    )
-    .child(
-        crate::ui_primitives::squircle::squircle_fill_beneath_border(
-            ROW_RADIUS,
-            ui.surface_hover_color,
-            px(1.),
-            ui.divider_color,
-        ),
-    )
-    .child(crate::ui_primitives::squircle::squircle_border(
-        ROW_RADIUS,
-        px(1.),
-        ui.divider_color,
-    ))
-    .child(field)
-    .child(optional_controls)
-    .child(navigation);
-    div()
-        .absolute()
-        .top_2()
-        .left_2()
-        .right_2()
-        .flex()
-        .flex_row()
-        .justify_end()
-        .child(overlay)
-        .into_any_element()
-}
 
 #[cfg(debug_assertions)]
 pub(crate) fn probe_enabled() -> bool {
@@ -263,6 +134,8 @@ pub(super) struct ScrollbarPaging {
     pub(super) generation: u64,
 }
 
+const BACKSPACE: u8 = 0x7f;
+
 struct PathPickerSlot {
     picker: gpui::Entity<PathPicker>,
     _events: gpui::Subscription,
@@ -347,18 +220,8 @@ pub struct TerminalView {
     pub(super) search_active: bool,
     pub(super) search_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     pub(super) search_query: String,
-    pub(super) search_generation: u64,
-    pub(super) search_cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
-    pub(super) search_matches: Vec<crate::search::SearchMatch>,
-    pub(super) search_current: usize,
-    pub(super) search_regex_mode: bool,
-    pub(super) search_regex_error: Option<String>,
-    pub(super) search_truncated: bool,
-    pub(super) search_anchor_topmost: Line,
-    pub(super) search_seen_output_generation: u64,
-    pub(super) search_scan_in_flight: bool,
-    pub(super) search_refresh_dirty: bool,
-    pub(super) search_native_pending: Option<String>,
+    pub(super) search_error: Option<String>,
+    pub(super) search_native_pending: Option<(String, paneflow_terminal_ghostty::InitialSelection)>,
     pub(super) search_native_retry_scheduled: bool,
     pub(super) search_native_snapshot: Option<Arc<crate::search::NativeSearchState>>,
     pub(super) search_native_navigation_in_flight: Option<u64>,
@@ -613,25 +476,27 @@ impl TerminalView {
         )
     }
 
-    pub fn with_cwd_env_and_profile(
+    pub(crate) fn with_cwd_env_and_profile(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
         initial_size: Option<(usize, usize)>,
-        user_env: Option<std::collections::HashMap<String, String>>,
+        start: impl Into<SurfaceStart>,
         profile: TerminalSurfaceProfile,
         cx: &mut Context<Self>,
     ) -> Self {
+        let SurfaceStart { env, shell } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
                 cwd,
                 initial_size,
-                user_env,
+                user_env: env,
                 profile,
                 confine_to: None,
                 fallback_to: None,
                 space_env: None,
                 surface_id: 0,
+                shell,
             },
             SessionIntent::Create,
             None,
@@ -642,21 +507,23 @@ impl TerminalView {
     pub(crate) fn spawned(
         workspace_id: u64,
         spawn: crate::workspace::SpawnCwd,
-        user_env: Option<std::collections::HashMap<String, String>>,
+        start: impl Into<SurfaceStart>,
         profile: TerminalSurfaceProfile,
         cx: &mut Context<Self>,
     ) -> Self {
+        let SurfaceStart { env, shell } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
                 cwd: spawn.cwd,
                 initial_size: None,
-                user_env,
+                user_env: env,
                 profile,
                 confine_to: spawn.confine_to,
                 fallback_to: spawn.fallback,
                 space_env: None,
                 surface_id: 0,
+                shell,
             },
             SessionIntent::Create,
             None,
@@ -667,21 +534,23 @@ impl TerminalView {
     pub(crate) fn attach_restored(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
-        user_env: Option<std::collections::HashMap<String, String>>,
+        start: impl Into<SurfaceStart>,
         session: paneflow_config::schema::SessionId,
         cx: &mut Context<Self>,
     ) -> Self {
+        let SurfaceStart { env, shell } = start.into();
         Self::open(
             HostedLaunch {
                 workspace_id,
                 cwd,
                 initial_size: None,
-                user_env,
+                user_env: env,
                 profile: TerminalSurfaceProfile::Normal,
                 confine_to: None,
                 fallback_to: None,
                 space_env: None,
                 surface_id: 0,
+                shell,
             },
             SessionIntent::Reattach,
             Some(session),
@@ -692,7 +561,7 @@ impl TerminalView {
     pub(crate) fn attach_existing(
         workspace_id: u64,
         cwd: Option<std::path::PathBuf>,
-        user_env: Option<std::collections::HashMap<String, String>>,
+        start: impl Into<SurfaceStart>,
         session: paneflow_config::schema::SessionId,
         remote: Option<(u64, paneflow_wire::link::Link)>,
         cx: &mut Context<Self>,
@@ -701,7 +570,7 @@ impl TerminalView {
             Some((surface_id, link)) => {
                 Self::attach_remote(workspace_id, surface_id, session, link, cx)
             }
-            None => Self::attach_restored(workspace_id, cwd, user_env, session, cx),
+            None => Self::attach_restored(workspace_id, cwd, start, session, cx),
         }
     }
 
@@ -931,8 +800,9 @@ impl TerminalView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let search_input =
-            cx.new(|cx| crate::widgets::text_input::TextInput::new("", "Search", cx));
+        let search_input = cx.new(|cx| {
+            crate::widgets::text_input::TextInput::new("", "Find", cx).with_caret_trail()
+        });
         cx.observe(&search_input, |this, _input, cx| {
             this.on_search_input_changed(cx);
         })
@@ -1042,17 +912,7 @@ impl TerminalView {
             search_active: false,
             search_input,
             search_query: String::new(),
-            search_generation: 0,
-            search_cancellation: None,
-            search_matches: Vec::new(),
-            search_current: 0,
-            search_regex_mode: false,
-            search_regex_error: None,
-            search_truncated: false,
-            search_anchor_topmost: Line(0),
-            search_seen_output_generation: 0,
-            search_scan_in_flight: false,
-            search_refresh_dirty: false,
+            search_error: None,
             search_native_pending: None,
             search_native_retry_scheduled: false,
             search_native_snapshot: None,
@@ -1151,6 +1011,10 @@ impl TerminalView {
             .or_else(|| self.launch.saved_sandbox_folder().cloned())
     }
 
+    pub(crate) fn shell(&self) -> Option<String> {
+        self.launch.shell.clone()
+    }
+
     pub(crate) fn persisted_env(&self) -> Option<std::collections::HashMap<String, String>> {
         self.sandbox_request().map(|request| {
             let folder = self
@@ -1193,6 +1057,7 @@ impl TerminalView {
                 fallback_to: None,
                 space_env: None,
                 surface_id: crate::layout_ids::allocate(),
+                shell: None,
             },
             terminal,
             cx,
@@ -1214,6 +1079,27 @@ pub(crate) struct DisplayOnlyTerminals;
 #[cfg(test)]
 impl gpui::Global for DisplayOnlyTerminals {}
 
+#[derive(Clone, Default)]
+pub(crate) struct SurfaceStart {
+    pub(crate) env: Option<std::collections::HashMap<String, String>>,
+    pub(crate) shell: Option<String>,
+}
+
+impl From<Option<std::collections::HashMap<String, String>>> for SurfaceStart {
+    fn from(env: Option<std::collections::HashMap<String, String>>) -> Self {
+        Self { env, shell: None }
+    }
+}
+
+impl From<&paneflow_config::schema::SurfaceDefinition> for SurfaceStart {
+    fn from(definition: &paneflow_config::schema::SurfaceDefinition) -> Self {
+        Self {
+            env: definition.env.clone(),
+            shell: definition.shell.clone(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct HostedLaunch {
     workspace_id: u64,
@@ -1225,6 +1111,7 @@ struct HostedLaunch {
     fallback_to: Option<std::path::PathBuf>,
     space_env: Option<std::collections::HashMap<String, String>>,
     surface_id: u64,
+    shell: Option<String>,
 }
 
 impl HostedLaunch {
@@ -1279,6 +1166,7 @@ impl HostedLaunch {
     ) -> (crate::terminal::pty_session::SpawnParams, Option<String>) {
         TerminalState::resolve_spawn_launch(
             config,
+            self.shell.as_deref(),
             self.cwd.clone(),
             self.workspace_id,
             surface_id,
@@ -1674,7 +1562,6 @@ pub enum TerminalEvent {
     FontZoomChanged,
     FleetSearchRequested {
         query: String,
-        regex: bool,
     },
     ProgramNotification {
         title: String,
@@ -1745,128 +1632,6 @@ impl TerminalView {
 
         ctx
     }
-
-    fn render_search_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use gpui::{Hsla, px};
-
-        use crate::ui_primitives::AccessibleControlExt;
-
-        let ui = crate::theme::active_palette();
-
-        let regex_active = self.search_regex_mode;
-        let has_regex_error = self.search_regex_error.is_some();
-        let match_count = self.search_match_count();
-        let has_matches = match_count > 0;
-        let current_match = if has_matches {
-            self.search_current + 1
-        } else {
-            0
-        };
-
-        let (status_text, status_color) = if has_regex_error {
-            (
-                if regex_active {
-                    "Invalid regex"
-                } else {
-                    "Search failed"
-                }
-                .to_string(),
-                ui.danger_color,
-            )
-        } else if self.search_query.is_empty() {
-            (String::new(), ui.text_muted_color)
-        } else if !has_matches && self.search_scan_in_flight {
-            ("Searching...".to_string(), ui.text_muted_color)
-        } else if !has_matches && self.search_truncated {
-            ("Search incomplete".to_string(), ui.text_muted_color)
-        } else if !has_matches {
-            ("No results".to_string(), ui.text_muted_color)
-        } else if self.search_truncated {
-            (
-                format!("{current_match}/{match_count}+"),
-                ui.text_muted_color,
-            )
-        } else {
-            (
-                format!("{current_match}/{match_count}"),
-                ui.text_muted_color,
-            )
-        };
-
-        let button_hover = crate::app::constants::sidebar_tab_hover_background();
-        let icon_hover = crate::app::constants::icon_button_background();
-
-        let icon_btn =
-            move |id: &'static str, label: &'static str, icon: &'static str, color: Hsla| {
-                crate::ui_primitives::icon_button_frame(
-                    div()
-                        .id(id)
-                        .accessible_control(gpui::accesskit::Role::Button, label),
-                    gpui::size(px(28.), px(28.)),
-                    icon_hover,
-                    false,
-                )
-                .child(
-                    gpui::svg()
-                        .path(icon)
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(color),
-                )
-            };
-        let nav_color = if has_matches {
-            ui.text_muted_color
-        } else {
-            ui.text_muted_color.opacity(0.35)
-        };
-
-        let prev_btn = icon_btn(
-            "search-prev",
-            "Previous match",
-            "icons/chevron_up.svg",
-            nav_color,
-        )
-        .on_pointer_press(cx.listener(|this, _, _window, cx| this.search_prev(cx)));
-        let next_btn = icon_btn(
-            "search-next",
-            "Next match",
-            "icons/chevron_down.svg",
-            nav_color,
-        )
-        .on_pointer_press(cx.listener(|this, _, _window, cx| this.search_next(cx)));
-        let close_btn = icon_btn(
-            "search-close",
-            "Close search",
-            "icons/close.svg",
-            ui.text_muted_color,
-        )
-        .on_pointer_press(cx.listener(|this, _, window, cx| {
-            this.dismiss_search(cx);
-            this.focus_handle.clone().focus(window, cx);
-        }));
-        let regex_toggle = search_regex_toggle(regex_active, ui, button_hover)
-            .on_pointer_press(cx.listener(|this, _, _window, cx| this.toggle_search_regex(cx)));
-
-        let status = (!status_text.is_empty()).then(|| {
-            div()
-                .id("search-status")
-                .flex_none()
-                .text_size(px(13.))
-                .text_color(status_color)
-                .child(status_text.clone())
-                .into_any_element()
-        });
-        search_overlay_shell(
-            self.search_input.clone().into_any_element(),
-            regex_toggle.into_any_element(),
-            status,
-            [
-                prev_btn.into_any_element(),
-                next_btn.into_any_element(),
-                close_btn.into_any_element(),
-            ],
-        )
-    }
 }
 
 impl TerminalView {
@@ -1874,15 +1639,14 @@ impl TerminalView {
         if self.terminal.remote {
             return;
         }
-        if let Some(slot) = &self.path_picker {
-            let focus = slot.picker.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
+        if self.path_picker.is_some() {
             return;
         }
         let cwd = self.terminal.current_cwd.clone();
+        let line = self.text_before_cursor();
         let quoting = self.terminal.shell_quoting;
         let anchor = self.cursor_cell_bounds();
-        let picker = cx.new(|cx| PathPicker::new(cwd, quoting, anchor, window, cx));
+        let picker = cx.new(|cx| PathPicker::new(cwd, &line, quoting, anchor, window, cx));
         let events = cx.subscribe_in(&picker, window, Self::handle_path_picker_event);
         let focus = picker.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1909,15 +1673,59 @@ impl TerminalView {
         }
         self.path_picker = None;
         match event {
-            PathPickerEvent::Picked(text) => {
+            PathPickerEvent::Picked(insertion) => {
                 self.terminal.claim_terminal();
-                self.write_paste_text(text);
+                if insertion.erased > 0 {
+                    self.terminal
+                        .write_to_pty(vec![BACKSPACE; insertion.erased]);
+                }
+                if !insertion.text.is_empty() {
+                    self.write_paste_text(&insertion.text);
+                }
+                self.focus_handle.focus(window, cx);
+            }
+            PathPickerEvent::Refused => {
+                cx.emit(TerminalEvent::Notice(
+                    "Can't insert a path with control characters in its name".to_owned(),
+                ));
                 self.focus_handle.focus(window, cx);
             }
             PathPickerEvent::Dismissed { refocus: true } => self.focus_handle.focus(window, cx),
             PathPickerEvent::Dismissed { refocus: false } => {}
         }
         cx.notify();
+    }
+
+    fn text_before_cursor(&self) -> String {
+        let backend = self.terminal.session_backend();
+        let metrics = backend.grid_metrics();
+        let cursor = metrics.cursor;
+        let mut before: String = match backend.line_text_at(cursor) {
+            Some(line) => line
+                .text
+                .chars()
+                .zip(line.char_to_column)
+                .take_while(|(_, column)| *column < cursor.column.0)
+                .map(|(ch, _)| ch)
+                .collect(),
+            None => return String::new(),
+        };
+        let mut row = cursor.line.0;
+        while !before.contains(char::is_whitespace) && row > metrics.topmost_line.0 {
+            row -= 1;
+            let filled = backend
+                .line_text_at(Point {
+                    line: Line(row),
+                    ..cursor
+                })
+                .map(|line| line.text)
+                .filter(|text| !text.ends_with(char::is_whitespace));
+            let Some(filled) = filled else {
+                break;
+            };
+            before.insert_str(0, &filled);
+        }
+        before
     }
 
     fn cursor_cell_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
@@ -2181,6 +1989,7 @@ impl Render for TerminalView {
             let focus_handle = self.focus_handle.clone();
             let focus_in = cx.on_focus_in(&focus_handle, window, |view, _window, cx| {
                 view.apply_terminal_focus(true);
+                view.follow_search(cx);
                 cx.notify();
             });
             let focus_out = cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
@@ -2238,7 +2047,7 @@ impl Render for TerminalView {
             });
         }
 
-        let search_match_rects = if self.search_active && !self.search_regex_mode {
+        let search_match_rects = if self.search_active {
             self.search_native_snapshot
                 .as_ref()
                 .map(|state| {
@@ -2255,16 +2064,6 @@ impl Render for TerminalView {
                         .collect()
                 })
                 .unwrap_or_default()
-        } else if self.search_active && !self.search_matches.is_empty() {
-            self.search_matches
-                .iter()
-                .enumerate()
-                .map(|(i, m)| SearchHighlight {
-                    start: m.start,
-                    end: m.end,
-                    is_active: i == self.search_current,
-                })
-                .collect()
         } else {
             Vec::new()
         };
@@ -2272,17 +2071,11 @@ impl Render for TerminalView {
         let alt_screen = terminal_mode.contains(Modes::ALT_SCREEN);
         let cursor_visible = self.cursor_visible || alt_screen;
 
-        let search_rail_lines: Arc<[usize]> = if self.search_active && !self.search_regex_mode {
+        let search_rail_lines: Arc<[usize]> = if self.search_active {
             self.search_native_snapshot
                 .as_ref()
                 .map(|state| state.rail_offsets.clone())
                 .unwrap_or_default()
-        } else if self.search_active && !self.search_matches.is_empty() {
-            let bottom = backend.bottommost_line();
-            self.search_matches
-                .iter()
-                .map(|m| bottom.0.saturating_sub(m.start.line.0).max(0) as usize)
-                .collect()
         } else {
             Arc::default()
         };
@@ -2330,6 +2123,7 @@ impl Render for TerminalView {
             keystroke_at,
         )
         .with_copy_flash(copy_flash)
+        .with_search_dim(self.search_active && !self.search_query.is_empty())
         .with_pointer_hitbox(self.pointer_hitbox.clone())
         .with_painted_rows(self.painted_rows.clone());
 
@@ -2383,22 +2177,16 @@ impl Render for TerminalView {
                 this.jump_to_prompt(false, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::ToggleSearch, window, cx| {
-                this.toggle_search(window, cx);
+                this.open_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::DismissSearch, window, cx| {
-                this.dismiss_search(cx);
-                this.focus_handle.clone().focus(window, cx);
+                this.close_search(window, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::ToggleSearchRegex, _window, cx| {
-                    this.toggle_search_regex(cx);
-                }),
-            )
             .on_action(cx.listener(|this, _: &crate::SearchNext, _window, cx| {
-                this.search_next(cx);
+                this.search_newer(cx);
             }))
             .on_action(cx.listener(|this, _: &crate::SearchPrev, _window, cx| {
-                this.search_prev(cx);
+                this.search_older(cx);
             }))
             .on_action(
                 cx.listener(|this, _: &crate::FontSizeIncrease, _window, cx| {
@@ -2434,7 +2222,7 @@ impl Render for TerminalView {
             .child(terminal_body);
 
         if search_active {
-            el = el.child(self.render_search_overlay(cx));
+            el = el.child(self.render_find_bar(cx));
         }
 
         if let Some(bar) = self.render_host_link_bar(crate::theme::active_palette(), cx) {
@@ -2564,6 +2352,7 @@ mod tests {
             confine_to: None,
             fallback_to: None,
             surface_id: 1,
+            shell: None,
             space_env: Some(std::collections::HashMap::from([
                 (
                     "CLAUDE_CONFIG_DIR".to_string(),
@@ -2587,30 +2376,6 @@ mod tests {
             ..launch
         };
         assert_eq!(bare.launch_env(), None);
-    }
-
-    fn a11y_node(element: &gpui::Stateful<gpui::Div>) -> gpui::accesskit::Node {
-        use gpui::Element as _;
-        let mut node =
-            gpui::accesskit::Node::new(element.a11y_role().expect("the control exposes a role"));
-        element.write_a11y_info(&mut node);
-        node
-    }
-
-    #[test]
-    fn the_regex_toggle_is_always_rendered_with_its_pressed_state() {
-        use gpui::Element as _;
-        let ui = crate::theme::active_palette();
-        for (active, expected) in [
-            (true, gpui::accesskit::Toggled::True),
-            (false, gpui::accesskit::Toggled::False),
-        ] {
-            let toggle = search_regex_toggle(active, ui, ui.surface_hover_color);
-            assert_eq!(toggle.a11y_role(), Some(gpui::accesskit::Role::Button));
-            let node = a11y_node(&toggle);
-            assert_eq!(node.label(), Some(SEARCH_REGEX_TOGGLE_LABEL));
-            assert_eq!(node.toggled(), Some(expected));
-        }
     }
 
     #[test]
@@ -5696,55 +5461,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn moving_to_a_search_match_during_a_glide_lands_there_and_a_missing_match_lets_it_glide(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_search_without_a_match_lets_a_glide_finish(cx: &mut gpui::TestAppContext) {
         let (terminal, cx) = scrolled_history_terminal(cx);
         use_policy(&terminal, cx, paneflow_scroll::Platform::LinuxX11);
         let start = published(&terminal, cx).display_offset;
         notch_at(&terminal, cx, 0, 3.0);
         frame_at(&terminal, cx, FRAME_US);
         terminal.update(cx, |view, cx| {
-            view.search_regex_mode = true;
-            view.search_matches = Vec::new();
-            view.search_next(cx);
-            view.search_prev(cx);
+            view.search_newer(cx);
+            view.search_older(cx);
         });
         assert!(is_moving(&terminal, cx), "no match: the glide continues");
         frames_until_rest(&terminal, cx, 2 * FRAME_US);
         assert_eq!(published(&terminal, cx).display_offset, start + 3);
-
-        notch_at(&terminal, cx, 10_000_000, 3.0);
-        frame_at(&terminal, cx, 10_000_000 + FRAME_US);
-        assert!(is_moving(&terminal, cx));
-        let metrics =
-            terminal.read_with(cx, |view, _| view.terminal.session_backend().grid_metrics());
-        let line = metrics.bottommost_line.0 - 120;
-        let found = crate::search::SearchMatch {
-            start: crate::terminal::types::Point {
-                line: crate::terminal::types::Line(line),
-                column: crate::terminal::types::Column(0),
-            },
-            end: crate::terminal::types::Point {
-                line: crate::terminal::types::Line(line),
-                column: crate::terminal::types::Column(3),
-            },
-        };
-        terminal.update(cx, |view, cx| {
-            view.search_matches = vec![found.clone(), found];
-            view.search_current = 0;
-            view.search_next(cx);
-        });
-        assert!(!is_moving(&terminal, cx), "the match lands the glide");
-        assert!(!requests_a_frame(&terminal, cx, 10_000_000 + 2 * FRAME_US));
-        eventually(cx, 120, |cx| published(&terminal, cx).display_offset);
-        notch_at(&terminal, cx, 20_000_000, 3.0);
-        frames_until_rest(&terminal, cx, 20_000_000 + FRAME_US);
-        assert_eq!(
-            published(&terminal, cx).display_offset,
-            123,
-            "the next glide starts from the match"
-        );
     }
 
     #[gpui::test]
@@ -5758,9 +5487,11 @@ mod tests {
         eventually(cx, true, |cx| published(&terminal, cx).history > 250);
         terminal.update(cx, |view, cx| {
             view.search_active = true;
-            view.search_regex_mode = false;
             view.search_query = "needle".into();
-            view.search_native_pending = Some("needle".into());
+            view.search_native_pending = Some((
+                "needle".into(),
+                paneflow_terminal_ghostty::InitialSelection::Newest,
+            ));
             view.sync_search_with_terminal(cx);
         });
         eventually(cx, 1, |cx| {
@@ -5775,7 +5506,7 @@ mod tests {
         notch_at(&terminal, cx, 0, 3.0);
         frame_at(&terminal, cx, FRAME_US);
         assert!(is_moving(&terminal, cx));
-        terminal.update(cx, |view, cx| view.search_next(cx));
+        terminal.update(cx, |view, cx| view.search_newer(cx));
         assert!(!is_moving(&terminal, cx), "navigation lands the glide");
         assert!(!requests_a_frame(&terminal, cx, 2 * FRAME_US));
         eventually(cx, true, |cx| published(&terminal, cx).display_offset > 100);
@@ -6501,11 +6232,157 @@ mod tests {
             "the shortcut opens and focuses the search field"
         );
 
+        focus_terminal(&terminal, cx);
         cx.simulate_keystrokes("ctrl-shift-f");
         assert!(
-            !terminal.read_with(cx, |view, _| view.search_active),
-            "a Terminal shortcut still fires from inside the search field"
+            cx.update(|window, cx| {
+                let view = terminal.read(cx);
+                view.search_active && view.search_input.read(cx).focus_handle.is_focused(window)
+            }),
+            "the shortcut goes back to the open field instead of closing it"
         );
+    }
+
+    fn type_in_the_find_field(
+        terminal: &Entity<TerminalView>,
+        text: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.dispatch_action(crate::ToggleSearch);
+        cx.simulate_input(text);
+        eventually(cx, true, |cx| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            terminal.read_with(cx, |view, _| {
+                view.search_native_snapshot
+                    .as_ref()
+                    .is_some_and(|state| state.query == view.search_query && state.complete)
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn the_find_text_survives_closing_and_closing_keeps_the_viewport(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, cx) = scrolled_history_terminal(cx);
+        terminal.update(cx, |view, _| {
+            view.terminal.write_output(b"needle\r\n");
+            view.terminal
+                .write_output("after\r\n".repeat(400).as_bytes());
+        });
+        eventually(cx, true, |cx| published(&terminal, cx).history > 250);
+        focus_terminal(&terminal, cx);
+        type_in_the_find_field(&terminal, "needle", cx);
+        eventually(cx, true, |cx| published(&terminal, cx).display_offset > 100);
+        assert_eq!(
+            terminal.read_with(cx, |view, _| view.search_count_text()),
+            Some("1/1".to_owned())
+        );
+        let found_at = published(&terminal, cx).display_offset;
+
+        cx.dispatch_action(crate::DismissSearch);
+        cx.run_until_parked();
+        assert_eq!(published(&terminal, cx).display_offset, found_at);
+        assert!(cx.update(|window, cx| {
+            let view = terminal.read(cx);
+            !view.search_active && view.focus_handle.is_focused(window)
+        }));
+
+        back_to_live_bottom(&terminal, cx);
+        eventually(cx, 0, |cx| published(&terminal, cx).display_offset);
+        cx.dispatch_action(crate::ToggleSearch);
+        eventually(cx, Some("1/1".to_owned()), |cx| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            terminal.read_with(cx, |view, _| view.search_count_text())
+        });
+        assert_eq!(
+            terminal.read_with(cx, |view, cx| view.search_input.read(cx).value()),
+            "needle"
+        );
+        assert_eq!(
+            published(&terminal, cx).display_offset,
+            0,
+            "opening the bar again does not move the terminal"
+        );
+    }
+
+    #[gpui::test]
+    fn an_open_find_bar_leaves_the_keyboard_to_a_focused_terminal(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        cx.update(|_window, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "enter",
+                crate::SearchPrev,
+                Some("SearchField"),
+            )]);
+        });
+        focus_terminal(&terminal, cx);
+        type_in_the_find_field(&terminal, "nothing-has-this", cx);
+        assert_eq!(
+            terminal.read_with(cx, |view, _| view.search_count_text()),
+            Some("0/0".to_owned())
+        );
+        let in_field = cx.update(|window, _| window.context_stack());
+        assert!(
+            in_field
+                .iter()
+                .any(|context| context.contains("SearchField"))
+        );
+
+        focus_terminal(&terminal, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let in_terminal = cx.update(|window, _| window.context_stack());
+        assert!(terminal.read_with(cx, |view, _| view.search_active));
+        assert!(in_terminal.iter().any(|context| context.contains("Search")));
+        assert!(
+            !in_terminal
+                .iter()
+                .any(|context| context.contains("SearchField")),
+            "Enter belongs to the shell again"
+        );
+    }
+
+    #[gpui::test]
+    fn a_find_text_dims_the_terminal_until_the_bar_closes(cx: &mut gpui::TestAppContext) {
+        use crate::terminal::element::{PaintStep, take_paint_steps};
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        let dimmed = |cx: &mut gpui::VisualTestContext| {
+            terminal.update(cx, |_, cx| cx.notify());
+            take_paint_steps();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let steps = take_paint_steps();
+            let at = |step| steps.iter().rposition(|painted| *painted == step);
+            assert!(at(PaintStep::Glyphs).is_some());
+            at(PaintStep::SearchDim) > at(PaintStep::Glyphs)
+        };
+        focus_terminal(&terminal, cx);
+        cx.dispatch_action(crate::ToggleSearch);
+        assert!(!dimmed(cx), "an empty field leaves the terminal as it is");
+        cx.simulate_input("z");
+        assert!(dimmed(cx), "one letter dims it, even without a match");
+        cx.dispatch_action(crate::DismissSearch);
+        assert!(!dimmed(cx));
+    }
+
+    #[gpui::test]
+    fn the_find_bar_moves_to_the_terminal_that_takes_the_focus(cx: &mut gpui::TestAppContext) {
+        let (first, _first_host, cx) = hosted_terminal(cx);
+        focus_terminal(&first, cx);
+        type_in_the_find_field(&first, "needle", cx);
+
+        let (second, _second_host, cx) = hosted_terminal(cx);
+        assert!(!second.read_with(cx, |view, _| view.search_active));
+        focus_terminal(&second, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        assert!(!first.read_with(cx, |view, _| view.search_active));
+        assert!(cx.update(|window, cx| {
+            let view = second.read(cx);
+            view.search_active
+                && view.search_input.read(cx).value() == "needle"
+                && view.focus_handle.is_focused(window)
+        }));
     }
 
     #[gpui::test]
@@ -7703,7 +7580,7 @@ mod tests {
                 "filler\r\n".repeat(1_000),
             );
             view.terminal.write_output(text.as_bytes());
-            view.arm_search("offscreen-marker", false, cx);
+            view.arm_search("offscreen-marker", cx);
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -7713,7 +7590,11 @@ mod tests {
                 window.simulate_next_frame(cx);
             });
             if terminal.read_with(cx, |view, _| {
-                view.search_match_count() == 3 && !view.search_scan_in_flight
+                view.search_match_count() == 3
+                    && view
+                        .search_native_snapshot
+                        .as_ref()
+                        .is_some_and(|state| state.complete)
             }) {
                 break;
             }
@@ -7723,8 +7604,8 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        for expected in [1, 0, 2] {
-            terminal.update(cx, |view, cx| view.search_prev(cx));
+        for expected in [2, 3, 1] {
+            terminal.update(cx, |view, cx| view.search_older(cx));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 cx.run_until_parked();
@@ -7745,7 +7626,7 @@ mod tests {
             }
             terminal.read_with(cx, |view, _| {
                 assert_eq!(view.search_match_count(), 3);
-                assert_eq!(view.search_current, expected);
+                assert_eq!(view.search_position(), expected);
                 let search = view.search_native_snapshot.as_ref().unwrap();
                 let selected = search.selected_match.as_ref().unwrap();
                 assert!(
@@ -7770,11 +7651,10 @@ mod tests {
                 .write_output("marker\r\n".repeat(30).as_bytes());
             view.search_active = true;
             view.search_query = "marker".into();
-            assert!(
-                view.terminal
-                    .session_backend()
-                    .set_native_search("marker".into())
-            );
+            assert!(view.terminal.session_backend().set_native_search(
+                "marker".into(),
+                paneflow_terminal_ghostty::InitialSelection::Newest
+            ));
             cx.notify();
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -7793,9 +7673,9 @@ mod tests {
         terminal.update(cx, |view, cx| {
             for previous in [true, true, true, false, true, false] {
                 if previous {
-                    view.search_prev(cx);
+                    view.search_older(cx);
                 } else {
-                    view.search_next(cx);
+                    view.search_newer(cx);
                 }
             }
             assert!(view.search_native_navigation_in_flight.is_some());
@@ -7822,45 +7702,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         terminal.read_with(cx, |view, _| {
-            assert_eq!(view.search_current, 27);
+            assert_eq!(view.search_position(), 3);
             assert_eq!(view.search_match_count(), 30);
         });
-    }
-
-    #[gpui::test]
-    fn search_highlighting_notifies_the_terminal_view(cx: &mut gpui::TestAppContext) {
-        let (terminal, _host, cx) = hosted_terminal(cx);
-        terminal.update(cx, |view, _cx| {
-            view.search_active = true;
-            view.search_regex_mode = true;
-            view.search_query = "paneflow".into();
-            view.search_matches = vec![
-                crate::search::SearchMatch {
-                    start: Point::new(0, 0),
-                    end: Point::new(0, 7),
-                },
-                crate::search::SearchMatch {
-                    start: Point::new(1, 0),
-                    end: Point::new(1, 7),
-                },
-            ];
-            view.search_current = 0;
-        });
-        let probe = watch_notifications(&terminal, cx);
-        probe.reset();
-
-        terminal.update(cx, |view, cx| view.search_next(cx));
-        cx.run_until_parked();
-
-        assert_eq!(
-            terminal.read_with(cx, |view, _| view.search_current),
-            1,
-            "search highlighting: the active match must advance"
-        );
-        assert!(
-            probe.hits() > 0,
-            "search highlighting: the terminal view must notify itself"
-        );
     }
 
     #[gpui::test]
@@ -8009,6 +7853,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_picked_path_erases_the_typed_word_then_types_the_path(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal_built_by(cx, |workspace, cx| {
+            let (state, _pending) = TerminalState::new_pending(80, 24);
+            TerminalView::from_state_for_test(workspace, state, cx)
+        });
+        open_path_picker(&terminal, cx);
+
+        terminal.update(cx, |view, cx| {
+            let picker = view.path_picker.as_ref().map(|slot| slot.picker.clone());
+            picker.expect("open picker").update(cx, |_, cx| {
+                cx.emit(PathPickerEvent::Picked(
+                    crate::terminal::path_picker::Insertion {
+                        erased: 2,
+                        text: "'my docs/'".to_owned(),
+                    },
+                ));
+            });
+        });
+        cx.run_until_parked();
+
+        terminal.read_with(cx, |view, _| {
+            assert_eq!(view.terminal.queued_input_text(), "\u{7f}\u{7f}'my docs/'");
+        });
+    }
+
+    #[gpui::test]
+    fn the_path_picker_shortcut_closes_an_open_picker(cx: &mut gpui::TestAppContext) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-shift-i",
+                crate::InsertPath,
+                Some("Terminal"),
+            )]);
+        });
+        open_path_picker(&terminal, cx);
+
+        cx.simulate_keystrokes("ctrl-shift-i");
+        cx.run_until_parked();
+
+        terminal.read_with(cx, |view, _| assert!(view.path_picker.is_none()));
+        cx.update(|window, cx| {
+            assert!(terminal.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn the_text_before_the_cursor_follows_a_line_wrapped_by_the_terminal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (terminal, _host, cx) = hosted_terminal(cx);
+        let (columns, _) = requested_grid(&terminal, cx);
+        let typed = format!("$ cat {}", "a".repeat(columns));
+        terminal.update(cx, |view, _| {
+            view.terminal
+                .write_output(format!("done\r\n{typed}").as_bytes());
+        });
+        settle_until(cx, "the text before the cursor", |cx| {
+            terminal.update(cx, |view, _| {
+                view.terminal.process_backend_wakeup();
+                view.text_before_cursor() == typed
+            })
+        });
+    }
+
+    #[gpui::test]
     fn moving_the_focus_away_closes_the_path_picker(cx: &mut gpui::TestAppContext) {
         let (terminal, _host, cx) = hosted_terminal(cx);
         open_path_picker(&terminal, cx);
@@ -8039,17 +7949,19 @@ mod tests {
         assert!(resolve_cursor_visible(M::TerminalControlled, false, false));
     }
 
-    struct SearchOverlayHarness {
+    use crate::terminal::find_bar::{FindBarParts, find_bar_placement, find_bar_shell};
+
+    struct FindBarHarness {
         width: f32,
     }
 
-    impl Render for SearchOverlayHarness {
+    impl Render for FindBarHarness {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             use gpui::px;
             let square = |name: &'static str| {
                 div()
                     .flex_none()
-                    .size(px(28.))
+                    .size(px(24.))
                     .debug_selector(move || name.into())
                     .into_any_element()
             };
@@ -8059,34 +7971,36 @@ mod tests {
                     .w(px(self.width))
                     .h(px(120.))
                     .debug_selector(|| "pane".into())
-                    .child(search_overlay_shell(
-                        div()
-                            .w_full()
-                            .h(px(20.))
-                            .debug_selector(|| "input".into())
-                            .into_any_element(),
-                        square("regex"),
-                        Some(
-                            div()
-                                .flex_none()
-                                .w(px(34.))
-                                .h(px(16.))
-                                .debug_selector(|| "status".into())
+                    .child(find_bar_placement(find_bar_shell(
+                        FindBarParts {
+                            input: div()
+                                .w_full()
+                                .h(px(20.))
+                                .debug_selector(|| "input".into())
                                 .into_any_element(),
-                        ),
-                        [square("previous"), square("next"), square("close")],
-                    )),
+                            count: Some(
+                                div()
+                                    .flex_none()
+                                    .w(px(34.))
+                                    .h(px(16.))
+                                    .debug_selector(|| "count".into())
+                                    .into_any_element(),
+                            ),
+                            buttons: [square("previous"), square("next"), square("close")],
+                        },
+                        crate::theme::active_palette(),
+                    ))),
             )
         }
     }
 
     #[gpui::test]
-    fn the_search_overlay_keeps_its_field_and_buttons_inside_a_narrow_pane(
+    fn the_find_bar_keeps_its_field_and_buttons_inside_a_narrow_pane(
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::px;
         for width in [190.0, 200.0, 210.0, 260.0, 600.0] {
-            let (_view, cx) = cx.add_window_view(move |_, _| SearchOverlayHarness { width });
+            let (_view, cx) = cx.add_window_view(move |_, _| FindBarHarness { width });
             cx.simulate_resize(gpui::size(px(800.), px(300.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let mut bounds = |name: &'static str| {
@@ -8108,21 +8022,17 @@ mod tests {
                 "at {width} px the query field is only {:?} wide",
                 input.size.width
             );
-            for extra in ["regex", "status"] {
-                let item = bounds(extra);
-                let in_row = item.top() < close.bottom();
-                assert!(
-                    !in_row || (item.left() >= input.right() && item.right() <= close.left()),
-                    "at {width} px the {extra} control overlaps the field or the buttons: {item:?}"
-                );
-            }
+            let count = bounds("count");
+            assert!(
+                count.top() >= close.bottom()
+                    || (count.left() >= input.right() && count.right() <= close.left()),
+                "at {width} px the count overlaps the field or the buttons: {count:?}"
+            );
             if width >= 600.0 {
-                assert_eq!(
-                    input.left() - pane.left(),
-                    pane.size.width - px(8. + 325.) + px(14.)
-                );
+                assert_eq!(pane.right() - close.right(), px(16. + 6.));
+                assert_eq!(close.top() - pane.top(), px(10. + 6.));
                 assert!(
-                    bounds("status").top() < close.bottom(),
+                    count.top() < close.bottom(),
                     "a wide pane shows the match count"
                 );
             }

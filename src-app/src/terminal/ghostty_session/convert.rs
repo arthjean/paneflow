@@ -13,7 +13,6 @@ pub(super) fn search_result_from_ghostty(
             })
             .collect(),
         regex_error: result.regex_error,
-        truncated: result.truncated,
     }
 }
 

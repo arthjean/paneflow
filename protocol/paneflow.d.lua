@@ -756,7 +756,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, detach, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -1541,7 +1541,7 @@ paneflow.workspace = {}
 ---@field event_scope "workspace"|"all"
 ---@field workspace_ids? integer[]
 
----Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection.
+---Send this client the structural events of one workspace until it closes, including view changes, and workspaces_changed. Attachments survive a resumed connection.
 ---@param params paneflow.workspace.attach.params
 ---@return paneflow.workspace.attach.result? result
 ---@return string? message
@@ -1609,21 +1609,6 @@ paneflow.workspace.create = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.workspace.current = function(params) end
-
----@class paneflow.workspace.detached.params
----@field workspace_id integer The workspace's stable id, as workspace.list gives it
-
----@class paneflow.workspace.detached.result
----@field panes table[]
----@field revision integer
----@field workspace_id integer
-
----Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found.
----@param params paneflow.workspace.detached.params
----@return paneflow.workspace.detached.result? result
----@return string? message
----@return integer? code
-paneflow.workspace.detached = function(params) end
 
 ---@class paneflow.workspace.list.params
 
@@ -1696,7 +1681,7 @@ paneflow.workspace.up = function(params) end
 ---@field title string
 ---@field workspace_id integer
 
----Return one workspace's view: its tabs, split trees, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.
+---Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.
 ---@param params paneflow.workspace.view.params
 ---@return paneflow.workspace.view.result? result
 ---@return string? message

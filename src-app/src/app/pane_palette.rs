@@ -55,11 +55,13 @@ pub(crate) enum PresetSource {
     Shell,
     Agent(AgentLaunch),
     Custom(ButtonCommand),
+    Listed(paneflow_config::schema::Shell),
 }
 
 pub(crate) enum PresetIcon {
     Path(SharedString),
     Agent(crate::agent_launcher::TerminalAgent),
+    Shell(crate::app::shells::ShellIcon),
 }
 
 const PRESET_ICON_SIZE: f32 = 14.;
@@ -80,12 +82,18 @@ impl Preset {
             } else {
                 SharedString::from(button.icon.clone())
             }),
+            PresetSource::Listed(shell) => {
+                PresetIcon::Shell(crate::app::shells::ShellIcon::of(shell))
+            }
         }
     }
 
     pub(crate) fn menu_glyph(&self) -> MenuGlyph {
         match self.icon() {
             PresetIcon::Path(path) => MenuGlyph::Icon(path),
+            PresetIcon::Shell(icon) => {
+                MenuGlyph::Element(std::rc::Rc::new(move || icon.render(PRESET_ICON_SIZE)))
+            }
             PresetIcon::Agent(agent) => MenuGlyph::Element(std::rc::Rc::new(move || {
                 let light = crate::theme::active_palette().background.l > 0.5;
                 crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), light)
@@ -102,7 +110,7 @@ impl Preset {
 
     fn command(&self, config: &PaneFlowConfig) -> Option<String> {
         match &self.source {
-            PresetSource::Shell => None,
+            PresetSource::Shell | PresetSource::Listed(_) => None,
             PresetSource::Agent(launch) => Some(launch.launch_command(config)),
             PresetSource::Custom(button) => Some(button.command.clone()),
         }
@@ -115,6 +123,24 @@ impl Preset {
         match &self.source {
             PresetSource::Agent(launch) => launch.launch_env(config),
             _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn is_listed_shell(&self) -> bool {
+        matches!(self.source, PresetSource::Listed(_))
+    }
+
+    pub(crate) fn admin_shell(&self) -> Option<&paneflow_config::schema::Shell> {
+        match &self.source {
+            PresetSource::Listed(shell) if shell.admin => Some(shell),
+            _ => None,
+        }
+    }
+
+    fn shell(&self) -> Option<String> {
+        match &self.source {
+            PresetSource::Listed(shell) => Some(shell.id.clone()),
+            _ => None,
         }
     }
 
@@ -141,6 +167,7 @@ pub(crate) struct PresetLaunch {
     pub(crate) profile: TerminalSurfaceProfile,
     pub(crate) command: Option<String>,
     pub(crate) env: Option<std::collections::HashMap<String, String>>,
+    pub(crate) shell: Option<String>,
 }
 
 pub(crate) struct NewBranchDraft {
@@ -178,6 +205,7 @@ impl PaneFlowApp {
             profile: preset.profile(),
             command: preset.command(&self.cached_config),
             env,
+            shell: preset.shell(),
         })
     }
 
@@ -203,6 +231,19 @@ impl PaneFlowApp {
         presets
     }
 
+    pub(crate) fn new_tab_presets(&self, ws_idx: usize) -> Vec<Preset> {
+        let mut presets = self.pane_palette_presets(ws_idx);
+        presets.extend(
+            crate::terminal::shell::available_shells(&self.cached_config)
+                .into_iter()
+                .map(|shell| Preset {
+                    label: shell.name.clone(),
+                    source: PresetSource::Listed(shell),
+                }),
+        );
+        presets
+    }
+
     fn pane_palette_ws_idx(&self) -> Option<usize> {
         let ws_id = self.pane_palette.as_ref()?.ws_id;
         self.workspaces.iter().position(|ws| ws.id == ws_id)
@@ -217,7 +258,7 @@ impl PaneFlowApp {
         };
         let ws = &self.workspaces[ws_idx];
         let tab = ws.active_tab();
-        if tab.root.is_some() || tab.saved_layout.is_some() {
+        if tab.has_panes() {
             return;
         }
         let ws_id = ws.id;
@@ -251,7 +292,7 @@ impl PaneFlowApp {
             return false;
         };
         let tab = ws.active_tab();
-        tab.root.is_none() && self.pane_palette.as_ref().is_some_and(|palette| {
+        !tab.has_panes() && self.pane_palette.as_ref().is_some_and(|palette| {
             palette.ws_id == ws.id
                 && matches!(palette.placement, PalettePlacement::Tab { tab_id } if tab_id == tab.id)
         })
@@ -268,7 +309,7 @@ impl PaneFlowApp {
             .iter()
             .find(|ws| ws.id == palette.ws_id)
             .is_some_and(|ws| match ws.tabs() {
-                [tab] => tab.id == *tab_id && tab.root.is_none(),
+                [tab] => tab.id == *tab_id && !tab.has_panes(),
                 _ => false,
             })
     }
@@ -313,14 +354,8 @@ impl PaneFlowApp {
         };
         let ws_id = palette.ws_id;
         let visible = target.upgrade().is_some_and(|target| {
-            self.active_workspace().is_some_and(|ws| {
-                ws.id == ws_id
-                    && ws
-                        .active_tab()
-                        .root
-                        .as_ref()
-                        .is_some_and(|root| root.contains_leaf(&target))
-            })
+            self.active_workspace()
+                .is_some_and(|ws| ws.id == ws_id && ws.active_tab().shows_pane(&target))
         });
         if !visible {
             self.pane_palette = None;
@@ -414,6 +449,7 @@ impl PaneFlowApp {
             profile,
             command,
             env,
+            shell,
         } = match self.launch_preset(&preset) {
             Ok(launch) => launch,
             Err(message) => {
@@ -438,6 +474,7 @@ impl PaneFlowApp {
             command,
             env,
             cwd: rebound_cwd,
+            shell,
         };
         let placement = match self.pane_palette.as_ref() {
             Some(palette) => match &palette.placement {
@@ -539,9 +576,9 @@ impl PaneFlowApp {
         };
         let tab_id = tab.id;
         if !self.pane_palette_owns_tab(tab_id) {
-            let target = match tab.root.as_ref() {
-                Some(root) => {
-                    if tab.is_zoomed() {
+            let target = match tab.focused_pane(window, cx).or_else(|| tab.first_pane()) {
+                Some(target) => {
+                    if tab.zoom_covers(&target) {
                         self.show_toast("Unzoom before adding a pane", cx);
                         return;
                     }
@@ -552,7 +589,7 @@ impl PaneFlowApp {
                         );
                         return;
                     }
-                    root.focused_pane(window, cx).or_else(|| root.first_leaf())
+                    Some(target)
                 }
                 None => None,
             };
@@ -1347,6 +1384,7 @@ fn palette_preset_row(
             px(PRESET_ICON_SIZE),
             ui.text_color,
         ),
+        PresetIcon::Shell(icon) => icon.render(PRESET_ICON_SIZE),
         PresetIcon::Agent(agent) => {
             crate::pane::agent_round_icon(agent, px(PRESET_ICON_SIZE), ui.background.l > 0.5)
         }

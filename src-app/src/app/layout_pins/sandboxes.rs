@@ -249,11 +249,11 @@ fn asks_for_a_sandbox(folder: Option<&Path>) -> HashMap<String, String> {
 }
 
 #[gpui::test]
-fn a_detached_pane_placed_again_moves_off_a_removed_worktree_in_its_sandbox(
+fn a_floated_pane_docked_again_moves_off_a_removed_worktree_in_its_sandbox(
     cx: &mut TestAppContext,
 ) {
     if super::ran_in_its_own_home(
-        a_detached_pane_placed_again_moves_off_a_removed_worktree_in_its_sandbox,
+        a_floated_pane_docked_again_moves_off_a_removed_worktree_in_its_sandbox,
     ) {
         return;
     }
@@ -264,8 +264,16 @@ fn a_detached_pane_placed_again_moves_off_a_removed_worktree_in_its_sandbox(
         ..SurfaceDefinition::default()
     });
     bench.assert_sandboxed_in("worktree");
-    bench.change(|_| Op::DetachPane { pane: PANE });
-    bench.change(|state| Op::PlaceDetachedPane {
+    bench.change(|_| Op::FloatPane {
+        pane: PANE,
+        bounds: paneflow_layout::Bounds {
+            x: 0.2,
+            y: 0.2,
+            width: 0.5,
+            height: 0.5,
+        },
+    });
+    bench.change(|state| Op::MovePane {
         pane: PANE,
         target: state.workspaces[0]
             .panes()

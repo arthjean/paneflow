@@ -24,7 +24,20 @@
     },
     "default_shell": {
       "type": ["string", "null"],
-      "description": "Shell binary path. When null or omitted, Unix falls back to $SHELL then /bin/sh. Windows falls back to PowerShell 7 (pwsh.exe), Windows PowerShell 5.1 (powershell.exe), %ComSpec%, C:\\Windows\\System32\\cmd.exe, then bare cmd.exe."
+      "description": "What new terminals open: the id of a shell from shells, or an executable and its arguments, with quotes around paths that contain spaces. When null or omitted, Unix falls back to $SHELL then /bin/sh. Windows falls back to PowerShell 7 (pwsh.exe), Windows PowerShell 5.1 (powershell.exe), %ComSpec%, C:\\Windows\\System32\\cmd.exe, then bare cmd.exe."
+    },
+    "shells": {
+      "type": "object",
+      "description": "Shells in Settings, the new tab menu and the command palette, keyed by id. A built-in id (cmd, powershell, wsl, git_bash, cmd_admin, powershell_admin and wsl_admin on Windows; zsh, bash, sh and fish elsewhere) changes the built-in shell; any other id adds one.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "name": { "type": ["string", "null"], "description": "Name shown in menus." },
+          "command": { "type": ["string", "null"], "description": "Program to run and its arguments. Put quotes around paths with spaces. The command powershell runs PowerShell 7 when it is installed." },
+          "admin": { "type": ["boolean", "null"], "description": "Windows only. Open the shell as administrator, in its own window outside Paneflow." },
+          "disabled": { "type": ["boolean", "null"], "description": "Hide the shell." }
+        }
+      }
     },
     "theme": {
       "type": ["string", "null"],
@@ -407,6 +420,49 @@
       "description": "Layout and shape language of the interface. 'classic' lays the window out edge to edge, with the tabs of the top panes and of the dock in the title bar, and draws circular corners on a tight 6, 8, 12 and 14 px scale. 'rounded' floats the panes as cards under a full-width title bar and draws continuous corners (squircles) with generous radii, and circular corners on menus, select popups and settings cards. The former name 'paneflow' still selects 'rounded'. Hot-reloads.",
       "enum": ["classic", "rounded", null],
       "default": "classic"
+    },
+    "pane_buttons": {
+      "type": ["object", "null"],
+      "description": "Which buttons a pane header shows. Right-click the buttons to change them in place. Hot-reloads.",
+      "additionalProperties": false,
+      "properties": {
+        "split_right": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that splits the pane to the right. Default true.",
+          "default": true
+        },
+        "split_down": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that splits the pane down. Default true.",
+          "default": true
+        },
+        "float": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that floats a tiled pane above the tab, or docks a floating one. Default true.",
+          "default": true
+        },
+        "maximize": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that maximizes or restores the pane. Default true.",
+          "default": true
+        },
+        "minimize": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that minimizes a floating window. Tiled panes never show it. Default true.",
+          "default": true
+        },
+        "close": {
+          "type": ["boolean", "null"],
+          "description": "Show the button that closes the pane. Default true.",
+          "default": true
+        }
+      }
+    },
+    "floating_taskbar_corner": {
+      "type": ["string", "null"],
+      "description": "The corner of the tab that minimized floating windows line up in. Drag one of them to move them all to another corner. Hot-reloads.",
+      "enum": ["top_left", "top_right", "bottom_left", "bottom_right", null],
+      "default": "bottom_right"
     },
     "app_icon": {
       "type": ["string", "null"],
@@ -1229,6 +1285,10 @@
           "type": ["string", "null"],
           "description": "UUID of the persistent host session this terminal surface reattaches to on restore. Written by Paneflow; leave unset in hand-written commands.",
           "format": "uuid"
+        },
+        "shell": {
+          "type": ["string", "null"],
+          "description": "Id of the shell from shells this terminal surface runs. Null follows default_shell."
         },
         "agent_session": {
           "type": ["object", "null"],

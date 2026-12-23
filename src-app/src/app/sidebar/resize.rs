@@ -261,6 +261,14 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    pub(super) fn show_primary_sidebar_in_full(&mut self, cx: &mut Context<Self>) {
+        if super::sidebar_is_compact(self.sidebar_width()) {
+            self.resize_primary_sidebar(SidebarResizeInput::Reset, cx);
+        } else if !self.primary_sidebar_visible() {
+            self.toggle_workspaces_sidebar(cx);
+        }
+    }
+
     pub(crate) fn save_primary_sidebar(&self, cx: &mut Context<Self>) {
         crate::window_state::record_sidebar(
             self.sidebar_resize.persisted(),

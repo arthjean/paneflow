@@ -74,7 +74,8 @@ SVG file directly under `icons/` and under `caption/`, `dock/`, `menu/`,
 `menu/vscode.svg`, `menu/webstorm.svg`), the app icons `paneflow-app-icon.svg` and
 `paneflow-app-icon-large.svg`, the spinner
 `comet.svg`, and `filter-circle.svg` and `filter-circle-outline.svg`, which
-are Paneflow's own drawings in the Lucide style. The color tiles under
+are Paneflow's own drawings in the Lucide style. `shells/cmd.svg` and
+`shells/wsl.svg` are Paneflow's own drawings too. The color tiles under
 `settings/nav/` are Paneflow's own drawings around Lucide glyphs, except the
 four circles of `spaces.svg`. Lucide derives some of its
 icons from Feather (https://feathericons.com), and those also carry the

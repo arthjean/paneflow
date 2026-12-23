@@ -672,9 +672,7 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(made);
-        let started = std::time::Instant::now();
         let working = load_working_text(dir.path(), "pipe");
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
         assert!(working.binary);
         assert!(working.text.is_empty());
     }

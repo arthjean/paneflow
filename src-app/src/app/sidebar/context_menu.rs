@@ -105,7 +105,9 @@ pub(crate) enum TabMenuAction {
 pub(crate) enum PaneMenuAction {
     Copy { value: String, toast: &'static str },
     Fork,
-    ToggleDetached,
+    Split(crate::layout::SplitDirection),
+    ToggleMaximized,
+    ToggleFloating,
     Close,
 }
 
@@ -646,8 +648,24 @@ impl PaneFlowApp {
             ),
             None => MenuItem::disabled("Copy Relative Path"),
         };
-        let detach =
-            MenuItem::new("Detach Pane", PaneMenuAction::ToggleDetached).icon(icon::DETACH);
+        let place = pane.place();
+        let (maximize_label, maximize_icon) = if place.zoomed {
+            ("Restore Pane", icon::RESTORE)
+        } else {
+            ("Maximize Pane", icon::MAXIMIZE)
+        };
+        let float_label = if place.floating {
+            "Dock Pane"
+        } else {
+            "Float Pane"
+        };
+        let needs_another_pane = |label: &'static str, action| {
+            if place.alone {
+                MenuItem::disabled(label)
+            } else {
+                MenuItem::new(label, action)
+            }
+        };
         Some(
             ActionMenu::new()
                 .item(copy_path.icon(icon::COPY).mnemonic('p'))
@@ -659,7 +677,37 @@ impl PaneFlowApp {
                         .tooltip(crate::app::conversation_restore::FORK_TOOLTIP)
                 }))
                 .separator()
-                .item(detach.mnemonic('d'))
+                .item(
+                    MenuItem::new(
+                        "Split Right",
+                        PaneMenuAction::Split(crate::layout::SplitDirection::Vertical),
+                    )
+                    .icon(icon::SPLIT_RIGHT)
+                    .mnemonic('r'),
+                )
+                .item(
+                    MenuItem::new(
+                        "Split Down",
+                        PaneMenuAction::Split(crate::layout::SplitDirection::Horizontal),
+                    )
+                    .icon(icon::SPLIT_DOWN)
+                    .mnemonic('d'),
+                )
+                .item(
+                    needs_another_pane(maximize_label, PaneMenuAction::ToggleMaximized)
+                        .icon(maximize_icon)
+                        .mnemonic('m'),
+                )
+                .item(
+                    needs_another_pane(float_label, PaneMenuAction::ToggleFloating)
+                        .icon(icon::FLOAT_PANE)
+                        .shortcut(
+                            self.shortcut_for_action("toggle_floating_pane")
+                                .map(|label| label.to_string().into()),
+                        )
+                        .mnemonic('o'),
+                )
+                .separator()
                 .item(
                     MenuItem::new("Close Pane", PaneMenuAction::Close)
                         .icon(icon::CLOSE)
@@ -686,7 +734,13 @@ impl PaneFlowApp {
                 self.show_toast(*toast, cx);
             }
             PaneMenuAction::Fork => self.fork_conversation_in(source, window, cx),
-            PaneMenuAction::ToggleDetached => self.toggle_detached_pane(source, window, cx),
+            PaneMenuAction::Split(direction) => {
+                source.update(cx, |_, cx| {
+                    cx.emit(crate::pane::PaneEvent::Split(*direction));
+                });
+            }
+            PaneMenuAction::ToggleMaximized => self.toggle_pane_zoom(&source, cx),
+            PaneMenuAction::ToggleFloating => self.toggle_floating_pane(&source, cx),
             PaneMenuAction::Close => {
                 source.update(cx, |pane, pane_cx| pane.close(pane_cx));
                 self.save_session(cx);

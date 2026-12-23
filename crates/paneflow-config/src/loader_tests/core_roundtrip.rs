@@ -11,6 +11,7 @@ fn test_serialization_roundtrip() {
             m
         },
         default_shell: Some("/bin/fish".to_string()),
+        shells: Default::default(),
         theme: Some("One Dark".to_string()),
         theme_mode: Some("dark".to_string()),
         light_theme: Some("Gesso".to_string()),
@@ -37,6 +38,11 @@ fn test_serialization_roundtrip() {
         comfortable_density: None,
         interface_style: None,
         app_icon: None,
+        pane_buttons: PaneButtonsConfig {
+            float: Some(false),
+            ..Default::default()
+        },
+        floating_taskbar_corner: Some(TaskbarCorner::BottomLeft),
         sidebar_show: SidebarShow {
             status: Some(false),
             ..SidebarShow::default()

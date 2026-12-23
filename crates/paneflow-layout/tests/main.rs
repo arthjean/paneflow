@@ -2,7 +2,7 @@
 
 mod common;
 
-mod detach;
+mod floating;
 mod leases;
 mod model;
 mod tree;

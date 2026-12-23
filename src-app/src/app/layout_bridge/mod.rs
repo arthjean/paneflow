@@ -295,7 +295,7 @@ impl LayoutBridge {
 
     pub(crate) fn focused_pane_of_tab_holding(&self, member: &Entity<Pane>) -> Option<EntityId> {
         let state = self.model.state();
-        let (ws, tab) = state.find_placed_pane(self.pane_id(member)?)?;
+        let (ws, tab) = state.find_pane(self.pane_id(member)?)?;
         let focused = state.workspaces.get(ws)?.tabs.get(tab)?.focused?;
         self.panes.get(&focused).map(Entity::entity_id)
     }
@@ -352,11 +352,8 @@ impl LayoutBridge {
             workspaces.insert(ws.id);
             for tab in &ws.tabs {
                 tabs.insert(tab.id);
-                let Some(root) = &tab.root else {
-                    continue;
-                };
-                splits.extend(root.split_ids());
-                for pane in root.panes() {
+                splits.extend(tab.roots().flat_map(paneflow_layout::Node::split_ids));
+                for pane in tab.panes() {
                     panes.insert(pane.id);
                     surfaces.extend(pane.surfaces.iter().map(|surface| surface.id));
                 }
@@ -425,6 +422,7 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
         "surface",
         "split",
         "a",
+        "layer",
     ]
     .iter()
     .filter_map(|key| encoded[*key].as_u64());
@@ -440,7 +438,11 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
             .or_else(|| {
                 state
                     .find_pane(PaneId(id))
-                    .map(|location| location.workspace)
+                    .map(|(ws, _)| state.workspaces[ws].id)
+            })
+            .or_else(|| {
+                let tab = state.tab_of_layer(paneflow_layout::LayerId(id))?.id;
+                state.find_tab(tab).map(|(ws, _)| state.workspaces[ws].id)
             })
             .or_else(|| state.find_surface(SurfaceId(id)).map(|at| at.workspace))
             .or_else(|| {
@@ -449,9 +451,8 @@ fn op_workspace(state: &paneflow_layout::State, op: &Op) -> Option<u64> {
                     .iter()
                     .find(|ws| {
                         ws.tabs.iter().any(|tab| {
-                            tab.root
-                                .as_ref()
-                                .is_some_and(|root| root.split_ids().contains(&SplitId(id)))
+                            tab.roots()
+                                .any(|root| root.split_ids().contains(&SplitId(id)))
                         })
                     })
                     .map(|ws| ws.id)
@@ -658,9 +659,7 @@ impl PaneFlowApp {
     ) -> Option<paneflow_config::schema::TabLayoutIds> {
         let id = self.layout.tab_ids.get(&tab.id)?;
         let leaves = tab
-            .saved_layout
-            .as_ref()
-            .or(tab.root.as_ref())
+            .tiled()
             .map(crate::layout::LayoutTree::collect_leaves)
             .unwrap_or_default();
         let panes = leaves

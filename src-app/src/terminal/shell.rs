@@ -1,6 +1,6 @@
-pub(crate) use paneflow_launch::shell::clear_then;
+pub(crate) use paneflow_launch::shell::{available_shells, clear_then};
 #[cfg(windows)]
-pub(crate) use paneflow_launch::shell::find_windows_git_bash;
+pub(crate) use paneflow_launch::shell::{find_shell, find_windows_git_bash};
 
 #[cfg(test)]
 mod tests {

@@ -261,6 +261,7 @@ mod tests {
         let spawn = |config: &paneflow_config::schema::PaneFlowConfig| {
             resolve(
                 LaunchSpec {
+                    shell: None,
                     config,
                     working_directory: None,
                     workspace_id: 1,
@@ -308,6 +309,7 @@ mod tests {
         let surface = HashMap::from([("LAYER_SURFACE".to_owned(), "profile".to_owned())]);
         let env = resolve(
             LaunchSpec {
+                shell: None,
                 config: &config,
                 working_directory: None,
                 workspace_id: 1,
@@ -406,6 +408,7 @@ mod tests {
         let sized = |initial_size| {
             resolve(
                 LaunchSpec {
+                    shell: None,
                     config: &config,
                     working_directory: None,
                     workspace_id: 1,

@@ -1,17 +1,17 @@
-use gpui::{Context, Focusable};
+use gpui::{Context, Focusable, Global, WeakEntity, Window};
+use paneflow_terminal_ghostty::InitialSelection;
 
 use super::TerminalView;
-use super::types::Line;
 
-const SEARCH_REFRESH_DEBOUNCE_MS: u64 = 400;
+const NATIVE_SEARCH_RETRY_MS: u64 = 80;
 
-#[derive(Clone, Copy)]
-enum SearchScanKind {
-    Query,
-    Refresh,
+#[derive(Default)]
+struct FindSession {
+    text: String,
+    shown_in: Option<WeakEntity<TerminalView>>,
 }
 
-const LOCAL_SEARCH_DEBOUNCE_MS: u64 = 80;
+impl Global for FindSession {}
 
 impl TerminalView {
     pub(super) fn clear_scroll_history(&mut self, cx: &mut Context<Self>) {
@@ -59,315 +59,164 @@ impl TerminalView {
         }
         cx.emit(super::TerminalEvent::FleetSearchRequested {
             query: self.search_query.clone(),
-            regex: self.search_regex_mode,
         });
     }
 
-    pub fn arm_search(&mut self, query: &str, regex: bool, cx: &mut Context<Self>) {
-        self.search_active = true;
-        self.search_query = query.to_string();
-        self.search_regex_mode = regex;
-        self.schedule_search(cx);
-        cx.notify();
+    pub fn arm_search(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.show_search(cx);
+        self.take_search_text(query.to_owned(), cx);
+        self.search_input
+            .update(cx, |input, cx| input.set_value(query.to_owned(), cx));
     }
 
-    pub(super) fn toggle_search(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.cancel_pending_search();
-        self.search_active = !self.search_active;
-        self.search_generation = self.search_generation.wrapping_add(1);
-        self.search_query.clear();
-        self.queue_native_search(String::new(), cx);
-        self.search_matches.clear();
-        self.search_current = 0;
-        self.search_native_navigation_in_flight = None;
-        self.search_native_navigation_queue.clear();
-        self.search_native_snapshot = None;
-        self.search_regex_error = None;
-        self.search_truncated = false;
-        self.search_input.update(cx, |input, cx| {
-            input.clear(cx);
-        });
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search(cx);
+        self.search_input
+            .update(cx, |input, cx| input.select_all_text(cx));
+        self.focus_search_field(window, cx);
+    }
 
-        if self.search_active {
-            let handle = self.search_input.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
-        } else {
-            {
-                self.terminal.session_backend().scroll_to_bottom();
-            }
-            self.focus_handle(cx).focus(window, cx);
+    pub(super) fn focus_search_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_active {
+            return;
         }
-        cx.notify();
+        let field = self.search_input.read(cx).focus_handle(cx);
+        field.focus(window, cx);
+    }
+
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_search(cx);
+        cx.default_global::<FindSession>().shown_in = None;
+        self.focus_handle(cx).focus(window, cx);
+    }
+
+    pub(super) fn follow_search(&mut self, cx: &mut Context<Self>) {
+        let open = cx
+            .try_global::<FindSession>()
+            .is_some_and(|session| session.shown_in.is_some());
+        if open {
+            self.show_search(cx);
+        }
+    }
+
+    fn show_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_active {
+            return;
+        }
+        let here = cx.entity().downgrade();
+        let session = cx.default_global::<FindSession>();
+        let text = session.text.clone();
+        let previous = session.shown_in.replace(here.clone());
+        if let Some(previous) = previous
+            .filter(|previous| *previous != here)
+            .and_then(|previous| previous.upgrade())
+        {
+            previous.update(cx, |view, cx| view.hide_search(cx));
+        }
+        self.search_active = true;
+        self.search_query = text.clone();
+        self.search_input.update(cx, |input, cx| {
+            input.set_value(text, cx);
+            input.settle_caret_trail();
+        });
+        self.start_search(InitialSelection::Unselected, cx);
+    }
+
+    fn hide_search(&mut self, cx: &mut Context<Self>) {
+        self.search_active = false;
+        self.search_query.clear();
+        self.start_search(InitialSelection::Unselected, cx);
     }
 
     pub(super) fn on_search_input_changed(&mut self, cx: &mut Context<Self>) {
         if !self.search_active {
             return;
         }
-        let mut q = self.search_input.read(cx).value();
-        if q.len() > crate::search::MAX_QUERY_LEN {
-            let mut end = crate::search::MAX_QUERY_LEN;
-            while end > 0 && !q.is_char_boundary(end) {
-                end -= 1;
-            }
-            q.truncate(end);
+        let mut text = self.search_input.read(cx).value();
+        let mut end = text.len().min(crate::search::MAX_QUERY_LEN);
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
-        if q != self.search_query {
-            self.search_query = q;
-            self.schedule_search(cx);
-            cx.notify();
+        text.truncate(end);
+        if text != self.search_query {
+            self.take_search_text(text, cx);
         }
     }
 
-    pub(super) fn dismiss_search(&mut self, cx: &mut Context<Self>) {
-        self.cancel_pending_search();
-        self.search_active = false;
-        self.search_generation = self.search_generation.wrapping_add(1);
-        self.search_query.clear();
-        self.queue_native_search(String::new(), cx);
-        self.search_matches.clear();
-        self.search_current = 0;
-        self.search_native_navigation_in_flight = None;
-        self.search_native_navigation_queue.clear();
-        self.search_native_snapshot = None;
-        self.search_regex_error = None;
-        self.search_truncated = false;
-        self.terminal.session_backend().scroll_to_bottom();
-        cx.notify();
+    fn take_search_text(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.default_global::<FindSession>().text.clone_from(&text);
+        self.search_query = text;
+        self.start_search(InitialSelection::Newest, cx);
     }
 
-    pub(super) fn toggle_search_regex(&mut self, cx: &mut Context<Self>) {
-        self.search_regex_mode = !self.search_regex_mode;
-        self.schedule_search(cx);
-        cx.notify();
-    }
-
-    pub(super) fn search_next(&mut self, cx: &mut Context<Self>) {
-        if !self.search_regex_mode {
-            self.navigate_native_search(false, cx);
-            return;
-        }
-        if self.search_matches.is_empty() {
-            return;
-        }
-        self.search_current = (self.search_current + 1) % self.search_matches.len();
-        self.scroll_to_current_match();
-        cx.notify();
-    }
-
-    pub(super) fn search_prev(&mut self, cx: &mut Context<Self>) {
-        if !self.search_regex_mode {
-            self.navigate_native_search(true, cx);
-            return;
-        }
-        if self.search_matches.is_empty() {
-            return;
-        }
-        if self.search_current == 0 {
-            self.search_current = self.search_matches.len() - 1;
-        } else {
-            self.search_current -= 1;
-        }
-        self.scroll_to_current_match();
-        cx.notify();
-    }
-
-    fn schedule_search(&mut self, cx: &mut Context<Self>) {
-        self.cancel_pending_search();
-        self.search_generation = self.search_generation.wrapping_add(1);
-        self.search_refresh_dirty = false;
-        self.search_seen_output_generation = self.terminal.output_generation;
-        self.search_matches.clear();
-        self.search_regex_error = None;
-        self.search_truncated = false;
-        self.search_current = 0;
+    fn start_search(&mut self, selection: InitialSelection, cx: &mut Context<Self>) {
+        self.search_error = None;
         self.search_native_snapshot = None;
         self.search_native_navigation_in_flight = None;
         self.search_native_navigation_queue.clear();
-        if !self.search_regex_mode {
-            self.search_scan_in_flight = !self.search_query.is_empty();
-            self.queue_native_search(self.search_query.clone(), cx);
-            return;
-        }
-        self.queue_native_search(String::new(), cx);
-        if self.search_query.is_empty() {
-            return;
-        }
-        self.spawn_search_scan(LOCAL_SEARCH_DEBOUNCE_MS, SearchScanKind::Query, cx);
+        self.queue_native_search(self.search_query.clone(), selection, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_newer(&mut self, cx: &mut Context<Self>) {
+        self.navigate_native_search(false, cx);
+    }
+
+    pub(super) fn search_older(&mut self, cx: &mut Context<Self>) {
+        self.navigate_native_search(true, cx);
     }
 
     pub(super) fn sync_search_with_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Some(query) = self.search_native_pending.take() {
-            self.queue_native_search(query, cx);
+        if let Some((query, selection)) = self.search_native_pending.take() {
+            self.queue_native_search(query, selection, cx);
         }
         if !self.search_active || self.search_query.is_empty() {
             return;
         }
-        if !self.search_regex_mode {
-            let state = self.terminal.session_backend().native_search_state();
-            if state.query != self.search_query || self.search_native_pending.is_some() {
-                return;
-            }
-            if self
-                .search_native_snapshot
+        let state = self.terminal.session_backend().native_search_state();
+        if state.query != self.search_query || self.search_native_pending.is_some() {
+            return;
+        }
+        if self
+            .search_native_snapshot
+            .as_ref()
+            .is_some_and(|previous| std::sync::Arc::ptr_eq(previous, &state))
+        {
+            return;
+        }
+        self.search_error.clone_from(&state.error);
+        if self.search_native_navigation_in_flight == Some(state.navigation_generation) {
+            self.search_native_navigation_in_flight = None;
+        }
+        let moved_to = state.selected_match.as_ref().filter(|selected| {
+            self.search_native_snapshot
                 .as_ref()
-                .is_some_and(|previous| std::sync::Arc::ptr_eq(previous, &state))
-            {
-                return;
-            }
-            self.search_current = state.selected.unwrap_or(0);
-            self.search_regex_error.clone_from(&state.error);
-            self.search_scan_in_flight = !state.complete && state.error.is_none();
-            self.search_truncated = !state.complete;
-            if self.search_native_navigation_in_flight == Some(state.navigation_generation) {
-                self.search_native_navigation_in_flight = None;
-            }
-            let moved_to = state.selected_match.as_ref().filter(|selected| {
-                self.search_native_snapshot
-                    .as_ref()
-                    .is_none_or(|previous| previous.selected_match.as_ref() != Some(*selected))
-            });
-            if let Some(selected) = moved_to
-                && self.stop_scroll_motion()
-            {
-                self.terminal.session_backend().scroll_to_match(selected);
-                self.terminal.dirty = true;
-            }
-            self.search_native_snapshot = Some(state);
-            return;
+                .is_none_or(|previous| previous.selected_match.as_ref() != Some(*selected))
+        });
+        if let Some(selected) = moved_to
+            && self.stop_scroll_motion()
+        {
+            self.terminal.session_backend().reveal_match(selected);
+            self.terminal.dirty = true;
         }
-        let topmost = self.terminal.session_backend().grid_metrics().topmost_line;
-        if topmost != self.search_anchor_topmost {
-            crate::search::shift_matches(
-                &mut self.search_matches,
-                topmost.0 - self.search_anchor_topmost.0,
-            );
-            self.search_anchor_topmost = topmost;
-        }
-        let output_generation = self.terminal.output_generation;
-        if output_generation == self.search_seen_output_generation {
-            return;
-        }
-        self.search_seen_output_generation = output_generation;
-        if self.search_scan_in_flight {
-            self.search_refresh_dirty = true;
-        } else {
-            self.spawn_search_scan(SEARCH_REFRESH_DEBOUNCE_MS, SearchScanKind::Refresh, cx);
-        }
+        self.search_native_snapshot = Some(state);
     }
 
-    fn spawn_search_scan(
+    fn queue_native_search(
         &mut self,
-        debounce_ms: u64,
-        kind: SearchScanKind,
+        query: String,
+        selection: InitialSelection,
         cx: &mut Context<Self>,
     ) {
-        let generation = self.search_generation;
-        let backend = self.terminal.session_backend();
-        let query = self.search_query.clone();
-        let regex = self.search_regex_mode;
-        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.search_cancellation = Some(cancellation.clone());
-        self.search_scan_in_flight = true;
-        cx.spawn(
-            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                smol::Timer::after(std::time::Duration::from_millis(debounce_ms)).await;
-                let worker_query = query.clone();
-                let scan = smol::unblock(move || {
-                    let anchor = backend.grid_metrics().topmost_line;
-                    let result = backend.search_with_cancel(&worker_query, regex, &cancellation);
-                    (anchor, result)
-                })
-                .await;
-                let _ = cx.update(|cx| {
-                    this.update(cx, |view, cx| {
-                        let current = view.search_generation == generation
-                            && view.search_active
-                            && view.search_query == query
-                            && view.search_regex_mode == regex;
-                        if current {
-                            view.search_scan_in_flight = false;
-                            let (anchor, result) = scan;
-                            view.apply_search_result(result, anchor, kind);
-                            cx.notify();
-                        }
-                        if !view.search_active {
-                            view.search_refresh_dirty = false;
-                        }
-                        if current && view.search_regex_mode && view.search_refresh_dirty {
-                            view.search_refresh_dirty = false;
-                            view.spawn_search_scan(
-                                SEARCH_REFRESH_DEBOUNCE_MS,
-                                SearchScanKind::Refresh,
-                                cx,
-                            );
-                        }
-                    })
-                });
-            },
-        )
-        .detach();
-    }
-
-    fn apply_search_result(
-        &mut self,
-        result: crate::search::SearchResult,
-        anchor: Line,
-        kind: SearchScanKind,
-    ) {
-        self.search_cancellation = None;
-        let previous = self.search_matches.get(self.search_current).cloned();
-        self.search_matches = result.matches;
-        self.search_regex_error = result.regex_error;
-        self.search_truncated = result.truncated;
-        self.search_anchor_topmost = anchor;
-        let topmost = self.terminal.session_backend().grid_metrics().topmost_line;
-        if topmost != anchor {
-            crate::search::shift_matches(&mut self.search_matches, topmost.0 - anchor.0);
-            self.search_anchor_topmost = topmost;
-        }
-        match kind {
-            SearchScanKind::Query => {
-                self.search_current = 0;
-                if !self.search_matches.is_empty() {
-                    self.scroll_to_current_match();
-                }
-            }
-            SearchScanKind::Refresh => {
-                self.search_current = crate::search::reconcile_current(
-                    previous.as_ref(),
-                    &self.search_matches,
-                    self.search_current,
-                );
-            }
-        }
-    }
-
-    fn cancel_pending_search(&mut self) {
-        if let Some(cancellation) = self.search_cancellation.take() {
-            cancellation.store(true, std::sync::atomic::Ordering::Release);
-        }
-        self.search_scan_in_flight = false;
-        self.search_refresh_dirty = false;
-    }
-
-    fn queue_native_search(&mut self, query: String, cx: &mut Context<Self>) {
         if self
             .terminal
             .session_backend()
-            .set_native_search(query.clone())
+            .set_native_search(query.clone(), selection)
         {
             self.search_native_pending = None;
-            if !self.search_regex_mode {
-                self.search_regex_error = None;
-            }
             return;
         }
-        if !self.search_regex_mode && !query.is_empty() {
-            self.search_regex_error =
-                Some("The terminal could not accept the search; retrying".into());
-        }
-        self.search_native_pending = Some(query);
+        self.search_native_pending = Some((query, selection));
         self.schedule_native_search_retry(cx);
     }
 
@@ -378,8 +227,7 @@ impl TerminalView {
         self.search_native_retry_scheduled = true;
         cx.spawn(
             async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                smol::Timer::after(std::time::Duration::from_millis(LOCAL_SEARCH_DEBOUNCE_MS))
-                    .await;
+                smol::Timer::after(std::time::Duration::from_millis(NATIVE_SEARCH_RETRY_MS)).await;
                 let _ = this.update(cx, |view, cx| {
                     view.search_native_retry_scheduled = false;
                     cx.notify();
@@ -399,13 +247,18 @@ impl TerminalView {
     }
 
     pub(super) fn search_match_count(&self) -> usize {
-        if self.search_regex_mode {
-            self.search_matches.len()
-        } else {
-            self.search_native_snapshot
-                .as_ref()
-                .map_or(0, |state| state.total_matches)
-        }
+        self.search_native_snapshot
+            .as_ref()
+            .map_or(0, |state| state.total_matches)
+    }
+
+    pub(super) fn search_position(&self) -> usize {
+        self.search_native_snapshot.as_ref().map_or(0, |state| {
+            state
+                .selected
+                .map_or(1, |index| state.total_matches.saturating_sub(index))
+                .min(state.total_matches)
+        })
     }
 
     pub(super) fn dispatch_native_search_navigation(&mut self, cx: &mut Context<Self>) {
@@ -426,16 +279,7 @@ impl TerminalView {
             self.search_native_navigation_generation = generation;
             self.search_native_navigation_in_flight = Some(generation);
         } else {
-            self.search_regex_error =
-                Some("The terminal could not accept search navigation".into());
             self.schedule_native_search_retry(cx);
-        }
-    }
-
-    fn scroll_to_current_match(&mut self) {
-        if let Some(m) = self.search_matches.get(self.search_current).cloned() {
-            self.stop_scroll_motion();
-            self.terminal.session_backend().scroll_to_match(&m);
         }
     }
 }

@@ -110,6 +110,7 @@ impl PaneFlowApp {
         self.toggle_primary_sidebar(cx);
         if self.primary_sidebar_visible() {
             self.title_bar_menu_open = None;
+            self.title_bar_customize_menu = None;
         } else {
             self.dismiss_transient_surfaces();
         }

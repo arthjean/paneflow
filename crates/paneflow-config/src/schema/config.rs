@@ -13,6 +13,12 @@ pub struct PaneFlowConfig {
     pub shortcuts: HashMap<String, String>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub default_shell: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "lenient_value_or_default"
+    )]
+    pub shells: BTreeMap<String, super::ShellConfig>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub theme: Option<String>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
@@ -53,6 +59,10 @@ pub struct PaneFlowConfig {
     pub app_icon: Option<AppIcon>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub sidebar_show: SidebarShow,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub pane_buttons: PaneButtonsConfig,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub floating_taskbar_corner: Option<TaskbarCorner>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub editor: EditorDisplayConfig,
     #[serde(default, skip_serializing_if = "LanguageServersConfig::is_empty")]
@@ -232,6 +242,125 @@ impl WorktreesConfig {
         self.keep_limit
             .unwrap_or(WORKTREES_KEEP_LIMIT_DEFAULT)
             .min(WORKTREES_KEEP_LIMIT_MAX)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneButtonsConfig {
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub split_right: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub split_down: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub float: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub maximize: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub minimize: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_value_or_default")]
+    pub close: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneButton {
+    SplitRight,
+    SplitDown,
+    Float,
+    Maximize,
+    Minimize,
+    Close,
+}
+
+impl PaneButton {
+    pub const ALL: [Self; 6] = [
+        Self::SplitRight,
+        Self::SplitDown,
+        Self::Float,
+        Self::Maximize,
+        Self::Minimize,
+        Self::Close,
+    ];
+}
+
+impl PaneButtonsConfig {
+    pub fn shows(&self, button: PaneButton) -> bool {
+        match button {
+            PaneButton::SplitRight => self.split_right,
+            PaneButton::SplitDown => self.split_down,
+            PaneButton::Float => self.float,
+            PaneButton::Maximize => self.maximize,
+            PaneButton::Minimize => self.minimize,
+            PaneButton::Close => self.close,
+        }
+        .unwrap_or(true)
+    }
+
+    pub fn toggled(mut self, button: PaneButton) -> Self {
+        let shown = Some(!self.shows(button));
+        match button {
+            PaneButton::SplitRight => self.split_right = shown,
+            PaneButton::SplitDown => self.split_down = shown,
+            PaneButton::Float => self.float = shown,
+            PaneButton::Maximize => self.maximize = shown,
+            PaneButton::Minimize => self.minimize = shown,
+            PaneButton::Close => self.close = shown,
+        }
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl TaskbarCorner {
+    pub const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    pub fn at(right: bool, bottom: bool) -> Self {
+        match (right, bottom) {
+            (false, false) => Self::TopLeft,
+            (true, false) => Self::TopRight,
+            (false, true) => Self::BottomLeft,
+            (true, true) => Self::BottomRight,
+        }
+    }
+
+    pub fn is_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::BottomRight)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top Left",
+            Self::TopRight => "Top Right",
+            Self::BottomLeft => "Bottom Left",
+            Self::BottomRight => "Bottom Right",
+        }
+    }
+
+    pub fn wire_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+        }
     }
 }
 

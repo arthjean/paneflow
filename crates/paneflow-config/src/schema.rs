@@ -6,6 +6,7 @@ mod language_servers;
 mod layout;
 mod program_resume;
 mod session;
+mod shells;
 mod space;
 mod terminal;
 
@@ -17,6 +18,7 @@ pub use language_servers::*;
 pub use layout::*;
 pub use program_resume::*;
 pub use session::*;
+pub use shells::*;
 pub use space::*;
 pub use terminal::*;
 
@@ -43,6 +45,15 @@ mod tests {
         let config = PaneFlowConfig {
             shortcuts: HashMap::new(),
             default_shell: Some("sh".to_string()),
+            shells: BTreeMap::from([(
+                "box".to_string(),
+                ShellConfig {
+                    name: Some("Box".to_string()),
+                    command: Some("ssh box".to_string()),
+                    admin: Some(false),
+                    disabled: Some(false),
+                },
+            )]),
             theme: Some("One Dark".to_string()),
             theme_mode: Some("dark".to_string()),
             light_theme: Some("Gesso".to_string()),
@@ -62,6 +73,15 @@ mod tests {
             comfortable_density: Some(true),
             interface_style: Some(InterfaceStyle::Classic),
             app_icon: Some(AppIcon::Dusk),
+            pane_buttons: PaneButtonsConfig {
+                split_right: Some(true),
+                split_down: Some(true),
+                float: Some(true),
+                maximize: Some(true),
+                minimize: Some(true),
+                close: Some(false),
+            },
+            floating_taskbar_corner: Some(TaskbarCorner::TopLeft),
             sidebar_show: SidebarShow {
                 branch: Some(true),
                 diffstat: Some(true),
@@ -311,6 +331,7 @@ mod tests {
                                 id: "3922faec-860a-47b1-8f2d-e6b9488c467c".to_string(),
                                 cwd: Some("~/dev/app".to_string()),
                             }),
+                            shell: Some("wsl".to_string()),
                         }],
                     }),
                 },

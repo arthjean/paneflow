@@ -22,6 +22,7 @@ impl PaneFlowApp {
         let ws_id = ws.id;
         let ws_title: SharedString = ws.title.clone().into();
         let group_name = SharedString::from(format!("ws-row-{ws_id}"));
+        let has_tabs = !ws.is_empty_shell();
         let is_expanded = ws.sidebar_open();
         let pick = SidebarPick::Workspace(ws_id);
         let shape = self.sidebar_pick_shape(pick);
@@ -145,11 +146,10 @@ impl PaneFlowApp {
                         RESTRICTED_FOLDER_TOOLTIP,
                     ))
                     .child(crate::pane::sandbox_tab_marker(ui.text_muted_color))
-            }))
-            .children(
-                self.render_workspace_diffstat(ws)
-                    .map(|counts| div().flex_none().ml_auto().child(counts)),
-            );
+            }));
+        let diffstat = self.render_workspace_diffstat(ws);
+        let has_diffstat = diffstat.is_some();
+        let reserve_chevron_slot = has_tabs || !has_diffstat;
         let lane_slot = lane.is_some().then(|| {
             render_lane_slot(
                 lane,
@@ -158,7 +158,6 @@ impl PaneFlowApp {
                 ui,
             )
         });
-        let lane_shown = lane_slot.is_some();
         let open_new_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_shell_tab(idx, window, cx);
             cx.stop_propagation();
@@ -186,32 +185,67 @@ impl PaneFlowApp {
                     ui,
                     open_new_tab,
                 );
-                let chevron_opacity = if is_expanded {
-                    SIDEBAR_HEADING_BUTTON_OPACITY * hover
+                let chevron_slot = div()
+                    .flex_none()
+                    .size(px(SIDEBAR_HEADING_BUTTON_SIZE))
+                    .when(has_tabs && hover > 0., |slot| {
+                        slot.child(sidebar_heading_button(
+                            SharedString::from(format!("ws-disclosure-{ws_id}")),
+                            chevron_icon,
+                            SharedString::from(chevron_label),
+                            SIDEBAR_HEADING_BUTTON_OPACITY * hover,
+                            ui,
+                            toggle_expanded,
+                        ))
+                    });
+                let action_width = if reserve_chevron_slot {
+                    2. * SIDEBAR_HEADING_BUTTON_SIZE + SIDEBAR_HEADING_GAP
                 } else {
-                    SIDEBAR_HEADING_BUTTON_OPACITY
+                    SIDEBAR_HEADING_BUTTON_SIZE
                 };
-                let chevron_button = sidebar_heading_button(
-                    SharedString::from(format!("ws-disclosure-{ws_id}")),
-                    chevron_icon,
-                    SharedString::from(chevron_label),
-                    chevron_opacity,
-                    ui,
-                    toggle_expanded,
-                );
+                let action_reveal = if has_diffstat { hover } else { 1. };
+                let actions = div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .w(px(action_width * action_reveal))
+                    .when(has_diffstat, |slot| {
+                        slot.ml(px(SIDEBAR_HEADING_GAP * action_reveal))
+                    })
+                    .when(action_reveal < 1., |slot| slot.overflow_hidden())
+                    .when(action_reveal > 0., |slot| {
+                        slot.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .gap(px(SIDEBAR_HEADING_GAP))
+                                .child(new_tab_button)
+                                .children(reserve_chevron_slot.then_some(chevron_slot)),
+                        )
+                    });
                 let trailing = div()
                     .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(SIDEBAR_HEADING_GAP))
+                    .max_w_full()
                     .pl(px(SIDEBAR_HEADING_GAP))
-                    .children(lane_slot)
-                    .when(lane_shown, |trailing| {
-                        trailing.child(div().flex_none().w(px(SIDEBAR_TITLE_ROW_GAP)))
-                    })
-                    .child(new_tab_button)
-                    .child(chevron_button);
+                    .children(lane_slot.map(|slot| {
+                        div()
+                            .flex_none()
+                            .mr(px(SIDEBAR_TITLE_ROW_GAP + 2. * SIDEBAR_HEADING_GAP))
+                            .child(slot)
+                    }))
+                    .children(diffstat.map(|counts| {
+                        div()
+                            .flex_initial()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .flex()
+                            .justify_end()
+                            .child(counts)
+                    }))
+                    .child(actions);
                 if !compact {
                     row.extend([sidebar_title_row(row_content_width, title_main, trailing)
                         .into_any_element()]);
@@ -255,8 +289,11 @@ impl PaneFlowApp {
 
     fn render_workspace_diffstat(&self, ws: &Workspace) -> Option<AnyElement> {
         let (_, stats) = workspace_checkout(ws)?;
+        let ws_id = ws.id;
         checkout_diffstat_visible(self.cached_config.sidebar_show, &stats).then(|| {
-            render_diffstat_counts(&stats, crate::theme::active_palette()).into_any_element()
+            render_diffstat_counts(&stats, crate::theme::active_palette())
+                .debug_selector(move || format!("ws-diffstat-{ws_id}"))
+                .into_any_element()
         })
     }
 }

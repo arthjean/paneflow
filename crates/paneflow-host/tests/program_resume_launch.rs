@@ -645,9 +645,11 @@ fn installed(name: &str) -> Option<String> {
 
 #[test]
 fn zsh_delivers_the_same_exact_argv_as_bash() {
-    if let Some(zsh) = installed("zsh") {
-        assert_eq!(resume_exactly_in(&zsh), exact_argv());
-    }
+    let Some(zsh) = installed("zsh") else {
+        eprintln!("skipped: zsh is not on PATH");
+        return;
+    };
+    assert_eq!(resume_exactly_in(&zsh), exact_argv());
 }
 
 #[test]

@@ -7,17 +7,16 @@ use gpui::{
 };
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{
-    Direction, Edge, NewNode, NewPane, NewSurface, NewTab, Node, Op, PaneId, SurfaceId, TabId,
-    Workspace, WorkspaceId,
+    Bounds, Direction, Edge, NewPane, NewSurface, Node, Op, PaneId, SurfaceId, Tab, Workspace,
+    WorkspaceId,
 };
 
 use super::{LayoutLink, LayoutSync, RemoteHosts};
 use crate::PaneFlowApp;
-use crate::app::detached_panes::inventory::{self, Action};
+use crate::app::floating_panes::shared::toggle_op;
 use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER_FLOOR};
 use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
-use crate::settings::components::KeyboardStopExt as _;
 use crate::terminal::host_link::LaunchedProgram;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::ui_primitives::AccessibleControlExt as _;
@@ -30,7 +29,7 @@ const PAGE_ACTIONS: [&str; 4] = [
     "close_pane",
     "close_tab",
     "close_workspace",
-    "toggle_detached_pane",
+    "toggle_floating_pane",
 ];
 
 pub(crate) struct ShortcutTarget {
@@ -118,7 +117,7 @@ impl Page {
         let Some(tab) = ws.tabs.get_mut(shown) else {
             return;
         };
-        let Some(pane) = tab.root.as_ref().and_then(|root| pane_showing(root, used)) else {
+        let Some(pane) = pane_showing(tab, used) else {
             return;
         };
         self.focus = used;
@@ -170,13 +169,9 @@ impl Page {
                 workspace: ws.id,
                 focus: true,
             }),
-            "toggle_detached_pane" if sync.can_detach(ws.id.0) => inventory::placement_target(ws)
-                .and_then(|pane| tab.root.as_ref()?.pane(pane))
-                .filter(|pane| {
-                    pane.active_surface()
-                        .is_some_and(|active| active.id == surface)
-                })
-                .map(|pane| Op::DetachPane { pane: pane.id }),
+            "toggle_floating_pane" => {
+                pane_showing(tab, Some(surface)).and_then(|pane| toggle_op(tab, pane))
+            }
             "toggle_files_sidebar"
             | "toggle_diff_dock"
             | "toggle_diff_dock_maximize"
@@ -199,9 +194,12 @@ impl Page {
     }
 }
 
-fn pane_showing(root: &Node, surface: Option<SurfaceId>) -> Option<PaneId> {
-    root.panes()
-        .iter()
+fn shown_panes(tab: &Tab) -> impl Iterator<Item = &paneflow_layout::Pane> {
+    tab.panes().filter(|pane| tab.shows(pane.id))
+}
+
+fn pane_showing(tab: &Tab, surface: Option<SurfaceId>) -> Option<PaneId> {
+    shown_panes(tab)
         .find(|pane| surface.is_some() && pane.active_surface().map(|s| s.id) == surface)
         .map(|pane| pane.id)
 }
@@ -247,15 +245,7 @@ impl RemoteHosts {
         {
             return None;
         }
-        let route = self.current.as_ref()?;
-        if action == "toggle_detached_pane"
-            && !self
-                .hosts
-                .iter()
-                .any(|item| item.host.id == route.id && item.sync.can_detach(route.workspace))
-        {
-            return None;
-        }
+        self.current.as_ref()?;
         self.shortcuts()?.label(action)
     }
 
@@ -364,9 +354,6 @@ impl RemoteHosts {
         };
         let reconnecting = item.reconnecting();
         let closed_during_the_cut = !item.rows().iter().any(|row| row.workspace_id == workspace);
-        if !closed_during_the_cut {
-            item.sync.watch_detached(workspace);
-        }
         let page = &mut item.page;
         let opened_from = page
             .opened_from
@@ -451,15 +438,12 @@ impl RemoteHosts {
             }
             let previous = page.focus.take();
             let shown = ws.active_tab;
-            if let Some(tab) = ws.tabs.get(shown)
-                && let Some(root) = &tab.root
-            {
-                let panes = root.panes();
-                let focused = pane_showing(root, used)
+            if let Some(tab) = ws.tabs.get(shown) {
+                let focused = pane_showing(tab, used)
                     .filter(|_| keeps_the_pane_in_use)
                     .or(tab.focused)
-                    .or_else(|| panes.first().map(|pane| pane.id));
-                for pane in panes {
+                    .or_else(|| tab.first_shown_pane());
+                for pane in shown_panes(tab) {
                     let Some(surface) = pane.active_surface() else {
                         continue;
                     };
@@ -580,32 +564,12 @@ impl RemoteHosts {
                 )
             })
             .child(tabs);
-        let content = ws.tabs.get(ws.active_tab).and_then(|tab| {
-            let root = tab.root.as_ref()?;
-            let can_detach = item.sync.can_detach(workspace);
-            Some(match tab.zoomed.and_then(|id| root.pane(id)) {
-                Some(pane) => route.pane(pane, page, can_detach, cx),
-                None => route.node(root, page, can_detach, cx),
-            })
-        });
-        let inventory = item.sync.detached_inventory(workspace).and_then(|held| {
-            let route = route.clone();
-            inventory::render(
-                held,
-                item.sync.detached_expanded(),
-                inventory::placement_target(ws).is_some(),
-                cx,
-                move |app, action, _, cx| {
-                    if let Err(message) = route.detached_action(&mut app.remote_hosts, action) {
-                        app.show_toast(message, cx);
-                    }
-                    cx.notify();
-                },
-            )
-        });
+        let content = ws
+            .tabs
+            .get(ws.active_tab)
+            .map(|tab| route.tab(tab, page, cx));
         Some(
             body.child(div().flex().flex_1().min_h_0().children(content))
-                .children(inventory)
                 .into_any_element(),
         )
     }
@@ -687,75 +651,92 @@ impl Route {
         }
     }
 
-    fn detach_pane(&self, hosts: &mut RemoteHosts, pane: PaneId) -> bool {
-        let Some(host) = self.host(hosts) else {
-            return false;
+    fn tab(&self, tab: &Tab, page: &Page, cx: &Context<PaneFlowApp>) -> AnyElement {
+        let ui = crate::theme::active_palette();
+        let draw = |root: &Node, zoomed: Option<PaneId>| match zoomed.and_then(|id| root.pane(id)) {
+            Some(pane) => self.pane(tab, pane, page, cx),
+            None => self.node(tab, root, page, cx),
         };
-        host.sync.can_detach(self.workspace)
-            && host
-                .sync
-                .submit(&Op::DetachPane { pane }, Some(self.workspace))
-                .is_some()
-    }
-
-    fn detached_action(&self, hosts: &mut RemoteHosts, action: Action) -> Result<(), &'static str> {
-        let Some(host) = self.host(hosts) else {
-            return Err("The workspace is unavailable");
-        };
-        let workspace = self.workspace;
-        if !host.sync.can_detach(workspace) {
-            return Err("Detached panes are unavailable");
-        }
-        match action {
-            Action::Toggle => host.sync.toggle_detached_inventory(workspace),
-            Action::NewTab => {
-                let op = Op::OpenTab {
-                    workspace: WorkspaceId(workspace),
-                    tab: NewTab {
-                        id: TabId(PLACEHOLDER_FLOOR),
-                        name: None,
-                        worktree: None,
-                        root: Some(NewNode::Pane(terminal_pane(
-                            PLACEHOLDER_FLOOR + 1,
-                            PLACEHOLDER_FLOOR + 2,
-                        ))),
-                    },
-                    fill_empty_active: true,
+        let covering = tab.floating_zoomed.and_then(|pane| tab.layer_of(pane));
+        let layers = tab
+            .floating
+            .iter()
+            .filter(|layer| !layer.minimized && Some(layer.id) != covering.map(|top| top.id))
+            .map(|layer| (layer, layer.bounds))
+            .chain(covering.map(|layer| {
+                let whole = Bounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 1.,
+                    height: 1.,
                 };
-                host.sync.submit(&op, Some(workspace));
-            }
-            Action::Place(pane) => {
-                let target = host
-                    .page
-                    .workspace
-                    .as_ref()
-                    .and_then(|(_, ws)| inventory::placement_target(ws));
-                if !target.is_some_and(|target| {
-                    host.sync
-                        .submit_detached(workspace, pane, &inventory::place(pane, target))
-                }) {
-                    return Err("The detached pane could not be placed");
-                }
-            }
-            Action::Close(pane) => {
-                if !host
-                    .sync
-                    .submit_detached(workspace, pane, &inventory::close(pane))
-                {
-                    return Err("The detached pane could not be closed");
-                }
-            }
-        }
-        Ok(())
+                (layer, whole)
+            }))
+            .map(|(layer, bounds)| {
+                let raise = self.clone();
+                let id = layer.id;
+                div()
+                    .id(("remote-floating-window", id.0))
+                    .absolute()
+                    .left(gpui::relative(bounds.x))
+                    .top(gpui::relative(bounds.y))
+                    .w(gpui::relative(bounds.width))
+                    .h(gpui::relative(bounds.height))
+                    .occlude()
+                    .flex()
+                    .overflow_hidden()
+                    .rounded(crate::app::constants::PANE_RADIUS)
+                    .border_1()
+                    .border_color(ui.divider_color)
+                    .bg(ui.background.alpha(1.))
+                    .capture_any_mouse_down(cx.listener(move |app, _, _, _| {
+                        raise.apply(&mut app.remote_hosts, Op::RaiseLayer { layer: id });
+                    }))
+                    .child(draw(&layer.root, tab.floating_zoomed))
+            });
+        let minimized: Vec<_> = tab
+            .floating
+            .iter()
+            .filter(|layer| layer.minimized)
+            .enumerate()
+            .map(|(index, layer)| {
+                let route = self.clone();
+                let layer = layer.id;
+                button(format!("Show window {}", index + 1), cx, move |app| {
+                    route.apply(&mut app.remote_hosts, Op::ShowLayer { layer, focus: true });
+                })
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(tab.root.as_ref().map(|root| draw(root, tab.zoomed)))
+                    .children(layers),
+            )
+            .when(!minimized.is_empty(), |body| {
+                body.child(
+                    div()
+                        .id("remote-floating-taskbar")
+                        .role(Role::Group)
+                        .aria_label("Minimized Windows")
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .text_size(px(12.))
+                        .children(minimized),
+                )
+            })
+            .into_any_element()
     }
 
-    fn node(
-        &self,
-        node: &Node,
-        page: &Page,
-        can_detach: bool,
-        cx: &Context<PaneFlowApp>,
-    ) -> AnyElement {
+    fn node(&self, tab: &Tab, node: &Node, page: &Page, cx: &Context<PaneFlowApp>) -> AnyElement {
         match node {
             Node::Split(split) => div()
                 .flex()
@@ -773,18 +754,18 @@ impl Route {
                         .flex_grow(1.)
                         .min_w_0()
                         .min_h_0()
-                        .child(self.node(&child.node, page, can_detach, cx))
+                        .child(self.node(tab, &child.node, page, cx))
                 }))
                 .into_any_element(),
-            Node::Pane(pane) => self.pane(pane, page, can_detach, cx),
+            Node::Pane(pane) => self.pane(tab, pane, page, cx),
         }
     }
 
     fn pane(
         &self,
+        tab: &Tab,
         pane: &paneflow_layout::Pane,
         page: &Page,
-        can_detach: bool,
         cx: &Context<PaneFlowApp>,
     ) -> AnyElement {
         let row = div().flex().flex_1().min_w_0().min_h_0().overflow_hidden();
@@ -805,24 +786,23 @@ impl Route {
                 route.apply(&mut app.remote_hosts, split(pane_id, direction))
             }));
         }
-        if can_detach {
+        let layer = tab.layer_of(pane_id).map(|layer| layer.id);
+        if let Some(op) = toggle_op(tab, pane_id) {
             let route = self.clone();
-            header = header.child(
-                div()
-                    .id("remote-detach-pane")
-                    .accessible_control(gpui::accesskit::Role::Button, "Detach pane")
-                    .keyboard_stop(px(4.))
-                    .cursor_pointer()
-                    .px_1()
-                    .rounded_sm()
-                    .hover(|style| style.bg(crate::app::constants::sidebar_tab_hover_background()))
-                    .on_activate(cx.listener(move |app, _, _, cx| {
-                        if !route.detach_pane(&mut app.remote_hosts, pane_id) {
-                            app.show_toast("The pane could not be detached", cx);
-                        }
-                    }))
-                    .child("Detach"),
-            );
+            let label = if layer.is_some() {
+                "Dock pane"
+            } else {
+                "Float pane"
+            };
+            header = header.child(button(label, cx, move |app| {
+                route.apply(&mut app.remote_hosts, op.clone())
+            }));
+        }
+        if let Some(layer) = layer {
+            let route = self.clone();
+            header = header.child(button("Minimize window", cx, move |app| {
+                route.apply(&mut app.remote_hosts, Op::MinimizeLayer { layer })
+            }));
         }
         if pane.surfaces.len() > 1 {
             for (i, surface) in pane.surfaces.iter().enumerate() {
@@ -870,7 +850,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn both_remote_windows_can_place_and_close_a_pane_from_the_shared_inventory() {
+    fn both_remote_windows_follow_a_floated_minimized_and_docked_pane() {
         let home = tempfile::tempdir().unwrap();
         let wait = Duration::from_secs(30);
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
@@ -906,124 +886,47 @@ mod tests {
             });
             let workspace = hosts.hosts[0].rows()[0].workspace_id;
             hosts.select("lab", workspace);
-            hosts.hosts[0].sync.watch_detached(workspace);
-            super::super::tests::wait_for(hosts, &wake, |items| {
-                items[0].sync.can_detach(workspace)
-            });
         }
         let workspace = windows[0].hosts[0].rows()[0].workspace_id;
-        let pane = PaneId(windows[0].hosts[0].sync.views[&workspace].tabs[0].panes[0].pane_id);
-        let session = windows[0].hosts[0].sync.views[&workspace].tabs[0].panes[0].surfaces[0]
-            .session
-            .clone();
-        let route = windows[0].current.clone().unwrap();
-        assert!(route.detach_pane(&mut windows[0], pane));
-
-        for hosts in &mut windows {
-            super::super::tests::wait_for(hosts, &wake, |items| {
-                let sync = &items[0].sync;
-                sync.views[&workspace].tabs.is_empty()
-                    && sync.detached_inventory(workspace).is_some_and(|inventory| {
-                        inventory.panes.len() == 1 && inventory.panes[0].pane_id == pane.0
-                    })
-            });
-        }
-        route
-            .detached_action(&mut windows[0], Action::NewTab)
-            .unwrap();
-        super::super::tests::wait_for(&mut windows[0], &wake, |items| {
-            items[0].sync.views[&workspace]
-                .tabs
-                .first()
-                .is_some_and(|tab| {
-                    tab.panes.len() == 1 && tab.panes[0].surfaces[0].session.is_some()
-                })
-        });
-        let host = &mut windows[0].hosts[0];
-        let view = &host.sync.views[&workspace];
-        let ws: Workspace =
-            serde_json::from_value(serde_json::Value::Object(view.layout.0.clone())).unwrap();
-        let focused = inventory::placement_target(&ws).unwrap();
-        host.page.workspace = Some((view.revision, ws));
-        route
-            .detached_action(&mut windows[0], Action::Place(pane))
-            .unwrap();
-        let placed_in_view = |items: &[super::super::RemoteHost]| {
-            let sync = &items[0].sync;
-            sync.views[&workspace]
-                .tabs
-                .first()
-                .is_some_and(|tab| tab.panes.len() == 2)
-                && sync
-                    .detached_inventory(workspace)
-                    .is_some_and(|held| held.panes.is_empty())
+        let shown = |hosts: &[super::super::RemoteHost]| -> Tab {
+            let layout = hosts[0].sync.views[&workspace].layout.0.clone();
+            let mut ws: Workspace =
+                serde_json::from_value(serde_json::Value::Object(layout)).unwrap();
+            ws.tabs.remove(0)
         };
-        super::super::tests::wait_for(&mut windows[0], &wake, placed_in_view);
-
-        let stale = windows[1].current.clone().unwrap();
-        stale
-            .detached_action(&mut windows[1], Action::Close(pane))
-            .expect("the second window still shows the detached pane");
-        super::super::tests::wait_for(&mut windows[1], &wake, |items| {
-            placed_in_view(items) && items[0].sync.is_drained()
-        });
+        let pane = PaneId(windows[0].hosts[0].sync.views[&workspace].tabs[0].panes[0].pane_id);
         assert_eq!(
-            windows[1].take_detached_refusal().as_deref(),
-            Some("The detached pane could not be closed")
+            toggle_op(&shown(&windows[0].hosts), pane),
+            None,
+            "the only pane of a tab stays tiled"
         );
-
-        for hosts in &windows {
-            let model: Workspace = serde_json::from_value(serde_json::Value::Object(
-                hosts.hosts[0].sync.views[&workspace].layout.0.clone(),
-            ))
-            .unwrap();
-            assert_eq!(inventory::placement_target(&model), Some(focused));
-            assert!(
-                model
-                    .active_tab()
-                    .unwrap()
-                    .root
-                    .as_ref()
-                    .unwrap()
-                    .contains(pane)
-            );
-            let placed = hosts.hosts[0].sync.views[&workspace].tabs[0]
-                .panes
-                .iter()
-                .find(|placed| placed.pane_id == pane.0)
-                .unwrap();
-            assert_eq!(placed.surfaces[0].session, session);
-        }
-        assert!(route.detach_pane(&mut windows[0], pane));
-        for hosts in &mut windows {
-            super::super::tests::wait_for(hosts, &wake, |items| {
-                let sync = &items[0].sync;
-                sync.views[&workspace].tabs[0].panes.len() == 1
-                    && sync
-                        .detached_inventory(workspace)
-                        .is_some_and(|held| held.panes.len() == 1)
-            });
-        }
-        let visible = windows[1].hosts[0].sync.views[&workspace].clone();
-        let revision = windows[1].hosts[0]
-            .sync
-            .detached_inventory(workspace)
-            .unwrap()
-            .revision;
-        route
-            .detached_action(&mut windows[0], Action::Close(pane))
-            .unwrap();
-        for hosts in &mut windows {
-            super::super::tests::wait_for(hosts, &wake, |items| {
-                items[0]
-                    .sync
-                    .detached_inventory(workspace)
-                    .is_some_and(|inventory| {
-                        inventory.panes.is_empty() && inventory.revision > revision
-                    })
-            });
-            assert_eq!(hosts.hosts[0].sync.views[&workspace], visible);
-        }
+        let route = windows[0].current.clone().unwrap();
+        let mut steps = |op: &dyn Fn(&Tab) -> Op, done: &dyn Fn(&Tab) -> bool| {
+            let op = op(&shown(&windows[0].hosts));
+            route.apply(&mut windows[0], op);
+            for hosts in &mut windows {
+                super::super::tests::wait_for(hosts, &wake, |items| done(&shown(items)));
+            }
+        };
+        let toggle = |tab: &Tab| toggle_op(tab, pane).unwrap();
+        let layer = |tab: &Tab| tab.layer_of(pane).unwrap().id;
+        steps(&|_| split(pane, Direction::Vertical), &|tab| {
+            tab.pane_count() == 2
+        });
+        steps(&toggle, &|tab| tab.layer_of(pane).is_some());
+        steps(&|tab| Op::MinimizeLayer { layer: layer(tab) }, &|tab| {
+            !tab.shows(pane)
+        });
+        steps(
+            &|tab| Op::ShowLayer {
+                layer: layer(tab),
+                focus: true,
+            },
+            &|tab| tab.shows(pane),
+        );
+        steps(&toggle, &|tab| {
+            tab.floating.is_empty() && tab.root.as_ref().is_some_and(|root| root.contains(pane))
+        });
     }
 
     #[gpui::test]
@@ -1037,7 +940,7 @@ mod tests {
         let config = json!({
             "default_shell": shell,
             "shell_integration": false,
-            "shortcuts": {"x": "close_pane", "y": "close_tab", "z": "toggle_detached_pane"}
+            "shortcuts": {"x": "close_pane", "y": "close_tab", "z": "toggle_floating_pane"}
         });
         std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();
         let server = TestServer::start(home.path());
@@ -1150,29 +1053,35 @@ mod tests {
         assert!(host.sync.is_drained(), "the displayed revision is stale");
         let (revision, workspace) = host.page.workspace.as_mut().unwrap();
         *revision += 1;
-        let pane = inventory::placement_target(workspace).unwrap();
+        let pane = pane_showing(&workspace.tabs[0], host.page.focus).unwrap();
         let workspace = workspace.id.0;
         key(&host.page, "z");
         receive_until(host, &|_, action| action);
-        assert!(host.sync.is_drained(), "the detached inventory is unknown");
+        assert!(host.sync.is_drained(), "the only pane of a tab stays tiled");
 
-        host.sync.watch_detached(workspace);
-        receive_until(host, &|host, _| host.sync.can_detach(workspace));
+        host.sync
+            .submit(&split(pane, Direction::Vertical), Some(workspace));
+        let shown = |host: &super::super::RemoteHost| -> Option<(u64, Workspace)> {
+            let view = host.sync.views.get(&workspace)?;
+            let layout = serde_json::Value::Object(view.layout.0.clone());
+            Some((view.revision, serde_json::from_value(layout).ok()?))
+        };
+        receive_until(host, &|host, _| {
+            host.sync.is_settled()
+                && shown(host).is_some_and(|(_, ws)| ws.tabs[0].pane_count() == 2)
+        });
+        host.page.workspace = shown(host);
         key(&host.page, "z");
         receive_until(host, &|_, action| action);
         assert!(
             host.sync
                 .pending
                 .values()
-                .any(|op| { op.kind == "detach_pane" && op.workspace == Some(workspace) })
+                .any(|op| op.kind == "float_pane" && op.workspace == Some(workspace))
         );
         receive_until(host, &|host, _| {
             host.sync.is_settled()
-                && host.sync.views[&workspace].tabs.is_empty()
-                && host
-                    .sync
-                    .detached_inventory(workspace)
-                    .is_some_and(|held| held.panes.len() == 1 && held.panes[0].pane_id == pane.0)
+                && shown(host).is_some_and(|(_, ws)| ws.tabs[0].layer_of(pane).is_some())
         });
 
         host.page = a;

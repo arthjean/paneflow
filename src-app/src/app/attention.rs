@@ -193,8 +193,8 @@ impl PaneFlowApp {
             return false;
         };
         let moved = self
-            .nav_root()
-            .and_then(|root| root.focused_pane(window, cx))
+            .shown_tab()
+            .and_then(|tab| tab.focused_pane(window, cx))
             .and_then(|focused| focused.read(cx).active_terminal_opt().cloned())
             .is_none_or(|terminal| terminal.read(cx).surface_id() != surface_id);
         let (ws_idx, pane) = (loc.workspace_idx, loc.pane);

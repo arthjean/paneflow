@@ -108,11 +108,10 @@ client discoverable by an authorized caller via `client.list`.
 
 The server commits layout changes and persists them in `session.json`.
 Windows apply the confirmed workspace view and keep their local window state
-in `window-state.json`. Detaching a pane removes it from the shared layout
-without ending its running session or opening another window. The
-`workspace.detached` inventory keeps it available to place or close, even
-after the last tab closes. The server persists its identity so it remains
-in the inventory after a restart. A server restart ends running processes.
+in `window-state.json`. A tab holds one tiled tree and an ordered list of
+floating windows, each with its own tree, its bounds as shares of the tab, and
+a minimized flag. All of it is shared: a floated, moved, or minimized pane
+looks the same in every window. A server restart ends running processes.
 
 ## Project conventions
 

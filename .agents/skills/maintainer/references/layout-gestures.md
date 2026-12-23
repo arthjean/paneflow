@@ -4,7 +4,7 @@ Since the layout became plain data with stable ids, every layout change goes
 through `paneflow_layout::Model::apply`. The tests in `src-app/src/app/layout_pins/`
 and `crates/paneflow-layout/tests/` drive these changes through their real
 entry points with display-only terminals and a fake session host. They do not
-cover pointer drags, a real detached window or real paint. This checklist covers
+cover every pointer drag or real paint. This checklist covers
 that part: run it by hand on a debug build in its own home
 (`scripts/dev.sh --tag layout`), on Linux, macOS and Windows.
 
@@ -94,7 +94,7 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 - [x] Drag a divider and release it: the panes keep the new sizes, and only the
   release is saved (one `session.json` write).
 - [x] Drag two nested dividers one after the other: each keeps its own sizes.
-- [x] Start a divider drag, then detach a pane with its shortcut before
+- [ ] Start a divider drag, then float a pane with its shortcut before
   releasing: the drag is cancelled and the sizes go back.
 - [x] Drag a tab in the tab strip: the tabs reorder.
 - [x] Drag a tab onto another workspace in the sidebar: it moves there.
@@ -116,18 +116,21 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 - [x] A preset on a zoomed tab: zoom ends first.
 - [x] `split_equalize`: every split of the tab gets equal sizes.
 
-## Detach and reattach
+## Floating windows
 
-- [x] Detach a pane: it opens in its own window and leaves a gap-free layout in
-  the tab.
-- [x] Detach the zoomed pane: zoom ends.
-- [x] Reattach from the detached window: the pane returns to its tab, which is
-  selected, and takes focus.
-- [x] Close the detached window with the window manager: the pane is shown in
-  its tab again with its sizes.
-- [x] Close the pane of a detached window: the window closes.
-- [x] Quit with a detached pane and restart: the window reopens at its bounds
-  around the same pane.
+- [ ] Float a pane from its header: it opens over the tiles, which close the gap.
+- [ ] Float a zoomed pane: zoom ends first.
+- [ ] Drag its header, then an edge and a corner: it moves and resizes inside the
+  tab and snaps to the edges.
+- [ ] Ctrl+click a link in a floating terminal: the link opens and the window
+  stays in place. Ctrl+drag moves the window.
+- [ ] Maximize and restore it: it fills the tab, then returns to its bounds.
+- [ ] Minimize it, then click its capsule: it returns to its bounds with focus.
+- [ ] Drag a capsule to another corner: every capsule follows, and the setting
+  keeps the corner.
+- [ ] Dock it: it lands beside the tiled pane it covered most.
+- [ ] Close a window of two panes, then undo: both panes return with their
+  sessions.
 
 ## Rename and reorder
 
@@ -141,7 +144,7 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 
 ## Restart
 
-- [x] Quit and restart: every workspace, tab, layout, size, title and detached
+- [x] Quit and restart: every workspace, tab, layout, size, title and floating
   window comes back.
 - [x] `paneflow api call surface.list` before and after the restart: every surviving
   terminal keeps its `surface_id`, and `echo $PANEFLOW_SURFACE_ID` in it prints

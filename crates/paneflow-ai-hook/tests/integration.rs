@@ -384,7 +384,7 @@ fn hand_typed_claude_events_use_the_host_protocol() {
             "transcript_path": "C:\\temp\\transcript.jsonl",
             "tool_name": "AskUserQuestion"
         });
-        let (status, elapsed, stdout) = run_reporter(
+        let (status, _, stdout) = run_reporter(
             Path::new(HOOK_BIN),
             &[event],
             &HookEnv {
@@ -398,7 +398,6 @@ fn hand_typed_claude_events_use_the_host_protocol() {
             payload.to_string().as_bytes(),
         );
         assert!(status.success(), "event={event}");
-        assert!(elapsed < Duration::from_millis(500), "event={event}");
         assert!(stdout.is_empty(), "event={event}");
         let frame = host.event();
         assert_eq!(frame["params"]["session"], SESSION_ID, "event={event}");

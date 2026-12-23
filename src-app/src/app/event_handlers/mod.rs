@@ -64,7 +64,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn new_surface_cwd(
+    pub(crate) fn new_surface_cwd(
         &self,
         pane: &Entity<Pane>,
         ws_id: u64,
@@ -105,20 +105,16 @@ impl PaneFlowApp {
             self.move_surface_to_pane(pane, *source_pane_id, *surface_id, *edge, cx);
             return;
         }
-        if let pane::PaneEvent::ToggleDetached { window } = event {
-            let owner = cx.weak_entity();
-            let handle = *window;
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ =
-                        owner.update(cx, |owner, cx| owner.toggle_detached_pane(pane, window, cx));
-                });
-            });
-            return;
-        }
         match event {
             pane::PaneEvent::DropSurfaceMove { .. } => {}
-            pane::PaneEvent::ToggleDetached { .. } => {}
+            pane::PaneEvent::ToggleFloating => self.toggle_floating_pane(&pane, cx),
+            pane::PaneEvent::MinimizeLayer => self.minimize_layer_of(&pane, cx),
+            pane::PaneEvent::GrabHeader { position } => {
+                self.grab_floating_header(&pane, *position, cx);
+            }
+            pane::PaneEvent::OpenButtonsMenu { position } => {
+                self.open_pane_buttons_menu(*position, cx);
+            }
             pane::PaneEvent::SurfacesChanged => cx.notify(),
             pane::PaneEvent::ActiveSurfaceChanged => {
                 self.select_surface_through_model(&pane, cx);
@@ -153,6 +149,7 @@ impl PaneFlowApp {
                 let cwd = self.new_surface_cwd(&pane, ws_id, cx);
                 let added = self.add_surface_through_model(
                     &pane,
+                    None,
                     Box::new(move |_, ws_id, cx| {
                         crate::app::layout_bridge::subscribed_terminal(
                             cx.new(|cx| TerminalView::with_cwd(ws_id, cwd, None, cx)),
@@ -173,10 +170,15 @@ impl PaneFlowApp {
                 let Some(ws_idx) = self.workspaces.iter().position(|ws| ws.id == ws_id) else {
                     return;
                 };
-                let presets = self.pane_palette_presets(ws_idx);
+                let presets = self.new_tab_presets(ws_idx);
                 pane.update(cx, |pane, cx| pane.open_new_tab_menu(presets, cx));
             }
             pane::PaneEvent::NewTabPreset(preset) => {
+                if let Some(shell) = preset.admin_shell() {
+                    let cwd = self.new_surface_cwd(&pane, pane.read(cx).workspace_id, cx);
+                    self.open_admin_shell(shell.clone(), cwd, cx);
+                    return;
+                }
                 let ws_id = pane.read(cx).workspace_id;
                 if !pane.read(cx).can_add_surface() {
                     self.show_toast(
@@ -189,6 +191,7 @@ impl PaneFlowApp {
                     profile,
                     command,
                     env,
+                    shell,
                 } = match self.launch_preset(preset) {
                     Ok(launch) => launch,
                     Err(message) => {
@@ -199,10 +202,12 @@ impl PaneFlowApp {
                 let cwd = self.new_surface_cwd(&pane, ws_id, cx);
                 let added = self.add_surface_through_model(
                     &pane,
+                    shell.clone(),
                     Box::new(move |_, ws_id, cx| {
+                        let start = crate::terminal::view::SurfaceStart { env, shell };
                         let view = cx.new(|cx| {
                             TerminalView::with_cwd_env_and_profile(
-                                ws_id, cwd, None, env, profile, cx,
+                                ws_id, cwd, None, start, profile, cx,
                             )
                         });
                         crate::app::layout_bridge::subscribed_terminal(view, cx)
@@ -427,8 +432,8 @@ impl PaneFlowApp {
             terminal::TerminalEvent::FontZoomChanged => {
                 self.save_session(cx);
             }
-            terminal::TerminalEvent::FleetSearchRequested { query, regex } => {
-                self.start_fleet_search(query.clone(), *regex, cx);
+            terminal::TerminalEvent::FleetSearchRequested { query } => {
+                self.start_fleet_search(query.clone(), cx);
             }
             terminal::TerminalEvent::OpenCodePath {
                 path,

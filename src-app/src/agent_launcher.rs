@@ -396,12 +396,7 @@ pub(crate) fn executable_stem(token: &str) -> &str {
 }
 
 fn wrap_for_shell(command: &str, config: &PaneFlowConfig) -> String {
-    let shell = config
-        .default_shell
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    crate::terminal::shell::clear_then(command, shell)
+    crate::terminal::shell::clear_then(command, config)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -841,7 +836,7 @@ mod tests {
             .expect("goose launcher button");
         assert_eq!(
             launch.launch_command(&config),
-            crate::terminal::shell::clear_then("goose", None)
+            crate::terminal::shell::clear_then("goose", &PaneFlowConfig::default())
         );
     }
 

@@ -1087,10 +1087,14 @@ impl GhosttySession {
         })
     }
 
-    pub(super) fn set_native_search(&self, query: String) -> bool {
+    pub(super) fn set_native_search(
+        &self,
+        query: String,
+        selection: ghostty::InitialSelection,
+    ) -> bool {
         self.inner
             .mailbox
-            .try_send_control(RuntimeMessage::SetNativeSearch(query))
+            .try_send_control(RuntimeMessage::SetNativeSearch { query, selection })
             .is_ok()
     }
 
@@ -1120,7 +1124,6 @@ impl GhosttySession {
                 return crate::search::SearchResult {
                     matches: Vec::new(),
                     regex_error: Some(error.to_string()),
-                    truncated: false,
                 };
             }
         };

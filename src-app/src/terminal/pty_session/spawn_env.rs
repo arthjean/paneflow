@@ -74,6 +74,7 @@ impl TerminalState {
     )]
     pub(in crate::terminal) fn resolve_spawn_launch(
         config: &paneflow_config::schema::PaneFlowConfig,
+        shell: Option<&str>,
         working_directory: Option<std::path::PathBuf>,
         workspace_id: u64,
         surface_id: u64,
@@ -84,6 +85,7 @@ impl TerminalState {
     ) -> (SpawnParams, Option<String>) {
         Self::resolve_spawn_launch_in(
             config,
+            shell,
             working_directory,
             workspace_id,
             surface_id,
@@ -101,6 +103,7 @@ impl TerminalState {
     )]
     fn resolve_spawn_launch_in(
         config: &paneflow_config::schema::PaneFlowConfig,
+        shell: Option<&str>,
         working_directory: Option<std::path::PathBuf>,
         workspace_id: u64,
         surface_id: u64,
@@ -113,6 +116,7 @@ impl TerminalState {
         let (launch, shell_notice) = paneflow_launch::resolve(
             paneflow_launch::LaunchSpec {
                 config,
+                shell,
                 working_directory,
                 workspace_id,
                 surface_id,
@@ -165,6 +169,7 @@ mod tests {
     fn recorded_request(root: &Path, case: LaunchCase<'_>) -> String {
         let (mut params, _) = TerminalState::resolve_spawn_launch_in(
             case.config,
+            None,
             case.spawn.cwd.clone(),
             case.workspace_id,
             case.surface_id,

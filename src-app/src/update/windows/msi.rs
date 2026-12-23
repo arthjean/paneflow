@@ -648,7 +648,7 @@ fn msiexec_args(msi: &Path, log: &Path) -> Vec<std::ffi::OsString> {
 }
 
 #[cfg(target_os = "windows")]
-fn shell_execute_parameters(args: &[std::ffi::OsString]) -> String {
+pub(crate) fn shell_execute_parameters(args: &[std::ffi::OsString]) -> String {
     args.iter()
         .map(|arg| quote_windows_arg(arg.as_os_str()))
         .collect::<Vec<_>>()
@@ -688,7 +688,7 @@ fn quote_windows_arg(arg: &std::ffi::OsStr) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn wide_null(value: &std::ffi::OsStr) -> Vec<u16> {
+pub(crate) fn wide_null(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
     value.encode_wide().chain(std::iter::once(0)).collect()

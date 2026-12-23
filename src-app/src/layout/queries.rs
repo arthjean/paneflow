@@ -5,6 +5,30 @@ use crate::pane::{Pane, SplitFocus};
 use super::density::{CardFrame, PaneDensity, child_edges};
 use super::tree::{LayoutTree, SplitDirection};
 
+pub(crate) fn sync_unfocused_dim(panes: &[Entity<Pane>], window: &Window, cx: &mut App) {
+    let focused = panes
+        .iter()
+        .position(|pane| pane.read(cx).focus_handle(cx).is_focused(window));
+    match dim_policy(panes.len(), focused) {
+        DimPolicy::Keep => {}
+        DimPolicy::ClearAll => {
+            for pane in panes {
+                pane.update(cx, |pane, cx| pane.set_split_focus(SplitFocus::Alone, cx));
+            }
+        }
+        DimPolicy::DimAllExcept(kept) => {
+            for (index, pane) in panes.iter().enumerate() {
+                let focus = if index == kept {
+                    SplitFocus::Focused
+                } else {
+                    SplitFocus::Unfocused
+                };
+                pane.update(cx, |pane, cx| pane.set_split_focus(focus, cx));
+            }
+        }
+    }
+}
+
 impl LayoutTree {
     pub(crate) fn cancel_resize(&self) -> bool {
         match self {
@@ -77,38 +101,11 @@ impl LayoutTree {
         }
     }
 
-    pub fn sync_unfocused_dim(&self, window: &Window, cx: &mut App) {
-        let mut count = 0usize;
-        let mut focused = None;
-        self.for_each_leaf(&mut |pane| {
-            if focused.is_none() && pane.read(cx).focus_handle(cx).is_focused(window) {
-                focused = Some(count);
-            }
-            count += 1;
-        });
-        match dim_policy(count, focused) {
-            DimPolicy::Keep => {}
-            DimPolicy::ClearAll => {
-                self.for_each_leaf(&mut |pane| {
-                    pane.update(cx, |pane, cx| pane.set_split_focus(SplitFocus::Alone, cx));
-                });
-            }
-            DimPolicy::DimAllExcept(idx) => {
-                let mut index = 0usize;
-                self.for_each_leaf(&mut |pane| {
-                    let focus = if index == idx {
-                        SplitFocus::Focused
-                    } else {
-                        SplitFocus::Unfocused
-                    };
-                    pane.update(cx, |pane, cx| pane.set_split_focus(focus, cx));
-                    index += 1;
-                });
-            }
-        }
-    }
-
-    fn leaf_edges(&self, edges: Edges<bool>, visit: &mut impl FnMut(&Entity<Pane>, Edges<bool>)) {
+    pub(crate) fn leaf_edges(
+        &self,
+        edges: Edges<bool>,
+        visit: &mut impl FnMut(&Entity<Pane>, Edges<bool>),
+    ) {
         match self {
             LayoutTree::Leaf(pane) => visit(pane, edges),
             LayoutTree::Container {
@@ -157,13 +154,6 @@ impl LayoutTree {
             pane.update(cx, |pane, cx| pane.set_card_frame(frame, grid_edges, cx));
         }
         preview_frame
-    }
-
-    pub fn for_each_leaf(&self, visit: &mut impl FnMut(&Entity<Pane>)) {
-        self.any_leaf(&mut |pane| {
-            visit(pane);
-            false
-        });
     }
 
     pub fn leaf_count(&self) -> usize {

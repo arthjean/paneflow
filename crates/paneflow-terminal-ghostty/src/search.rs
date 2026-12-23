@@ -7,6 +7,31 @@ const MAX_MATCHES: usize = 10_000;
 pub const MAX_SEARCH_CELLS: usize = 12_000_000;
 pub const SEARCH_CHUNK_CELLS: usize = 64 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialSelection {
+    Newest,
+    Unselected,
+}
+
+const REVEAL_MARGIN: usize = 2;
+
+pub fn reveal_viewport_top(
+    first_row: usize,
+    last_row: usize,
+    viewport_top: usize,
+    viewport_rows: usize,
+) -> Option<usize> {
+    let margin = REVEAL_MARGIN.min(viewport_rows.saturating_sub(1) / 2);
+    if first_row < viewport_top + margin {
+        let top = first_row.saturating_sub(margin);
+        (top != viewport_top).then_some(top)
+    } else if last_row + margin >= viewport_top + viewport_rows {
+        Some(last_row + margin + 1 - viewport_rows)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeSearchSnapshot {
     pub total_matches: usize,
@@ -194,6 +219,18 @@ impl crate::engine::DisplayTerminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_two_rows_inside_the_viewport_leaves_it_where_it_is() {
+        assert_eq!(reveal_viewport_top(102, 102, 100, 20), None);
+        assert_eq!(reveal_viewport_top(117, 117, 100, 20), None);
+        assert_eq!(reveal_viewport_top(101, 101, 100, 20), Some(99));
+        assert_eq!(reveal_viewport_top(118, 118, 100, 20), Some(101));
+        assert_eq!(reveal_viewport_top(40, 41, 100, 20), Some(38));
+        assert_eq!(reveal_viewport_top(300, 301, 100, 20), Some(284));
+        assert_eq!(reveal_viewport_top(0, 0, 0, 20), None);
+        assert_eq!(reveal_viewport_top(7, 7, 3, 1), Some(7));
+    }
 
     #[test]
     fn shared_engine_maps_wide_and_lowercase_expansion_columns() {

@@ -4,6 +4,10 @@ pub struct DefaultBinding {
     pub context: Option<&'static str>,
 }
 
+pub const FIND_BAR: &str = "Search || (Search > TextInput)";
+pub const FIND_FIELD: &str = "SearchField > TextInput";
+pub const MARKDOWN_FIND_FIELD: &str = "MarkdownSearch || (MarkdownSearch > TextInput)";
+
 pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding {
         key: "secondary-shift-d",
@@ -221,8 +225,18 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         context: None,
     },
     DefaultBinding {
-        key: "secondary-alt-shift-d",
-        action_name: "toggle_detached_pane",
+        key: "secondary-alt-enter",
+        action_name: "toggle_floating_pane",
+        context: None,
+    },
+    DefaultBinding {
+        key: "secondary-alt-shift-m",
+        action_name: "minimize_floating_window",
+        context: None,
+    },
+    DefaultBinding {
+        key: "secondary-alt-shift-enter",
+        action_name: "minimize_floating_windows",
         context: None,
     },
     DefaultBinding {
@@ -256,49 +270,44 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         context: Some("Terminal"),
     },
     DefaultBinding {
-        key: "enter",
+        key: "f3",
+        action_name: "search_prev",
+        context: Some(FIND_BAR),
+    },
+    DefaultBinding {
+        key: "shift-f3",
         action_name: "search_next",
-        context: Some("Search"),
+        context: Some(FIND_BAR),
+    },
+    DefaultBinding {
+        key: "enter",
+        action_name: "search_prev",
+        context: Some(FIND_FIELD),
     },
     DefaultBinding {
         key: "shift-enter",
-        action_name: "search_prev",
-        context: Some("Search"),
-    },
-    DefaultBinding {
-        key: "down",
         action_name: "search_next",
-        context: Some("Search"),
+        context: Some(FIND_FIELD),
     },
     DefaultBinding {
         key: "up",
         action_name: "search_prev",
-        context: Some("Search"),
+        context: Some(FIND_FIELD),
     },
     DefaultBinding {
-        key: "tab",
+        key: "down",
         action_name: "search_next",
-        context: Some("Search"),
-    },
-    DefaultBinding {
-        key: "shift-tab",
-        action_name: "search_prev",
-        context: Some("Search"),
+        context: Some(FIND_FIELD),
     },
     DefaultBinding {
         key: "escape",
         action_name: "dismiss_search",
-        context: Some("Search"),
-    },
-    DefaultBinding {
-        key: "alt-r",
-        action_name: "toggle_search_regex",
-        context: Some("Search"),
+        context: Some(FIND_BAR),
     },
     DefaultBinding {
         key: "alt-f",
         action_name: "toggle_fleet_search",
-        context: Some("Search"),
+        context: Some(FIND_BAR),
     },
     DefaultBinding {
         key: "secondary-=",
@@ -338,17 +347,17 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding {
         key: "enter",
         action_name: "markdown_find_next",
-        context: Some("MarkdownSearch"),
+        context: Some(MARKDOWN_FIND_FIELD),
     },
     DefaultBinding {
         key: "shift-enter",
         action_name: "markdown_find_prev",
-        context: Some("MarkdownSearch"),
+        context: Some(MARKDOWN_FIND_FIELD),
     },
     DefaultBinding {
         key: "escape",
         action_name: "markdown_find_dismiss",
-        context: Some("MarkdownSearch"),
+        context: Some(MARKDOWN_FIND_FIELD),
     },
     DefaultBinding {
         key: "secondary-alt-f",
@@ -468,6 +477,7 @@ pub fn context_for(action: &str) -> Option<Option<&'static str>> {
     match action {
         "stop_session"
         | "new_space"
+        | "new_floating_pane"
         | "move_workspace_to_space"
         | "fork_conversation"
         | "check_for_updates"

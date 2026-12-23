@@ -96,11 +96,7 @@ pub(super) fn dispatch(
                     data: None,
                 })?;
             let ws = &state.workspaces[at.workspace_index];
-            let (tab, tab_index) = at.tab.zip(at.tab_index).ok_or_else(|| LaneError {
-                code: ERR_NOT_FOUND,
-                message: format!("surface {surface} is detached from the layout"),
-                data: None,
-            })?;
+            let (tab, tab_index) = (at.tab, at.tab_index);
             let op = match action {
                 Action::NewTab => Op::OpenTab {
                     workspace: ws.id,
@@ -135,7 +131,10 @@ pub(super) fn dispatch(
                 Action::Undo => Op::UndoClose { tab: None },
                 Action::Zoom => Op::SetZoom {
                     tab,
-                    pane: ws.tabs[tab_index].zoomed.is_none().then_some(at.pane),
+                    pane: ws.tabs[tab_index]
+                        .zoom_covering(at.pane)
+                        .is_none()
+                        .then_some(at.pane),
                 },
                 Action::Equalize => Op::Equalize { tab },
                 Action::Layout(preset) => Op::ApplyPreset { tab, preset },
@@ -163,8 +162,7 @@ fn shown_surface(worker: &Worker, workspace: paneflow_layout::WorkspaceId) -> Op
     let state = worker.layout.current_state();
     let ws = state.workspaces.iter().find(|ws| ws.id == workspace)?;
     let tab = ws.tabs.get(ws.active_tab)?;
-    let pane = tab.zoomed.or(tab.focused)?;
-    Some(tab.root.as_ref()?.pane(pane)?.active_surface()?.id.0)
+    Some(tab.pane(tab.pane_in_front()?)?.active_surface()?.id.0)
 }
 
 #[cfg(test)]

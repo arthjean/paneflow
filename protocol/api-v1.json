@@ -1169,12 +1169,12 @@
             "revision": 42,
             "tabs": [
               {
+                "floating": [],
                 "focused_pane_id": 3,
                 "name": null,
                 "panes": [
                   {
                     "active_surface_id": 4,
-                    "detached": false,
                     "pane_id": 3,
                     "surfaces": [
                       {
@@ -1192,6 +1192,7 @@
                   "pane_id": 3
                 },
                 "tab_id": 2,
+                "zoomed_floating_pane_id": null,
                 "zoomed_pane_id": null
               }
             ],
@@ -1228,6 +1229,34 @@
             "description": "The workspace as the layout model holds it, with every tab, split, pane and surface definition; a client that renders the workspace reads it",
             "type": "object"
           },
+          "ViewBounds": {
+            "additionalProperties": false,
+            "properties": {
+              "height": {
+                "format": "float",
+                "type": "number"
+              },
+              "width": {
+                "format": "float",
+                "type": "number"
+              },
+              "x": {
+                "format": "float",
+                "type": "number"
+              },
+              "y": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
           "ViewChild": {
             "additionalProperties": false,
             "properties": {
@@ -1243,6 +1272,35 @@
             "required": [
               "ratio",
               "node"
+            ],
+            "type": "object"
+          },
+          "ViewLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "$ref": "#/$defs/ViewBounds",
+                "description": "Where the layer sits over the tab, as fractions of the tab"
+              },
+              "layer_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimized": {
+                "description": "Whether the layer is out of sight; its terminals keep running",
+                "type": "boolean"
+              },
+              "root": {
+                "$ref": "#/$defs/ViewNode",
+                "description": "The split tree of the layer"
+              }
+            },
+            "required": [
+              "layer_id",
+              "bounds",
+              "minimized",
+              "root"
             ],
             "type": "object"
           },
@@ -1309,10 +1367,6 @@
                   "null"
                 ]
               },
-              "detached": {
-                "description": "Whether the pane belongs to the detached inventory",
-                "type": "boolean"
-              },
               "pane_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -1328,7 +1382,6 @@
             "required": [
               "pane_id",
               "active_surface_id",
-              "detached",
               "surfaces"
             ],
             "type": "object"
@@ -1379,6 +1432,13 @@
           "ViewTab": {
             "additionalProperties": false,
             "properties": {
+              "floating": {
+                "description": "The floating layers, from the one at the back to the one in front",
+                "items": {
+                  "$ref": "#/$defs/ViewLayer"
+                },
+                "type": "array"
+              },
               "focused_pane_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -1394,6 +1454,7 @@
                 ]
               },
               "panes": {
+                "description": "Every pane of the tab, tiled and floating",
                 "items": {
                   "$ref": "#/$defs/ViewPane"
                 },
@@ -1408,14 +1469,24 @@
                     "type": "null"
                   }
                 ],
-                "description": "The split tree of the tab, or null for an empty tab"
+                "description": "The split tree of the tiled panes, or null when none is tiled"
               },
               "tab_id": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
+              "zoomed_floating_pane_id": {
+                "description": "The floating pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "zoomed_pane_id": {
+                "description": "The tiled pane that fills the tab, or null",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -1429,7 +1500,9 @@
               "name",
               "focused_pane_id",
               "zoomed_pane_id",
+              "zoomed_floating_pane_id",
               "root",
+              "floating",
               "panes"
             ],
             "type": "object"
@@ -1484,158 +1557,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Return one workspace's view: its tabs, split trees, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace."
-    },
-    {
-      "audience": "anyone",
-      "examples": [
-        {
-          "params": {
-            "workspace_id": 1
-          },
-          "result": {
-            "panes": [],
-            "revision": 42,
-            "workspace_id": 1
-          }
-        }
-      ],
-      "fallback": null,
-      "in_capabilities": false,
-      "name": "workspace.detached",
-      "ordered": false,
-      "owner": "worker",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "workspace_id": {
-            "description": "The workspace's stable id, as workspace.list gives it",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "workspace_id"
-        ],
-        "title": "WorkspaceIdParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$defs": {
-          "ViewPane": {
-            "additionalProperties": false,
-            "properties": {
-              "active_surface_id": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "detached": {
-                "description": "Whether the pane belongs to the detached inventory",
-                "type": "boolean"
-              },
-              "pane_id": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "surfaces": {
-                "items": {
-                  "$ref": "#/$defs/ViewSurface"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "pane_id",
-              "active_surface_id",
-              "detached",
-              "surfaces"
-            ],
-            "type": "object"
-          },
-          "ViewSurface": {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "description": "terminal or markdown",
-                "type": "string"
-              },
-              "name": {
-                "description": "The name the user gave the surface, or null",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "owner": {
-                "description": "The client that owns the surface's size, or null",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "session": {
-                "description": "The terminal session bound to the surface, or null",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "surface_id": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "surface_id",
-              "kind",
-              "name",
-              "owner",
-              "session"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "panes": {
-            "items": {
-              "$ref": "#/$defs/ViewPane"
-            },
-            "type": "array"
-          },
-          "revision": {
-            "description": "The inventory revision, independent of the visible workspace view",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "workspace_id": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "workspace_id",
-          "revision",
-          "panes"
-        ],
-        "title": "DetachedInventory",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found."
+      "summary": "Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace."
     },
     {
       "audience": "anyone",
@@ -1713,7 +1635,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection."
+      "summary": "Send this client the structural events of one workspace until it closes, including view changes, and workspaces_changed. Attachments survive a resumed connection."
     },
     {
       "audience": "anyone",
@@ -1878,6 +1800,34 @@
             ],
             "type": "object"
           },
+          "ViewBounds": {
+            "additionalProperties": false,
+            "properties": {
+              "height": {
+                "format": "float",
+                "type": "number"
+              },
+              "width": {
+                "format": "float",
+                "type": "number"
+              },
+              "x": {
+                "format": "float",
+                "type": "number"
+              },
+              "y": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
           "ViewChild": {
             "additionalProperties": false,
             "properties": {
@@ -1893,6 +1843,35 @@
             "required": [
               "ratio",
               "node"
+            ],
+            "type": "object"
+          },
+          "ViewLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "$ref": "#/$defs/ViewBounds",
+                "description": "Where the layer sits over the tab, as fractions of the tab"
+              },
+              "layer_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimized": {
+                "description": "Whether the layer is out of sight; its terminals keep running",
+                "type": "boolean"
+              },
+              "root": {
+                "$ref": "#/$defs/ViewNode",
+                "description": "The split tree of the layer"
+              }
+            },
+            "required": [
+              "layer_id",
+              "bounds",
+              "minimized",
+              "root"
             ],
             "type": "object"
           },
@@ -1959,10 +1938,6 @@
                   "null"
                 ]
               },
-              "detached": {
-                "description": "Whether the pane belongs to the detached inventory",
-                "type": "boolean"
-              },
               "pane_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -1978,7 +1953,6 @@
             "required": [
               "pane_id",
               "active_surface_id",
-              "detached",
               "surfaces"
             ],
             "type": "object"
@@ -2029,6 +2003,13 @@
           "ViewTab": {
             "additionalProperties": false,
             "properties": {
+              "floating": {
+                "description": "The floating layers, from the one at the back to the one in front",
+                "items": {
+                  "$ref": "#/$defs/ViewLayer"
+                },
+                "type": "array"
+              },
               "focused_pane_id": {
                 "format": "uint64",
                 "minimum": 0,
@@ -2044,6 +2025,7 @@
                 ]
               },
               "panes": {
+                "description": "Every pane of the tab, tiled and floating",
                 "items": {
                   "$ref": "#/$defs/ViewPane"
                 },
@@ -2058,14 +2040,24 @@
                     "type": "null"
                   }
                 ],
-                "description": "The split tree of the tab, or null for an empty tab"
+                "description": "The split tree of the tiled panes, or null when none is tiled"
               },
               "tab_id": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
+              "zoomed_floating_pane_id": {
+                "description": "The floating pane that fills the tab, or null",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "zoomed_pane_id": {
+                "description": "The tiled pane that fills the tab, or null",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -2079,7 +2071,9 @@
               "name",
               "focused_pane_id",
               "zoomed_pane_id",
+              "zoomed_floating_pane_id",
               "root",
+              "floating",
               "panes"
             ],
             "type": "object"
@@ -9484,7 +9478,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, detach, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds the floating layers of a tab: float_pane {pane, bounds} lifts a tiled pane into a layer of its own in front, open_floating {tab, pane, bounds, focus} opens a new pane in one, place_layer {layer, bounds} moves and resizes a layer, raise_layer {layer} brings it to the front, minimize_layer {layer} hides it while its terminals keep running, show_layer {layer, focus} shows it again, and close_layer {layer, keep_undo} closes its panes. Bounds {x, y, width, height} are fractions of the tab and stay inside it. move_pane docks a floating pane beside a tiled one; dock_pane {pane} fills a tab that has no tiled pane. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, float, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, and invalid, which minimizing the only visible layer of a tab without tiled panes returns. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",

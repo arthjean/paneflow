@@ -96,20 +96,18 @@ pub fn asker_session(origin: &PromptOrigin, principal: &Principal) -> Option<Str
 struct Place {
     surface: u64,
     pane: u64,
-    tab: Option<u64>,
+    tab: u64,
     workspace: u64,
 }
 
 fn place_of_session(state: &State, session: &str) -> Option<Place> {
     let session = SessionId::parse(session).ok()?;
     for workspace in &state.workspaces {
-        let placed = workspace.tabs.iter().flat_map(|tab| {
-            tab.root
-                .iter()
-                .flat_map(|root| root.panes())
-                .map(|pane| (Some(tab.id.get()), pane))
-        });
-        for (tab, pane) in placed.chain(workspace.detached.iter().map(|pane| (None, pane))) {
+        let placed = workspace
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes().map(|pane| (tab.id.get(), pane)));
+        for (tab, pane) in placed {
             if let Some(surface) = pane
                 .surfaces
                 .iter()
@@ -239,7 +237,7 @@ impl crate::server::Worker {
         if let Some(place) = place {
             context.surface_id = Some(place.surface);
             context.pane_id = Some(place.pane);
-            context.tab_id = place.tab;
+            context.tab_id = Some(place.tab);
             context.workspace_id = Some(place.workspace);
         }
         context.session = session.clone();

@@ -11,7 +11,7 @@ pub use git::{
 #[cfg(test)]
 pub(crate) use ports::PortEntry;
 pub use ports::{PaneScan, scan_panes};
-pub use tab::{CONFINE_TIMEOUT, SpawnCwd, Tab};
+pub use tab::{CONFINE_TIMEOUT, FloatingLayer, SpawnCwd, Tab};
 
 pub(crate) const MAX_TABS_PER_WORKSPACE: usize = 32;
 
@@ -279,7 +279,7 @@ impl Workspace {
 
     pub fn is_empty_shell(&self) -> bool {
         match self.tabs.as_slice() {
-            [tab] => tab.name().is_none() && tab.root.is_none() && tab.saved_layout.is_none(),
+            [tab] => tab.name().is_none() && !tab.has_panes(),
             _ => false,
         }
     }
@@ -354,6 +354,7 @@ impl Workspace {
                 title: tab.name().unwrap_or_default().to_string(),
                 title_source: None,
                 layout: tab.serialize_without_scrollback(cx),
+                floating: Vec::new(),
                 worktree: tab
                     .worktree
                     .as_ref()
@@ -392,11 +393,8 @@ impl Workspace {
 
     pub fn propagate_config(&self, config: &paneflow_config::schema::PaneFlowConfig, cx: &mut App) {
         for tab in &self.tabs {
-            if let Some(root) = &tab.root {
-                walk_and_push_config(root, config, cx);
-            }
-            if let Some(saved) = &tab.saved_layout {
-                walk_and_push_config(saved, config, cx);
+            for tree in tab.trees() {
+                walk_and_push_config(tree, config, cx);
             }
         }
     }

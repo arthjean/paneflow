@@ -122,7 +122,7 @@ impl SessionLink for HostLink {
 pub fn inputs_from_model(state: &State, surface: SurfaceId) -> Option<LaunchInputs> {
     let location = state.find_surface(surface)?;
     let ws = state.workspaces.get(location.workspace_index)?;
-    let tab = ws.tabs.get(location.tab_index?)?;
+    let tab = ws.tabs.get(location.tab_index)?;
     Some(inputs_for_surface(
         ws,
         tab.worktree.as_deref(),
@@ -194,6 +194,7 @@ pub fn prepare(
     let (launch, shell_notice) = paneflow_launch::resolve(
         paneflow_launch::LaunchSpec {
             config: &config,
+            shell: known.definition.shell.as_deref(),
             working_directory,
             workspace_id: ws.id.get(),
             surface_id: surface.get(),

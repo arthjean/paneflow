@@ -19,13 +19,17 @@ pub(crate) const DEFAULT_EDITOR: SettingCopy = SettingCopy {
     description: "Default application for opening files and folders.",
 };
 pub(crate) const DEFAULT_SHELL: SettingCopy = SettingCopy {
-    title: "Shell in the integrated terminal",
-    description: "Choose which shell opens in new integrated terminals. Existing terminals keep \
-                  their shell until restarted.",
+    title: "New tabs open",
+    description: "Choose which shell opens in new terminals. Existing terminals keep their shell \
+                  until restarted.",
 };
 pub(crate) const ON_QUIT: SettingCopy = SettingCopy {
     title: "When quitting with sessions running",
     description: "Keep sessions running so they are back next time, or stop everything and end their processes.",
+};
+pub(crate) const FLOATING_TASKBAR_CORNER: SettingCopy = SettingCopy {
+    title: "Floating taskbar corner",
+    description: "The corner minimized floating windows line up in. Drag one to move them to another corner.",
 };
 pub(crate) const NATIVE_NOTIFICATIONS: SettingCopy = SettingCopy {
     title: "Native OS notifications",
@@ -155,15 +159,15 @@ pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
 };
 const GENERAL_COPIES: &[&SettingCopy] = &[
     &DEFAULT_EDITOR,
-    &DEFAULT_SHELL,
     &ON_QUIT,
+    &FLOATING_TASKBAR_CORNER,
     &NATIVE_NOTIFICATIONS,
+    &APP_ICON,
 ];
 const APPEARANCE_COPIES: &[&SettingCopy] = &[
     &THEME_APPEARANCE,
     &INTERFACE_STYLE,
     &BACKGROUND_STYLE,
-    &APP_ICON,
     &REDUCE_MOTION,
     &COMFORTABLE_DENSITY,
 ];
@@ -203,7 +207,13 @@ const USAGE_COPIES: &[&SettingCopy] = &[
 ];
 const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS];
 
-const GENERAL_HEADERS: &[&str] = &["Defaults", "Notifications"];
+const GENERAL_HEADERS: &[&str] = &[
+    "Installation",
+    "Updates",
+    "App",
+    "Defaults",
+    "Notifications",
+];
 const APPEARANCE_HEADERS: &[&str] = &[
     "Theme",
     "Interface",
@@ -245,6 +255,7 @@ fn section_copies(section: SettingsSection) -> &'static [&'static SettingCopy] {
         SettingsSection::General => GENERAL_COPIES,
         SettingsSection::Appearance => APPEARANCE_COPIES,
         SettingsSection::Terminal => TERMINAL_COPIES,
+        SettingsSection::Shells => &[&DEFAULT_SHELL],
         SettingsSection::Worktrees => WORKTREES_COPIES,
         SettingsSection::Editor => EDITOR_COPIES,
         SettingsSection::Agents => AGENTS_COPIES,
@@ -259,6 +270,7 @@ fn section_headers(section: SettingsSection) -> &'static [&'static str] {
         SettingsSection::General => GENERAL_HEADERS,
         SettingsSection::Appearance => APPEARANCE_HEADERS,
         SettingsSection::Terminal => TERMINAL_HEADERS,
+        SettingsSection::Shells => &["Startup Command", "Shells"],
         SettingsSection::Agents => AGENTS_HEADERS,
         SettingsSection::Devices => &["Paired devices"],
         SettingsSection::Usage => USAGE_HEADERS,
@@ -446,6 +458,11 @@ impl SearchCard {
             amount,
             collapse(copy.title, amount, element.into_any_element()),
         ));
+        self
+    }
+
+    pub(crate) fn fixed(mut self, element: impl IntoElement) -> Self {
+        self.rows.push((1., element.into_any_element()));
         self
     }
 

@@ -8,7 +8,7 @@ use paneflow_layout::{Direction, Node};
 use crate::PaneFlowApp;
 use crate::layout::{LayoutChild, LayoutTree, SplitCells, SplitDirection};
 use crate::pane::{Pane, PaneSurface};
-use crate::workspace::{Tab, Workspace};
+use crate::workspace::{FloatingLayer, Tab, Workspace};
 
 impl PaneFlowApp {
     pub(super) fn project_layout(&mut self, cx: &mut Context<Self>) {
@@ -88,6 +88,11 @@ impl PaneFlowApp {
                 let (root, saved) = self.project_tab_tree(model_tab, app_ws, cx);
                 tab.root = root;
                 tab.saved_layout = saved;
+                tab.floating = self.project_layers(model_tab, app_ws, cx);
+                tab.floating_zoomed = model_tab
+                    .floating_zoomed
+                    .and_then(|pane| self.layout.pane(pane));
+                mark_panes(&tab, cx);
                 tabs.push(tab);
             }
             tabs_removed |= !old_tabs.is_empty();
@@ -144,17 +149,29 @@ impl PaneFlowApp {
         let Some(full) = self.project_node(root, app_ws, cx) else {
             return (None, None);
         };
-        let zoomed = tab.zoomed.and_then(|pane| self.layout.pane(pane));
-        for pane in full.collect_leaves() {
-            let wanted = zoomed.as_ref() == Some(&pane);
-            if pane.read(cx).zoomed != wanted {
-                pane.update(cx, |pane, _| pane.zoomed = wanted);
-            }
-        }
-        match zoomed {
+        match tab.zoomed.and_then(|pane| self.layout.pane(pane)) {
             Some(pane) => (Some(LayoutTree::Leaf(pane)), Some(full)),
             None => (Some(full), None),
         }
+    }
+
+    fn project_layers(
+        &mut self,
+        tab: &paneflow_layout::Tab,
+        app_ws: u64,
+        cx: &mut Context<Self>,
+    ) -> Vec<FloatingLayer> {
+        tab.floating
+            .iter()
+            .filter_map(|layer| {
+                Some(FloatingLayer {
+                    id: layer.id,
+                    tree: self.project_node(&layer.root, app_ws, cx)?,
+                    bounds: layer.bounds,
+                    minimized: layer.minimized,
+                })
+            })
+            .collect()
     }
 
     fn project_node(
@@ -224,6 +241,26 @@ impl PaneFlowApp {
         let pane = self.create_pane_with_surfaces(surfaces, model_pane.active, app_ws, cx);
         self.layout.register_pane(model_pane.id, pane.clone());
         pane
+    }
+}
+
+fn mark_panes(tab: &Tab, cx: &mut Context<PaneFlowApp>) {
+    let alone = tab.pane_count() == 1;
+    let tiled_zoom = tab
+        .saved_layout
+        .as_ref()
+        .and(tab.root.as_ref())
+        .and_then(LayoutTree::first_leaf);
+    for pane in tab.collect_panes() {
+        let place = crate::pane::PanePlace {
+            floating: tab.layer_of(&pane).is_some(),
+            alone,
+            zoomed: tiled_zoom.as_ref() == Some(&pane)
+                || tab.floating_zoomed.as_ref() == Some(&pane),
+        };
+        if pane.read(cx).place() != place {
+            pane.update(cx, |pane, cx| pane.set_place(place, cx));
+        }
     }
 }
 

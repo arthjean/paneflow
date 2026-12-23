@@ -16,9 +16,8 @@ impl PaneFlowApp {
             return Vec::new();
         }
         self.active_workspace()
-            .and_then(|ws| ws.active_tab().root.as_ref())
             .into_iter()
-            .flat_map(|root| root.collect_leaves())
+            .flat_map(|ws| ws.active_tab().shown_panes())
             .filter_map(|pane| pane.read(cx).active_terminal_opt().cloned())
             .collect()
     }

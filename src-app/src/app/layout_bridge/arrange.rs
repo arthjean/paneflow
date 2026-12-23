@@ -15,8 +15,9 @@ impl PaneFlowApp {
     fn model_zoomed_pane(&self, tab: TabId) -> Option<Entity<Pane>> {
         let state = self.layout.model.state();
         let (ws, idx) = state.find_tab(tab)?;
-        state.workspaces[ws].tabs[idx]
-            .zoomed
+        let tab = &state.workspaces[ws].tabs[idx];
+        tab.floating_zoomed
+            .or(tab.zoomed)
             .and_then(|pane| self.layout.pane(pane))
     }
 
@@ -59,12 +60,9 @@ impl PaneFlowApp {
             return;
         };
         let ratios = self.workspaces.iter().find_map(|ws| {
-            ws.tabs().iter().find_map(|tab| {
-                [tab.root.as_ref(), tab.saved_layout.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|root| root.split_ratios(split))
-            })
+            ws.tabs()
+                .iter()
+                .find_map(|tab| tab.trees().find_map(|root| root.split_ratios(split)))
         });
         let Some(ratios) = ratios else {
             return;
@@ -81,12 +79,9 @@ impl PaneFlowApp {
 
     pub(crate) fn cancel_divider_drags(&mut self, cx: &mut Context<Self>) {
         let dragging = self.workspaces.iter().any(|ws| {
-            ws.tabs().iter().any(|tab| {
-                [tab.root.as_ref(), tab.saved_layout.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .any(LayoutTree::cancel_resize)
-            })
+            ws.tabs()
+                .iter()
+                .any(|tab| tab.trees().any(LayoutTree::cancel_resize))
         });
         if dragging {
             self.project_layout(cx);
@@ -102,11 +97,7 @@ impl PaneFlowApp {
         let holding_tab = self.workspaces.get(ws_idx).and_then(|ws| {
             ws.tabs()
                 .iter()
-                .position(|tab| {
-                    tab.root
-                        .as_ref()
-                        .is_some_and(|root| root.contains_leaf(pane))
-                })
+                .position(|tab| tab.contains_pane(pane))
                 .filter(|&tab_idx| tab_idx != ws.active_tab_idx())
         });
         if let Some(tab_idx) = holding_tab {
@@ -116,16 +107,12 @@ impl PaneFlowApp {
         }
         let hidden = self.workspaces.get(ws_idx).is_some_and(|ws| {
             let tab = ws.active_tab();
-            tab.is_zoomed()
-                && !tab
-                    .root
-                    .as_ref()
-                    .is_some_and(|root| root.contains_leaf(pane))
+            tab.is_zoomed() && tab.layer_of(pane).is_none() && !tab.shows_pane(pane)
         });
         if hidden {
             self.exit_zoom_through_model(ws_idx, cx);
         }
-        hidden
+        self.reveal_floating_window(ws_idx, pane, cx) || hidden
     }
 
     pub(crate) fn apply_preset_through_model(
@@ -171,7 +158,7 @@ impl PaneFlowApp {
             state
                 .workspace_index(workspace)
                 .and_then(|idx| state.workspaces[idx].active_tab())
-                .filter(|tab| tab.root.is_some())
+                .filter(|tab| !tab.holds_no_pane())
                 .map(|tab| tab.id)
         };
         let root = self.layout.stage_tree(tree, cx);

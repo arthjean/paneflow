@@ -16,7 +16,7 @@ use super::lane::lane_visual;
 use crate::ui_primitives::AccessibleControlExt as _;
 
 const SPACE_MARK_SIZE: f32 = 16.0;
-const SPACE_TRIGGER_ICON: &str = "icons/gallery-vertical-end.svg";
+pub(crate) const SPACE_TRIGGER_ICON: &str = "icons/gallery-vertical-end.svg";
 const ATTENTION_MARK_WIDTH: f32 = 28.0;
 const SPACE_DIGIT_MNEMONICS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -349,12 +349,21 @@ impl PaneFlowApp {
         self.activate_space(space, Some(window), cx);
     }
 
-    fn render_space_menu(
+    pub(crate) fn main_menu_spaces<A: Clone + 'static>(
+        &self,
+        action: fn(SpaceMenuAction) -> A,
+        cx: &mut Context<Self>,
+    ) -> ActionMenu<A> {
+        let attention = self.space_attention(cx);
+        self.space_switcher_menu(&attention, action, crate::theme::active_palette())
+    }
+
+    fn space_switcher_menu<A: Clone + 'static>(
         &self,
         attention: &SpaceAttentionMap,
+        action: fn(SpaceMenuAction) -> A,
         ui: crate::theme::ColorPalette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> ActionMenu<A> {
         let spaces = space_order(&self.cached_config)
             .into_iter()
             .zip(
@@ -383,7 +392,7 @@ impl PaneFlowApp {
                     None => default_space_mark(SPACE_MARK_SIZE, ui),
                 });
                 let description = space_row_label(&name, current, pending);
-                let item = MenuItem::new(name, SpaceMenuAction::Activate(space))
+                let item = MenuItem::new(name, action(SpaceMenuAction::Activate(space)))
                     .describe(description)
                     .glyph(Some(MenuGlyph::Element(mark)))
                     .radio(current);
@@ -405,32 +414,50 @@ impl PaneFlowApp {
         let new_space = if self.cached_config.spaces.len() >= MAX_SPACES {
             MenuItem::disabled(SPACE_LIMIT_REASON).icon(icon::ADD)
         } else {
-            MenuItem::new("New Space…", SpaceMenuAction::New)
+            MenuItem::new("New Space…", action(SpaceMenuAction::New))
                 .icon(icon::ADD)
                 .mnemonic('n')
         };
-        let menu = ActionMenu::new()
+        ActionMenu::new()
             .items(spaces)
             .separator()
             .item(new_space)
             .item(
-                MenuItem::new("Manage Spaces", SpaceMenuAction::Manage)
+                MenuItem::new("Manage Spaces", action(SpaceMenuAction::Manage))
                     .icon(icon::SETTINGS)
                     .mnemonic('m'),
-            );
+            )
+    }
+
+    pub(crate) fn run_space_action(
+        &mut self,
+        action: &SpaceMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SpaceMenuAction::Activate(space) => {
+                self.activate_space(space.clone(), Some(window), cx);
+            }
+            SpaceMenuAction::New => self.new_space_in_settings(window, cx),
+            SpaceMenuAction::Manage => {
+                self.open_settings_at(crate::SettingsSection::Spaces, window, cx);
+            }
+        }
+    }
+
+    fn render_space_menu(
+        &self,
+        attention: &SpaceAttentionMap,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let menu = self.space_switcher_menu(attention, |action| action, ui);
         let handlers = self.menu_handlers(
             cx,
             |this, action: &SpaceMenuAction, window, cx| {
                 this.sidebar_space_menu_open = false;
-                match action {
-                    SpaceMenuAction::Activate(space) => {
-                        this.activate_space(space.clone(), Some(window), cx);
-                    }
-                    SpaceMenuAction::New => this.new_space_in_settings(window, cx),
-                    SpaceMenuAction::Manage => {
-                        this.open_settings_at(crate::SettingsSection::Spaces, window, cx);
-                    }
-                }
+                this.run_space_action(action, window, cx);
             },
             |this| this.sidebar_space_menu_open = false,
         );
@@ -450,7 +477,7 @@ impl PaneFlowApp {
 }
 
 #[derive(Clone)]
-enum SpaceMenuAction {
+pub(crate) enum SpaceMenuAction {
     Activate(Option<SpaceId>),
     New,
     Manage,

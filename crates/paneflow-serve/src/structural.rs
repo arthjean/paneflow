@@ -353,10 +353,7 @@ fn anchor_pane(
         let location = state
             .find_surface(SurfaceId(surface))
             .ok_or_else(|| invalid(format!("surface_id {surface} not found")))?;
-        let tab = location
-            .tab
-            .ok_or_else(|| invalid(format!("surface_id {surface} is detached from the layout")))?;
-        return Ok((location.workspace_index, tab, Some(location.pane)));
+        return Ok((location.workspace_index, location.tab, Some(location.pane)));
     }
     let index = state.active_workspace;
     let ws = state
@@ -366,12 +363,7 @@ fn anchor_pane(
     let tab = ws
         .active_tab()
         .ok_or_else(|| invalid("No active workspace"))?;
-    let pane = tab.focused.or_else(|| {
-        tab.root
-            .as_ref()
-            .and_then(|root| root.first_pane())
-            .map(|pane| pane.id)
-    });
+    let pane = tab.focused.or_else(|| tab.first_shown_pane());
     Ok((index, tab.id, pane))
 }
 
@@ -487,10 +479,7 @@ fn split(
                 Some(pane) => pane,
                 None => state
                     .tab(tab)
-                    .and_then(|tab| {
-                        tab.focused
-                            .or_else(|| tab.root.as_ref()?.first_pane().map(|pane| pane.id))
-                    })
+                    .and_then(|tab| tab.focused.or_else(|| tab.first_shown_pane()))
                     .ok_or_else(|| invalid("the target tab holds no pane"))?,
             };
             (
@@ -560,7 +549,7 @@ fn surface_or_focused(state: &State, surface: Option<u64>) -> Result<SurfaceId, 
     let (_, tab, pane) = anchor_pane(state, None)?;
     let pane = pane
         .and_then(|pane| state.pane(pane))
-        .or_else(|| state.tab(tab)?.root.as_ref()?.first_pane())
+        .or_else(|| state.tab(tab)?.panes().next())
         .ok_or_else(|| invalid("no surface is focused"))?;
     pane.active_surface()
         .map(|surface| surface.id)
@@ -645,9 +634,7 @@ pub(crate) fn surface_focus(
     let location = state
         .find_surface(SurfaceId(sid))
         .ok_or_else(|| invalid(format!("surface_id {sid} not found")))?;
-    let tab = location
-        .tab
-        .ok_or_else(|| invalid(format!("surface_id {sid} is detached from the layout")))?;
+    let tab = location.tab;
     let mut ops = vec![
         Op::SelectWorkspace {
             workspace: location.workspace,
@@ -655,11 +642,17 @@ pub(crate) fn surface_focus(
         },
         Op::SelectTab { tab },
     ];
-    if state
-        .tab(tab)
-        .and_then(|tab| tab.zoomed)
-        .is_some_and(|zoomed| zoomed != location.pane)
-    {
+    let held = state.tab(tab);
+    let hidden_by_a_tile = held.is_some_and(|tab| {
+        tab.zoom_covering(location.pane)
+            .is_some_and(|zoomed| zoomed != location.pane)
+    });
+    if let Some(layer) = held.and_then(|tab| tab.layer_of(location.pane)) {
+        ops.push(Op::RaiseLayer { layer: layer.id });
+    } else if hidden_by_a_tile {
+        ops.push(Op::FocusPane {
+            pane: location.pane,
+        });
         ops.push(Op::SetZoom { tab, pane: None });
     }
     ops.push(Op::FocusPane {
@@ -730,8 +723,7 @@ pub(crate) fn workspace_close(
     let sessions: Vec<SessionId> = ws
         .tabs
         .iter()
-        .filter_map(|tab| tab.root.as_ref())
-        .flat_map(|root| root.panes())
+        .flat_map(paneflow_layout::Tab::panes)
         .flat_map(|pane| pane.surfaces.iter().filter_map(|s| s.session().cloned()))
         .collect();
     apply(

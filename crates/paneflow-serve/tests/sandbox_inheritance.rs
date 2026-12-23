@@ -330,7 +330,8 @@ fn a_detached_sandboxed_pane_without_its_endpoint_still_starts_only_sandboxed_pa
         .call(
             &Principal::Window,
             "layout.apply",
-            json!({"ops": [{"op": "detach_pane", "pane": held["id"]}]}),
+            json!({"ops": [{"op": "float_pane", "pane": held["id"], "bounds":
+                {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5}}]}),
         )
         .unwrap();
     bench.core().close_pane_endpoint(&parent);

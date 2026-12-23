@@ -288,6 +288,14 @@ fn pin_a_choice_prompt_filters_off_the_render_thread_and_sends_the_ticked_ids(
         !app.shown_prompt_filtering() && app.shown_prompt_rows().len() == 2
     });
     assert_eq!(rows(&app, cx), ["Website", "Confirm"]);
+    let rest = cx.update(|_, cx| app.read(cx).prompt_input.read(cx).completion_shown());
+    assert_eq!(rest.as_deref(), Some("site"));
+    cx.simulate_keystrokes("tab");
+    pump_until(&app, cx, "the completed choice", |app, _| {
+        !app.shown_prompt_filtering()
+    });
+    assert_eq!(typed(&app, cx), "Website");
+    assert!(shown(&app, cx).is_some(), "completing never answers");
     type_into_prompt(&app, cx, "");
     pump_until(&app, cx, "the full list again", |app, _| {
         app.shown_prompt_rows().len() == 4

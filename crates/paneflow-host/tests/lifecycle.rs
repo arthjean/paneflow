@@ -297,14 +297,14 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
 }
 
 #[test]
-fn a_confirmed_restart_reopens_a_detached_terminal_without_a_tab_or_an_orphan() {
+fn a_confirmed_restart_reopens_a_floating_terminal_without_an_orphan() {
     use paneflow_host::process::ProcessVerdict;
 
     allow_breakaway_like_the_desktop_does();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let endpoint = paneflow_home::host_endpoint_path(home);
-    let hello = ClientHello::local("detached-restart-test");
+    let hello = ClientHello::local("floating-restart-test");
     let control_hello = ClientHello::control(&hello.client);
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     std::fs::write(
@@ -338,7 +338,8 @@ fn a_confirmed_restart_reopens_a_detached_terminal_without_a_tab_or_an_orphan() 
     control
         .call(
             "layout.apply",
-            json!({"ops": [{"op": "detach_pane", "pane": pane["id"]}]}),
+            json!({"ops": [{"op": "float_pane", "pane": pane["id"], "bounds":
+                {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5}}]}),
         )
         .unwrap();
     drop(control);
@@ -361,13 +362,13 @@ fn a_confirmed_restart_reopens_a_detached_terminal_without_a_tab_or_an_orphan() 
     let restored = restored.unwrap();
     let restored = &restored["view"]["state"]["workspaces"][0];
     assert_eq!(restored["id"], workspace["id"]);
-    assert_eq!(restored["tabs"], json!([]));
-    let detached = restored["detached"].as_array().unwrap();
-    assert_eq!(detached.len(), 1);
-    assert_eq!(detached[0]["id"], pane["id"]);
-    assert_eq!(detached[0]["surfaces"][0]["id"], surface["id"]);
+    let floating = restored["tabs"][0]["floating"].as_array().unwrap();
+    assert_eq!(floating.len(), 1);
+    let floating = &floating[0]["root"];
+    assert_eq!(floating["id"], pane["id"]);
+    assert_eq!(floating["surfaces"][0]["id"], surface["id"]);
     assert_eq!(
-        detached[0]["surfaces"][0]["definition"]["session"],
+        floating["surfaces"][0]["definition"]["session"],
         session.as_str()
     );
     let live_sessions: Vec<_> = sessions

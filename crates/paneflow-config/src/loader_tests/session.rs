@@ -7,7 +7,6 @@ fn make_workspace(title: &str, cwd: &str, tabs: Vec<TabSession>) -> WorkspaceSes
         title: title.to_string(),
         cwd: cwd.to_string(),
         tabs,
-        detached: Vec::new(),
         active_tab: 0,
         legacy_layout: None,
         custom_buttons: vec![],
@@ -103,7 +102,6 @@ fn test_session_roundtrip_single_workspace() {
                 surfaces: vec![make_surface("/home/user/project")],
             })],
         )],
-        detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string_pretty(&state).unwrap();
@@ -135,7 +133,6 @@ fn test_session_roundtrip_multiple_workspaces() {
             ),
             make_workspace("devops", "/home/user/infra", vec![TabSession::empty()]),
         ],
-        detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string_pretty(&state).unwrap();
@@ -179,7 +176,6 @@ fn test_session_roundtrip_nested_splits() {
                 ],
             })],
         )],
-        detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string_pretty(&state).unwrap();
@@ -208,7 +204,6 @@ fn test_session_roundtrip_with_scrollback() {
                 }],
             })],
         )],
-        detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string_pretty(&state).unwrap();
@@ -359,9 +354,6 @@ const V2_FIXTURE: &str = r#"{
             "active_tab": 1
         },
         { "title": "scratch", "cwd": "/tmp", "tabs": [ {} ] }
-    ],
-    "detached_panes": [
-        { "location": { "mode": "cli", "workspace": 0, "tab": 0, "leaf": 1 }, "layout_leaf_count": 2, "x": 10, "y": 20, "width": 800, "height": 600 }
     ]
 }"#;
 
@@ -386,7 +378,6 @@ fn test_migrate_v2_assigns_durable_identities_and_keeps_the_layout() {
 
     assert_eq!(state.version, SESSION_SCHEMA_VERSION);
     assert_eq!(state.active_workspace, before.active_workspace);
-    assert_eq!(state.detached_panes, before.detached_panes);
     assert_eq!(state.workspaces.len(), before.workspaces.len());
     let mut workspace_ids = std::collections::HashSet::new();
     for (migrated, original) in state.workspaces.iter().zip(&before.workspaces) {
@@ -505,18 +496,32 @@ fn test_repair_keeps_a_terminal_without_session_as_a_new_terminal() {
 }
 
 #[test]
-fn repair_deduplicates_an_inventory_session_against_a_placed_terminal() {
+fn repair_deduplicates_a_floating_session_against_a_tiled_terminal() {
     let session = SessionId::new();
     let terminal = SurfaceDefinition {
         session: Some(session.clone()),
         ..SurfaceDefinition::default()
     };
-    let mut detached = make_workspace("detached", "/work/detached", Vec::new());
-    detached.detached = vec![DetachedPaneInventoryEntry {
-        pane: 10,
-        surface_ids: vec![11, 12],
-        surfaces: vec![terminal.clone(), SurfaceDefinition::default()],
-    }];
+    let floating = make_workspace(
+        "floating",
+        "/work/floating",
+        vec![TabSession {
+            floating: vec![FloatingLayerSession {
+                layer: Some(9),
+                x: 0.1,
+                y: 0.2,
+                width: 0.5,
+                height: 0.6,
+                minimized: true,
+                layout: LayoutNode::Pane {
+                    surfaces: vec![terminal.clone(), SurfaceDefinition::default()],
+                },
+                panes: vec![10],
+                surfaces: vec![vec![11, 12]],
+            }],
+            ..TabSession::empty()
+        }],
+    );
     let placed = make_workspace(
         "placed",
         "/work/placed",
@@ -526,20 +531,22 @@ fn repair_deduplicates_an_inventory_session_against_a_placed_terminal() {
     );
     let mut state: SessionState =
         serde_json::from_str(r#"{"version":3,"active_workspace":0,"workspaces":[]}"#).unwrap();
-    state.workspaces = vec![detached, placed];
+    state.workspaces = vec![placed, floating];
 
     assert_eq!(repair_durable_identities(&mut state).sessions, 1);
     let saved = serde_json::to_string(&state).unwrap();
     let mut restored: SessionState = serde_json::from_str(&saved).unwrap();
     assert!(repair_durable_identities(&mut restored).is_empty());
-    let surfaces = &restored.workspaces[0].detached[0].surfaces;
-    assert!(surfaces[0].session.is_some());
-    assert_ne!(surfaces[0].session.as_ref(), Some(&session));
-    assert!(surfaces[1].session.is_none());
     assert_eq!(
-        terminal_sessions(restored.workspaces[1].tabs[0].layout.as_ref().unwrap()),
-        [Some(session)]
+        terminal_sessions(restored.workspaces[0].tabs[0].layout.as_ref().unwrap()),
+        [Some(session.clone())]
     );
+    let layer = &restored.workspaces[1].tabs[0].floating[0];
+    assert!(layer.minimized);
+    assert_eq!((layer.x, layer.height), (0.1, 0.6));
+    let sessions = terminal_sessions(&layer.layout);
+    assert!(sessions[0].is_some() && sessions[0] != Some(session));
+    assert!(sessions[1].is_none());
 }
 
 #[test]
@@ -768,6 +775,7 @@ fn plain_tab(name: Option<&str>, worktree: Option<&str>) -> TabSession {
         title: name.unwrap_or_default().to_string(),
         title_source: None,
         layout: None,
+        floating: Vec::new(),
         worktree: worktree.map(str::to_string),
         worktree_raw: None,
         muted: false,
@@ -791,7 +799,6 @@ fn test_a_tab_name_survives_a_roundtrip_and_no_provenance_is_written() {
                 plain_tab(None, Some("/home/user/project.worktrees/parser")),
             ],
         )],
-        detached_panes: Vec::new(),
         active_space: None,
     };
     let json = serde_json::to_string(&state).unwrap();
@@ -887,64 +894,6 @@ fn test_settling_a_session_reads_its_workspace_custom_buttons() {
     assert_eq!(
         names,
         [vec![None, None], vec![Some("Run dev server".to_string())]]
-    );
-}
-
-#[test]
-fn detached_windows_survive_restart_and_older_sessions_remain_docked() {
-    let mut state: SessionState =
-        serde_json::from_str(r#"{"version":2,"active_workspace":0,"workspaces":[]}"#).unwrap();
-    assert!(state.detached_panes.is_empty());
-    assert!(!serde_json::to_string(&state)
-        .unwrap()
-        .contains("detached_panes"));
-    state.detached_panes = vec![DetachedPaneSession {
-        pane: None,
-        layout_leaf_count: Some(4),
-        location: DetachedPaneLocation {
-            workspace: 1,
-            tab: 2,
-            leaf: 3,
-        },
-        x: -900.0,
-        y: 50.0,
-        width: 800.0,
-        height: 600.0,
-    }];
-    let json = serde_json::to_string(&state).unwrap();
-    assert!(json.contains(r#""location":{"mode":"cli","workspace":1,"tab":2,"leaf":3}"#));
-    let restored: SessionState = serde_json::from_str(&json).unwrap();
-    assert_eq!(state, restored);
-    assert!(restored
-        .detached_panes
-        .iter()
-        .all(DetachedPaneSession::has_valid_bounds));
-    let mut invalid = restored.detached_panes[0].clone();
-    invalid.width = 0.0;
-    assert!(!invalid.has_valid_bounds());
-    invalid.width = f32::INFINITY;
-    assert!(!invalid.has_valid_bounds());
-}
-
-#[test]
-fn a_detached_window_saved_by_a_retired_view_is_dropped_without_losing_the_session() {
-    let restored: SessionState = serde_json::from_str(
-        r#"{"version":2,"active_workspace":0,"workspaces":[{"title":"main","cwd":"/tmp","tabs":[{}]}],
-            "detached_panes":[
-                {"location":{"mode":"review","leaf":1},"review_subject":{"repo_root":"/repo","worktree":"/repo"},"x":0,"y":0,"width":800,"height":600},
-                {"location":{"mode":"cli","workspace":0,"tab":0,"leaf":0},"layout_leaf_count":1,"x":10,"y":20,"width":800,"height":600}
-            ]}"#,
-    )
-    .unwrap();
-    assert_eq!(restored.workspaces.len(), 1);
-    assert_eq!(restored.detached_panes.len(), 1);
-    assert_eq!(
-        restored.detached_panes[0].location,
-        DetachedPaneLocation {
-            workspace: 0,
-            tab: 0,
-            leaf: 0,
-        }
     );
 }
 
@@ -1048,7 +997,6 @@ fn space_membership_and_the_active_space_round_trip_as_additive_fields() {
         version: SESSION_SCHEMA_VERSION,
         active_workspace: 0,
         workspaces,
-        detached_panes: Vec::new(),
         active_space: Some(work),
     };
 

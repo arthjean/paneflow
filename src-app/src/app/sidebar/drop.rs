@@ -132,7 +132,7 @@ impl PaneFlowApp {
             .group_drag_over::<gpui::ExternalPaths>(SIDEBAR_DROP_GROUP, |style| style.visible())
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, _window, cx| {
-                    this.open_workspace_folders(paths.paths(), cx);
+                    this.open_checked_workspace_folders(paths.paths().to_vec(), cx);
                 }),
             )
     }

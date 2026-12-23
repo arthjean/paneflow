@@ -50,6 +50,9 @@ pub fn worker_layout_of(view: &Value) -> WorkerLayout {
             };
             let mut panes = Vec::new();
             collect_panes(&tab["root"], &mut panes);
+            for layer in array(&tab["floating"]) {
+                collect_panes(&layer["root"], &mut panes);
+            }
             if workspace_index == active_workspace {
                 active_pane_count += panes.len();
             }

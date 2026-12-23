@@ -1,8 +1,8 @@
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, IntoElement, ParentElement, SharedString, Styled,
-    div, prelude::*, px,
+    Window, div, prelude::*, px,
 };
-use paneflow_config::schema::{NotifyWhenAgentWaiting, OnQuit};
+use paneflow_config::schema::{NotifyWhenAgentWaiting, OnQuit, TaskbarCorner};
 use serde_json::Value;
 
 use crate::GeneralDropdown;
@@ -26,6 +26,16 @@ enum OptionLead {
     None,
 }
 
+fn info_row(ink: Ink, label: &'static str, value: impl Into<SharedString>) -> AnyElement {
+    kit::row(
+        ink,
+        None,
+        Text::new(label),
+        Some(kit::line(ink, value).truncate().into_any_element()),
+    )
+    .into_any_element()
+}
+
 fn option_lead(icon: Option<Logo>, any_logo: bool) -> OptionLead {
     match icon {
         Some(icon) => OptionLead::Logo(icon),
@@ -35,7 +45,11 @@ fn option_lead(icon: Option<Logo>, any_logo: bool) -> OptionLead {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn render_general_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_general_content(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
         let config = &self.cached_config;
@@ -68,61 +82,6 @@ impl PaneFlowApp {
             editor_icon(&editor_value),
             editor_opts,
             "external_editor",
-            ink,
-            ui,
-            cx,
-        );
-
-        #[cfg(target_os = "windows")]
-        let shells: Vec<(&str, String)> = vec![
-            ("PowerShell", "pwsh.exe".to_string()),
-            ("Windows PowerShell", "powershell.exe".to_string()),
-            ("Command Prompt", "cmd.exe".to_string()),
-            (
-                "Git Bash",
-                crate::terminal::shell::find_windows_git_bash()
-                    .unwrap_or_else(|| "bash.exe".to_string()),
-            ),
-        ];
-        #[cfg(not(target_os = "windows"))]
-        let shells: Vec<(&str, String)> = vec![
-            ("zsh", "/bin/zsh".to_string()),
-            ("bash", "/bin/bash".to_string()),
-            ("sh", "/bin/sh".to_string()),
-            ("fish", "/usr/bin/fish".to_string()),
-        ];
-
-        let current_shell = config.default_shell.clone().unwrap_or_default();
-        let shell_opts: Vec<SelectOption> = shells
-            .iter()
-            .map(|(label, val)| {
-                (
-                    (*label).to_string(),
-                    None,
-                    Value::String(val.clone()),
-                    shell_preset_eq(&current_shell, val),
-                )
-            })
-            .collect();
-        let shell_label = shell_opts
-            .iter()
-            .find(|(_, _, _, selected)| *selected)
-            .map(|(label, _, _, _)| label.clone())
-            .unwrap_or_else(|| {
-                if current_shell.is_empty() {
-                    "System default".to_string()
-                } else {
-                    current_shell.clone()
-                }
-            });
-
-        let shell_row = self.general_select_row(
-            GeneralDropdown::Shell,
-            &search::DEFAULT_SHELL,
-            shell_label,
-            None,
-            shell_opts,
-            "default_shell",
             ink,
             ui,
             cx,
@@ -161,12 +120,37 @@ impl PaneFlowApp {
             cx,
         );
 
+        let corner = config.floating_taskbar_corner.unwrap_or_default();
+        let corner_opts: Vec<SelectOption> = TaskbarCorner::ALL
+            .into_iter()
+            .map(|choice| {
+                (
+                    choice.label().to_string(),
+                    None,
+                    Value::String(choice.wire_str().to_string()),
+                    choice == corner,
+                )
+            })
+            .collect();
+        let corner_row = self.general_select_row(
+            GeneralDropdown::TaskbarCorner,
+            &search::FLOATING_TASKBAR_CORNER,
+            corner.label().to_string(),
+            None,
+            corner_opts,
+            "floating_taskbar_corner",
+            ink,
+            ui,
+            cx,
+        );
+
         let (matched, rows) = SearchCard::new()
             .row(&search::DEFAULT_EDITOR, editor_row)
-            .row(&search::DEFAULT_SHELL, shell_row)
             .row(&search::ON_QUIT, quit_row)
+            .row(&search::FLOATING_TASKBAR_CORNER, corner_row)
             .into_rows();
         let defaults_section = Block::new("Defaults")
+            .top_gap(kit::SECTION_GAP)
             .found(matched)
             .child(kit::section(
                 ink,
@@ -176,11 +160,125 @@ impl PaneFlowApp {
             ))
             .finish();
 
+        let (app_matched, app_rows) = SearchCard::new()
+            .row(
+                &search::APP_ICON,
+                self.render_app_icon_row(window, ink, ui, cx),
+            )
+            .into_rows();
+        let app_section = Block::new("App")
+            .top_gap(kit::SECTION_GAP)
+            .found(app_matched)
+            .child(kit::section(
+                ink,
+                "App",
+                None,
+                kit::search_group(ink, app_rows),
+            ))
+            .finish();
+
         div()
             .flex()
             .flex_col()
+            .child(self.render_installation_section(ink, cx))
+            .child(self.render_update_section(ink, cx))
+            .child(app_section)
             .child(defaults_section)
             .child(self.render_notifications_section(ink, cx))
+    }
+
+    fn render_installation_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        use crate::update::install_method::InstallMethod;
+
+        let method = &self.self_update.install_method;
+        let location = match method {
+            InstallMethod::WindowsMsi { install_path } => Some(install_path),
+            InstallMethod::AppBundle { bundle_path } => Some(bundle_path),
+            InstallMethod::AppImage { source_path, .. } => Some(source_path),
+            InstallMethod::TarGz { app_dir } => Some(app_dir),
+            _ => None,
+        };
+        let mut rows = vec![
+            info_row(ink, "Version", env!("CARGO_PKG_VERSION")),
+            info_row(
+                ink,
+                "Install method",
+                crate::app::self_update_flow::install_method_label(method),
+            ),
+        ];
+        if let Some(path) = location {
+            rows.push(info_row(ink, "Location", path.display().to_string()));
+        }
+        let info = kit::button(
+            "general-system-info",
+            "System info…",
+            kit::Tone::Secondary,
+            kit::Size::Small,
+            ink,
+        )
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_system_info_dialog(window, cx);
+        }));
+        let copy = kit::button(
+            "general-copy-system-info",
+            "Copy debug info",
+            kit::Tone::Secondary,
+            kit::Size::Small,
+            ink,
+        )
+        .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.copy_collected_system_info(window, cx);
+        }));
+        let actions = div().flex().flex_wrap().gap(px(8.)).child(info).child(copy);
+        Block::new("Installation")
+            .child(kit::section_with(
+                ink,
+                "Installation",
+                None,
+                actions,
+                kit::separated(ink, rows),
+            ))
+            .finish()
+    }
+
+    fn render_update_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
+        use crate::app::self_update_flow::ManualUpdateCheck;
+        use crate::update::checker::UpdateStatus;
+
+        let checking = self.self_update.manual_check == Some(ManualUpdateCheck::Checking);
+        let status = if checking {
+            "Checking…".to_string()
+        } else {
+            match &self.self_update.update_status {
+                Some(UpdateStatus::Available { version, .. }) => format!("{version} available"),
+                Some(UpdateStatus::UpToDate) => "Up to date".to_string(),
+                Some(UpdateStatus::Failed) => "Could not check for updates".to_string(),
+                Some(UpdateStatus::Checking) => "Checking…".to_string(),
+                None => "Not checked".to_string(),
+            }
+        };
+        let check = kit::button_with(
+            "general-check-updates",
+            "Check for updates",
+            kit::Tone::Secondary,
+            kit::Size::Small,
+            false,
+            !checking,
+            ink,
+        )
+        .on_activate(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.request_update_check(cx);
+        }));
+        Block::new("Updates")
+            .top_gap(kit::SECTION_GAP)
+            .child(kit::section_with(
+                ink,
+                "Updates",
+                None,
+                check,
+                kit::separated(ink, [info_row(ink, "Status", status)]),
+            ))
+            .finish()
     }
 
     fn render_notifications_section(&self, ink: Ink, cx: &mut Context<Self>) -> AnyElement {
@@ -354,33 +452,6 @@ pub(crate) fn editor_icon(value: &str) -> Option<Logo> {
     }
 }
 
-fn shell_preset_eq(stored: &str, chip: &str) -> bool {
-    fn has_separator(s: &str) -> bool {
-        s.contains(['/', '\\'])
-    }
-
-    fn path_key(s: &str) -> String {
-        s.replace('/', "\\").to_ascii_lowercase()
-    }
-
-    fn stem(s: &str) -> String {
-        let base = s
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(s)
-            .to_ascii_lowercase();
-        base.trim_end_matches(".exe").to_string()
-    }
-
-    if stored.is_empty() {
-        false
-    } else if has_separator(stored) && has_separator(chip) {
-        path_key(stored) == path_key(chip)
-    } else {
-        stem(stored) == stem(chip)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{OptionLead, option_lead};
@@ -391,25 +462,5 @@ mod tests {
         assert_eq!(option_lead(Some(zed), true), OptionLead::Logo(zed));
         assert_eq!(option_lead(None, true), OptionLead::Blank);
         assert_eq!(option_lead(None, false), OptionLead::None);
-    }
-
-    #[test]
-    fn shell_preset_matches_bare_names_by_basename() {
-        assert!(super::shell_preset_eq(
-            "bash.exe",
-            r"C:\Program Files\Git\bin\bash.exe"
-        ));
-        assert!(super::shell_preset_eq(
-            r"C:\Program Files\Git\bin\bash.exe",
-            "bash.exe"
-        ));
-    }
-
-    #[test]
-    fn shell_preset_does_not_label_explicit_wsl_bash_as_git_bash() {
-        assert!(!super::shell_preset_eq(
-            r"C:\Windows\System32\bash.exe",
-            r"C:\Program Files\Git\bin\bash.exe"
-        ));
     }
 }

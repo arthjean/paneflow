@@ -174,24 +174,12 @@ struct Launch {
     inputs: LaunchInputs,
 }
 
-fn launches_of(
-    state: &paneflow_layout::State,
-    spawns: &[SurfaceId],
-    detached_worktrees: &HashMap<SurfaceId, Option<String>>,
-) -> Vec<Launch> {
+fn launches_of(state: &paneflow_layout::State, spawns: &[SurfaceId]) -> Vec<Launch> {
     spawns
         .iter()
         .filter_map(|surface| {
             let known = state.surface(*surface)?;
-            let inputs = crate::launcher::inputs_from_model(state, *surface).or_else(|| {
-                let worktree = detached_worktrees.get(surface)?;
-                let location = state.find_surface(*surface)?;
-                Some(crate::launcher::inputs_for_surface(
-                    &state.workspaces[location.workspace_index],
-                    worktree.as_deref(),
-                    &known.definition,
-                ))
-            })?;
+            let inputs = crate::launcher::inputs_from_model(state, *surface)?;
             Some(Launch {
                 surface: *surface,
                 named: known.session().cloned(),
@@ -365,21 +353,7 @@ fn try_batch(
     }
     let mut applied_ops = Vec::with_capacity(ops.len());
     let mut spawns = Vec::new();
-    let mut detached_worktrees = HashMap::new();
     for BatchOp { kind, op } in ops {
-        if let Op::DetachPane { pane } = op
-            && let Some((workspace, tab)) = trial.state().find_placed_pane(*pane)
-            && let Some(pane) = trial.state().pane(*pane)
-        {
-            let worktree = &trial.state().workspaces[workspace].tabs[tab].worktree;
-            for surface in pane
-                .surfaces
-                .iter()
-                .filter(|surface| spawns.contains(&surface.id))
-            {
-                detached_worktrees.insert(surface.id, worktree.clone());
-            }
-        }
         let applied = trial
             .apply(op.clone(), now_ms)
             .map_err(|error| op_refused(kind, error, refusal_cause(trial.state(), op, error)))?;
@@ -387,7 +361,7 @@ fn try_batch(
         spawns.extend(spawned_surfaces(&applied.effects));
         applied_ops.push(applied);
     }
-    let mut launches = launches_of(trial.state(), &spawns, &detached_worktrees);
+    let mut launches = launches_of(trial.state(), &spawns);
     launches.retain(|launch| launch.named.is_none());
     Ok(BatchTrial {
         model: trial,
@@ -630,7 +604,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 fn model_from_file(path: &Path) -> (Model, Loaded) {
     match read_session_file(path) {
         Ok(Some(session)) => {
-            let model = paneflow_layout::load_for_server(&session);
+            let model = paneflow_layout::load(&session).model;
             let floor = model.next_id();
             model
                 .ids()
@@ -691,7 +665,7 @@ fn session_sessions(model: &Model) -> HashSet<SessionId> {
 }
 
 pub fn export_for_file(model: &Model) -> SessionState {
-    let mut session = paneflow_layout::export(model, &[]);
+    let mut session = paneflow_layout::export(model);
     for ws in &mut session.workspaces {
         for tab in &mut ws.tabs {
             tab.dock = None;
@@ -1021,7 +995,7 @@ impl LayoutAuthority {
             {
                 break Err(error);
             }
-            let launches = launches_of(trial.state(), &spawns, &HashMap::new());
+            let launches = launches_of(trial.state(), &spawns);
             let unattempted = ahead.unattempted(&launches);
             if !unattempted.is_empty() {
                 drop(core);
@@ -1702,22 +1676,6 @@ impl LayoutAuthority {
             shown: crate::workspace_views::session_bindings(core.model.state()),
             awaited: core.unplaced.iter().map(ToString::to_string).collect(),
         }
-    }
-
-    pub fn detached_inventory(
-        &self,
-        workspace_id: u64,
-    ) -> (
-        Option<paneflow_api::methods::workspace::DetachedInventory>,
-        Vec<PublishedEvent>,
-    ) {
-        let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
-        let events = Self::settle_views(&mut core);
-        let inventory = core
-            .views
-            .detached(paneflow_layout::WorkspaceId(workspace_id));
-        (inventory.cloned(), events)
     }
 
     pub fn session_bindings(&self) -> HashMap<String, (u64, u64)> {

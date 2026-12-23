@@ -6,10 +6,10 @@ pub(crate) const CLOSE: &str = "icons/menu/close.svg";
 pub(crate) const COLLAPSE_ALL: &str = "icons/menu/collapse-all.svg";
 pub(crate) const COMPARE: &str = "icons/menu/compare.svg";
 pub(crate) const COPY: &str = "icons/menu/copy.svg";
-pub(crate) const DETACH: &str = "icons/menu/detach.svg";
 pub(crate) const DOCUMENTATION: &str = "icons/menu/documentation.svg";
 pub(crate) const EXPAND_ALL: &str = "icons/menu/expand-all.svg";
 pub(crate) const FILE_CODE: &str = "icons/menu/file-code.svg";
+pub(crate) const FLOAT_PANE: &str = "icons/menu/float-pane.svg";
 pub(crate) const FOLDER_OPEN: &str = "icons/menu/folder-open.svg";
 pub(crate) const FORK: &str = "icons/menu/fork.svg";
 pub(crate) const GIT_BRANCH: &str = "icons/menu/git-branch.svg";
@@ -18,6 +18,7 @@ pub(crate) const HIGHLIGHT: &str = "icons/menu/highlight.svg";
 pub(crate) const LAYOUT: &str = "icons/menu/layout.svg";
 pub(crate) const LINK: &str = "icons/menu/link.svg";
 pub(crate) const MARK_READ: &str = "icons/menu/mark-read.svg";
+pub(crate) const MAXIMIZE: &str = "icons/menu/maximize.svg";
 pub(crate) const MINIMAP: &str = "icons/menu/minimap.svg";
 pub(crate) const MOVE_TO_SPACE: &str = "icons/menu/move-to-space.svg";
 pub(crate) const NEW_WORKSPACE: &str = "icons/menu/new-workspace.svg";
@@ -26,10 +27,13 @@ pub(crate) const NOTIFICATION_OFF: &str = "icons/menu/notification-off.svg";
 pub(crate) const PLAY: &str = "icons/menu/play.svg";
 pub(crate) const PREFERENCES: &str = "icons/menu/preferences.svg";
 pub(crate) const REFRESH: &str = "icons/menu/refresh.svg";
+pub(crate) const RESTORE: &str = "icons/menu/restore.svg";
 pub(crate) const SCROLLBAR: &str = "icons/menu/scrollbar.svg";
 pub(crate) const SERVER: &str = "icons/menu/server.svg";
 pub(crate) const SETTINGS: &str = "icons/menu/settings.svg";
 pub(crate) const SHOW: &str = "icons/menu/show.svg";
+pub(crate) const SPLIT_DOWN: &str = "icons/menu/split-down.svg";
+pub(crate) const SPLIT_RIGHT: &str = "icons/menu/split-right.svg";
 pub(crate) const SYSTEM_INFO: &str = "icons/menu/system-info.svg";
 pub(crate) const TERMINAL: &str = "icons/menu/terminal.svg";
 pub(crate) const TROUBLESHOOTING: &str = "icons/menu/troubleshooting.svg";
@@ -53,10 +57,10 @@ mod tests {
             super::COLLAPSE_ALL,
             super::COMPARE,
             super::COPY,
-            super::DETACH,
             super::DOCUMENTATION,
             super::EXPAND_ALL,
             super::FILE_CODE,
+            super::FLOAT_PANE,
             super::FOLDER_OPEN,
             super::FORK,
             super::GIT_BRANCH,
@@ -65,6 +69,7 @@ mod tests {
             super::LAYOUT,
             super::LINK,
             super::MARK_READ,
+            super::MAXIMIZE,
             super::MINIMAP,
             super::MOVE_TO_SPACE,
             super::NEW_WORKSPACE,
@@ -73,10 +78,13 @@ mod tests {
             super::PLAY,
             super::PREFERENCES,
             super::REFRESH,
+            super::RESTORE,
             super::SCROLLBAR,
             super::SERVER,
             super::SETTINGS,
             super::SHOW,
+            super::SPLIT_DOWN,
+            super::SPLIT_RIGHT,
             super::SYSTEM_INFO,
             super::TERMINAL,
             super::TROUBLESHOOTING,

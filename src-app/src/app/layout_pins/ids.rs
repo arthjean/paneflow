@@ -22,9 +22,9 @@ fn two_panes_and_a_stacked_surface(rig: &mut Rig<'_>) {
     );
 }
 
-fn detach(rig: &mut Rig<'_>, name: &str) {
+fn toggle_floating(rig: &mut Rig<'_>, name: &str) {
     let pane = rig.pane(name);
-    rig.act(|app, window, cx| app.toggle_detached_pane(pane, window, cx));
+    rig.act(|app, _, cx| app.toggle_floating_pane(&pane, cx));
 }
 
 fn model_pane_id(rig: &mut Rig<'_>, name: &str) -> u64 {
@@ -173,10 +173,7 @@ fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut T
         "height": 950,
         "sidebar_width": 300,
         "docks": [{"tab": tab, "dock": {"open": false, "tree": true}}],
-        "detached_panes": [
-            {"pane": pane, "x": 40, "y": 50, "width": 640, "height": 480},
-            {"pane": 987654, "x": 0, "y": 0, "width": 200, "height": 100}
-        ]
+        "retired_key": [{"pane": pane, "x": 40, "y": 50, "width": 640, "height": 480}]
     });
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).expect("legacy window state");
     cx.update(|cx| {
@@ -199,26 +196,60 @@ fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut T
             .update(|_, cx| rig.app.read(cx).workspaces[0].tabs()[0].files_sidebar_open),
         "the dock is restored from window-state.json"
     );
-    assert!(rig.state().detached_panes.is_empty());
+}
+
+fn floating(rig: &mut Rig<'_>) -> Vec<(bool, Vec<paneflow_layout::PaneId>)> {
+    rig.act(|app, _, _| {
+        app.layout.model().state().workspaces[0].tabs[0]
+            .floating
+            .iter()
+            .map(|layer| {
+                let panes = layer.root.panes();
+                (
+                    layer.minimized,
+                    panes.into_iter().map(|pane| pane.id).collect(),
+                )
+            })
+            .collect()
+    })
 }
 
 #[gpui::test]
-fn pin_detach_without_a_server_keeps_the_pane_placed(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_detach_without_a_server_keeps_the_pane_placed) {
+fn pin_a_floated_pane_leaves_the_tiles_minimizes_and_docks_back(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_floated_pane_leaves_the_tiles_minimizes_and_docks_back) {
         return;
     }
     let mut rig = Rig::mount(cx);
-    let ws = rig.workspace("alpha");
+    rig.workspace("alpha");
     rig.focus("a");
-    split_v(&mut rig);
-    let before = rig.shape(ws, 0);
-    let windows = rig.cx.update(|_, cx| cx.windows().len());
-    detach(&mut rig, "b");
-    assert_eq!(rig.shape(ws, 0), before);
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
-    assert!(
-        rig.toasts()
-            .iter()
-            .any(|message| message.contains("server"))
+    toggle_floating(&mut rig, "a");
+    assert_eq!(rig.shape(0, 0), "a", "the only pane stays tiled");
+    assert_eq!(
+        rig.toasts().last().map(String::as_str),
+        Some(crate::app::floating_panes::ONLY_PANE_MESSAGE)
     );
+
+    split_v(&mut rig);
+    let b = paneflow_layout::PaneId(model_pane_id(&mut rig, "b"));
+    toggle_floating(&mut rig, "b");
+    assert_eq!(rig.shape(0, 0), "a");
+    assert_eq!(floating(&mut rig), [(false, vec![b])]);
+    let view = rig.pane("b");
+    assert!(rig.act(|_, _, cx| view.read(cx).place().floating));
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+
+    rig.act(|app, window, cx| {
+        app.handle_minimize_floating_window(&crate::MinimizeFloatingWindow, window, cx);
+    });
+    assert_eq!(floating(&mut rig), [(true, vec![b])]);
+    assert_eq!(rig.focused().as_deref(), Some("a"));
+    rig.act(|app, window, cx| {
+        app.handle_minimize_floating_window(&crate::MinimizeFloatingWindow, window, cx);
+    });
+    assert_eq!(floating(&mut rig), [(false, vec![b])]);
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+
+    toggle_floating(&mut rig, "b");
+    assert!(floating(&mut rig).is_empty());
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
 }

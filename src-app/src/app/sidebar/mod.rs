@@ -11,7 +11,7 @@ mod pane_fan;
 mod pull_request;
 mod resize;
 mod selection;
-mod space_switcher;
+pub(crate) mod space_switcher;
 mod style;
 mod tab_drag;
 mod tab_row;
@@ -55,8 +55,8 @@ use crate::{
 const SIDEBAR_EMPTY_STATE_WIDTH: f32 = 192.0;
 const SIDEBAR_EMPTY_OPEN_FOLDER: &str = "Open folder";
 const SIDEBAR_EMPTY_CLONE_REPO: &str = "Clone repository";
-const COMMAND_PALETTE_ICON: &str = "icons/command-key.svg";
-const SHOW_ACTIVITY_ICON: &str = "icons/menu/show.svg";
+pub(crate) const COMMAND_PALETTE_ICON: &str = "icons/command-key.svg";
+pub(crate) const SHOW_ACTIVITY_ICON: &str = "icons/menu/show.svg";
 const SHOW_ACTIVITY_LABEL: &str = "Show activity";
 const SHOW_PROJECTS_LABEL: &str = "Show projects";
 
@@ -109,6 +109,15 @@ fn sidebar_matching_tabs(
 }
 
 const SIDEBAR_SCROLLBAR_TINT: f32 = 0.25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarHeaderAction {
+    Activity,
+    CommandPalette,
+    Spaces,
+    Customize,
+    NewWorkspace,
+}
 
 pub(crate) fn sidebar_title_action_slots(sidebar_width: f32, brand_extent: f32) -> usize {
     if sidebar_is_compact(sidebar_width) {
@@ -427,6 +436,46 @@ impl PaneFlowApp {
         .into_any_element()
     }
 
+    fn sidebar_header_actions(&self) -> Vec<SidebarHeaderAction> {
+        let mut actions = vec![
+            SidebarHeaderAction::Activity,
+            SidebarHeaderAction::CommandPalette,
+        ];
+        if !self.cached_config.spaces.is_empty() {
+            actions.push(SidebarHeaderAction::Spaces);
+        }
+        actions.extend([
+            SidebarHeaderAction::Customize,
+            SidebarHeaderAction::NewWorkspace,
+        ]);
+        actions
+    }
+
+    fn sidebar_header_slots(&self, cx: &gpui::App) -> usize {
+        sidebar_title_action_slots(
+            self.sidebar_width(),
+            self.title_bar.read(cx).brand_extent.get(),
+        )
+    }
+
+    pub(crate) fn sidebar_header_actions_out_of_view(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<SidebarHeaderAction> {
+        if self.settings_section.is_some() {
+            return Vec::new();
+        }
+        let shown = if self.primary_sidebar_visible() {
+            self.sidebar_header_slots(cx)
+        } else {
+            0
+        };
+        self.sidebar_header_actions()
+            .into_iter()
+            .skip(shown)
+            .collect()
+    }
+
     pub(crate) fn render_sidebar_title_actions(
         &self,
         ui: crate::theme::ColorPalette,
@@ -436,60 +485,49 @@ impl PaneFlowApp {
             || "New workspace".to_string(),
             |key| format!("New workspace  {key}"),
         );
-        let slots = sidebar_title_action_slots(
-            self.sidebar_width(),
-            self.title_bar.read(cx).brand_extent.get(),
-        );
-        let buttons: Vec<AnyElement> = [
-            Some(
-                self.render_sidebar_activity_button(ui, cx)
+        let slots = self.sidebar_header_slots(cx);
+        let buttons: Vec<AnyElement> = self
+            .sidebar_header_actions()
+            .into_iter()
+            .take(slots)
+            .filter_map(|action| match action {
+                SidebarHeaderAction::Activity => Some(self.render_sidebar_activity_button(ui, cx)),
+                SidebarHeaderAction::CommandPalette => {
+                    Some(self.render_sidebar_command_palette_button(ui, cx))
+                }
+                SidebarHeaderAction::Spaces => self.render_space_header(ui, cx),
+                SidebarHeaderAction::Customize => {
+                    Some(customize_menu::render_customize_sidebar_button(
+                        self.customize_menu_state(),
+                        ui,
+                        cx,
+                    ))
+                }
+                SidebarHeaderAction::NewWorkspace => Some(
+                    sidebar_header_button(
+                        "sidebar-new-workspace",
+                        "sidebar-new-workspace-group",
+                        false,
+                    )
+                    .role(Role::Button)
+                    .aria_label("New workspace")
+                    .delayed_tooltip(crate::ui_primitives::text_tooltip(
+                        new_workspace_tooltip.clone(),
+                    ))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.create_workspace_with_picker(window, cx);
+                    }))
+                    .child(sidebar_header_glyph(
+                        "icons/plus.svg",
+                        "sidebar-new-workspace-group",
+                        ui.text_muted_color,
+                        ui.text_color,
+                    ))
                     .into_any_element(),
-            ),
-            Some(
-                self.render_sidebar_command_palette_button(ui, cx)
-                    .into_any_element(),
-            ),
-            self.render_space_header(ui, cx)
-                .map(IntoElement::into_any_element),
-            Some(
-                customize_menu::render_customize_sidebar_button(
-                    customize_menu::CustomizeMenuState {
-                        open: self.sidebar_customize_menu_open,
-                        show: self.cached_config.sidebar_show,
-                        all_expanded: self.all_workspaces_expanded(),
-                        spaces_declared: !self.cached_config.spaces.is_empty(),
-                    },
-                    ui,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            Some(
-                sidebar_header_button(
-                    "sidebar-new-workspace",
-                    "sidebar-new-workspace-group",
-                    false,
-                )
-                .role(Role::Button)
-                .aria_label("New workspace")
-                .delayed_tooltip(crate::ui_primitives::text_tooltip(new_workspace_tooltip))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.create_workspace_with_picker(window, cx);
-                }))
-                .child(sidebar_header_glyph(
-                    "icons/plus.svg",
-                    "sidebar-new-workspace-group",
-                    ui.text_muted_color,
-                    ui.text_color,
-                ))
-                .into_any_element(),
-            ),
-        ]
-        .into_iter()
-        .flatten()
-        .take(slots)
-        .collect();
+                ),
+            })
+            .collect();
         div()
             .id("sidebar-title-actions")
             .occlude()
@@ -669,21 +707,23 @@ impl PaneFlowApp {
             self.sidebar_edge_fade_surface(window),
             edge_fade,
         );
-        let agents_shown = self.agents_section_shown() && !compact;
+        let agents = if self.agents_section_shown() && !compact {
+            self.render_sidebar_agents(window, cx)
+        } else {
+            self.reset_agents_presence();
+            None
+        };
         let bubble_top = self.usage.bubble_top();
         sidebar = sidebar.child(crate::ui_primitives::clip_below_line(
-            self.sidebar_list_wrapper(list, fade, cx)
-                .when(agents_shown, |tree| {
-                    tree.min_h(px(agents_section::AGENTS_TREE_MIN_HEIGHT))
-                }),
+            self.sidebar_list_wrapper(list, fade, cx).when_some(
+                agents.as_ref().map(|(_, presence)| *presence),
+                |tree, presence| tree.min_h(px(agents_section::AGENTS_TREE_MIN_HEIGHT * presence)),
+            ),
             bubble_top.clone(),
         ));
         self.advance_sidebar_selection_motion(window);
-        if agents_shown {
-            sidebar = sidebar.child(crate::ui_primitives::clip_below_line(
-                self.render_sidebar_agents(window, cx),
-                bubble_top,
-            ));
+        if let Some((agents, _)) = agents {
+            sidebar = sidebar.child(crate::ui_primitives::clip_below_line(agents, bubble_top));
         }
         sidebar = sidebar.child(self.render_sidebar_settings_footer(window, cx));
         sidebar
@@ -1223,7 +1263,7 @@ impl PaneFlowApp {
             )
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, _window, cx| {
-                    this.open_workspace_folders(paths.paths(), cx);
+                    this.open_checked_workspace_folders(paths.paths().to_vec(), cx);
                 }),
             )
             .child(list)

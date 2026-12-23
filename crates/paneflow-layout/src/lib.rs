@@ -11,21 +11,21 @@ use std::collections::BTreeSet;
 use paneflow_config::schema::SessionId;
 
 pub use events::{Event, EventScope};
-pub use ids::{IdBlock, IdSource, LEASE_BLOCK, PaneId, SplitId, SurfaceId, TabId, WorkspaceId};
+pub use ids::{
+    IdBlock, IdSource, LEASE_BLOCK, LayerId, PaneId, SplitId, SurfaceId, TabId, WorkspaceId,
+};
 pub use model::{
-    Child, Direction, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node, Pane,
-    PaneLocation, Placement, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras,
-    Workspace, WorkspaceExtras,
+    Bounds, Child, Direction, Layer, MAX_PANE_SURFACES, MAX_PANES, MAX_TABS_PER_WORKSPACE, Node,
+    Pane, Split, State, Surface, SurfaceKind, SurfaceLocation, Tab, TabExtras, Workspace,
+    WorkspaceExtras,
 };
 pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
 };
-pub use session::{
-    DetachedBounds, DetachedPlacement, Loaded, export, export_node, load, load_for_server,
-};
+pub use session::{Loaded, export, export_node, load};
 pub use undo::{
-    CLOSED_SESSION_GRACE_MS, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace, HeldSession,
-    MAX_CLOSED_RECORDS, UndoHistory,
+    CLOSED_SESSION_GRACE_MS, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,
+    HeldSession, MAX_CLOSED_RECORDS, UndoHistory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,6 @@ pub enum OpError {
     SurfaceLimit,
     IdsExhausted,
     Invalid,
-    Detached,
 }
 
 impl OpError {
@@ -50,7 +49,6 @@ impl OpError {
             Self::SurfaceLimit => "surface_limit",
             Self::IdsExhausted => "ids_exhausted",
             Self::Invalid => "invalid",
-            Self::Detached => "detached",
         }
     }
 }
@@ -378,7 +376,8 @@ fn collect_ids(state: &State) -> Vec<u64> {
         ids.push(ws.id.get());
         for tab in &ws.tabs {
             ids.push(tab.id.get());
-            if let Some(root) = &tab.root {
+            ids.extend(tab.floating.iter().map(|layer| layer.id.get()));
+            for root in tab.roots() {
                 ids.extend(root.split_ids().into_iter().map(SplitId::get));
             }
         }

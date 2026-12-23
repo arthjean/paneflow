@@ -177,6 +177,9 @@ fn terminal_panel_background(
     }
 }
 
+const SEARCH_MATCH_RGB: u32 = 0x00f5_d161;
+const SEARCH_TEXT_RGB: u32 = 0x0014_1414;
+
 #[derive(Clone, Copy)]
 pub(super) struct RenderColors<'a> {
     pub theme: &'a crate::theme::ColorPalette,
@@ -463,6 +466,7 @@ pub struct LayoutState {
     rects: Vec<LayoutRect>,
     selection_rects: Vec<LayoutRect>,
     search_rects: Vec<LayoutRect>,
+    search_outlines: Vec<LayoutRect>,
     cursor: Option<CursorInfo>,
     #[cfg(test)]
     dimensions: CellDimensions,
@@ -643,6 +647,7 @@ pub struct TerminalElement {
     layout_cache: SharedLayoutCache,
     scroll_target: Option<ScrollTarget>,
     copy_flash: Option<f32>,
+    searching: bool,
     pointer_hitbox: PointerHitbox,
     painted_rows: Arc<Mutex<ViewportRows>>,
 }
@@ -704,6 +709,7 @@ impl TerminalElement {
             layout_cache,
             scroll_target,
             copy_flash: None,
+            searching: false,
             pointer_hitbox: PointerHitbox::default(),
             painted_rows: Arc::default(),
             #[cfg(debug_assertions)]
@@ -713,6 +719,11 @@ impl TerminalElement {
 
     pub fn with_copy_flash(mut self, progress: Option<f32>) -> Self {
         self.copy_flash = progress;
+        self
+    }
+
+    pub fn with_search_dim(mut self, searching: bool) -> Self {
+        self.searching = searching;
         self
     }
 
@@ -1025,32 +1036,16 @@ pub(crate) fn layout_from_snapshot_cached(
         cursor_snapshot
     };
 
-    let search_match_color = theme.search_highlight_fill();
-    let search_active_color = Hsla {
-        h: 0.10,
-        s: 1.0,
-        l: 0.55,
-        a: 1.0,
-    };
-    let search_foreground = Hsla {
-        h: 0.0,
-        s: 0.0,
-        l: 0.1,
-        a: 1.0,
-    };
+    let search_color = Hsla::from(gpui::rgb(SEARCH_MATCH_RGB));
+    let search_foreground = Hsla::from(gpui::rgb(SEARCH_TEXT_RGB));
 
     let mut search_rects = Vec::new();
+    let mut search_outlines = Vec::new();
     let mut search_cover: Vec<Vec<(usize, usize)>> = vec![Vec::new(); desired_rows];
     for highlight in search_highlights {
         let start_line = highlight.start.line.0.saturating_add(display_offset as i32);
         let end_line = highlight.end.line.0.saturating_add(display_offset as i32);
         for display_line in start_line.max(0)..=end_line.min(desired_rows as i32 - 1) {
-            let color = if highlight.is_active {
-                search_active_color
-            } else {
-                search_match_color
-            };
-
             let col_start = if display_line == start_line {
                 highlight.start.column.0
             } else {
@@ -1061,13 +1056,18 @@ pub(crate) fn layout_from_snapshot_cached(
             } else {
                 desired_cols.saturating_sub(1)
             };
-            search_rects.push(LayoutRect {
+            let rect = LayoutRect {
                 line: display_line,
                 num_lines: 1,
                 col: col_start,
                 num_cols: col_end.saturating_sub(col_start) + 1,
-                color,
-            });
+                color: search_color,
+            };
+            if !highlight.is_active {
+                search_outlines.push(rect);
+                continue;
+            }
+            search_rects.push(rect);
             if let Some(spans) = search_cover.get_mut(display_line as usize) {
                 spans.push((col_start, col_end));
             }
@@ -1487,6 +1487,7 @@ pub(crate) fn layout_from_snapshot_cached(
         rects,
         selection_rects,
         search_rects,
+        search_outlines,
         cursor: cursor_snapshot,
         #[cfg(test)]
         dimensions: dims,
@@ -1941,6 +1942,12 @@ impl Element for TerminalElement {
 
             paint::record_step(paint::PaintStep::KittyAboveText);
             paint::kitty::paint_above_text(&kitty_placements, &geom, window);
+
+            if self.searching {
+                paint::record_step(paint::PaintStep::SearchDim);
+                paint::overlay::paint_search_dim(&layout, &geom, bounds, window);
+            }
+            paint::overlay::paint_search_outlines(&layout, &geom, window);
 
             #[cfg(debug_assertions)]
             if pixel_probe::overlay_enabled() {
@@ -4386,6 +4393,23 @@ mod golden_frame_tests {
     }
 
     #[test]
+    fn a_search_match_that_is_not_current_is_outlined_and_keeps_its_colors() {
+        let theme = corpus_theme("Default Light");
+        let highlights = [SearchHighlight {
+            start: GridPoint::new(0, 0),
+            end: GridPoint::new(0, 1),
+            is_active: false,
+        }];
+        let cells = || text_row(0, "owner", pale_spec(), CellFlags::empty());
+        let state = run_wide(cells(), &theme, 60.0, None, &highlights);
+        assert!(state.search_rects.is_empty());
+        assert_eq!(state.search_outlines.len(), 1);
+        assert_eq!(state.search_outlines[0].num_cols, 2);
+        let plain = run_wide(cells(), &theme, 60.0, None, &[]);
+        assert_eq!(run_texts(&state), run_texts(&plain));
+    }
+
+    #[test]
     fn a_search_match_splits_the_run_and_keeps_the_search_foreground() {
         let theme = corpus_theme("Default Light");
         let cells = text_row(0, "owner", pale_spec(), CellFlags::empty());
@@ -4405,12 +4429,7 @@ mod golden_frame_tests {
         assert_eq!(run_texts(&state), ["ow", "ner"]);
         assert_eq!(
             runs[0].color,
-            Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 0.1,
-                a: 1.0,
-            },
+            Hsla::from(gpui::rgb(SEARCH_TEXT_RGB)),
             "the highlighted segment keeps the search foreground"
         );
         assert_ne!(runs[1].color, runs[0].color);

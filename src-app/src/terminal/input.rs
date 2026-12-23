@@ -369,7 +369,7 @@ fn quote_posix_path(path: &str) -> String {
 }
 
 fn posix_unquoted_path_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':')
+    c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '%' | '+' | ',')
 }
 
 fn quote_powershell_path(path: &str) -> String {
@@ -401,10 +401,10 @@ impl TerminalView {
     pub(super) fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search_active {
+        if self.search_active && !self.focus_handle(cx).is_focused(window) {
             return;
         }
 
@@ -484,10 +484,10 @@ impl TerminalView {
     pub(super) fn handle_key_up(
         &mut self,
         event: &KeyUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        if self.search_active {
+        if self.search_active && !self.focus_handle(cx).is_focused(window) {
             return;
         }
         let release_id = ghostty_release_id(&event.keystroke);

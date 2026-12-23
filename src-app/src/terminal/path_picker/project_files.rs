@@ -1,11 +1,14 @@
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::fuzzy::{self, Pattern};
-use super::index::{self, LOCAL_CAP, Located};
 
-pub(crate) const PROJECT_FILES_CAP: usize = LOCAL_CAP;
+pub(crate) const PROJECT_FILES_CAP: usize = 100_000;
+const SKIPPED_NAME: &str = ".git";
+const SEALED_NAME: &str = "node_modules";
 
 pub(crate) struct ProjectFiles {
     pub(crate) root: PathBuf,
@@ -21,22 +24,85 @@ pub(crate) struct ProjectMatch {
 }
 
 pub(crate) fn walk_project_files(root: &Path, cancelled: &AtomicBool) -> Option<ProjectFiles> {
-    let index = index::walk(root, PROJECT_FILES_CAP, &[], cancelled)?;
-    let mut paths = Vec::new();
-    let mut text = String::new();
-    let mut chain = Vec::new();
-    for node in 0..index.len() as u32 {
-        if index.is_dir(node) {
+    let sealed = Mutex::new(HashSet::new());
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .same_file_system(cfg!(unix))
+        .filter_entry(move |entry| admit(entry, &sealed))
+        .build();
+    let mut files = ProjectFiles {
+        root: root.to_path_buf(),
+        paths: Vec::new(),
+        complete: true,
+    };
+    let mut seen = 0;
+    for result in walker {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(entry) = result else {
+            continue;
+        };
+        if entry.depth() == 0 {
             continue;
         }
-        index.write_path(node, Located::Root, &mut text, &mut chain);
-        paths.push(text.clone());
+        if seen == PROJECT_FILES_CAP {
+            files.complete = false;
+            break;
+        }
+        let Some(path) = entry
+            .path()
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .filter(|path| !path.chars().any(char::is_control))
+        else {
+            continue;
+        };
+        seen += 1;
+        if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            files.paths.push(path.to_owned());
+        }
     }
-    Some(ProjectFiles {
-        root: index.root().to_path_buf(),
-        paths,
-        complete: index.complete(),
-    })
+    Some(files)
+}
+
+fn admit(entry: &ignore::DirEntry, sealed: &Mutex<HashSet<PathBuf>>) -> bool {
+    let name = entry.file_name();
+    if name == SKIPPED_NAME {
+        return false;
+    }
+    let mut sealed = sealed.lock().unwrap_or_else(PoisonError::into_inner);
+    if entry
+        .path()
+        .parent()
+        .is_some_and(|parent| sealed.contains(parent))
+    {
+        return false;
+    }
+    let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+    if is_dir && (name == SEALED_NAME || is_hidden(entry)) {
+        sealed.insert(entry.path().to_path_buf());
+    }
+    true
+}
+
+fn is_hidden(entry: &ignore::DirEntry) -> bool {
+    entry.file_name().as_encoded_bytes().starts_with(b".") || has_hidden_attribute(entry)
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &ignore::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    entry
+        .metadata()
+        .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &ignore::DirEntry) -> bool {
+    false
 }
 
 pub(crate) fn rank_project_files(paths: &[String], query: &str, limit: usize) -> Vec<ProjectMatch> {
@@ -91,6 +157,31 @@ mod tests {
             !files.paths.iter().any(|path| path == "src"),
             "folders are not offered"
         );
+    }
+
+    #[test]
+    fn hidden_and_dependency_folders_are_not_entered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for relative in [
+            "src/main.rs",
+            ".npmrc",
+            ".github/workflows/ci.yml",
+            "node_modules/pkg/index.js",
+            "target/debug/app",
+            ".git/config",
+        ] {
+            let file = dir.path().join(relative);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+            std::fs::write(file, b"").expect("file");
+        }
+        std::fs::write(dir.path().join(".ignore"), "target/\n").expect("ignore file");
+        let mut paths = walk_project_files(dir.path(), &AtomicBool::new(false))
+            .expect("walked")
+            .paths;
+        paths.sort();
+        let main = Path::new("src").join("main.rs");
+        assert_eq!(paths, [".ignore", ".npmrc", main.to_str().expect("utf-8")]);
+        assert!(walk_project_files(dir.path(), &AtomicBool::new(true)).is_none());
     }
 
     #[test]

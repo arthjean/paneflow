@@ -23,15 +23,13 @@ pub(super) struct CustomizeMenuState {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CustomizeAction {
+pub(crate) enum CustomizeAction {
     Show(SidebarShowLine),
     SetAllExpanded(bool),
 }
 
 impl PaneFlowApp {
     fn toggle_sidebar_show(&mut self, line: SidebarShowLine, cx: &mut Context<Self>) {
-        self.sidebar_customize_menu_open = true;
-
         let value = sidebar_show_value(line.toggled(self.cached_config.sidebar_show));
         self.persist_setting(false, "sidebar_show", value, cx);
         self.refresh_pull_requests(cx);
@@ -47,7 +45,20 @@ impl PaneFlowApp {
         }
     }
 
-    pub(super) fn customize_handlers(
+    pub(super) fn customize_menu_state(&self) -> CustomizeMenuState {
+        CustomizeMenuState {
+            open: self.sidebar_customize_menu_open,
+            show: self.cached_config.sidebar_show,
+            all_expanded: self.all_workspaces_expanded(),
+            spaces_declared: !self.cached_config.spaces.is_empty(),
+        }
+    }
+
+    pub(crate) fn customize_sidebar_menu(&self) -> ActionMenu<CustomizeAction> {
+        customize_menu(self.customize_menu_state())
+    }
+
+    pub(crate) fn customize_handlers(
         cx: &mut Context<Self>,
         dismiss: impl Fn(&mut Self) + 'static,
     ) -> MenuHandlers<CustomizeAction> {
@@ -63,7 +74,6 @@ impl PaneFlowApp {
     }
 
     fn set_all_workspaces_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        self.sidebar_customize_menu_open = true;
         let space = self.active_space.clone();
         for ws in self
             .workspaces
@@ -97,7 +107,7 @@ pub(crate) fn sidebar_show_value(show: SidebarShow) -> serde_json::Value {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SidebarShowLine {
+pub(crate) enum SidebarShowLine {
     Branch,
     Diffstat,
     Pr,

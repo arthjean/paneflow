@@ -67,6 +67,42 @@ impl TitleBand {
             in_band: outer.top,
         }
     }
+
+    pub(crate) fn floating_header_slot(
+        self,
+        frame: gpui::Bounds<gpui::Pixels>,
+        content_width: gpui::Pixels,
+        outer: gpui::Edges<bool>,
+    ) -> Option<HeaderSlot> {
+        let height = self
+            .height
+            .unwrap_or_else(crate::app::constants::pane_header_height);
+        if !outer.top || frame.top() >= gpui::px(height) {
+            return None;
+        }
+        let covered = |inset: f32, room: gpui::Pixels| (inset - f32::from(room)).max(0.);
+        let leading = if outer.left {
+            covered(self.leading_inset, frame.left())
+        } else {
+            0.
+        };
+        let trailing = if outer.right {
+            covered(self.trailing_inset, content_width - frame.right())
+        } else {
+            0.
+        };
+        Some(HeaderSlot {
+            height: None,
+            leading,
+            trailing,
+            trailing_controls_left: if trailing > 0. {
+                self.trailing_controls_left
+            } else {
+                0.
+            },
+            in_band: false,
+        })
+    }
 }
 
 thread_local! {
@@ -177,6 +213,39 @@ mod tests {
                 in_band: false
             }
         );
+    }
+
+    #[test]
+    fn a_floating_header_clears_only_the_window_controls_it_slides_under() {
+        let band = TitleBand {
+            height: Some(40.),
+            leading_inset: 128.,
+            trailing_inset: 157.,
+            trailing_controls_left: 1700.,
+            window_corners: gpui::Corners::default(),
+        };
+        let everywhere = gpui::Edges::all(true);
+        let slot = |left: f32, top: f32, outer: gpui::Edges<bool>| {
+            band.floating_header_slot(
+                gpui::Bounds {
+                    origin: gpui::point(gpui::px(left), gpui::px(top)),
+                    size: gpui::size(gpui::px(400.), gpui::px(300.)),
+                },
+                gpui::px(1000.),
+                outer,
+            )
+        };
+        let insets = |slot: Option<HeaderSlot>| slot.map(|slot| (slot.leading, slot.trailing));
+        assert_eq!(insets(slot(600., 0., everywhere)), Some((0., 157.)));
+        assert_eq!(insets(slot(500., 20., everywhere)), Some((0., 57.)));
+        assert_eq!(insets(slot(300., 0., everywhere)), Some((0., 0.)));
+        assert_eq!(insets(slot(28., 0., everywhere)), Some((100., 0.)));
+        assert_eq!(slot(600., 40., everywhere), None);
+        let left_pane = gpui::Edges {
+            right: false,
+            ..everywhere
+        };
+        assert_eq!(insets(slot(600., 0., left_pane)), Some((0., 0.)));
     }
 
     #[test]

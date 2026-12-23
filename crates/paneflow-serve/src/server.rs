@@ -752,11 +752,6 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             worker.append_layout_events(events);
             to_value(view.ok_or_else(|| workspace_not_found(call.params.workspace_id))?)
         })
-        .ready::<workspace::Detached>(|worker, call| {
-            let (inventory, events) = worker.layout.detached_inventory(call.params.workspace_id);
-            worker.append_layout_events(events);
-            to_value(inventory.ok_or_else(|| workspace_not_found(call.params.workspace_id))?)
-        })
         .asynchronous::<surface::Split>(crate::structural::surface_split)
         .ready::<surface::Rename>(crate::structural::surface_rename)
         .ready::<surface::Focus>(crate::structural::surface_focus)

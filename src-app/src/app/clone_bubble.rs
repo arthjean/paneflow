@@ -13,7 +13,10 @@ use crate::PaneFlowApp;
 use crate::app::clone_repo::{CloneFailure, CloneProgress, run_clone};
 use crate::settings::components::{select_menu_surface, with_alpha};
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::quick_pick::{PANEL_RADIUS, ROW_RADIUS};
+use crate::ui_primitives::compact_pick::{
+    CHROME_HEIGHT, FIELD_HEIGHT, FIELD_MARGIN, GLYPH_GAP, GLYPH_SIZE, PANEL_RADIUS, ROW_HEIGHT,
+    ROW_INSET, ROW_RADIUS, SELECTED_ALPHA, TEXT_SIZE,
+};
 use crate::ui_primitives::squircle::{
     squircle_border, squircle_fill, squircle_fill_beneath_border,
 };
@@ -28,9 +31,8 @@ const STACK_GAP: f32 = 10.;
 const BADGE_SIZE: f32 = 28.;
 const STOP_SIZE: f32 = 9.;
 const SOURCE_WIDTH: f32 = 560.;
-const SOURCE_HEIGHT: f32 = 81.;
+const SOURCE_HEIGHT: f32 = CHROME_HEIGHT + ROW_HEIGHT;
 const SOURCE_TOP: f32 = 96.;
-const SOURCE_INSET: f32 = 6.;
 const INTRO_MS: u64 = 560;
 const RESIZE_MS: u64 = 420;
 const LEAVE_MS: u64 = 220;
@@ -622,15 +624,31 @@ impl PaneFlowApp {
         else {
             return;
         };
-        self.open_workspace_folders(std::slice::from_ref(&destination), cx);
-        if let Some(idx) = self
-            .workspaces
-            .iter()
-            .position(|ws| ws.cwd == destination.display().to_string())
-        {
-            self.select_workspace(idx, window, cx);
-        }
         self.dismiss_clone_job(cx);
+        cx.spawn_in(window, async move |this: gpui::WeakEntity<Self>, cx| {
+            let state = crate::fs_probe::probe_dirs(
+                vec![destination.clone()],
+                crate::app::recents::RECENT_PROBE_TIMEOUT,
+                std::path::Path::is_dir,
+            )
+            .await
+            .pop()
+            .map(|(_, state)| state);
+            let _ = this.update_in(cx, |app, window, cx| match state {
+                Some(crate::fs_probe::DirProbe::Dir) => {
+                    app.open_workspace_folders(std::slice::from_ref(&destination), cx);
+                    let cwd = destination.display().to_string();
+                    if let Some(idx) = app.workspaces.iter().position(|ws| ws.cwd == cwd) {
+                        app.select_workspace(idx, window, cx);
+                    }
+                }
+                Some(crate::fs_probe::DirProbe::Missing) => {
+                    app.show_toast("That folder is gone", cx);
+                }
+                _ => app.show_toast("That folder did not respond", cx),
+            });
+        })
+        .detach();
     }
 
     fn reveal_cloned_destination(&mut self, cx: &mut Context<Self>) {
@@ -1010,33 +1028,32 @@ impl PaneFlowApp {
         opacity: f32,
         ui: crate::theme::ColorPalette,
     ) -> AnyElement {
-        let field_width = SOURCE_WIDTH - 2. * SOURCE_INSET;
+        let field_width = SOURCE_WIDTH - 2. * FIELD_MARGIN;
         div()
             .absolute()
-            .top(px(SOURCE_INSET))
-            .left(px(SOURCE_INSET))
+            .top(px(FIELD_MARGIN))
+            .left(px(FIELD_MARGIN))
             .w(px(field_width))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(FIELD_MARGIN))
             .opacity(opacity)
             .child(
                 div()
                     .relative()
-                    .mx(px(2.))
-                    .h(px(34.))
-                    .px(px(11.))
+                    .h(px(FIELD_HEIGHT))
+                    .px(px(ROW_INSET))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(GLYPH_GAP))
                     .child(squircle_fill(
-                        px(9.),
+                        ROW_RADIUS,
                         with_alpha(ui.overlay_tint_color, 0.07),
                     ))
                     .child(
                         svg()
                             .relative()
-                            .size(px(14.))
+                            .size(px(GLYPH_SIZE))
                             .flex_none()
                             .path("icons/tool_search.svg")
                             .text_color(ui.text_muted_color),
@@ -1045,7 +1062,7 @@ impl PaneFlowApp {
                         div()
                             .relative()
                             .whitespace_nowrap()
-                            .text_size(px(14.))
+                            .text_size(px(TEXT_SIZE))
                             .text_color(ui.text_color)
                             .child(SharedString::from(job.url.clone())),
                     ),
@@ -1053,27 +1070,30 @@ impl PaneFlowApp {
             .child(
                 div()
                     .relative()
-                    .h(px(29.))
-                    .px(px(11.))
+                    .h(px(ROW_HEIGHT))
+                    .px(px(ROW_INSET))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(squircle_fill(ROW_RADIUS, accent()))
+                    .gap(px(GLYPH_GAP))
+                    .child(squircle_fill(
+                        ROW_RADIUS,
+                        with_alpha(ui.overlay_tint_color, SELECTED_ALPHA),
+                    ))
                     .child(
                         svg()
                             .relative()
-                            .size(px(14.))
+                            .size(px(GLYPH_SIZE))
                             .flex_none()
                             .path("icons/brand-github.svg")
-                            .text_color(crate::theme::active_palette().selection_foreground),
+                            .text_color(ui.text_muted_color),
                     )
                     .child(
                         div()
                             .relative()
                             .flex_1()
                             .whitespace_nowrap()
-                            .text_size(px(14.))
-                            .text_color(crate::theme::active_palette().selection_foreground)
+                            .text_size(px(TEXT_SIZE))
+                            .text_color(ui.text_color)
                             .child(SharedString::from(format!("Clone {}", job.url))),
                     ),
             )

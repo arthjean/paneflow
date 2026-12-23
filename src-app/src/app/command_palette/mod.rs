@@ -7,21 +7,21 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, deferred, div, px, svg,
-    uniform_list,
+    MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollStrategy, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, deferred, div,
+    px, svg, uniform_list,
 };
 
 use crate::PaneFlowApp;
 use crate::pane::PaneSurface;
-use crate::settings::components::{MENU_MAX_HEIGHT, select_item_shaped, with_alpha};
-use crate::ui_primitives::interface_style::with_rounded_shape;
-use crate::ui_primitives::quick_pick::{
-    self, FIELD_GAP, FIELD_INSET, ICON_GAP, ICON_SIZE, LABEL_SIZE, ROW_GAP, ROW_HEIGHT, ROW_RADIUS,
-    ROW_SPACING, ROW_TEXT_INSET, highlighted_label,
+use crate::settings::components::with_alpha;
+use crate::ui_primitives::compact_pick::{
+    self, FIELD_HEIGHT, FIELD_MARGIN, GLYPH_SIZE, LIST_PADDING, PAGE, ROW_HEIGHT,
 };
+use crate::ui_primitives::filter_field;
+use crate::ui_primitives::interface_style::with_rounded_shape;
+use crate::ui_primitives::quick_pick;
 use crate::ui_primitives::squircle::squircle_fill;
-use crate::ui_primitives::{FilterFieldStyle, filter_field};
 
 use crate::ui_primitives::AccessibleControlExt as _;
 use catalog::{Apply, COMMANDS, Command, Kind, Needs, ScopeValue};
@@ -32,9 +32,10 @@ const PALETTE_PLACEHOLDER: &str = "Search commands…";
 const PALETTE_LABEL: &str = "Command palette";
 const PALETTE_LIST_LABEL: &str = "Commands";
 const PALETTE_EMPTY: &str = "No matching command";
-const CHIP_HEIGHT: f32 = 24.;
-const CHIP_RADIUS: gpui::Pixels = px(6.);
-const SHORTCUT_SIZE: f32 = 13.;
+const PALETTE_MAX_ROWS: usize = 14;
+const PALETTE_MARGIN: f32 = 12.;
+const CHIP_HEIGHT: f32 = 22.;
+const CHIP_RADIUS: Pixels = px(4.);
 const PALETTE_TOP_MARGIN: f32 = 96.;
 const LUA_CATEGORY_ICON: &str = "icons/palette/source-code.svg";
 const LUA_ACTION_ICON: &str = "icons/palette/command-line.svg";
@@ -95,6 +96,7 @@ impl PaneFlowApp {
         self.command_palette_context = context;
         self.command_palette_restore_focus = restore;
         self.command_palette_selected = 0;
+        self.command_palette_pointer = window.mouse_position();
         self.command_palette_scroll = UniformListScrollHandle::new();
         self.reset_palette_input(cx);
         let focus = self.command_palette_input.read(cx).focus_handle.clone();
@@ -141,6 +143,8 @@ impl PaneFlowApp {
         self.command_palette_input.update(cx, |input, cx| {
             input.clear(cx);
             input.set_placeholder(placeholder, cx);
+            input.set_completion(None, cx);
+            input.settle_caret_trail();
         });
         self.command_palette_query_seen.clear();
     }
@@ -152,8 +156,7 @@ impl PaneFlowApp {
     fn capture_palette_context(&self, window: &Window, cx: &App) -> PaletteContext {
         let Some(pane) = self
             .active_workspace()
-            .and_then(|workspace| workspace.active_tab().root.as_ref())
-            .and_then(|root| root.focused_pane(window, cx))
+            .and_then(|workspace| workspace.active_tab().focused_pane(window, cx))
         else {
             return PaletteContext::default();
         };
@@ -444,6 +447,7 @@ impl PaneFlowApp {
                 command: Some(shell),
                 env: None,
                 cwd: None,
+                shell: None,
             },
             window,
             cx,
@@ -486,11 +490,51 @@ impl PaneFlowApp {
         self.invoke_lua_action(name, None, "palette", window, cx);
     }
 
-    fn command_palette_select(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub(crate) fn command_palette_select(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.command_palette_selected = idx;
+        let completion = self
+            .command_palette_rows(cx)
+            .get(idx)
+            .map(|row| SharedString::from(row.label.clone()));
+        self.command_palette_input
+            .update(cx, |input, cx| input.set_completion(completion, cx));
         self.command_palette_scroll
             .scroll_to_item(idx, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    fn command_palette_step(&mut self, target: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if target != self.command_palette_selected {
+            self.command_palette_select(target, cx);
+            self.preview_palette_value(window, cx);
+        }
+    }
+
+    fn command_palette_point_at(
+        &mut self,
+        idx: usize,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = std::mem::replace(&mut self.command_palette_pointer, pointer) != pointer;
+        if moved && idx != self.command_palette_selected {
+            self.command_palette_select(idx, cx);
+        }
+    }
+
+    fn command_palette_complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.command_palette_selected;
+        let rows = self.command_palette_rows(cx);
+        let Some(row) = rows.get(selected) else {
+            return;
+        };
+        if row.trailing == Trailing::Chevron {
+            self.command_palette_run(selected, window, cx);
+            return;
+        }
+        let label = row.label.clone();
+        self.command_palette_input
+            .update(cx, |input, cx| input.set_value(label, cx));
     }
 
     fn preview_palette_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -634,6 +678,7 @@ impl PaneFlowApp {
                     window.dispatch_action(action, cx);
                 }
             }
+            Apply::Shell(shell) => self.open_listed_shell(shell, window, cx),
             Apply::Settings(section) => self.open_settings_at(section, window, cx),
             Apply::Surface(surface_id) => self.open_activity_row(surface_id, window, cx),
         }
@@ -722,6 +767,7 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let len = self.command_palette_rows(cx).len();
+        let last = len.saturating_sub(1);
         let selected = self.command_palette_selected;
         match event.keystroke.key.as_str() {
             "escape" => {
@@ -736,18 +782,24 @@ impl PaneFlowApp {
                 }
                 cx.stop_propagation();
             }
+            "tab" => {
+                self.command_palette_complete(window, cx);
+                cx.stop_propagation();
+            }
             "up" => {
-                if selected > 0 {
-                    self.command_palette_select(selected - 1, cx);
-                    self.preview_palette_value(window, cx);
-                }
+                self.command_palette_step(selected.saturating_sub(1), window, cx);
                 cx.stop_propagation();
             }
             "down" => {
-                if selected + 1 < len {
-                    self.command_palette_select(selected + 1, cx);
-                    self.preview_palette_value(window, cx);
-                }
+                self.command_palette_step((selected + 1).min(last), window, cx);
+                cx.stop_propagation();
+            }
+            "pageup" => {
+                self.command_palette_step(selected.saturating_sub(PAGE), window, cx);
+                cx.stop_propagation();
+            }
+            "pagedown" => {
+                self.command_palette_step((selected + PAGE).min(last), window, cx);
                 cx.stop_propagation();
             }
             _ => {}
@@ -763,8 +815,7 @@ impl PaneFlowApp {
         let focus = self.command_palette_input.read(cx).focus_handle.clone();
         let focused = focus.is_focused(window);
         let has_query = !self.palette_query(cx).is_empty();
-        let style = FilterFieldStyle::palette();
-        let chip_inset = (style.height - px(CHIP_HEIGHT)) / 2.;
+        let chip_inset = px((FIELD_HEIGHT - CHIP_HEIGHT) / 2.);
         let chip = match (self.command_palette_scope, self.command_palette_section) {
             (Some(scope), _) => Some(scope.title()),
             (None, Some(section)) => Some(section.title()),
@@ -785,7 +836,6 @@ impl PaneFlowApp {
                 .child(
                     div()
                         .relative()
-                        .text_size(px(LABEL_SIZE))
                         .text_color(ui.text_color)
                         .child(SharedString::from(title)),
                 )
@@ -798,7 +848,7 @@ impl PaneFlowApp {
             "command-palette-field-clear",
             "Search the command palette",
             ui,
-            style,
+            compact_pick::field_style(),
             focused,
             has_query,
             true,
@@ -814,8 +864,7 @@ impl PaneFlowApp {
         )
         .when(prefix_shown, |field| field.pl(chip_inset))
         .flex_none()
-        .mx(px(FIELD_INSET))
-        .mb(px(FIELD_GAP))
+        .m(px(FIELD_MARGIN))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&focus, cx);
             cx.stop_propagation();
@@ -842,6 +891,9 @@ impl PaneFlowApp {
                 cx.stop_propagation();
             }),
         )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            this.command_palette_point_at(idx, event.position, cx);
+        }))
         .into_any_element()
     }
 
@@ -878,9 +930,14 @@ impl PaneFlowApp {
     fn build_command_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let ui = crate::theme::active_palette();
         let rows = Rc::new(self.command_palette_rows(cx));
+        let viewport = window.viewport_size();
+        let shown = compact_pick::whole_rows(
+            viewport.height - px(PALETTE_TOP_MARGIN + PALETTE_MARGIN),
+            PALETTE_MAX_ROWS,
+        );
 
         let list = if rows.is_empty() {
-            quick_pick::empty_notice("command-palette-empty", self.palette_empty_notice(cx), ui)
+            compact_pick::notice("command-palette-empty", self.palette_empty_notice(cx), ui)
                 .into_any_element()
         } else {
             let items = rows.clone();
@@ -894,41 +951,39 @@ impl PaneFlowApp {
                             range
                                 .filter_map(|idx| {
                                     let row = items.get(idx)?;
-                                    Some(
-                                        div().w_full().flex().flex_col().pb(px(ROW_SPACING)).child(
-                                            with_rounded_shape(|| {
-                                                this.render_palette_row(idx, row, count, ui, cx)
-                                            }),
-                                        ),
-                                    )
+                                    Some(with_rounded_shape(|| {
+                                        this.render_palette_row(idx, row, count, ui, cx)
+                                    }))
                                 })
                                 .collect::<Vec<_>>()
                         }),
                     )
                     .w_full()
-                    .h(list_height(count))
+                    .h(px(ROW_HEIGHT) * count.min(shown) as f32)
                     .track_scroll(&self.command_palette_scroll),
                 )
                 .into_any_element()
         };
 
-        let panel = div()
-            .id("command-palette")
-            .role(Role::Group)
-            .aria_label(PALETTE_LABEL)
-            .occlude()
-            .capture_key_down(cx.listener(Self::handle_command_palette_capture_key_down))
-            .on_key_down(cx.listener(Self::handle_command_palette_key_down))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.close_command_palette(window, cx);
-            }))
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        let panel = quick_pick::shell(
-            panel,
-            px(PALETTE_WIDTH),
+        let panel = compact_pick::panel(
+            "command-palette",
+            compact_pick::width_within(PALETTE_WIDTH, viewport, PALETTE_MARGIN),
             ui,
-            self.render_palette_field(ui, window, cx),
-            list,
+        )
+        .role(Role::Group)
+        .aria_label(PALETTE_LABEL)
+        .capture_key_down(cx.listener(Self::handle_command_palette_capture_key_down))
+        .on_key_down(cx.listener(Self::handle_command_palette_key_down))
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            this.close_command_palette(window, cx);
+        }))
+        .child(self.render_palette_field(ui, window, cx))
+        .child(
+            div()
+                .flex_none()
+                .px(px(LIST_PADDING))
+                .pb(px(LIST_PADDING))
+                .child(list),
         );
 
         deferred(
@@ -942,18 +997,11 @@ impl PaneFlowApp {
                 .items_start()
                 .justify_center()
                 .pt(px(PALETTE_TOP_MARGIN))
-                .child(crate::ui_primitives::menu_reveal(
-                    "command-palette-reveal",
-                    panel,
-                )),
+                .child(panel),
         )
         .with_priority(7)
         .into_any_element()
     }
-}
-
-fn list_height(rows: usize) -> Pixels {
-    px(rows as f32 * (ROW_HEIGHT + ROW_SPACING)).min(MENU_MAX_HEIGHT)
 }
 
 impl PaletteRow {
@@ -988,52 +1036,24 @@ fn palette_option(
     ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let colors = quick_pick::row_colors(selected, ui);
-    let label_color = colors.label;
-    let muted_color = colors.muted;
-
-    let mut label = div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(ICON_GAP));
+    let muted_color = ui.text_muted_color;
+    let mut element = compact_pick::row(
+        SharedString::from(format!("command-palette-row-{idx}")),
+        row.pick_option(idx, count, selected),
+        ui,
+    )
+    .on_activate(on_press);
     if let Some(icon) = row.icon {
-        label = label.child(
+        element = element.child(
             svg()
+                .relative()
                 .flex_none()
-                .size(px(ICON_SIZE))
+                .size(px(GLYPH_SIZE))
                 .path(icon)
-                .text_color(with_alpha(label_color, 0.8)),
+                .text_color(muted_color),
         );
     }
-    let label = label.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_x_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(label_color)
-            .child(highlighted_label(&row.label, &row.highlights)),
-    );
-
-    let element = select_item_shaped(
-        SharedString::from(format!("command-palette-row-{idx}")),
-        selected,
-        ui,
-        colors.fill,
-        ROW_RADIUS,
-    )
-    .h(px(ROW_HEIGHT))
-    .px(px(ROW_TEXT_INSET))
-    .gap(px(ROW_GAP))
-    .text_size(px(LABEL_SIZE))
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_activate(on_press)
-    .child(label);
-    let mut element = quick_pick::expose_option(element, row.pick_option(idx, count, selected));
+    element = element.child(compact_pick::label(row.label.clone(), &row.highlights, ui));
 
     if let Some(value) = &row.value {
         element = element.child(
@@ -1054,7 +1074,6 @@ fn palette_option(
             div()
                 .relative()
                 .flex_none()
-                .text_size(px(SHORTCUT_SIZE))
                 .text_color(muted_color)
                 .child(SharedString::from(shortcut.clone())),
         );
@@ -1075,7 +1094,7 @@ fn palette_option(
                 .flex_none()
                 .size(px(13.))
                 .path("icons/check.svg")
-                .text_color(label_color),
+                .text_color(ui.text_color),
         ),
         Trailing::None => element,
     }
@@ -1149,7 +1168,7 @@ mod tests {
         COMMANDS, Kind, PALETTE_EMPTY, PALETTE_LABEL, PaletteRow, Source, Trailing, exposed,
         palette_option,
     };
-    use crate::ui_primitives::quick_pick;
+    use crate::ui_primitives::{compact_pick, quick_pick};
     use gpui::accesskit::{Action, Role, Toggled};
 
     fn row(source: Source, label: &str, trailing: Trailing) -> PaletteRow {
@@ -1291,7 +1310,7 @@ mod tests {
         let list = exposed(&quick_pick::list_box("command-palette-options", "Commands"));
         assert_eq!(list.role(), Role::ListBox);
         assert_eq!(list.label(), Some("Commands"));
-        let empty = exposed(&quick_pick::empty_notice(
+        let empty = exposed(&compact_pick::notice(
             "command-palette-empty",
             PALETTE_EMPTY,
             crate::theme::active_palette(),

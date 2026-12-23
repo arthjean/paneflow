@@ -6,6 +6,7 @@ use paneflow_libghostty_sys as sys;
 
 use crate::engine::DisplayTerminal;
 use crate::handles::{OwnedHandle, check};
+use crate::search::{InitialSelection, reveal_viewport_top};
 use crate::{GhosttyError, MAX_QUERY_LEN, NativeSearchSnapshot, Result, SearchMatch};
 
 pub(crate) struct NativeSearch {
@@ -20,7 +21,11 @@ pub(crate) struct NativeSearch {
 }
 
 impl NativeSearch {
-    fn new(terminal: sys::GhosttyTerminal, query: &str) -> Result<Self> {
+    fn new(
+        terminal: sys::GhosttyTerminal,
+        query: &str,
+        selection: InitialSelection,
+    ) -> Result<Self> {
         validate_query(query)?;
         let mut raw = std::ptr::null_mut();
         check("search_new", unsafe {
@@ -41,11 +46,19 @@ impl NativeSearch {
             rail_offsets: Arc::default(),
             viewport: None,
         };
-        search.set_query(query)?;
+        let scroll = sys::GhosttySearchScroll_GHOSTTY_SEARCH_SCROLL_NONE;
+        check("search_set_scroll", unsafe {
+            sys::ghostty_search_set(
+                search.handle.raw(),
+                sys::GhosttySearchOption_GHOSTTY_SEARCH_OPT_SELECT_SCROLL,
+                (&raw const scroll).cast(),
+            )
+        })?;
+        search.set_query(query, selection)?;
         Ok(search)
     }
 
-    fn set_query(&mut self, query: &str) -> Result<()> {
+    fn set_query(&mut self, query: &str, selection: InitialSelection) -> Result<()> {
         validate_query(query)?;
         let needle = sys::GhosttyString {
             ptr: query.as_ptr(),
@@ -59,7 +72,7 @@ impl NativeSearch {
             )
         })?;
         if !self.query.eq_ignore_ascii_case(query) {
-            self.initial_selection_pending = true;
+            self.initial_selection_pending = selection == InitialSelection::Newest;
             self.rail_dirty = true;
             self.feed_dirty = true;
             self.query = query.to_owned();
@@ -79,25 +92,30 @@ impl NativeSearch {
         Ok(status)
     }
 
-    fn select(&mut self, direction: SearchDirection) -> Result<()> {
+    fn select(&mut self, direction: SearchDirection) -> Result<bool> {
         let select = match direction {
             SearchDirection::TowardOlder => sys::ghostty_search_select_next,
             SearchDirection::TowardNewer => sys::ghostty_search_select_prev,
         };
         let result = unsafe { select(self.handle.raw()) };
-        if result != sys::GhosttyResult_GHOSTTY_NO_VALUE {
-            check("search_select", result)?;
-            self.initial_selection_pending = false;
+        if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
+            return Ok(false);
         }
-        Ok(())
+        check("search_select", result)?;
+        self.initial_selection_pending = false;
+        Ok(true)
     }
 
-    fn step(&mut self, viewport: (usize, usize)) -> Result<()> {
+    fn feed(&mut self) -> Result<()> {
+        check("search_feed", unsafe {
+            sys::ghostty_search_feed(self.handle.raw())
+        })
+    }
+
+    fn step(&mut self, viewport: (usize, usize)) -> Result<bool> {
         let started = Instant::now();
         if self.feed_dirty || self.viewport != Some(viewport) {
-            check("search_feed", unsafe {
-                sys::ghostty_search_feed(self.handle.raw())
-            })?;
+            self.feed()?;
             self.feed_dirty = false;
         }
         let mut status = self.status()?;
@@ -111,9 +129,7 @@ impl NativeSearch {
                     })?;
                 }
                 sys::GhosttySearchStatus_GHOSTTY_SEARCH_STATUS_FEED_REQUIRED => {
-                    check("search_feed", unsafe {
-                        sys::ghostty_search_feed(self.handle.raw())
-                    })?;
+                    self.feed()?;
                     status = self.status()?;
                 }
                 other => {
@@ -124,12 +140,25 @@ impl NativeSearch {
             }
         }
         if self.initial_selection_pending {
-            self.select(SearchDirection::TowardOlder)?;
-            check("search_feed_selected_viewport", unsafe {
-                sys::ghostty_search_feed(self.handle.raw())
-            })?;
+            return self.select(SearchDirection::TowardOlder);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    fn selected_match(&self, terminal: &DisplayTerminal) -> Result<Option<SearchMatch>> {
+        let mut selection = crate::selection::empty_selection();
+        let result = unsafe {
+            sys::ghostty_search_get(
+                self.handle.raw(),
+                sys::GhosttySearchData_GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
+                (&raw mut selection).cast(),
+            )
+        };
+        if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
+            return Ok(None);
+        }
+        check("search_selected_match", result)?;
+        match_from_selection(terminal, &selection).map(Some)
     }
 
     fn selections(&self, data: sys::GhosttySearchData) -> Result<Vec<sys::GhosttySelection>> {
@@ -199,15 +228,7 @@ impl NativeSearch {
             i64::from(found.start.line) <= last_row && i64::from(found.end.line) >= first_row
         });
         let selected_match = if selected.is_some() {
-            let mut selection = crate::selection::empty_selection();
-            check("search_selected_match", unsafe {
-                sys::ghostty_search_get(
-                    self.handle.raw(),
-                    sys::GhosttySearchData_GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
-                    (&raw mut selection).cast(),
-                )
-            })?;
-            Some(match_from_selection(terminal, &selection)?)
+            self.selected_match(terminal)?
         } else {
             None
         };
@@ -301,14 +322,18 @@ impl DisplayTerminal {
     }
 
     pub fn set_search_query(&mut self, query: &str) -> Result<()> {
+        self.start_search(query, InitialSelection::Newest)
+    }
+
+    pub fn start_search(&mut self, query: &str, selection: InitialSelection) -> Result<()> {
         if query.is_empty() {
             self.clear_search();
             return Ok(());
         }
         if let Some(search) = &mut self.search {
-            search.set_query(query)
+            search.set_query(query, selection)
         } else {
-            self.search = Some(NativeSearch::new(self.terminal.raw(), query)?);
+            self.search = Some(NativeSearch::new(self.terminal.raw(), query, selection)?);
             Ok(())
         }
     }
@@ -322,16 +347,49 @@ impl DisplayTerminal {
         let Some(mut search) = self.search.take() else {
             return Ok(None);
         };
-        let result = search.step(viewport).and_then(|()| search.snapshot(self, refresh_rail));
+        let result = search.step(viewport).and_then(|selected| {
+            if selected {
+                self.reveal_search_match(&search)?;
+                search.feed()?;
+            }
+            search.snapshot(self, refresh_rail)
+        });
         self.search = Some(search);
         result.map(Some)
     }
 
     pub fn search_select(&mut self, previous: bool) -> Result<()> {
-        if let Some(search) = &mut self.search {
-            search.select(top_down_direction(previous))?;
-        }
-        Ok(())
+        let Some(mut search) = self.search.take() else {
+            return Ok(());
+        };
+        let result = search
+            .select(top_down_direction(previous))
+            .and_then(|selected| {
+                if selected {
+                    self.reveal_search_match(&search)?;
+                }
+                Ok(())
+            });
+        self.search = Some(search);
+        result
+    }
+
+    fn reveal_search_match(&mut self, search: &NativeSearch) -> Result<()> {
+        let Some(found) = search.selected_match(self)? else {
+            return Ok(());
+        };
+        let (history, display_offset) = self.scrollbar_position()?;
+        let screen_row = |line: i32| {
+            usize::try_from(i64::try_from(history).unwrap_or(i64::MAX) + i64::from(line))
+                .unwrap_or(0)
+        };
+        let target = reveal_viewport_top(
+            screen_row(found.start.line),
+            screen_row(found.end.line),
+            history.saturating_sub(display_offset),
+            usize::from(self.callbacks.size().rows),
+        );
+        target.map_or(Ok(()), |row| self.scroll_to_viewport_row(row))
     }
 }
 
@@ -362,7 +420,7 @@ mod tests {
         let history = b"Fizz\r\nFizz\r\nFizz\r\nFizz\r\n";
         unsafe { sys::ghostty_terminal_vt_write(terminal, history.as_ptr(), history.len()) };
 
-        let mut search = NativeSearch::new(terminal, "Fizz").expect("search must start");
+        let mut search = NativeSearch::new(terminal, "Fizz", InitialSelection::Newest).expect("search must start");
         check("search_feed", unsafe {
             sys::ghostty_search_feed(search.handle.raw())
         })

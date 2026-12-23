@@ -31,19 +31,19 @@ fn dirs_home() -> Option<PathBuf> {
     raw.map(PathBuf::from).filter(|p| p.is_dir())
 }
 
-pub fn default_shell() -> String {
-    let configured = paneflow_config::loader::load_config().default_shell;
-    if let Some(shell) = configured
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(resolved) = usable_executable(shell) {
-            return resolved;
+pub fn default_shell() -> (String, Vec<String>) {
+    use paneflow_config::schema::ShellInvocation;
+
+    match paneflow_config::loader::load_config().shell_invocation(None, usable_executable) {
+        ShellInvocation::Found { program, args } => (program, args),
+        ShellInvocation::PlatformDefault => (platform_default_shell(), Vec::new()),
+        ShellInvocation::Missing { command } => {
+            log::warn!(
+                "paneflow-host: configured default_shell {command:?} is not usable; falling back"
+            );
+            (platform_default_shell(), Vec::new())
         }
-        log::warn!("paneflow-host: configured default_shell {shell:?} is not usable; falling back");
     }
-    platform_default_shell()
 }
 
 fn usable_executable(candidate: &str) -> Option<String> {

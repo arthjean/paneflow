@@ -1,4 +1,4 @@
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity, Focusable as _, Window};
 
 use crate::layout::LayoutTree;
 use crate::pane::Pane;
@@ -8,11 +8,20 @@ pub fn next_tab_id() -> u64 {
     crate::layout_ids::allocate()
 }
 
+pub struct FloatingLayer {
+    pub id: paneflow_layout::LayerId,
+    pub tree: LayoutTree,
+    pub bounds: paneflow_layout::Bounds,
+    pub minimized: bool,
+}
+
 pub struct Tab {
     pub id: u64,
     name: Option<String>,
     pub root: Option<LayoutTree>,
     pub saved_layout: Option<LayoutTree>,
+    pub floating: Vec<FloatingLayer>,
+    pub floating_zoomed: Option<Entity<Pane>>,
     pub worktree: Option<std::path::PathBuf>,
     worktree_generation: u64,
     pub files_sidebar_open: bool,
@@ -27,6 +36,8 @@ impl Tab {
             name: paneflow_layout::explicit_name(Some(name.into())),
             root,
             saved_layout: None,
+            floating: Vec::new(),
+            floating_zoomed: None,
             worktree: None,
             worktree_generation: 0,
             files_sidebar_open: false,
@@ -87,11 +98,91 @@ impl Tab {
         self.saved_layout.is_some()
     }
 
+    pub fn tiled(&self) -> Option<&LayoutTree> {
+        self.saved_layout.as_ref().or(self.root.as_ref())
+    }
+
+    pub fn has_panes(&self) -> bool {
+        self.tiled().is_some() || !self.floating.is_empty()
+    }
+
+    pub fn visible_layers(&self) -> impl DoubleEndedIterator<Item = &FloatingLayer> {
+        self.floating.iter().filter(|layer| !layer.minimized)
+    }
+
+    pub fn trees(&self) -> impl Iterator<Item = &LayoutTree> {
+        self.root
+            .iter()
+            .chain(self.saved_layout.iter())
+            .chain(self.floating.iter().map(|layer| &layer.tree))
+    }
+
+    pub fn shown_trees(&self) -> impl Iterator<Item = &LayoutTree> {
+        self.root
+            .iter()
+            .chain(self.visible_layers().map(|layer| &layer.tree))
+    }
+
+    pub(crate) fn placed_trees(&self) -> Vec<(&LayoutTree, [f32; 4])> {
+        const WHOLE_TAB: [f32; 4] = [0., 0., 1., 1.];
+        self.root
+            .iter()
+            .map(|root| (root, WHOLE_TAB))
+            .chain(self.visible_layers().map(|layer| {
+                let bounds = layer.bounds;
+                (
+                    &layer.tree,
+                    [bounds.x, bounds.y, bounds.width, bounds.height],
+                )
+            }))
+            .collect()
+    }
+
+    pub fn layer_of(&self, pane: &Entity<Pane>) -> Option<&FloatingLayer> {
+        self.floating
+            .iter()
+            .find(|layer| layer.tree.contains_leaf(pane))
+    }
+
+    pub fn shows_pane(&self, pane: &Entity<Pane>) -> bool {
+        self.shown_trees().any(|tree| tree.contains_leaf(pane))
+    }
+
+    pub fn focused_pane(&self, window: &Window, cx: &App) -> Option<Entity<Pane>> {
+        self.shown_trees()
+            .find_map(|tree| tree.focused_pane(window, cx))
+    }
+
+    pub fn zoom_covers(&self, pane: &Entity<Pane>) -> bool {
+        match self.layer_of(pane) {
+            Some(layer) => self
+                .floating_zoomed
+                .as_ref()
+                .is_some_and(|zoomed| layer.tree.contains_leaf(zoomed)),
+            None => self.is_zoomed(),
+        }
+    }
+
+    pub fn first_pane(&self) -> Option<Entity<Pane>> {
+        self.root
+            .iter()
+            .chain(self.visible_layers().rev().map(|layer| &layer.tree))
+            .find_map(LayoutTree::first_leaf)
+    }
+
+    pub fn shown_panes(&self) -> Vec<Entity<Pane>> {
+        self.shown_trees()
+            .flat_map(LayoutTree::collect_leaves)
+            .collect()
+    }
+
     pub fn pane_count(&self) -> usize {
-        self.saved_layout
-            .as_ref()
-            .or(self.root.as_ref())
-            .map_or(0, |r| r.leaf_count())
+        self.tiled().map_or(0, LayoutTree::leaf_count)
+            + self
+                .floating
+                .iter()
+                .map(|layer| layer.tree.leaf_count())
+                .sum::<usize>()
     }
 
     pub fn can_add_pane(&self) -> bool {
@@ -99,27 +190,11 @@ impl Tab {
     }
 
     pub fn contains_pane(&self, pane: &Entity<Pane>) -> bool {
-        self.root
-            .as_ref()
-            .is_some_and(|root| root.contains_leaf(pane))
-            || self
-                .saved_layout
-                .as_ref()
-                .is_some_and(|saved| saved.contains_leaf(pane))
+        self.trees().any(|tree| tree.contains_leaf(pane))
     }
 
     pub fn any_pane(&self, f: &mut impl FnMut(&Entity<Pane>) -> bool) -> bool {
-        if let Some(root) = &self.root
-            && root.any_leaf(f)
-        {
-            return true;
-        }
-        if let Some(saved) = &self.saved_layout
-            && saved.any_leaf(f)
-        {
-            return true;
-        }
-        false
+        self.trees().any(|tree| tree.any_leaf(f))
     }
 
     pub fn surface_ids(&self, cx: &gpui::App) -> std::collections::HashSet<u64> {
@@ -134,22 +209,17 @@ impl Tab {
 
     pub fn collect_panes(&self) -> Vec<Entity<Pane>> {
         let mut panes = Vec::new();
-        if let Some(root) = &self.root {
-            panes.extend(root.collect_leaves());
-        }
-        if let Some(saved) = &self.saved_layout {
-            for pane in saved.collect_leaves() {
-                if !panes.contains(&pane) {
-                    panes.push(pane);
-                }
+        for pane in self.trees().flat_map(LayoutTree::collect_leaves) {
+            if !panes.contains(&pane) {
+                panes.push(pane);
             }
         }
         panes
     }
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut App) {
-        if let Some(root) = &self.root {
-            root.focus_first(window, cx);
+        if let Some(pane) = self.first_pane() {
+            pane.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 

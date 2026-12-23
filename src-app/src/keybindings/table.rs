@@ -241,7 +241,8 @@ impl ShortcutTable {
         }
         .map(|row| MatchedShortcut {
             row,
-            server_matches_it_too: chord.is_some_and(Chord::has_a_wire_name),
+            server_matches_it_too: chord.is_some_and(Chord::has_a_wire_name)
+                && matches!(row.context.as_deref(), None | Some("Terminal")),
         })
     }
 

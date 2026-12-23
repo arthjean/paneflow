@@ -31,10 +31,10 @@ fn rust_sources(root: &Path) -> Vec<(String, String)> {
 
 fn layout_write_patterns() -> regex::RegexSet {
     regex::RegexSet::new([
-        r"\.(root|saved_layout)\s*=[^=]",
-        r"\.(root|saved_layout)\s*\.\s*(take|replace|insert|get_or_insert|get_or_insert_with|as_mut|as_deref_mut)\s*\(",
-        r"&mut\s+[A-Za-z_][A-Za-z0-9_.()\[\]]*\.(root|saved_layout)\b",
-        r"mem::(take|replace|swap)\s*\([^)]*\.(root|saved_layout)\b",
+        r"\.(root|saved_layout|floating|floating_zoomed)\s*=[^=]",
+        r"\.(root|saved_layout|floating|floating_zoomed)\s*\.\s*(take|replace|insert|get_or_insert|get_or_insert_with|as_mut|as_deref_mut)\s*\(",
+        r"&mut\s+[A-Za-z_][A-Za-z0-9_.()\[\]]*\.(root|saved_layout|floating|floating_zoomed)\b",
+        r"mem::(take|replace|swap)\s*\([^)]*\.(root|saved_layout|floating|floating_zoomed)\b",
     ])
     .unwrap()
 }
@@ -62,6 +62,6 @@ fn only_the_projection_module_writes_a_tab_layout() {
         .collect();
     assert!(
         violations.is_empty(),
-        "a tab's root or saved_layout is written outside {PROJECTION_MODULE}: {violations:?}"
+        "a tab's tiled or floating layout is written outside {PROJECTION_MODULE}: {violations:?}"
     );
 }

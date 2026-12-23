@@ -309,8 +309,6 @@ pub struct ViewSurface {
 pub struct ViewPane {
     pub pane_id: u64,
     pub active_surface_id: Option<u64>,
-    #[schemars(description = "Whether the pane belongs to the detached inventory")]
-    pub detached: bool,
     pub surfaces: Vec<ViewSurface>,
 }
 
@@ -336,15 +334,42 @@ pub enum ViewNode {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewLayer {
+    pub layer_id: u64,
+    #[schemars(description = "Where the layer sits over the tab, as fractions of the tab")]
+    pub bounds: ViewBounds,
+    #[schemars(description = "Whether the layer is out of sight; its terminals keep running")]
+    pub minimized: bool,
+    #[schemars(description = "The split tree of the layer")]
+    pub root: ViewNode,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewTab {
     pub tab_id: u64,
     pub name: Option<String>,
     pub focused_pane_id: Option<u64>,
+    #[schemars(description = "The tiled pane that fills the tab, or null")]
     pub zoomed_pane_id: Option<u64>,
-    #[schemars(description = "The split tree of the tab, or null for an empty tab")]
+    #[schemars(description = "The floating pane that fills the tab, or null")]
+    pub zoomed_floating_pane_id: Option<u64>,
+    #[schemars(description = "The split tree of the tiled panes, or null when none is tiled")]
     pub root: Option<ViewNode>,
+    #[schemars(description = "The floating layers, from the one at the back to the one in front")]
+    pub floating: Vec<ViewLayer>,
+    #[schemars(description = "Every pane of the tab, tiled and floating")]
     pub panes: Vec<ViewPane>,
 }
 
@@ -360,15 +385,6 @@ pub struct WorkspaceView {
     pub active_tab_id: Option<u64>,
     pub tabs: Vec<ViewTab>,
     pub layout: ModelWorkspace,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DetachedInventory {
-    pub workspace_id: u64,
-    #[schemars(description = "The inventory revision, independent of the visible workspace view")]
-    pub revision: u64,
-    pub panes: Vec<ViewPane>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -431,7 +447,7 @@ pub struct Bootstrap {
 method! {
     View {
         name: "workspace.view",
-        summary: "Return one workspace's view: its tabs, split trees, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.",
+        summary: "Return one workspace's view: its tabs, split trees, floating layers, panes and surfaces with their ids, and the revision workspace_view_changed announces. Fails not_found for an unknown workspace.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -443,9 +459,9 @@ method! {
             "workspace_id": 1,
             "title": "paneflow",
             "active_tab_id": 2,
-            "tabs": [{"tab_id": 2, "name": null, "focused_pane_id": 3, "zoomed_pane_id": null,
-                "root": {"kind": "pane", "pane_id": 3},
-                "panes": [{"pane_id": 3, "active_surface_id": 4, "detached": false,
+            "tabs": [{"tab_id": 2, "name": null, "focused_pane_id": 3, "zoomed_pane_id": null, "zoomed_floating_pane_id": null,
+                "root": {"kind": "pane", "pane_id": 3}, "floating": [],
+                "panes": [{"pane_id": 3, "active_surface_id": 4,
                     "surfaces": [{"surface_id": 4, "kind": "terminal", "name": null, "owner": null, "session": null}]}]}],
             "layout": {"id": 1, "title": "paneflow"}
         })],
@@ -453,23 +469,9 @@ method! {
 }
 
 method! {
-    Detached {
-        name: "workspace.detached",
-        summary: "Return the workspace's detached panes and their surfaces. Detached panes run without a placement and have no bootstrap data tickets. An unknown workspace returns not_found.",
-        owner: crate::descriptor::Owner::Worker,
-        fallback: NO_FALLBACK,
-        audience: Audience::Anyone,
-        reply: Reply::Ready,
-        params: WorkspaceIdParams,
-        result: DetachedInventory,
-        examples: [({"workspace_id": 1} => {"workspace_id": 1, "revision": 42, "panes": []})],
-    }
-}
-
-method! {
     Attach {
         name: "workspace.attach",
-        summary: "Send this client the structural events of one workspace until it closes, including visible view and detached inventory changes, and workspaces_changed. Attachments survive a resumed connection.",
+        summary: "Send this client the structural events of one workspace until it closes, including view changes, and workspaces_changed. Attachments survive a resumed connection.",
         owner: crate::descriptor::Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

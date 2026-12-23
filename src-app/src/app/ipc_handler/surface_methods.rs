@@ -380,8 +380,10 @@ impl PaneFlowApp {
             }
         }
         if let Some(ws) = self.active_workspace()
-            && let Some(root) = &ws.active_tab().root
-            && let Some(t) = find_first_terminal(root, cx)
+            && let Some(t) = ws
+                .active_tab()
+                .trees()
+                .find_map(|tree| find_first_terminal(tree, cx))
         {
             return Ok(t);
         }

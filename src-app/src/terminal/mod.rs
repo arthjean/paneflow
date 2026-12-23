@@ -4,6 +4,7 @@ pub mod blink;
 mod clipboard_gate;
 mod clipboard_image;
 pub mod element;
+mod find_bar;
 mod ghostty_session;
 pub(crate) use ghostty_session::note_ownership_scope_change;
 pub(crate) mod host_link;

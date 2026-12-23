@@ -9,14 +9,14 @@ use crate::{
     FocusDown, FocusLeft, FocusRight, FocusUp, JumpNextPrompt, JumpNextWaiting, JumpPrevPrompt,
     LayoutEvenHorizontal, LayoutEvenVertical, LayoutMainVertical, LayoutTiled, MarkdownCopy,
     MarkdownFindDismiss, MarkdownFindNext, MarkdownFindOpen, MarkdownFindPrev,
-    MarkdownScrollPageDown, MarkdownScrollPageUp, NewTab, NewWorkspace, NextTab, NextWorkspace,
-    OpenWorkspaceInCursor, OpenWorkspaceInVsCode, OpenWorkspaceInWebStorm, OpenWorkspaceInZed,
-    PreviousTab, Quit, ResetTerminal, RevealWorkspaceInFileManager, ScrollPageDown, ScrollPageUp,
-    SearchNext, SearchPrev, SelectWorkspace1, SelectWorkspace2, SelectWorkspace3, SelectWorkspace4,
+    MarkdownScrollPageDown, MarkdownScrollPageUp, MinimizeFloatingWindow, MinimizeFloatingWindows,
+    NewFloatingPane, NewTab, NewWorkspace, NextTab, NextWorkspace, OpenWorkspaceInCursor,
+    OpenWorkspaceInVsCode, OpenWorkspaceInWebStorm, OpenWorkspaceInZed, PreviousTab, Quit,
+    ResetTerminal, RevealWorkspaceInFileManager, ScrollPageDown, ScrollPageUp, SearchNext,
+    SearchPrev, SelectWorkspace1, SelectWorkspace2, SelectWorkspace3, SelectWorkspace4,
     SelectWorkspace5, SelectWorkspace6, SelectWorkspace7, SelectWorkspace8, SelectWorkspace9,
     SplitEqualize, SplitHorizontally, SplitVertically, StopSession, TerminalCopy, TerminalPaste,
-    TerminalSelectAll, ToggleDetachedPane, ToggleSearch, ToggleSearchRegex, ToggleZoom,
-    UndoClosePane,
+    TerminalSelectAll, ToggleFloatingPane, ToggleSearch, ToggleZoom, UndoClosePane,
 };
 use crate::{MoveWorkspaceToSpace, NewSpace, NextSpace, PreviousSpace};
 
@@ -331,9 +331,27 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
-        name: "toggle_detached_pane",
-        factory: || Box::new(ToggleDetachedPane),
-        description: "Detach pane",
+        name: "toggle_floating_pane",
+        factory: || Box::new(ToggleFloatingPane),
+        description: "Float or dock pane",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "new_floating_pane",
+        factory: || Box::new(NewFloatingPane),
+        description: "New floating pane",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "minimize_floating_window",
+        factory: || Box::new(MinimizeFloatingWindow),
+        description: "Minimize or show floating window",
+        group: ShortcutGroup::Panes,
+    },
+    ActionMeta {
+        name: "minimize_floating_windows",
+        factory: || Box::new(MinimizeFloatingWindows),
+        description: "Minimize or show all floating windows",
         group: ShortcutGroup::Panes,
     },
     ActionMeta {
@@ -375,7 +393,7 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
     ActionMeta {
         name: "toggle_search",
         factory: || Box::new(ToggleSearch),
-        description: "Toggle search",
+        description: "Find in this pane",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
@@ -403,27 +421,21 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Search,
     },
     ActionMeta {
-        name: "toggle_search_regex",
-        factory: || Box::new(ToggleSearchRegex),
-        description: "Toggle search regex",
-        group: ShortcutGroup::Search,
-    },
-    ActionMeta {
         name: "search_next",
         factory: || Box::new(SearchNext),
-        description: "Search next",
+        description: "Find next match, toward newer output",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "search_prev",
         factory: || Box::new(SearchPrev),
-        description: "Search previous",
+        description: "Find previous match, toward older output",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
         name: "dismiss_search",
         factory: || Box::new(DismissSearch),
-        description: "Dismiss search",
+        description: "Close find",
         group: ShortcutGroup::Search,
     },
     ActionMeta {
@@ -594,17 +606,15 @@ pub(super) fn context_for_action(name: &str) -> Option<&'static str> {
         | "insert_path"
         | "clear_scroll_history"
         | "reset_terminal" => Some("Terminal"),
-        "toggle_fleet_search"
-        | "toggle_search_regex"
-        | "search_next"
-        | "search_prev"
-        | "dismiss_search" => Some("Search"),
+        "toggle_fleet_search" | "search_next" | "search_prev" | "dismiss_search" => {
+            Some(paneflow_api::default_bindings::FIND_BAR)
+        }
         "markdown_scroll_page_up"
         | "markdown_scroll_page_down"
         | "markdown_find_open"
         | "markdown_copy" => Some("Markdown"),
         "markdown_find_next" | "markdown_find_prev" | "markdown_find_dismiss" => {
-            Some("MarkdownSearch")
+            Some(paneflow_api::default_bindings::MARKDOWN_FIND_FIELD)
         }
         "diff_new_file_tab" | "diff_new_terminal_tab" => {
             Some("!Terminal && !TextInput && !CodeEditor")

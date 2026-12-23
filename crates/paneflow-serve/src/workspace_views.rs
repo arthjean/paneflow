@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use paneflow_api::methods::events::{EventIds, PublishedEvent, WORKSPACE_DETACHED_CHANGED};
+use paneflow_api::methods::events::{EventIds, PublishedEvent};
 use paneflow_api::methods::workspace::{
-    DetachedInventory, ModelWorkspace, ViewChild, ViewNode, ViewPane, ViewSurface, ViewTab,
+    ModelWorkspace, ViewBounds, ViewChild, ViewLayer, ViewNode, ViewPane, ViewSurface, ViewTab,
     WorkspaceView,
 };
 use paneflow_layout::{Node, Pane, State, SurfaceKind, Workspace, WorkspaceId};
@@ -18,9 +18,7 @@ struct Held {
 
 pub struct ViewBook {
     next: u64,
-    next_detached: u64,
     held: HashMap<WorkspaceId, Held>,
-    detached: HashMap<WorkspaceId, DetachedInventory>,
     listed: Option<Value>,
     resumes: HashMap<u64, Value>,
 }
@@ -30,14 +28,13 @@ pub const TERMINAL_RESUME_RECORD_CHANGED: &str = "terminal.resume_record_changed
 #[derive(Debug, Default, PartialEq)]
 pub struct Announced {
     pub views: Vec<(WorkspaceId, u64)>,
-    pub detached: Vec<(WorkspaceId, u64)>,
     pub list: bool,
     pub resumes: Vec<(WorkspaceId, u64, Option<String>, Value)>,
 }
 
 impl Announced {
     pub fn is_empty(&self) -> bool {
-        self.views.is_empty() && self.detached.is_empty() && !self.list && self.resumes.is_empty()
+        self.views.is_empty() && !self.list && self.resumes.is_empty()
     }
 
     pub fn events(&self) -> Vec<PublishedEvent> {
@@ -59,23 +56,18 @@ impl Announced {
                 }
             })
             .collect();
-        for (kind, revisions) in [
-            (WORKSPACE_VIEW_CHANGED, &self.views),
-            (WORKSPACE_DETACHED_CHANGED, &self.detached),
-        ] {
-            events.extend(
-                revisions
-                    .iter()
-                    .map(|(workspace, revision)| PublishedEvent {
-                        kind: kind.to_string(),
-                        ids: EventIds {
-                            workspace_id: Some(workspace.get()),
-                            ..EventIds::default()
-                        },
-                        data: revision_data(*revision),
-                    }),
-            );
-        }
+        events.extend(
+            self.views
+                .iter()
+                .map(|(workspace, revision)| PublishedEvent {
+                    kind: WORKSPACE_VIEW_CHANGED.to_string(),
+                    ids: EventIds {
+                        workspace_id: Some(workspace.get()),
+                        ..EventIds::default()
+                    },
+                    data: revision_data(*revision),
+                }),
+        );
         if self.list {
             events.push(PublishedEvent {
                 kind: WORKSPACES_CHANGED.to_string(),
@@ -98,17 +90,16 @@ fn first_revision(now_ms: u64) -> u64 {
 }
 
 fn body_of(workspace: &Workspace) -> Value {
-    let mut body = Value::Object(visible_layout(workspace).0);
+    let mut body = Value::Object(model_workspace(workspace).0);
     strip_runtime_records(&mut body);
     body
 }
 
-fn visible_layout(workspace: &Workspace) -> ModelWorkspace {
-    let Ok(Value::Object(mut map)) = serde_json::to_value(workspace) else {
-        return ModelWorkspace::default();
-    };
-    map.remove("detached");
-    ModelWorkspace(map)
+fn model_workspace(workspace: &Workspace) -> ModelWorkspace {
+    match serde_json::to_value(workspace) {
+        Ok(Value::Object(map)) => ModelWorkspace(map),
+        _ => ModelWorkspace::default(),
+    }
 }
 
 fn strip_runtime_records(value: &mut Value) {
@@ -154,9 +145,7 @@ impl ViewBook {
     pub fn starting_at(now_ms: u64) -> Self {
         Self {
             next: first_revision(now_ms),
-            next_detached: first_revision(now_ms),
             held: HashMap::new(),
-            detached: HashMap::new(),
             listed: None,
             resumes: HashMap::new(),
         }
@@ -164,10 +153,6 @@ impl ViewBook {
 
     pub fn revision(&self, workspace: WorkspaceId) -> Option<u64> {
         self.held.get(&workspace).map(|held| held.revision)
-    }
-
-    pub fn detached(&self, workspace: WorkspaceId) -> Option<&DetachedInventory> {
-        self.detached.get(&workspace)
     }
 
     pub fn refresh(&mut self, state: &State) -> Announced {
@@ -191,31 +176,8 @@ impl ViewBook {
                     announced.views.push((workspace.id, revision));
                 }
             }
-            let panes: Vec<_> = workspace
-                .detached
-                .iter()
-                .map(|pane| view_pane(pane, true))
-                .collect();
-            let previous = self.detached.get(&workspace.id);
-            if previous.is_none_or(|inventory| inventory.panes != panes) {
-                let announce = self.listed.is_some() && (previous.is_some() || !panes.is_empty());
-                let revision = self.next_detached;
-                self.next_detached = self.next_detached.saturating_add(1);
-                self.detached.insert(
-                    workspace.id,
-                    DetachedInventory {
-                        workspace_id: workspace.id.get(),
-                        revision,
-                        panes,
-                    },
-                );
-                if announce {
-                    announced.detached.push((workspace.id, revision));
-                }
-            }
         }
         self.held.retain(|id, _| present.contains(id));
-        self.detached.retain(|id, _| present.contains(id));
         let mut surfaces = std::collections::HashSet::new();
         let primed = self.listed.is_some();
         for workspace in &state.workspaces {
@@ -287,11 +249,24 @@ fn view_node(node: &Node) -> ViewNode {
     }
 }
 
-fn view_pane(pane: &Pane, detached: bool) -> ViewPane {
+fn view_layer(layer: &paneflow_layout::Layer) -> ViewLayer {
+    ViewLayer {
+        layer_id: layer.id.get(),
+        bounds: ViewBounds {
+            x: layer.bounds.x,
+            y: layer.bounds.y,
+            width: layer.bounds.width,
+            height: layer.bounds.height,
+        },
+        minimized: layer.minimized,
+        root: view_node(&layer.root),
+    }
+}
+
+fn view_pane(pane: &Pane) -> ViewPane {
     ViewPane {
         pane_id: pane.id.get(),
         active_surface_id: pane.active_surface().map(|surface| surface.id.get()),
-        detached,
         surfaces: pane
             .surfaces
             .iter()
@@ -319,17 +294,10 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
             name: tab.name.clone(),
             focused_pane_id: tab.focused.map(|pane| pane.get()),
             zoomed_pane_id: tab.zoomed.map(|pane| pane.get()),
+            zoomed_floating_pane_id: tab.floating_zoomed.map(|pane| pane.get()),
             root: tab.root.as_ref().map(view_node),
-            panes: tab
-                .root
-                .as_ref()
-                .map(|root| {
-                    root.panes()
-                        .into_iter()
-                        .map(|pane| view_pane(pane, false))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            floating: tab.floating.iter().map(view_layer).collect(),
+            panes: tab.panes().map(view_pane).collect(),
         })
         .collect();
     WorkspaceView {
@@ -338,7 +306,7 @@ pub fn workspace_view(workspace: &Workspace, revision: u64) -> WorkspaceView {
         title: workspace.title.clone(),
         active_tab_id: workspace.active_tab().map(|tab| tab.id.get()),
         tabs,
-        layout: visible_layout(workspace),
+        layout: model_workspace(workspace),
     }
 }
 

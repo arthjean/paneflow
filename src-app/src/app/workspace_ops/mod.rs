@@ -37,6 +37,7 @@ pub(crate) struct SurfaceLaunch {
     pub(crate) command: Option<String>,
     pub(crate) env: Option<std::collections::HashMap<String, String>>,
     pub(crate) cwd: Option<std::path::PathBuf>,
+    pub(crate) shell: Option<String>,
 }
 
 impl PaneFlowApp {
@@ -96,12 +97,14 @@ impl PaneFlowApp {
 
     pub(crate) fn dismiss_transient_surfaces(&mut self) {
         self.title_bar_menu_open = None;
+        self.title_bar_customize_menu = None;
         self.workspace_menu_open = None;
         self.sidebar_customize_menu_open = false;
         self.sidebar_space_menu_open = false;
         self.tab_menu_open = None;
         self.sidebar_selection.close_menu();
         self.pane_menu_open = None;
+        self.pane_buttons_menu_open = None;
         self.files_menu_open = None;
         self.comment_offer = None;
         self.diff_dock.tab_menu = None;
@@ -122,8 +125,8 @@ impl PaneFlowApp {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Entity<Pane>> {
-        let root = self.active_workspace()?.active_tab().root.as_ref()?;
-        root.focused_pane(window, cx).or_else(|| root.first_leaf())
+        let tab = self.active_workspace()?.active_tab();
+        tab.focused_pane(window, cx).or_else(|| tab.first_pane())
     }
 
     pub(crate) fn active_workspace_mut(&mut self) -> Option<&mut Workspace> {
@@ -180,12 +183,7 @@ impl PaneFlowApp {
         self.sync_files_sidebar_session(cx);
         if self.agent_sessions.sessions_sidebar_open {
             let keep_sidebar_focus = self.agent_sessions.sessions_focus.is_focused(window);
-            match self.workspaces[idx]
-                .active_tab()
-                .root
-                .as_ref()
-                .and_then(|root| root.first_leaf())
-            {
+            match self.workspaces[idx].active_tab().first_pane() {
                 Some(pane) => self.open_sessions_sidebar_for_pane(
                     &pane,
                     keep_sidebar_focus.then_some(window),
@@ -263,6 +261,37 @@ impl PaneFlowApp {
         .detach();
     }
 
+    pub(crate) fn open_checked_workspace_folders(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::fs_probe::DirProbe;
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let states = crate::fs_probe::probe_dirs(
+                paths,
+                crate::app::recents::RECENT_PROBE_TIMEOUT,
+                std::path::Path::is_dir,
+            )
+            .await;
+            let unresolved = states
+                .iter()
+                .any(|(_, state)| *state == DirProbe::Unresolved);
+            let folders: Vec<std::path::PathBuf> = states
+                .into_iter()
+                .filter(|(_, state)| *state == DirProbe::Dir)
+                .map(|(path, _)| path)
+                .collect();
+            let _ = this.update(cx, |app, cx| {
+                app.open_workspace_folders(&folders, cx);
+                if unresolved {
+                    app.show_toast("That folder did not respond", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_workspace_folders(
         &mut self,
         paths: &[std::path::PathBuf],
@@ -273,9 +302,6 @@ impl PaneFlowApp {
         let mut created = false;
         let mut target = None;
         for path in paths {
-            if !path.is_dir() {
-                continue;
-            }
             let cwd = path.display().to_string();
             if let Some(at) = self.workspaces.iter().position(|ws| ws.cwd == cwd) {
                 target = Some(at);
@@ -324,7 +350,7 @@ impl PaneFlowApp {
                 if let Ok(Ok(Some(paths))) = receiver.await {
                     let _ = cx.update(|cx| {
                         this.update(cx, |app, cx| {
-                            app.open_workspace_folders(&paths, cx);
+                            app.open_checked_workspace_folders(paths, cx);
                         })
                     });
                 }
@@ -361,21 +387,22 @@ impl PaneFlowApp {
         let Some(ws) = self.active_workspace() else {
             return;
         };
-        if ws.is_zoomed() {
-            self.show_toast("Unzoom before splitting panes", cx);
+        let tab = ws.active_tab();
+        if !tab.has_panes() {
             return;
         }
-        let Some(root) = &ws.active_tab().root else {
-            return;
-        };
-        if !ws.active_tab().can_add_pane() {
+        if !tab.can_add_pane() {
             self.show_toast(format!("Maximum pane count reached ({MAX_PANES})"), cx);
             return;
         }
-        let Some(focused) = root.focused_pane(window, cx) else {
+        let Some(focused) = tab.focused_pane(window, cx) else {
             self.show_toast("No focused pane to split", cx);
             return;
         };
+        if tab.zoom_covers(&focused) {
+            self.show_toast("Unzoom before splitting panes", cx);
+            return;
+        }
         if let Err(message) = self.split_with_target(
             focused,
             direction,
@@ -400,13 +427,14 @@ impl PaneFlowApp {
         let Some(ws) = self.active_workspace() else {
             return Err("No active project".to_string());
         };
-        if ws.is_zoomed() {
+        let tab = ws.active_tab();
+        if tab.zoom_covers(&target) {
             return Err("Unzoom before splitting panes".to_string());
         }
-        if ws.active_tab().root.is_none() {
+        if !tab.has_panes() {
             return Err("This tab has no pane to split".to_string());
         }
-        if !ws.active_tab().contains_pane(&target) {
+        if !tab.contains_pane(&target) {
             return Err("That pane no longer exists".to_string());
         }
         let terminal = self.split_pane_through_model(&target, direction, profile, launch, cx)?;
@@ -438,13 +466,14 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         let closing_pane = self.active_workspace().and_then(|ws| {
-            ws.active_tab().root.as_ref().and_then(|root| {
-                if ws.is_zoomed() {
-                    root.first_leaf()
-                } else {
-                    root.focused_pane(window, cx)
-                }
-            })
+            let tab = ws.active_tab();
+            tab.focused_pane(window, cx)
+                .or_else(|| tab.floating_zoomed.clone())
+                .or_else(|| {
+                    tab.is_zoomed()
+                        .then(|| tab.root.as_ref()?.first_leaf())
+                        .flatten()
+                })
         });
         let Some(pane) = closing_pane else {
             return;

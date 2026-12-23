@@ -1,7 +1,7 @@
 use gpui::{App, Context, Entity};
 use paneflow_config::schema::SurfaceDefinition;
 use paneflow_layout::{
-    Child, Direction, Node, Pane, PaneId, Split, SplitId, State, Surface, SurfaceId, Tab,
+    Child, Direction, Layer, Node, Pane, PaneId, Split, SplitId, State, Surface, SurfaceId, Tab,
     TabExtras, TabId, Workspace, WorkspaceExtras, WorkspaceId,
 };
 
@@ -23,6 +23,7 @@ pub(super) fn surface_definition(surface: &PaneSurface, cx: &App) -> SurfaceDefi
                 session: Some(terminal.session_id.clone()),
                 agent: terminal.detected_agent.map(|agent| agent.tag().to_string()),
                 agent_session: view.read(cx).agent_session().cloned(),
+                shell: view.read(cx).shell(),
                 ..SurfaceDefinition::default()
             }
         }
@@ -143,7 +144,8 @@ impl LayoutBridge {
         self.model.state().workspaces.iter().find_map(|ws| {
             ws.tabs
                 .iter()
-                .find_map(|tab| tab.root.as_ref().and_then(|root| find(root, id)))
+                .flat_map(Tab::roots)
+                .find_map(|root| find(root, id))
         })
     }
 
@@ -207,35 +209,55 @@ impl LayoutBridge {
                 id
             }
         };
-        let previous = self
+        let (previous, known_order) = self
             .model
             .state()
-            .find_tab(id)
-            .map(|(ws, idx)| self.model.state().workspaces[ws].tabs[idx].focused);
-        let full = tab.saved_layout.as_ref().or(tab.root.as_ref());
-        let root = full.map(|tree| self.adopt_node(tree, cx));
+            .tab(id)
+            .map(|tab| (tab.focused, tab.focus_order.clone()))
+            .unwrap_or_default();
+        let root = tab.tiled().map(|tree| self.adopt_node(tree, cx));
+        let floating: Vec<Layer> = tab
+            .floating
+            .iter()
+            .map(|layer| Layer {
+                id: layer.id,
+                root: self.adopt_node(&layer.tree, cx),
+                bounds: layer.bounds,
+                minimized: layer.minimized,
+            })
+            .collect();
+        let floating_zoomed = tab
+            .floating_zoomed
+            .as_ref()
+            .and_then(|pane| self.pane_ids.get(&pane.entity_id()).copied());
         let zoomed = tab
             .saved_layout
             .as_ref()
             .and(tab.root.as_ref())
             .and_then(LayoutTree::first_leaf)
             .and_then(|pane| self.pane_ids.get(&pane.entity_id()).copied());
-        let focused = previous
-            .flatten()
-            .filter(|pane| root.as_ref().is_some_and(|root| root.contains(*pane)))
-            .or_else(|| root.as_ref().and_then(Node::first_pane).map(|pane| pane.id));
-        Tab {
+        let mut adopted = Tab {
             id,
             name: tab.name().map(str::to_string),
             root,
-            focused,
+            focused: None,
             zoomed,
+            floating,
+            floating_zoomed,
+            focus_order: known_order,
             worktree: tab
                 .worktree
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
             extras: live,
-        }
+        };
+        adopted.focused = previous
+            .filter(|pane| adopted.shows(*pane))
+            .or_else(|| adopted.first_shown_pane());
+        let mut order = std::mem::take(&mut adopted.focus_order);
+        order.retain(|pane| adopted.contains(*pane));
+        adopted.focus_order = order;
+        adopted
     }
 
     fn adopt_workspace(
@@ -257,9 +279,6 @@ impl LayoutBridge {
         };
         let known = self.model.state().workspace(id);
         let legacy_layout = known.and_then(|known| known.extras.legacy_layout.clone());
-        let detached = known
-            .map(|known| known.detached.clone())
-            .unwrap_or_default();
         let (extras, tab_extras) = live;
         let mut tab_extras = tab_extras.into_iter();
         Workspace {
@@ -276,7 +295,6 @@ impl LayoutBridge {
                 })
                 .collect(),
             active_tab: ws.active_tab_idx(),
-            detached,
             extras: WorkspaceExtras {
                 legacy_layout,
                 ..extras
@@ -291,7 +309,7 @@ impl PaneFlowApp {
             return;
         };
         let mut state = self.layout.model.state().clone();
-        let Some((ws, tab)) = state.find_placed_pane(id) else {
+        let Some((ws, tab)) = state.find_pane(id) else {
             return;
         };
         let tab = &mut state.workspaces[ws].tabs[tab];

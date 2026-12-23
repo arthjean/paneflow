@@ -565,7 +565,7 @@ fn every_host_and_worker_request_agrees_on_api_control_and_api_call() {
     }
 
     assert!(compared.len() >= 50, "{compared:?}");
-    assert!(compared.contains(&"workspace.detached"));
+    assert!(compared.contains(&"workspace.view"));
     stop_server(server);
 }
 

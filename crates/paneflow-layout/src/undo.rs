@@ -3,8 +3,8 @@ use std::collections::{HashSet, VecDeque};
 
 use paneflow_config::schema::{LayoutNode, SessionId, SpaceId};
 
-use crate::ids::{PaneId, TabId, WorkspaceId};
-use crate::model::{Pane, SurfaceKind, WorkspaceExtras};
+use crate::ids::{LayerId, PaneId, TabId, WorkspaceId};
+use crate::model::{Bounds, Pane, SurfaceKind, WorkspaceExtras};
 
 pub const MAX_CLOSED_RECORDS: usize = 32;
 pub const CLOSED_SESSION_GRACE_MS: u64 = 60_000;
@@ -21,6 +21,16 @@ pub struct ClosedPane {
     pub tab: TabId,
     pub worktree: Option<String>,
     pub pane: Pane,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<(LayerId, Bounds)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosedLayer {
+    pub id: LayerId,
+    pub bounds: Bounds,
+    pub minimized: bool,
+    pub layout: LayoutNode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +41,9 @@ pub struct ClosedTab {
     #[serde(default)]
     pub name: Option<String>,
     pub worktree: Option<String>,
-    pub layout: LayoutNode,
+    pub layout: Option<LayoutNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<ClosedLayer>,
     pub panes: Vec<Pane>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_workspace: Option<Box<ClosedWorkspace>>,
@@ -85,6 +97,13 @@ impl ClosedRecord {
         self.panes().iter().map(|pane| pane.id).collect()
     }
 
+    fn layer_ids(&self) -> Vec<u64> {
+        match self {
+            Self::Pane(record) => record.layer.iter().map(|(id, _)| id.get()).collect(),
+            Self::Tab(record) => record.floating.iter().map(|layer| layer.id.get()).collect(),
+        }
+    }
+
     fn contains_id(&self, id: u64) -> bool {
         let owned = match self {
             Self::Pane(_) => false,
@@ -94,6 +113,7 @@ impl ClosedRecord {
             }
         };
         owned
+            || self.layer_ids().contains(&id)
             || self.panes().iter().any(|pane| {
                 pane.id.get() == id || pane.surfaces.iter().any(|surface| surface.id.get() == id)
             })
@@ -124,6 +144,7 @@ impl UndoHistory {
                     ClosedRecord::Tab(closed) => Some(closed.tab.get()),
                 };
                 tab.into_iter()
+                    .chain(record.layer_ids())
                     .chain(record.panes().iter().flat_map(|pane| {
                         std::iter::once(pane.id.get())
                             .chain(pane.surfaces.iter().map(|surface| surface.id.get()))

@@ -18,6 +18,7 @@ impl PaneFlowApp {
         self.reset_settings_scroll();
         self.terminal_dropdown = None;
         self.general_dropdown = None;
+        self.shells_page.close();
         self.workspace_template_dropdown = None;
         self.workspace_template_detail_open = false;
         self.workspace_template_delete_armed = false;
@@ -50,6 +51,9 @@ impl PaneFlowApp {
             self.refresh_usage_inventory(true, cx);
             self.check_agent_accounts(cx);
         }
+        if section == SettingsSection::Shells {
+            self.seed_startup_command(cx);
+        }
         if section == SettingsSection::Devices {
             self.open_devices(cx);
         }
@@ -70,6 +74,7 @@ impl PaneFlowApp {
         self.font_search.clear();
         self.terminal_dropdown = None;
         self.general_dropdown = None;
+        self.shells_page.close();
         self.workspace_template_dropdown = None;
         self.workspace_template_detail_open = false;
         self.workspace_template_delete_armed = false;
@@ -490,6 +495,7 @@ impl PaneFlowApp {
                 workspace_template_dropdown: self.workspace_template_dropdown.is_some(),
                 agent_profile_menu: self.agent_profile_menu.is_some(),
                 agent_dialog: self.agent_dialog_is_open(),
+                shell_dialog: self.shells_page.dialog.is_some(),
                 space_detail: self.settings_section == Some(SettingsSection::Spaces)
                     && self.space_detail.is_some(),
                 workspace_template_detail: self.settings_section
@@ -503,6 +509,7 @@ impl PaneFlowApp {
                 }
                 SettingsEscape::AgentProfileMenu => self.close_agent_profile_menu(cx),
                 SettingsEscape::AgentDialog => self.dismiss_agent_dialog_layer(window, cx),
+                SettingsEscape::ShellDialog => self.close_shell_dialog(window, cx),
                 SettingsEscape::SpaceDetail => self.step_back_from_space_detail(window, cx),
                 SettingsEscape::WorkspaceTemplateDetail => {
                     self.step_back_from_workspace_template(window, cx);
@@ -741,6 +748,7 @@ struct SettingsOverlays {
     workspace_template_dropdown: bool,
     agent_profile_menu: bool,
     agent_dialog: bool,
+    shell_dialog: bool,
     space_detail: bool,
     workspace_template_detail: bool,
 }
@@ -752,6 +760,7 @@ enum SettingsEscape {
     WorkspaceTemplateDropdown,
     AgentProfileMenu,
     AgentDialog,
+    ShellDialog,
     SpaceDetail,
     WorkspaceTemplateDetail,
     CloseSettings,
@@ -768,6 +777,8 @@ fn settings_escape_target(open: SettingsOverlays) -> SettingsEscape {
         SettingsEscape::AgentProfileMenu
     } else if open.agent_dialog {
         SettingsEscape::AgentDialog
+    } else if open.shell_dialog {
+        SettingsEscape::ShellDialog
     } else if open.space_detail {
         SettingsEscape::SpaceDetail
     } else if open.workspace_template_detail {

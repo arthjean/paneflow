@@ -103,6 +103,33 @@ fn pin_a_new_surface_joins_its_pane_and_becomes_active(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn pin_a_tab_opened_with_a_listed_shell_keeps_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_tab_opened_with_a_listed_shell_keeps_it) {
+        return;
+    }
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let id = if cfg!(windows) { "cmd" } else { "sh" };
+    let preset = rig.act(|app, _, _| {
+        let shell = app.cached_config.listed_shell(id).expect("a listed shell");
+        app.new_tab_presets(0)
+            .into_iter()
+            .find(|preset| preset.is_listed_shell() && preset.label == shell.name)
+            .expect("the shell in the new tab menu")
+    });
+    rig.emit("a", PaneEvent::NewTabPreset(preset));
+    assert_eq!(rig.shape(0, 0), "a+b*");
+    let shells = rig.act(|app, _, _| {
+        app.layout.model().state().workspaces[0]
+            .panes()
+            .flat_map(|pane| &pane.surfaces)
+            .map(|surface| surface.definition.shell.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(shells, [None, Some(id.to_string())]);
+}
+
+#[gpui::test]
 fn pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_closing_the_dock_is_recorded_so_a_crash_does_not_reopen_it) {
         return;
@@ -293,6 +320,39 @@ fn pin_a_new_workspace_from_a_folder_is_an_empty_shell_and_is_shown(cx: &mut Tes
 }
 
 #[gpui::test]
+fn pin_dropped_folders_open_once_checked_in_the_background_and_files_are_ignored(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_dropped_folders_open_once_checked_in_the_background_and_files_are_ignored,
+    ) {
+        return;
+    }
+    cx.executor().allow_parking();
+    let mut rig = Rig::mount(cx);
+    rig.workspace("alpha");
+    let root = tempfile::tempdir().expect("a folder");
+    let file = root.path().join("notes.txt");
+    std::fs::write(&file, "notes").expect("a file");
+    let folders = ["one", "two"].map(|name| root.path().join(name));
+    for folder in &folders {
+        std::fs::create_dir(folder).expect("a dropped folder");
+    }
+    let dropped = vec![file, folders[0].clone(), folders[1].clone()];
+    let at_once = rig.act(move |app, _, cx| {
+        app.open_checked_workspace_folders(dropped, cx);
+        app.workspaces.len()
+    });
+    assert_eq!(at_once, 1, "the gesture itself never reads the disk");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rig.workspaces().len() < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rig.act(|_, _, _| ());
+    }
+    assert_eq!(rig.workspaces(), ["alpha", "one", "*two"]);
+}
+
+#[gpui::test]
 fn pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
         pin_close_by_key_holds_the_session_and_focuses_the_previous_sibling,
@@ -466,7 +526,7 @@ fn pin_the_header_maximize_button_zooms_its_own_pane_and_restores_the_layout(
     );
     let a = rig.pane("a");
     assert!(
-        rig.act(|_, _, cx| a.read(cx).zoomed),
+        rig.act(|_, _, cx| a.read(cx).place().zoomed),
         "the pane that was not focused is the one zoomed"
     );
     rig.emit("a", PaneEvent::ToggleZoom);

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::support::Client as HostControl;
 use paneflow_api::methods::layout::LEASE_SIZE;
 use paneflow_config::schema::{
-    DetachedPaneLocation, DetachedPaneSession, LayoutNode, SESSION_SCHEMA_VERSION, SessionId,
-    SessionState, SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
+    FloatingLayerSession, LayoutNode, SESSION_SCHEMA_VERSION, SessionId, SessionState,
+    SurfaceDefinition, TabLayoutIds, TabSession, WorkspaceSession,
 };
 use serde_json::{Value, json};
 
@@ -77,7 +77,6 @@ fn session_file(title: &str, revision: u64) -> SessionState {
                 }),
                 ..TabSession::default()
             }],
-            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),
@@ -87,7 +86,6 @@ fn session_file(title: &str, revision: u64) -> SessionState {
             muted: false,
             space: None,
         }],
-        detached_panes: Vec::new(),
         active_space: None,
         next_layout_id: Some(20),
         layout_revision: Some(revision),
@@ -186,24 +184,37 @@ fn the_worker_loads_the_session_file_and_serves_its_view_and_revision() {
 }
 
 #[test]
-fn the_worker_migrates_a_legacy_detachment_and_restores_the_inventory_on_restart() {
+fn the_worker_restores_a_minimized_layer_with_its_ids_and_sessions_on_restart() {
     let home = tempfile::tempdir().unwrap();
     let mut before = session_file("alpha", 7);
     let id = paneflow_config::schema::WorkspaceId::new();
     let session = SessionId::new();
     let workspace = &mut before.workspaces[0];
     workspace.id = Some(id.clone());
-    let tab = &mut workspace.tabs[0];
-    tab.layout_ids.as_mut().unwrap().surfaces[0].push(14);
-    let Some(LayoutNode::Pane { surfaces }) = &mut tab.layout else {
-        panic!("the fixture has one pane");
+    let layer = FloatingLayerSession {
+        layer: Some(19),
+        x: 0.2,
+        y: 0.1,
+        width: 0.5,
+        height: 0.6,
+        minimized: true,
+        layout: LayoutNode::Pane {
+            surfaces: vec![
+                SurfaceDefinition {
+                    focus: Some(false),
+                    ..terminal("first")
+                },
+                SurfaceDefinition {
+                    cwd: Some("/work/floating".into()),
+                    session: Some(session.clone()),
+                    ..terminal("second")
+                },
+            ],
+        },
+        panes: vec![20],
+        surfaces: vec![vec![21, 22]],
     };
-    surfaces[0].focus = Some(false);
-    surfaces.push(SurfaceDefinition {
-        cwd: Some("/work/detached".into()),
-        session: Some(session.clone()),
-        ..terminal("second")
-    });
+    workspace.tabs[0].floating = vec![layer.clone()];
     let mut beta = session_file("beta", 7).workspaces.remove(0);
     beta.layout_id = Some(15);
     beta.tabs[0].layout_ids = Some(TabLayoutIds {
@@ -212,31 +223,7 @@ fn the_worker_migrates_a_legacy_detachment_and_restores_the_inventory_on_restart
         surfaces: vec![vec![18]],
     });
     before.workspaces.push(beta);
-    let placement = DetachedPaneSession {
-        location: DetachedPaneLocation {
-            workspace: 0,
-            tab: 0,
-            leaf: 0,
-        },
-        layout_leaf_count: Some(1),
-        pane: None,
-        x: 100.0,
-        y: 120.0,
-        width: 800.0,
-        height: 600.0,
-    };
-    before.detached_panes = vec![
-        placement.clone(),
-        placement.clone(),
-        DetachedPaneSession {
-            location: DetachedPaneLocation {
-                workspace: 1,
-                ..placement.location
-            },
-            pane: Some(999),
-            ..placement
-        },
-    ];
+    before.next_layout_id = Some(30);
     write_session(home.path(), &before);
 
     let first = support::open(home.path()).unwrap();
@@ -248,23 +235,10 @@ fn the_worker_migrates_a_legacy_detachment_and_restores_the_inventory_on_restart
 
     let saved = read_session(home.path()).unwrap();
     assert_eq!(saved.layout_revision, Some(8));
-    assert!(saved.detached_panes.is_empty());
     let alpha = &saved.workspaces[0];
     assert_eq!(alpha.id.as_ref(), Some(&id));
-    assert!(alpha.tabs.is_empty());
-    assert_eq!(alpha.detached.len(), 1);
-    assert_eq!(alpha.detached[0].pane, 12);
-    assert_eq!(alpha.detached[0].surface_ids, [13, 14]);
-    assert_eq!(
-        alpha.detached[0].surfaces[1].session.as_ref(),
-        Some(&session)
-    );
-    assert_eq!(
-        alpha.detached[0].surfaces[1].cwd.as_deref(),
-        Some("/work/detached")
-    );
-    assert_eq!(saved.workspaces[1].tabs.len(), 1);
-    assert!(saved.workspaces[1].detached.is_empty());
+    assert_eq!(alpha.tabs[0].floating, [layer]);
+    assert!(saved.workspaces[1].tabs[0].floating.is_empty());
 
     let second = support::open(home.path()).unwrap();
     let mut client = Client::connect(&endpoint(home.path()));
@@ -272,8 +246,10 @@ fn the_worker_migrates_a_legacy_detachment_and_restores_the_inventory_on_restart
     let restored = &restored["view"]["state"]["workspaces"];
     let initial = &initial["view"]["state"]["workspaces"];
     assert_eq!(restored, initial);
-    assert_eq!(restored[0]["detached"][0]["active"], 1);
-    assert_eq!(restored[0]["tabs"], json!([]));
+    let restored = &restored[0]["tabs"][0]["floating"][0];
+    assert_eq!(restored["id"], 19);
+    assert_eq!(restored["minimized"], true);
+    assert_eq!(restored["root"]["active"], 1);
     drop(client);
     second.stop();
 }
@@ -329,7 +305,7 @@ fn an_applied_op_returns_its_revision_and_events_and_a_refusal_is_typed() {
 }
 
 #[test]
-fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keeps_the_revision() {
+fn a_float_batch_is_all_or_none_and_every_client_reads_the_new_layer() {
     let home = tempfile::tempdir().unwrap();
     write_session(home.path(), &session_file("alpha", 3));
     let worker = support::open(home.path()).unwrap();
@@ -337,98 +313,74 @@ fn a_detach_batch_with_an_absent_pane_changes_nothing_and_a_repeated_detach_keep
     let mut client = Client::connect(&address);
     let mut observer = Client::connect(&address);
     let mut legacy = HostControl::connect_revision(&address, "legacy-layout-test", 1).unwrap();
-    let detach = |pane: u64| json!({"op": "detach_pane", "pane": pane});
+    let bounds = json!({"x": 0.25, "y": 0.125, "width": 0.5, "height": 0.5});
+    let float = |pane: u64| json!({"op": "float_pane", "pane": pane, "bounds": bounds});
     let before = client.ok("layout.view", json!({}));
     let workspace_key = json!({"workspace_id": 10});
-    let legacy_view = legacy
-        .request("workspace.view", workspace_key.clone())
-        .unwrap();
-    assert_eq!(legacy_view["layout"]["tabs"][0]["root"]["detached"], false);
-    for (method, params) in [
-        ("workspace.detached", workspace_key.clone()),
-        ("layout.apply", json!({"ops": [detach(12)]})),
-        (
-            "layout.apply",
-            json!({"ops": [{"op": "close_detached_pane", "pane": 12}]}),
-        ),
-    ] {
-        assert_eq!(
-            legacy.call(method, params, REPLY_WAIT).unwrap_err()["code"],
-            "revision_too_low"
-        );
-    }
+    assert_eq!(
+        legacy
+            .call("layout.apply", json!({"ops": [float(12)]}), REPLY_WAIT)
+            .unwrap_err()["code"],
+        "revision_too_low"
+    );
     observer.ok("workspace.attach", workspace_key.clone());
-    let inventory_before = observer.ok("workspace.detached", workspace_key.clone());
-    assert_eq!(inventory_before["panes"], json!([]));
+    let tiled = observer.ok("workspace.view", workspace_key.clone());
+    assert_eq!(tiled["tabs"][0]["floating"], json!([]));
 
     let refused = client
-        .call("layout.apply", json!({"ops": [detach(12), detach(999)]}))
+        .call("layout.apply", json!({"ops": [float(12), float(999)]}))
         .expect_err("a batch naming an absent pane is refused");
     assert_eq!(refused["data"]["reason"], "not_found");
     assert_eq!(client.ok("layout.view", json!({})), before);
 
-    let applied = client.ok("layout.apply", json!({"ops": [detach(12)]}));
-    let view = client.ok("layout.view", json!({}));
-    let workspace = &view["view"]["state"]["workspaces"][0];
-    assert_eq!(workspace["id"], 10);
-    assert_eq!(workspace["tabs"], json!([]));
-    assert_eq!(workspace["detached"][0]["id"], 12);
-    assert_eq!(workspace["detached"][0]["surfaces"][0]["id"], 13);
-    let revision = view["revision"].clone();
-    let inventory = client.ok("workspace.detached", workspace_key.clone());
-    assert_eq!(inventory["panes"][0]["pane_id"], 12);
-    assert_eq!(inventory["panes"][0]["surfaces"][0]["surface_id"], 13);
-    assert_eq!(inventory["panes"][0]["detached"], true);
-    assert_eq!(
-        observer.ok("workspace.detached", workspace_key.clone()),
-        inventory
-    );
-    assert!(inventory["revision"].as_u64() > inventory_before["revision"].as_u64());
-    let visible = observer.ok("workspace.view", workspace_key.clone());
-    assert_eq!(visible["tabs"], json!([]));
-    assert!(visible["layout"].get("detached").is_none());
-
-    client.ok("layout.apply", json!({"ops": [detach(12)]}));
-    let again = client.ok("layout.view", json!({}));
-    assert_eq!(again["revision"], revision);
-    assert_eq!(again["view"]["state"], view["view"]["state"]);
+    let applied = client.ok("layout.apply", json!({"ops": [float(12)]}));
     assert!(applied["events"].as_array().unwrap().iter().all(|event| {
         !matches!(
             event["type"].as_str(),
             Some("pane.closed" | "surface.closed")
         )
     }));
-    let closed = client.ok(
-        "layout.apply",
-        json!({"ops": [{"op": "close_detached_pane", "pane": 12}]}),
-    );
+    let view = observer.ok("workspace.view", workspace_key.clone());
+    let tab = &view["tabs"][0];
+    assert_eq!(tab["root"], Value::Null);
+    assert_eq!(tab["floating"][0]["bounds"], bounds);
+    assert_eq!(tab["floating"][0]["minimized"], false);
     assert_eq!(
-        observer.ok("workspace.view", workspace_key.clone()),
-        visible
+        tab["floating"][0]["root"],
+        json!({"kind": "pane", "pane_id": 12})
     );
-    let empty = observer.ok("workspace.detached", workspace_key.clone());
-    assert_eq!(client.ok("workspace.detached", workspace_key), empty);
-    assert_eq!(empty["panes"], json!([]));
-    assert!(empty["revision"].as_u64() > inventory["revision"].as_u64());
-    assert!(closed["events"].as_array().unwrap().iter().any(|event| {
-        event["type"] == "workspace_detached_changed"
-            && event["workspace_id"] == 10
-            && event["data"]["revision"] == empty["revision"]
-    }));
+    assert_eq!(tab["panes"][0]["surfaces"][0]["surface_id"], 13);
+    assert!(view["revision"].as_u64() > tiled["revision"].as_u64());
     let deadline = Instant::now() + REPLY_WAIT;
     loop {
         let event = observer
             .control
             .frame(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
-        if event["type"] == "workspace_detached_changed"
-            && event["data"]["revision"] == empty["revision"]
+        if event["type"] == "workspace_view_changed"
+            && event["data"]["revision"] == view["revision"]
         {
             assert_eq!(event["workspace_id"], 10);
             break;
         }
         assert!(Instant::now() < deadline);
     }
+
+    let layer = &tab["floating"][0]["layer_id"];
+    let refused = client
+        .call(
+            "layout.apply",
+            json!({"ops": [{"op": "minimize_layer", "layer": layer}]}),
+        )
+        .expect_err("the last visible layer stays on screen");
+    assert_eq!(refused["data"]["reason"], "invalid");
+    client.ok(
+        "layout.apply",
+        json!({"ops": [{"op": "dock_pane", "pane": 12}]}),
+    );
+    let docked = observer.ok("workspace.view", workspace_key);
+    assert_eq!(docked["tabs"][0]["root"], tiled["tabs"][0]["root"]);
+    assert_eq!(docked["tabs"][0]["floating"], json!([]));
     worker.stop();
 }
 

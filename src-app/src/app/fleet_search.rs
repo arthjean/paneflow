@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, SharedString, Styled, Window, deferred, div, prelude::*, px,
+    ParentElement, SharedString, Styled, Window, deferred, div, px,
 };
 
 use crate::PaneFlowApp;
@@ -21,7 +21,6 @@ pub(crate) struct FleetHit {
 
 pub(crate) struct FleetSearchState {
     pub(crate) query: String,
-    pub(crate) regex: bool,
     pub(crate) results: Vec<FleetHit>,
     pub(crate) total: usize,
     pub(crate) error: Option<String>,
@@ -39,12 +38,7 @@ fn fleet_search_footer(matches: usize, panes: usize) -> String {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn start_fleet_search(
-        &mut self,
-        query: String,
-        regex: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn start_fleet_search(&mut self, query: String, cx: &mut Context<Self>) {
         let mut targets: Vec<(u64, String, String, crate::terminal::TerminalSessionBackend)> =
             Vec::new();
         for ws in &self.workspaces {
@@ -78,7 +72,6 @@ impl PaneFlowApp {
             .unwrap_or_default();
         self.fleet_search = Some(FleetSearchState {
             query: query.clone(),
-            regex,
             results: Vec::new(),
             total: 0,
             error: None,
@@ -96,7 +89,7 @@ impl PaneFlowApp {
                     let mut total = 0usize;
                     let mut error: Option<String> = None;
                     for (sid, name, ws_title, backend) in targets {
-                        let result = backend.search(&query, regex);
+                        let result = backend.search(&query, false);
                         if let Some(e) = result.regex_error {
                             error = Some(e);
                             break;
@@ -204,11 +197,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((query, regex)) = self
-            .fleet_search
-            .as_ref()
-            .map(|s| (s.query.clone(), s.regex))
-        else {
+        let Some(query) = self.fleet_search.as_ref().map(|s| s.query.clone()) else {
             return;
         };
         let Some(loc) = self.locate_surface(surface_id) else {
@@ -226,7 +215,7 @@ impl PaneFlowApp {
             cx,
         );
         if let Some(t) = pane.read(cx).active_terminal_opt().cloned() {
-            t.update(cx, |view, cx| view.arm_search(&query, regex, cx));
+            t.update(cx, |view, cx| view.arm_search(&query, cx));
         }
         self.close_fleet_search(cx);
     }
@@ -323,19 +312,7 @@ impl PaneFlowApp {
                             .text_size(px(12.))
                             .text_color(ui.text_muted_color)
                             .child(SharedString::from(state.query.clone())),
-                    )
-                    .when(state.regex, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(px(4.))
-                                .rounded(px(3.))
-                                .bg(ui.surface_hover_color)
-                                .text_size(px(10.))
-                                .text_color(ui.text_muted_color)
-                                .child("regex"),
-                        )
-                    }),
+                    ),
             );
 
         if state.running {

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use paneflow_config::schema::{PaneFlowConfig, Shell, ShellInvocation};
+
 static INTEGRATION_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub const ZSH_OSC7: &str = r#"# PaneFlow shell integration - OSC 7 CWD reporting
@@ -242,27 +244,71 @@ if (-not $global:__paneflow_prompt_wrapped) {
 __paneflow_path_prepend
 "#;
 
-pub fn resolve_default_shell(configured: Option<&str>) -> String {
-    resolve_shell_for_spawn(configured).0
+pub struct ResolvedShell {
+    pub program: String,
+    pub args: Vec<String>,
+    pub notice: Option<String>,
 }
 
-pub fn resolve_shell_for_spawn(configured: Option<&str>) -> (String, Option<String>) {
-    if let Some(path) = configured {
-        if let Some(resolved) = configured_shell_if_usable(path) {
-            return (resolved, None);
+pub fn resolve_shell(config: &PaneFlowConfig, requested: Option<&str>) -> ResolvedShell {
+    let missing = match config.shell_invocation(requested, configured_shell_if_usable) {
+        ShellInvocation::Found { program, args } => {
+            return ResolvedShell {
+                program,
+                args,
+                notice: None,
+            };
         }
-        log::warn!(
-            "Configured default_shell {:?} not found or not executable, \
-             falling back to platform defaults",
-            path
-        );
-        let fallback = resolve_default_shell_fallback();
-        let notice = format!(
-            "default_shell {path:?} is missing or not executable; started {fallback} instead."
-        );
-        return (fallback, Some(notice));
+        ShellInvocation::PlatformDefault => None,
+        ShellInvocation::Missing { command } => Some(command),
+    };
+    let program = resolve_default_shell_fallback();
+    let notice = missing.map(|command| {
+        log::warn!("Shell {command:?} not found or not executable, falling back to {program:?}");
+        format!("Shell {command:?} is missing or not executable; started {program} instead.")
+    });
+    ResolvedShell {
+        program,
+        args: Vec::new(),
+        notice,
     }
-    (resolve_default_shell_fallback(), None)
+}
+
+pub fn available_shells(config: &PaneFlowConfig) -> Vec<Shell> {
+    static BUILTIN: std::sync::LazyLock<Vec<Shell>> = std::sync::LazyLock::new(|| {
+        PaneFlowConfig::default()
+            .listed_shells()
+            .into_iter()
+            .filter(builtin_is_installed)
+            .collect()
+    });
+    config
+        .listed_shells()
+        .into_iter()
+        .filter(|shell| {
+            !shell.builtin
+                || config
+                    .shells
+                    .get(&shell.id)
+                    .is_some_and(|entry| entry.command.is_some())
+                || BUILTIN.iter().any(|installed| installed.id == shell.id)
+        })
+        .collect()
+}
+
+fn builtin_is_installed(shell: &Shell) -> bool {
+    #[cfg(windows)]
+    if is_bare_bash_name(&shell.command) {
+        return find_windows_git_bash_path().is_some();
+    }
+    find_shell(shell).is_some()
+}
+
+pub fn find_shell(shell: &Shell) -> Option<(String, Vec<String>)> {
+    match shell.invocation(configured_shell_if_usable) {
+        ShellInvocation::Found { program, args } => Some((program, args)),
+        ShellInvocation::PlatformDefault | ShellInvocation::Missing { .. } => None,
+    }
 }
 
 fn expand_home_prefix(path: &str, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
@@ -534,8 +580,8 @@ fn find_windows_pwsh() -> Option<std::path::PathBuf> {
     Some(CACHED.get_or_init(|| found).clone())
 }
 
-pub fn clear_then(command: &str, configured_shell: Option<&str>) -> String {
-    clear_then_for_shell(command, &resolve_default_shell(configured_shell))
+pub fn clear_then(command: &str, config: &PaneFlowConfig) -> String {
+    clear_then_for_shell(command, &resolve_shell(config, None).program)
 }
 
 fn clear_then_for_shell(command: &str, shell: &str) -> String {
@@ -599,6 +645,30 @@ fn write_integration_script(path: &std::path::Path, contents: &str) -> bool {
         return false;
     }
     true
+}
+
+fn wsl_args_only_pick_a_target(args: &[String]) -> bool {
+    args.chunks(2).all(|pair| {
+        pair.len() == 2
+            && matches!(
+                pair[0].as_str(),
+                "-d" | "--distribution" | "-u" | "--user" | "--cd"
+            )
+    })
+}
+
+pub(crate) fn startup_args(
+    base: Option<&std::path::Path>,
+    shell: &str,
+    mut args: Vec<String>,
+    env: &mut HashMap<String, String>,
+) -> Vec<String> {
+    let extends = args.is_empty()
+        || (crate::pty_env::is_wsl_shell(shell) && wsl_args_only_pick_a_target(&args));
+    if extends {
+        args.extend(setup_shell_integration(base, shell, env));
+    }
+    args
 }
 
 pub fn setup_shell_integration(
@@ -856,11 +926,43 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_with_its_own_arguments_starts_with_them_as_written() {
+        let base = tempfile::tempdir().expect("a directory");
+        let start = |shell: &str, args: &[&str]| {
+            super::startup_args(
+                Some(base.path()),
+                shell,
+                args.iter().map(|arg| (*arg).to_string()).collect(),
+                &mut Default::default(),
+            )
+        };
+        assert_eq!(start("bash", &["--login", "-i"]), ["--login", "-i"]);
+        assert!(start("bash", &[]).contains(&"--rcfile".to_string()));
+        assert_eq!(start("wsl.exe", &["-e", "htop"]), ["-e", "htop"]);
+        #[cfg(windows)]
+        {
+            let distribution = start("wsl.exe", &["-d", "Ubuntu"]);
+            assert_eq!(distribution[..2], ["-d", "Ubuntu"]);
+            assert!(distribution.contains(&"--exec".to_string()));
+        }
+    }
+
+    #[test]
     fn a_missing_default_shell_starts_the_platform_shell_and_names_the_refused_path() {
         let refused = "~/definitely-not-a-paneflow-shell";
-        let (shell, notice) = super::resolve_shell_for_spawn(Some(refused));
+        let super::ResolvedShell {
+            program: shell,
+            notice,
+            ..
+        } = super::resolve_shell(
+            &paneflow_config::schema::PaneFlowConfig {
+                default_shell: Some(refused.to_string()),
+                ..Default::default()
+            },
+            None,
+        );
 
-        assert_eq!(shell, super::resolve_default_shell(None));
+        assert_eq!(shell, super::resolve_default_shell_fallback());
         let notice = notice.expect("a refused default_shell is reported");
         assert!(notice.contains(refused), "{notice}");
         assert!(notice.contains(&shell), "{notice}");

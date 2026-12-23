@@ -10,6 +10,8 @@ use gpui::{
     deferred, div, ease_out_quint, prelude::*, px, rgb, svg,
 };
 
+use paneflow_config::schema::PaneButton;
+
 use crate::ui_primitives::action_menu::{ActionMenu, MenuHandlers, MenuItem};
 use crate::ui_primitives::squircle::{
     squircle_border, squircle_corners_border, squircle_corners_fill,
@@ -843,8 +845,13 @@ fn truncate_surface_title(raw: &str) -> String {
 }
 
 pub enum PaneEvent {
-    ToggleDetached {
-        window: gpui::AnyWindowHandle,
+    ToggleFloating,
+    MinimizeLayer,
+    GrabHeader {
+        position: Point<Pixels>,
+    },
+    OpenButtonsMenu {
+        position: Point<Pixels>,
     },
     NewTab,
     OpenNewTabMenu,
@@ -873,6 +880,13 @@ pub enum PaneEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PanePlace {
+    pub(crate) floating: bool,
+    pub(crate) alone: bool,
+    pub(crate) zoomed: bool,
+}
+
 struct HeaderHoverMotion {
     live_progress: Rc<Cell<f32>>,
     from: f32,
@@ -898,7 +912,7 @@ pub struct Pane {
     attention: bool,
     errored: bool,
     search_hits: Option<usize>,
-    pub zoomed: bool,
+    place: PanePlace,
     pub workspace_id: u64,
     header_hover_motion: std::collections::HashMap<SharedString, HeaderHoverMotion>,
     tab_scroll: gpui::ScrollHandle,
@@ -918,6 +932,7 @@ pub struct Pane {
     dim_seq: usize,
     card_frame: crate::layout::CardFrame,
     grid_edges: gpui::Edges<bool>,
+    floating_header_slot: Option<crate::window_chrome::title_band::HeaderSlot>,
     shimmer_drawn: Cell<bool>,
     shimmer_ticker: Option<gpui::Task<()>>,
     tab_bar_width: Rc<Cell<f32>>,
@@ -964,7 +979,7 @@ impl Pane {
             attention: false,
             errored: false,
             search_hits: None,
-            zoomed: false,
+            place: PanePlace::default(),
             workspace_id,
             header_hover_motion: std::collections::HashMap::new(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -984,6 +999,7 @@ impl Pane {
             dim_seq: 0,
             card_frame: crate::layout::CardFrame::Card,
             grid_edges: gpui::Edges::default(),
+            floating_header_slot: None,
             shimmer_drawn: Cell::new(false),
             shimmer_ticker: None,
             tab_bar_width: Rc::new(Cell::new(0.)),
@@ -1002,10 +1018,15 @@ impl Pane {
         Self::surface_full_title(self.surface(), cx)
     }
 
-    pub(crate) fn toggle_detached(&self, window: &Window, cx: &mut Context<Self>) {
-        cx.emit(PaneEvent::ToggleDetached {
-            window: window.window_handle(),
-        });
+    pub(crate) fn place(&self) -> PanePlace {
+        self.place
+    }
+
+    pub(crate) fn set_place(&mut self, place: PanePlace, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
+            cx.notify();
+        }
     }
 
     pub fn surfaces(&self) -> &[PaneSurface] {
@@ -1137,18 +1158,36 @@ impl Pane {
         }
     }
 
+    pub(crate) fn set_floating_header_slot(
+        &mut self,
+        slot: Option<crate::window_chrome::title_band::HeaderSlot>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.floating_header_slot != slot {
+            self.floating_header_slot = slot;
+            cx.notify();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn card_frame(&self) -> crate::layout::CardFrame {
         self.card_frame
     }
 
     pub(crate) fn title_band_slot(&self) -> Option<crate::window_chrome::title_band::HeaderSlot> {
+        if self.place.floating {
+            return self.floating_header_slot;
+        }
         let outer = match self.card_frame {
             crate::layout::CardFrame::Card
             | crate::layout::CardFrame::Flush(_)
             | crate::layout::CardFrame::Morph { .. } => self.grid_edges,
         };
         crate::window_chrome::title_band::active().map(|band| band.header_slot(outer))
+    }
+
+    fn header_moves_the_window(&self) -> bool {
+        !self.place.floating && self.title_band_slot().is_some_and(|slot| slot.in_band)
     }
 
     fn card_shape(&self) -> CardShape {
@@ -1458,6 +1497,12 @@ impl Pane {
         cx.emit(PaneEvent::CloseRequested);
     }
 
+    fn toggle_maximized(&self, cx: &mut Context<Self>) {
+        if !self.place.alone {
+            cx.emit(PaneEvent::ToggleZoom);
+        }
+    }
+
     pub(crate) fn header_pressed_at(&self) -> Option<Point<Pixels>> {
         self.header_pressed_at
     }
@@ -1640,14 +1685,16 @@ impl Pane {
                 .gap(px(HEADER_GAP))
                 .overflow_x_hidden()
                 .text_color(ui.text_muted_color)
-                .on_click(cx.listener(|this, _e: &ClickEvent, window, cx| {
-                    this.focus_handle(cx).focus(window, cx);
-                    if let Some(terminal) = this.active_terminal_opt() {
-                        terminal.read(cx).claim_terminal();
-                    }
-                    cx.notify();
-                    cx.stop_propagation();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                        this.focus_handle(cx).focus(window, cx);
+                        if let Some(terminal) = this.active_terminal_opt() {
+                            terminal.read(cx).claim_terminal();
+                        }
+                        cx.notify();
+                    }),
+                )
                 .children(status_dot)
                 .children(progress_chip)
                 .children(match_badge)
@@ -1674,12 +1721,14 @@ impl Pane {
                     this.header_pressed_at = Some(e.position);
                 }),
             )
-            .on_drag(
-                PaneDrag {
-                    pane_id: cx.entity().entity_id().as_u64(),
-                },
-                |_drag, _offset, _window, cx| cx.new(|_| PaneDragCarrier),
-            )
+            .when(!self.place.floating, |header| {
+                header.on_drag(
+                    PaneDrag {
+                        pane_id: cx.entity().entity_id().as_u64(),
+                    },
+                    |_drag, _offset, _window, cx| cx.new(|_| PaneDragCarrier),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|_this, e: &MouseDownEvent, _window, cx| {
@@ -1746,7 +1795,13 @@ impl Pane {
                     None => item,
                 }
             });
-        let menu = ActionMenu::new().items(rows);
+        let (shells, others): (Vec<_>, Vec<_>) = rows
+            .zip(presets)
+            .partition(|(_, preset)| preset.is_listed_shell());
+        let menu = ActionMenu::new()
+            .items(others.into_iter().map(|(item, _)| item))
+            .separator()
+            .items(shells.into_iter().map(|(item, _)| item));
         let handlers = MenuHandlers {
             activate: Rc::new(cx.listener(
                 |this, preset: &crate::app::pane_palette::Preset, _window, cx| {
@@ -1948,7 +2003,9 @@ impl Pane {
             .when(sandboxed, |chip| {
                 chip.aria_description(SANDBOXED_TAB_TOOLTIP)
             });
-            let chip = if count == 1 {
+            let chip = if count == 1 && self.place.floating {
+                chip
+            } else if count == 1 {
                 chip.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, e: &MouseDownEvent, _window, _cx| {
@@ -1959,7 +2016,10 @@ impl Pane {
                     cx.new(|_| PaneDragCarrier)
                 })
             } else {
-                chip.on_drag(
+                chip.when(self.place.floating, |chip| {
+                    chip.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
+                .on_drag(
                     SurfaceDrag {
                         pane_id,
                         surface_id: surface.entity_id(),
@@ -1975,7 +2035,10 @@ impl Pane {
                 )
             };
             let chip = chip
-                .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_activate(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if count == 1 && event.click_count() == 2 {
+                        this.toggle_maximized(cx);
+                    }
                     this.activate_surface(index, cx);
                     this.focus_handle(cx).focus(window, cx);
                     cx.stop_propagation();
@@ -2104,6 +2167,21 @@ impl Pane {
             .gap(px(TAB_BAR_GAP))
             .relative()
             .overflow_hidden()
+            .when(self.place.floating, |bar| {
+                bar.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, event: &MouseDownEvent, _window, cx| {
+                        cx.emit(PaneEvent::GrabHeader {
+                            position: event.position,
+                        });
+                    }),
+                )
+            })
+            .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+                if event.click_count() == 2 && !this.header_moves_the_window() {
+                    this.toggle_maximized(cx);
+                }
+            }))
             .child(width_probe(self.tab_bar_width.clone()))
             .child(right_edge_probe(self.tab_bar_right.clone()));
 
@@ -2214,75 +2292,155 @@ impl Pane {
             .h_full()
             .gap(px(0.));
 
-        let detach = div().id("pane-detach-control").child(self.action_button(
-            "pane-btn-detach",
-            "Detach Pane",
-            "icons/detach-pane.svg",
-            cx.listener(|this, _, window, cx| {
-                this.toggle_detached(window, cx);
-                cx.stop_propagation();
-            }),
-            cx,
-        ));
-
+        let shown = self.cached_config.pane_buttons;
+        let place = self.place;
         let action_cluster = div()
+            .id("pane-buttons")
             .flex()
             .flex_none()
             .flex_row()
             .items_center()
             .h_full()
             .gap(px(ACTION_GAP))
-            .child(self.action_button(
-                "pane-btn-split-v",
-                "Split right",
-                "icons/split_vertical.svg",
-                cx.listener(|_this, _, _window, cx| {
-                    cx.emit(PaneEvent::Split(crate::layout::SplitDirection::Vertical));
-                }),
-                cx,
-            ))
-            .child(self.action_button(
-                "pane-btn-split-h",
-                "Split down",
-                "icons/split_horizontal.svg",
-                cx.listener(|_this, _, _window, cx| {
-                    cx.emit(PaneEvent::Split(crate::layout::SplitDirection::Horizontal));
-                }),
-                cx,
-            ))
-            .child(detach)
-            .child(self.action_button(
-                "pane-btn-maximize",
-                if self.zoomed {
-                    "Restore pane"
-                } else {
-                    "Maximize pane"
-                },
-                if self.zoomed {
-                    "icons/minimize-2.svg"
-                } else {
-                    "icons/maximize-2.svg"
-                },
-                cx.listener(|this, _, window, cx| {
-                    this.focus_handle(cx).focus(window, cx);
-                    cx.emit(PaneEvent::ToggleZoom);
+            .when(place.floating, |cluster| {
+                cluster.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, event: &MouseDownEvent, _window, cx| {
+                    cx.emit(PaneEvent::OpenButtonsMenu {
+                        position: event.position,
+                    });
                     cx.stop_propagation();
                 }),
-                cx,
-            ))
-            .child(self.action_button(
-                "pane-btn-close",
-                "Close pane",
-                "icons/close.svg",
-                cx.listener(|_this, _, _window, cx| {
-                    cx.emit(PaneEvent::CloseRequested);
-                    cx.stop_propagation();
+            )
+            .children(shown.shows(PaneButton::SplitRight).then(|| {
+                self.action_button(
+                    "pane-btn-split-v",
+                    "Split right",
+                    "icons/split_vertical.svg",
+                    cx.listener(|_this, _, _window, cx| {
+                        cx.emit(PaneEvent::Split(crate::layout::SplitDirection::Vertical));
+                        cx.stop_propagation();
+                    }),
+                    cx,
+                )
+            }))
+            .children(shown.shows(PaneButton::SplitDown).then(|| {
+                self.action_button(
+                    "pane-btn-split-h",
+                    "Split down",
+                    "icons/split_horizontal.svg",
+                    cx.listener(|_this, _, _window, cx| {
+                        cx.emit(PaneEvent::Split(crate::layout::SplitDirection::Horizontal));
+                        cx.stop_propagation();
+                    }),
+                    cx,
+                )
+            }))
+            .children(shown.shows(PaneButton::Float).then(|| {
+                let label = if place.floating {
+                    "Dock pane"
+                } else {
+                    "Float pane"
+                };
+                if place.alone {
+                    return unavailable_button("pane-btn-float", label, FLOAT_ICON);
+                }
+                self.action_button(
+                    "pane-btn-float",
+                    label,
+                    FLOAT_ICON,
+                    cx.listener(|_this, _, _window, cx| {
+                        cx.emit(PaneEvent::ToggleFloating);
+                        cx.stop_propagation();
+                    }),
+                    cx,
+                )
+            }))
+            .children(shown.shows(PaneButton::Maximize).then(|| {
+                let (label, icon) = if place.zoomed {
+                    ("Restore pane", "icons/minimize-2.svg")
+                } else {
+                    ("Maximize pane", "icons/maximize-2.svg")
+                };
+                if place.alone {
+                    return unavailable_button("pane-btn-maximize", label, icon);
+                }
+                self.action_button(
+                    "pane-btn-maximize",
+                    label,
+                    icon,
+                    cx.listener(|this, _, window, cx| {
+                        this.focus_handle(cx).focus(window, cx);
+                        this.toggle_maximized(cx);
+                        cx.stop_propagation();
+                    }),
+                    cx,
+                )
+            }))
+            .children(
+                (place.floating && shown.shows(PaneButton::Minimize)).then(|| {
+                    self.action_button(
+                        "pane-btn-minimize",
+                        "Minimize floating window",
+                        "icons/circle-minus.svg",
+                        cx.listener(|_this, _, _window, cx| {
+                            cx.emit(PaneEvent::MinimizeLayer);
+                            cx.stop_propagation();
+                        }),
+                        cx,
+                    )
                 }),
-                cx,
-            ));
+            )
+            .children(shown.shows(PaneButton::Close).then(|| {
+                self.action_button(
+                    "pane-btn-close",
+                    "Close pane",
+                    "icons/close.svg",
+                    cx.listener(|_this, _, _window, cx| {
+                        cx.emit(PaneEvent::CloseRequested);
+                        cx.stop_propagation();
+                    }),
+                    cx,
+                )
+            }));
 
         end_section.child(action_cluster)
     }
+}
+
+const FLOAT_ICON: &str = "icons/float-pane.svg";
+const UNAVAILABLE_BUTTON_ALPHA: f32 = 0.35;
+
+fn unavailable_button(
+    id: &'static str,
+    label: &'static str,
+    icon_path: &'static str,
+) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .accessible_control(gpui::accesskit::Role::Button, label)
+        .aria_description("Needs another pane in this tab")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(ACTION_BUTTON_WIDTH))
+        .h(px(ACTION_BUTTON_HEIGHT))
+        .child(
+            svg()
+                .path(icon_path)
+                .size(px(ACTION_ICON_SIZE))
+                .flex_none()
+                .text_color(
+                    pane_colors()
+                        .text_muted_color
+                        .opacity(UNAVAILABLE_BUTTON_ALPHA),
+                ),
+        )
+        .into_any_element()
 }
 
 impl Focusable for Pane {
@@ -2468,7 +2626,7 @@ impl Render for Pane {
         self.sync_shimmer_clock(cx);
         let border_color = if has_attention {
             attention_color.opacity(0.7)
-        } else if self.split_focus == SplitFocus::Focused && !self.zoomed {
+        } else if self.split_focus == SplitFocus::Focused && !self.place.zoomed {
             pane_colors().text_color.opacity(FOCUSED_PANE_BORDER_ALPHA)
         } else {
             pane_colors().divider_color

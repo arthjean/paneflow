@@ -50,6 +50,7 @@ impl LayoutTree {
                                 font_size: tv_ref.terminal.font_size_override,
                                 session: Some(tv_ref.terminal.session_id.clone()),
                                 agent_session: tv_ref.agent_session().cloned(),
+                                shell: tv_ref.shell(),
                             }
                         }
                         crate::pane::PaneSurface::Markdown(markdown) => {
@@ -69,6 +70,7 @@ impl LayoutTree {
                                 font_size: None,
                                 session: None,
                                 agent_session: None,
+                                shell: None,
                             }
                         }
                     })

@@ -8,28 +8,28 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, deferred,
-    div, img, prelude::FluentBuilder, px, svg, uniform_list,
+    MouseMoveEvent, ParentElement, Pixels, Point, ScrollStrategy, SharedString, Styled,
+    UniformListScrollHandle, Window, deferred, div, img, prelude::FluentBuilder, px, svg,
+    uniform_list,
 };
 
 use crate::PaneFlowApp;
-use crate::settings::components::{MENU_MAX_HEIGHT, select_item_shaped};
 use crate::terminal::project_files::{
     PROJECT_FILES_CAP, ProjectFiles, rank_project_files, walk_project_files,
 };
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::interface_style::with_rounded_shape;
-use crate::ui_primitives::quick_pick::{
-    self, FIELD_GAP, FIELD_INSET, ICON_GAP, ICON_SIZE, LABEL_SIZE, ROW_GAP, ROW_HEIGHT, ROW_RADIUS,
-    ROW_SPACING, ROW_TEXT_INSET, highlighted_label,
+use crate::ui_primitives::compact_pick::{
+    self, FIELD_MARGIN, GLYPH_SIZE, LIST_PADDING, PAGE, ROW_HEIGHT,
 };
-use crate::ui_primitives::{FilterFieldStyle, filter_field};
+use crate::ui_primitives::filter_field;
+use crate::ui_primitives::interface_style::with_rounded_shape;
+use crate::ui_primitives::quick_pick;
 
 pub(crate) const FILE_FINDER_LIMIT: usize = 200;
 const FINDER_WIDTH: f32 = 560.;
 const FINDER_TOP_MARGIN: f32 = 96.;
-const FINDER_CHROME: f32 = 64.;
-const FINDER_BOTTOM_GAP: f32 = 16.;
+const FINDER_MARGIN: f32 = 12.;
+const FINDER_MAX_ROWS: usize = 14;
 const NO_MATCHES: &str = "No matching files.";
 const FINDER_LIST_LABEL: &str = "Files";
 
@@ -103,6 +103,7 @@ pub(crate) struct FileFinderState {
     searching: bool,
     return_focus: crate::FocusReturn,
     scroll: UniformListScrollHandle,
+    pointer: Point<Pixels>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -137,12 +138,10 @@ pub(crate) fn finder_status(
     None
 }
 
-pub(crate) fn finder_list_height(rows: usize, viewport_height: f32) -> f32 {
-    let row = ROW_HEIGHT + ROW_SPACING;
-    let room = (viewport_height - FINDER_TOP_MARGIN - FINDER_CHROME - FINDER_BOTTOM_GAP).max(row);
-    (rows as f32 * row)
-        .min(f32::from(MENU_MAX_HEIGHT))
-        .min(room)
+pub(crate) fn finder_list_height(rows: usize, viewport_height: f32, status: bool) -> f32 {
+    let status_height = if status { ROW_HEIGHT } else { 0. };
+    let room = viewport_height - FINDER_TOP_MARGIN - FINDER_MARGIN - status_height;
+    rows.min(compact_pick::whole_rows(px(room), FINDER_MAX_ROWS)) as f32 * ROW_HEIGHT
 }
 
 fn group_thousands(value: usize) -> String {
@@ -195,10 +194,13 @@ impl PaneFlowApp {
             searching: false,
             return_focus: crate::FocusReturn::capture(window, cx),
             scroll: UniformListScrollHandle::new(),
+            pointer: window.mouse_position(),
             cancelled: cancelled.clone(),
         });
-        self.file_finder_input
-            .update(cx, |input, cx| input.clear(cx));
+        self.file_finder_input.update(cx, |input, cx| {
+            input.clear(cx);
+            input.settle_caret_trail();
+        });
         let focus = self.file_finder_input.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
         self.refresh_file_finder_hits(cx);
@@ -276,6 +278,7 @@ impl PaneFlowApp {
                     })
                     .collect(),
             );
+            self.suggest_file_finder_hit(cx);
             cx.notify();
             return;
         }
@@ -309,6 +312,7 @@ impl PaneFlowApp {
                     }
                     state.searching = false;
                     state.hits = Rc::new(hits);
+                    app.suggest_file_finder_hit(cx);
                     cx.notify();
                 });
             },
@@ -351,11 +355,49 @@ impl PaneFlowApp {
         if let Some(state) = self.file_finder.as_mut() {
             state.selected = index;
             state.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            self.suggest_file_finder_hit(cx);
             cx.notify();
         }
     }
 
-    fn handle_file_finder_key_down(
+    fn suggest_file_finder_hit(&mut self, cx: &mut Context<Self>) {
+        let completion = self.file_finder.as_ref().and_then(|state| {
+            let hit = state.hits.get(state.selected)?;
+            Some(SharedString::from(hit.label.clone()))
+        });
+        self.file_finder_input
+            .update(cx, |input, cx| input.set_completion(completion, cx));
+    }
+
+    fn complete_file_finder_hit(&mut self, cx: &mut Context<Self>) {
+        let Some(label) = self
+            .file_finder
+            .as_ref()
+            .and_then(|state| state.hits.get(state.selected))
+            .map(|hit| hit.label.clone())
+        else {
+            return;
+        };
+        self.file_finder_input
+            .update(cx, |input, cx| input.set_value(label, cx));
+    }
+
+    fn point_at_file_finder_hit(
+        &mut self,
+        index: usize,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.file_finder.as_mut() else {
+            return;
+        };
+        let moved = std::mem::replace(&mut state.pointer, pointer) != pointer;
+        if moved && state.selected != index {
+            self.select_file_finder_hit(index, cx);
+        }
+    }
+
+    pub(crate) fn handle_file_finder_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
@@ -368,11 +410,15 @@ impl PaneFlowApp {
         else {
             return;
         };
+        let last = len.saturating_sub(1);
         match event.keystroke.key.as_str() {
             "escape" => self.dismiss_file_finder(window, cx),
             "enter" if selected < len => self.activate_file_finder_hit(selected, window, cx),
-            "up" if selected > 0 => self.select_file_finder_hit(selected - 1, cx),
-            "down" if selected + 1 < len => self.select_file_finder_hit(selected + 1, cx),
+            "tab" => self.complete_file_finder_hit(cx),
+            "up" => self.select_file_finder_hit(selected.saturating_sub(1), cx),
+            "down" => self.select_file_finder_hit((selected + 1).min(last), cx),
+            "pageup" => self.select_file_finder_hit(selected.saturating_sub(PAGE), cx),
+            "pagedown" => self.select_file_finder_hit((selected + PAGE).min(last), cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -386,8 +432,6 @@ impl PaneFlowApp {
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = option.selected;
-        let colors = quick_pick::row_colors(selected, ui);
         let name = hit
             .path
             .file_name()
@@ -395,53 +439,35 @@ impl PaneFlowApp {
             .unwrap_or_default();
         let icon = crate::file_icons::file_icon_path(&name);
         let glyph = if crate::file_icons::is_file_icon_path(icon) {
-            img(icon).flex_none().size(px(ICON_SIZE)).into_any_element()
+            img(icon)
+                .relative()
+                .flex_none()
+                .size(px(GLYPH_SIZE))
+                .into_any_element()
         } else {
             svg()
+                .relative()
                 .flex_none()
-                .size(px(ICON_SIZE))
+                .size(px(GLYPH_SIZE))
                 .path(icon)
-                .text_color(colors.muted)
+                .text_color(ui.text_muted_color)
                 .into_any_element()
         };
-        let row = select_item_shaped(
+        compact_pick::row(
             SharedString::from(format!("file-finder-row-{index}")),
-            selected,
+            option,
             ui,
-            colors.fill,
-            ROW_RADIUS,
-        );
-        quick_pick::expose_option(row, option)
-            .h(px(ROW_HEIGHT))
-            .px(px(ROW_TEXT_INSET))
-            .gap(px(ROW_GAP))
-            .text_size(px(LABEL_SIZE))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.activate_file_finder_hit(index, window, cx);
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(ICON_GAP))
-                    .child(glyph)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_start()
-                            .text_color(colors.label)
-                            .child(highlighted_label(&hit.label, &hit.highlights)),
-                    ),
-            )
-            .into_any_element()
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            this.point_at_file_finder_hit(index, event.position, cx);
+        }))
+        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.activate_file_finder_hit(index, window, cx);
+            cx.stop_propagation();
+        }))
+        .child(glyph)
+        .child(compact_pick::label(hit.label.clone(), &hit.highlights, ui).text_ellipsis_start())
+        .into_any_element()
     }
 
     pub(crate) fn render_file_finder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -459,7 +485,7 @@ impl PaneFlowApp {
             "file-finder-field-clear",
             "Search files",
             ui,
-            FilterFieldStyle::palette(),
+            compact_pick::field_style(),
             focus.is_focused(window),
             !state.query.is_empty(),
             true,
@@ -474,8 +500,7 @@ impl PaneFlowApp {
             }),
         )
         .flex_none()
-        .mx(px(FIELD_INSET))
-        .mb(px(FIELD_GAP))
+        .m(px(FIELD_MARGIN))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&focus, cx);
             cx.stop_propagation();
@@ -505,27 +530,15 @@ impl PaneFlowApp {
                                 range
                                     .filter_map(|index| {
                                         let hit = rows.get(index)?;
-                                        Some(
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .flex_col()
-                                                .pb(px(ROW_SPACING))
-                                                .child(with_rounded_shape(|| {
-                                                    this.render_file_finder_row(
-                                                        index,
-                                                        hit,
-                                                        quick_pick::PickOption::new(
-                                                            hit.label.clone(),
-                                                            index,
-                                                            count,
-                                                        )
-                                                        .selected(index == selected),
-                                                        ui,
-                                                        cx,
-                                                    )
-                                                })),
+                                        let option = quick_pick::PickOption::new(
+                                            hit.label.clone(),
+                                            index,
+                                            count,
                                         )
+                                        .selected(index == selected);
+                                        Some(with_rounded_shape(|| {
+                                            this.render_file_finder_row(index, hit, option, ui, cx)
+                                        }))
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -534,25 +547,32 @@ impl PaneFlowApp {
                         .h(px(finder_list_height(
                             hits.len(),
                             f32::from(window.viewport_size().height),
+                            status.is_some(),
                         )))
                         .track_scroll(&state.scroll),
                     ),
                 )
             })
-            .children(
-                status.map(|status| quick_pick::empty_notice("file-finder-status", status, ui)),
-            )
+            .children(status.map(|status| compact_pick::notice("file-finder-status", status, ui)))
             .into_any_element();
 
-        let panel = div()
-            .id("file-finder")
-            .occlude()
-            .on_key_down(cx.listener(Self::handle_file_finder_key_down))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.dismiss_file_finder(window, cx);
-            }))
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        let panel = quick_pick::shell(panel, px(FINDER_WIDTH), ui, field, list);
+        let panel = compact_pick::panel(
+            "file-finder",
+            compact_pick::width_within(FINDER_WIDTH, window.viewport_size(), FINDER_MARGIN),
+            ui,
+        )
+        .on_key_down(cx.listener(Self::handle_file_finder_key_down))
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            this.dismiss_file_finder(window, cx);
+        }))
+        .child(field)
+        .child(
+            div()
+                .flex_none()
+                .px(px(LIST_PADDING))
+                .pb(px(LIST_PADDING))
+                .child(list),
+        );
 
         deferred(
             div()
@@ -565,10 +585,7 @@ impl PaneFlowApp {
                 .items_start()
                 .justify_center()
                 .pt(px(FINDER_TOP_MARGIN))
-                .child(crate::ui_primitives::menu_reveal(
-                    "file-finder-reveal",
-                    panel,
-                )),
+                .child(panel),
         )
         .with_priority(7)
         .into_any_element()
@@ -611,18 +628,22 @@ mod tests {
 
     #[test]
     fn the_list_never_runs_past_the_bottom_of_a_short_window() {
-        let row = ROW_HEIGHT + ROW_SPACING;
-        assert_eq!(finder_list_height(3, 1000.), 3. * row);
+        assert_eq!(finder_list_height(3, 1000., false), 3. * ROW_HEIGHT);
         assert_eq!(
-            finder_list_height(200, 1000.),
-            f32::from(MENU_MAX_HEIGHT),
+            finder_list_height(200, 1000., false),
+            FINDER_MAX_ROWS as f32 * ROW_HEIGHT,
             "a tall window keeps the palette's maximum"
         );
-        let short = finder_list_height(200, 500.);
-        assert!(short + FINDER_TOP_MARGIN + FINDER_CHROME <= 500.);
+        let short = finder_list_height(200, 400., false);
+        assert!(short + FINDER_TOP_MARGIN + compact_pick::CHROME_HEIGHT <= 400.);
         assert_eq!(
-            finder_list_height(200, 100.),
-            row,
+            finder_list_height(200, 400., true),
+            short - ROW_HEIGHT,
+            "the status row takes the place of one file"
+        );
+        assert_eq!(
+            finder_list_height(200, 100., false),
+            ROW_HEIGHT,
             "one row stays reachable"
         );
     }

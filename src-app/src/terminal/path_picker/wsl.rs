@@ -73,15 +73,6 @@ impl WslRoots {
         );
         append_components(mount, components.as_path())
     }
-
-    pub(super) fn display(&self, path: &Path) -> Option<String> {
-        let linux = self.to_linux(path)?;
-        Some(match linux.strip_prefix(&self.home) {
-            Some("") => "~".to_owned(),
-            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-            _ => linux,
-        })
-    }
 }
 
 pub(in crate::terminal) fn roots() -> Option<Arc<WslRoots>> {
@@ -216,33 +207,5 @@ mod tests {
         assert_eq!(roots.to_linux(Path::new(r"\\server\share\x")), None);
         let without_automount = WslRoots::parse("\\\\wsl$\\Debian\\\n/root\n\n").expect("parsed");
         assert_eq!(without_automount.to_linux(Path::new(r"C:\dev")), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_display_form_abbreviates_the_linux_home() {
-        let roots = roots();
-        assert_eq!(
-            roots
-                .display(Path::new(r"\\wsl.localhost\Ubuntu\home\me"))
-                .as_deref(),
-            Some("~")
-        );
-        assert_eq!(
-            roots
-                .display(Path::new(r"\\wsl.localhost\Ubuntu\home\me\src"))
-                .as_deref(),
-            Some("~/src")
-        );
-        assert_eq!(
-            roots
-                .display(Path::new(r"\\wsl.localhost\Ubuntu\home\meadow"))
-                .as_deref(),
-            Some("/home/meadow")
-        );
-        assert_eq!(
-            roots.display(Path::new(r"C:\dev")).as_deref(),
-            Some("/mnt/c/dev")
-        );
     }
 }

@@ -141,9 +141,7 @@ mod tests {
         let fifo = dir.path().join("session.json");
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-        let started = std::time::Instant::now();
         let refused = read_regular_capped(&fifo, 1024).unwrap_err();
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
     }
 

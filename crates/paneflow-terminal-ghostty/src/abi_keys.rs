@@ -112,6 +112,7 @@ pub(crate) const KEY_CONTRACTS: &[KeyContract] = keys![
     GhosttySearchData_GHOSTTY_SEARCH_DATA_TOTAL_MATCHES => "usize": usize,
     GhosttySearchData_GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES => "GhosttySelectionBuffer": sys::GhosttySelectionBuffer,
     GhosttySearchOption_GHOSTTY_SEARCH_OPT_NEEDLE => "GhosttyString": sys::GhosttyString,
+    GhosttySearchOption_GHOSTTY_SEARCH_OPT_SELECT_SCROLL => "GhosttySearchScroll": sys::GhosttySearchScroll,
     GhosttySelectionGestureData_GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR => "GhosttyGridRef": sys::GhosttyGridRef,
     GhosttySelectionGestureData_GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL => "GhosttySelectionGestureAutoscroll": sys::GhosttySelectionGestureAutoscroll,
     GhosttySelectionGestureData_GHOSTTY_SELECTION_GESTURE_DATA_BEHAVIOR => "GhosttySelectionGestureBehavior": sys::GhosttySelectionGestureBehavior,

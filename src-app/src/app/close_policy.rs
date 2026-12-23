@@ -17,7 +17,7 @@ pub(crate) enum CloseIntent {
 pub(crate) enum CloseTarget {
     Pane(Entity<Pane>),
     FocusedPane(Entity<Pane>),
-    DetachPane(Entity<Pane>),
+    FloatingWindow(paneflow_layout::LayerId),
     Surface {
         pane: Entity<Pane>,
         terminal: Entity<TerminalView>,
@@ -38,11 +38,9 @@ pub(crate) fn close_target_tabs(
     target: &CloseTarget,
 ) -> Vec<u64> {
     match target {
-        CloseTarget::DetachPane(pane) => workspaces
-            .iter()
-            .find_map(|ws| ws.tab_for_pane(pane))
-            .filter(|tab| tab.pane_count() == 1)
-            .map(|tab| vec![tab.id])
+        CloseTarget::FloatingWindow(layer) => floating_window(workspaces, *layer)
+            .filter(|(tab, _)| tab.tiled().is_none() && tab.floating.len() == 1)
+            .map(|(tab, _)| vec![tab.id])
             .unwrap_or_default(),
         CloseTarget::Tab { ws_idx, tab_idx } => workspaces
             .get(*ws_idx)
@@ -55,6 +53,18 @@ pub(crate) fn close_target_tabs(
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+pub(crate) fn floating_window(
+    workspaces: &[crate::workspace::Workspace],
+    layer: paneflow_layout::LayerId,
+) -> Option<(&crate::workspace::Tab, &crate::workspace::FloatingLayer)> {
+    workspaces.iter().flat_map(|ws| ws.tabs()).find_map(|tab| {
+        tab.floating
+            .iter()
+            .find(|held| held.id == layer)
+            .map(|held| (tab, held))
+    })
 }
 
 fn discard_unsaved(views: Vec<Entity<CodeView>>, cx: &mut gpui::App) {
@@ -70,7 +80,12 @@ impl PaneFlowApp {
         cx: &gpui::App,
     ) -> Vec<Entity<TerminalView>> {
         match target {
-            CloseTarget::DetachPane(_) => Vec::new(),
+            CloseTarget::FloatingWindow(layer) => floating_window(&self.workspaces, *layer)
+                .map(|(_, window)| window.tree.collect_leaves())
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|pane| pane_terminals(pane, cx))
+                .collect(),
             CloseTarget::Pane(pane) | CloseTarget::FocusedPane(pane) => pane_terminals(pane, cx),
             CloseTarget::Surface { terminal, .. } => vec![terminal.clone()],
             CloseTarget::Tab { ws_idx, tab_idx } => self
@@ -137,7 +152,7 @@ impl PaneFlowApp {
             self.stop_terminals(terminals, cx);
         }
         match target {
-            CloseTarget::DetachPane(pane) => self.detach_placed_pane(&pane, cx),
+            CloseTarget::FloatingWindow(layer) => self.close_floating_window(layer, cx),
             CloseTarget::Pane(pane) => self.remove_pane_from_layout(pane, cx),
             CloseTarget::FocusedPane(pane) => {
                 if let Some(window) = window {

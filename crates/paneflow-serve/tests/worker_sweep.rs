@@ -181,20 +181,26 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         )
         .unwrap();
     assert_eq!(before["tickets"][0]["surface_id"], surface_id);
+    let bounds = json!({"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5});
     cli.request(
         "layout.apply",
-        json!({"ops": [{"op": "detach_pane", "pane": pane_id}]}),
+        json!({"ops": [{"op": "float_pane", "pane": pane_id, "bounds": bounds}]}),
     )
     .unwrap();
-    let detached = cli
+    let floating = cli
         .request(
             "client.bootstrap",
             json!({"preferred_workspace_id": workspace_id}),
         )
         .unwrap();
-    assert_eq!(detached["view"]["tabs"], json!([]));
-    assert_eq!(detached["tickets"], json!([]));
-    assert!(detached["view"]["layout"].get("detached").is_none());
+    assert_eq!(
+        floating["view"]["tabs"][0]["floating"][0]["root"]["pane_id"],
+        *pane_id
+    );
+    assert_eq!(
+        floating["tickets"][0]["surface_id"], surface_id,
+        "a floating terminal is on screen"
+    );
     assert_eq!(
         worker.lane().terminal_address(bound.as_str()),
         Some((workspace_id, surface_id))
@@ -224,7 +230,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
     );
     assert!(
         live(&mut host, &bound),
-        "the detached surface's session keeps running"
+        "the floating surface's session keeps running"
     );
     assert_eq!(
         host.inspect(&bound).unwrap().manifest.process,
@@ -234,34 +240,27 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
         live(&mut host, &kept),
         "a session the client keeps keeps running"
     );
-    expect_shell_output(&core, &mut host, &bound, "detached-after-sweep");
+    expect_shell_output(&core, &mut host, &bound, "floating-after-sweep");
 
     let anchor = cwd.path().join("anchor.md");
     std::fs::write(&anchor, "# Anchor\n").unwrap();
     let placeholder = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
     cli.request(
         "layout.apply",
-        json!({"ops": [{"op": "open_tab", "workspace": workspace_id,
-            "tab": {"id": placeholder, "root": {"kind": "pane", "id": placeholder + 1, "active": 0,
-                "surfaces": [{"id": placeholder + 2, "definition": {"surface_type": "markdown", "path": anchor}}]}},
-            "fill_empty_active": true}]}),
-    )
-    .unwrap();
-    let view = cli.request("layout.view", json!({})).unwrap();
-    let target = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["id"];
-    cli.request(
-        "layout.apply",
-        json!({"op": {"op": "place_detached_pane", "pane": pane_id, "target": target,
-            "direction": "vertical", "edge": "after"}}),
+        json!({"ops": [
+            {"op": "open_tab", "workspace": workspace_id,
+                "tab": {"id": placeholder, "root": {"kind": "pane", "id": placeholder + 1, "active": 0,
+                    "surfaces": [{"id": placeholder + 2, "definition": {"surface_type": "markdown", "path": anchor}}]}},
+                "fill_empty_active": false},
+            {"op": "dock_pane", "pane": pane_id}
+        ]}),
     )
     .unwrap();
     let placed = cli.request("layout.view", json!({})).unwrap();
-    let workspace = &placed["view"]["state"]["workspaces"][0];
-    let pane = &workspace["tabs"][0]["root"]["children"][1]["node"];
+    let pane = &placed["view"]["state"]["workspaces"][0]["tabs"][0]["root"];
     assert_eq!(pane["id"], pane_id);
     assert_eq!(pane["surfaces"][0]["id"], surface_id);
     assert_eq!(pane["surfaces"][0]["definition"]["session"], bound.as_str());
-    assert_eq!(workspace["detached"], json!([]));
     assert_eq!(
         host.inspect(&bound).unwrap().manifest.process,
         Some(process)
@@ -270,12 +269,12 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
 
     cli.request(
         "layout.apply",
-        json!({"op": {"op": "detach_pane", "pane": pane_id}}),
+        json!({"op": {"op": "float_pane", "pane": pane_id, "bounds": bounds}}),
     )
     .unwrap();
     cli.request(
         "layout.apply",
-        json!({"op": {"op": "close_detached_pane", "pane": pane_id}}),
+        json!({"op": {"op": "close_pane", "pane": pane_id, "keep_undo": false}}),
     )
     .unwrap();
     let deadline = Instant::now() + SETTLE;

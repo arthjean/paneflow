@@ -307,17 +307,17 @@ impl PaneFlowApp {
         let rename_input = cx.new(|cx| crate::widgets::text_input::TextInput::new("", "Name", cx));
         let sidebar_filter_input =
             cx.new(|cx| crate::widgets::text_input::TextInput::new("", "Filter", cx));
-        let command_palette_input =
-            cx.new(|cx| crate::widgets::text_input::TextInput::new("", "Search commands…", cx));
+        let command_palette_input = cx.new(|cx| {
+            crate::widgets::text_input::TextInput::new("", "Search commands…", cx)
+                .with_caret_trail()
+        });
         cx.observe(
             &command_palette_input,
             |this: &mut PaneFlowApp, input, cx| {
                 let value = input.read(cx).value();
                 if this.command_palette_open && value != this.command_palette_query_seen {
                     this.command_palette_query_seen = value;
-                    this.command_palette_selected = 0;
-                    this.command_palette_scroll
-                        .scroll_to_item(0, gpui::ScrollStrategy::Nearest);
+                    this.command_palette_select(0, cx);
                 }
                 cx.notify();
             },
@@ -326,7 +326,8 @@ impl PaneFlowApp {
         cx.observe(&sidebar_filter_input, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&rename_input, |_, _, cx| cx.notify()).detach();
-        let prompt_input = cx.new(|cx| crate::widgets::text_input::TextInput::new("", "", cx));
+        let prompt_input =
+            cx.new(|cx| crate::widgets::text_input::TextInput::new("", "", cx).with_caret_trail());
         cx.observe(&prompt_input, |this: &mut PaneFlowApp, _, cx| {
             this.prompt_query_changed(cx);
             cx.notify();
@@ -335,6 +336,7 @@ impl PaneFlowApp {
         let file_finder_input = cx.new(|cx| {
             crate::widgets::text_input::TextInput::new("", "Search files…", cx)
                 .with_accessible_name("Search files")
+                .with_caret_trail()
         });
         cx.observe(&file_finder_input, |this: &mut PaneFlowApp, input, cx| {
             let query = input.read(cx).value();
@@ -385,6 +387,7 @@ impl PaneFlowApp {
             density_animation: None,
             pane_rearrange: None,
             pane_motion: None,
+            floating_windows: Default::default(),
             pane_grid_bounds: std::rc::Rc::default(),
             title_bar_menu_open: None,
             git_watcher,
@@ -425,6 +428,7 @@ impl PaneFlowApp {
             space_account_menu: None,
             agent_sign_in_code_input,
             agent_dialog_focus: cx.focus_handle(),
+            shells_page: crate::app::shells::ShellsPage::new(cx),
             agent_update_menu_open: None,
             agent_updates: std::collections::HashMap::new(),
             agent_profile_name_input,
@@ -468,10 +472,12 @@ impl PaneFlowApp {
             cwd_probes: Default::default(),
             pr_states: crate::app::pull_request::PrStates::default(),
             sidebar_customize_menu_open: false,
+            title_bar_customize_menu: None,
             activity: std::cell::RefCell::default(),
             sidebar_space_menu_open: false,
             tab_menu_open: None,
             pane_menu_open: None,
+            pane_buttons_menu_open: None,
             pending_pane_focus: None,
             user_moved_focus: false,
             window_touched: false,
@@ -556,6 +562,7 @@ impl PaneFlowApp {
             command_palette_input,
             command_palette_selected: 0,
             command_palette_query_seen: String::new(),
+            command_palette_pointer: gpui::Point::default(),
             command_palette_scroll: gpui::UniformListScrollHandle::new(),
             command_palette_scope: None,
             command_palette_section: None,

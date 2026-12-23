@@ -92,8 +92,8 @@ pub use recent_requests::{
     MAX_RECENT_NOTIFICATIONS, RecentCopy, RecentNotification, RecentRequests,
 };
 pub use search::{
-    MAX_QUERY_LEN, MAX_SEARCH_CELLS, NativeSearchSnapshot, SEARCH_CHUNK_CELLS, SearchChunk,
-    SearchEngine, SearchLine,
+    InitialSelection, MAX_QUERY_LEN, MAX_SEARCH_CELLS, NativeSearchSnapshot, SEARCH_CHUNK_CELLS,
+    SearchChunk, SearchEngine, SearchLine, reveal_viewport_top,
 };
 #[cfg(ghostty_native)]
 pub use selection_gesture::{

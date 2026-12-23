@@ -247,7 +247,11 @@ impl Render for PaneFlowApp {
         );
         let ui = crate::theme::active_palette();
         let theme = crate::theme::active_palette();
-        let backdrop = crate::window_chrome::frame_backdrop(&self.cached_config, window);
+        let backdrop = if self.settings_section == Some(crate::SettingsSection::Agents) {
+            crate::window_chrome::veil::Backdrop::THEMED
+        } else {
+            crate::window_chrome::frame_backdrop(&self.cached_config, window)
+        };
         self.backdrop = backdrop;
         crate::window_chrome::veil::note_frame_backdrop(backdrop);
         #[cfg(target_os = "windows")]
@@ -304,7 +308,7 @@ impl Render for PaneFlowApp {
         }
         let terminal_surface_mounted = self
             .active_workspace()
-            .is_some_and(|ws| ws.active_tab().root.is_some());
+            .is_some_and(|ws| ws.active_tab().has_panes());
         let is_window_active = window.is_window_active();
         let shell_color = if is_window_active {
             theme.title_bar_color
@@ -471,7 +475,7 @@ impl Render for PaneFlowApp {
             let content = Self::menu_bar_actions(content, cx).capture_key_down(cx.listener(
                 |this, event: &gpui::KeyDownEvent, window, cx| {
                     this.window_touched = true;
-                    this.handle_client_shortcut(None, event, window, cx);
+                    this.handle_client_shortcut(event, window, cx);
                 },
             ));
             return crate::window_chrome::csd::client_side_window_shell(
@@ -538,6 +542,11 @@ impl Render for PaneFlowApp {
             None
         };
         let pane_dragging = self.pane_drag_in_progress();
+        let floating_windows = if self.settings_section.is_none() {
+            self.render_floating_windows(window, cx)
+        } else {
+            Vec::new()
+        };
         let main_content = if self.settings_section.is_some() {
             div()
                 .flex()
@@ -549,14 +558,19 @@ impl Render for PaneFlowApp {
                 .child(self.render_settings_content_panel(window, cx))
                 .into_any_element()
         } else if let Some(ws) = self.active_workspace() {
-            if let Some(root) = &ws.active_tab().root {
+            if ws.active_tab().has_panes() {
+                let root = ws.active_tab().root.as_ref();
                 let app_weak = cx.weak_entity();
                 let on_resize_end = std::rc::Rc::new(move |split: usize, cx: &mut App| {
                     let _ = app_weak.update(cx, |app, cx| app.divider_drag_ended(split, cx));
                 });
-                root.sync_unfocused_dim(window, cx);
-                let split_palette = self.pending_split_palette();
-                let palette_frame = if rearranged_grid.is_none() {
+                crate::layout::sync_unfocused_dim(&ws.active_tab().shown_panes(), window, cx);
+                let split_palette = self
+                    .pending_split_palette()
+                    .filter(|(target, _)| root.is_some_and(|root| root.contains_leaf(target)));
+                let palette_frame = if rearranged_grid.is_none()
+                    && let Some(root) = root
+                {
                     root.sync_card_frames(
                         density,
                         grid_edges,
@@ -583,9 +597,10 @@ impl Render for PaneFlowApp {
                             self.render_pane_palette(palette_frame, cx),
                         )),
                     });
-                let grid = match rearranged_grid {
-                    Some(grid) => grid,
-                    None => root.render_with_preview(
+                let grid = match (rearranged_grid, root) {
+                    (Some(grid), _) => grid,
+                    (None, None) => div().size_full().into_any_element(),
+                    (None, Some(root)) => root.render_with_preview(
                         window,
                         cx,
                         Some(on_resize_end),
@@ -599,6 +614,7 @@ impl Render for PaneFlowApp {
                         density,
                         pane_dragging,
                         self.pane_grid_bounds.clone(),
+                        floating_windows,
                         cx,
                     ))
                     .into_any_element()
@@ -693,20 +709,6 @@ impl Render for PaneFlowApp {
             window,
             cx,
         );
-        let main_content = if self.settings_section.is_none()
-            && let Some(inventory) = self.render_local_detached(cx)
-        {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(div().flex_1().min_h_0().child(main_content))
-                .child(inventory)
-                .into_any_element()
-        } else {
-            main_content
-        };
         let dock_zone_x = self
             .diff_dock
             .title_bar_zone_left
@@ -758,7 +760,8 @@ impl Render for PaneFlowApp {
             tb.diff_dock_open = diff_dock_toggle;
             tb.left_rail_width = title_bar_rail_width;
             tb.compact_rail_width = compact_rail_width;
-            tb.main_menu_open = self.title_bar_menu_open.is_some();
+            tb.main_menu_open =
+                self.title_bar_menu_open.is_some() || self.title_bar_customize_menu.is_some();
             tb.update_pill = update_pill;
             tb.cockpit = true;
             tb.cockpit_material_active = backdrop.is_blended();
@@ -824,7 +827,10 @@ impl Render for PaneFlowApp {
                 }),
             )
             .on_action(cx.listener(Self::handle_toggle_zoom))
-            .on_action(cx.listener(Self::handle_toggle_detached_pane))
+            .on_action(cx.listener(Self::handle_toggle_floating_pane))
+            .on_action(cx.listener(Self::handle_new_floating_pane))
+            .on_action(cx.listener(Self::handle_minimize_floating_window))
+            .on_action(cx.listener(Self::handle_minimize_floating_windows))
             .on_action(cx.listener(Self::handle_layout_even_h))
             .on_action(cx.listener(Self::handle_layout_even_v))
             .on_action(cx.listener(Self::handle_layout_main_v))
@@ -858,8 +864,10 @@ impl Render for PaneFlowApp {
                     this.cancel_sidebar_tab_drag(cx);
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
+                } else if e.keystroke.key == "escape" && this.cancel_floating_drag(cx) {
+                    cx.stop_propagation();
                 } else {
-                    this.handle_client_shortcut(None, e, window, cx);
+                    this.handle_client_shortcut(e, window, cx);
                 }
             }))
             .capture_any_mouse_down(
@@ -1177,6 +1185,10 @@ impl Render for PaneFlowApp {
         if let Some(anchor) = self.title_bar_menu_open {
             app_content = app_content.child(self.render_title_bar_menu(anchor, window, cx));
         }
+        if let Some(anchor) = self.title_bar_customize_menu {
+            app_content =
+                app_content.child(self.render_title_bar_customize_menu(anchor, window, cx));
+        }
 
         if self.branch_prompt.is_some() {
             app_content = app_content.child(self.render_branch_prompt(cx));
@@ -1212,6 +1224,12 @@ impl Render for PaneFlowApp {
         };
         if agent_dialog_shown {
             app_content = app_content.child(self.render_agent_dialogs(cx));
+        }
+
+        if self.settings_section == Some(crate::SettingsSection::Shells)
+            && self.shells_page.dialog.is_some()
+        {
+            app_content = app_content.child(self.render_shell_dialog(cx));
         }
 
         if self.about_dialog.is_some() {
@@ -1272,6 +1290,10 @@ impl Render for PaneFlowApp {
         }
         if let Some(menu) = self.pane_menu_open.clone() {
             app_content = app_content.child(self.render_pane_context_menu(menu, ui, window, cx));
+        }
+
+        if let Some(menu) = self.pane_buttons_menu_open {
+            app_content = app_content.child(self.render_pane_buttons_menu(menu, window, cx));
         }
 
         if let Some(menu) = self.files_menu_open.clone() {

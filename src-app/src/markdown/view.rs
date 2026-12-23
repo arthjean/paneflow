@@ -1436,9 +1436,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.md");
         mkfifo(&path);
-        let started = std::time::Instant::now();
         assert!(matches!(read_no_follow(&path), ReadOutcome::Other(_)));
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

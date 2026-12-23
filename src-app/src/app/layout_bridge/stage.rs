@@ -64,7 +64,6 @@ impl LayoutBridge {
         let id = TabId(self.own_or_reserved(Some(tab.id)));
         self.tab_ids.insert(tab.id, id);
         self.tabs.insert(id, tab.id);
-        let full = tab.saved_layout.as_ref().or(tab.root.as_ref());
         NewTab {
             id,
             name: tab.name().map(str::to_string),
@@ -72,7 +71,7 @@ impl LayoutBridge {
                 .worktree
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
-            root: full.map(|tree| self.stage_tree(tree, cx)),
+            root: tab.tiled().map(|tree| self.stage_tree(tree, cx)),
         }
     }
 }

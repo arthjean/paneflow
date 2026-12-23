@@ -214,10 +214,14 @@ fn placing_reopening_and_restarting_a_terminal_never_run_its_command_again() {
     let session = surface_session(&link, workspace, surface);
     wait_until_printed(&link, &session, "once");
 
-    apply(&link, json!([{"op": "detach_pane", "pane": pane}]));
     apply(
         &link,
-        json!([{"op": "place_detached_pane", "pane": pane, "target": anchor,
+        json!([{"op": "float_pane", "pane": pane, "bounds":
+            {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5}}]),
+    );
+    apply(
+        &link,
+        json!([{"op": "move_pane", "pane": pane, "target": anchor,
             "direction": "vertical", "edge": "after"}]),
     );
     apply(

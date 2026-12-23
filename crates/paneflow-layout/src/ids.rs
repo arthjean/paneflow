@@ -27,6 +27,7 @@ layout_id!(TabId);
 layout_id!(PaneId);
 layout_id!(SurfaceId);
 layout_id!(SplitId);
+layout_id!(LayerId);
 
 pub const LEASE_BLOCK: u64 = 1_024;
 

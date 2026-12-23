@@ -6,8 +6,8 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
     IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled, Task, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla, point, prelude::*, px,
-    relative, size,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -46,6 +46,11 @@ actions!(
 
 const CARET_BLINK_MS: u64 = 500;
 const CARET_WIDTH: f32 = 1.;
+const TRAIL_DURATION: Duration = Duration::from_millis(150);
+const TRAIL_MIN_LENGTH: Pixels = px(0.5);
+const TRAIL_HEAD_ALPHA: f32 = 0.25;
+const TRAIL_TAIL_ALPHA: f32 = 0.025;
+const TRAIL_RADIUS_RATIO: f32 = 0.2;
 const UNDO_COALESCE: Duration = Duration::from_millis(700);
 const UNDO_LIMIT: usize = 200;
 
@@ -115,6 +120,41 @@ struct EditSnapshot {
     selection_reversed: bool,
 }
 
+#[derive(Clone, Copy)]
+struct CaretTrail {
+    from: Pixels,
+    to: Pixels,
+    moved: Instant,
+}
+
+impl CaretTrail {
+    fn settled(at: Pixels, now: Instant) -> Self {
+        Self {
+            from: at,
+            to: at,
+            moved: now,
+        }
+    }
+
+    fn tail(&self, now: Instant) -> Pixels {
+        let progress = now
+            .saturating_duration_since(self.moved)
+            .div_duration_f32(TRAIL_DURATION)
+            .min(1.);
+        self.from + (self.to - self.from) * crate::ui_primitives::ease_out_cubic(progress)
+    }
+
+    fn follow(&mut self, caret: Pixels, now: Instant) {
+        if caret != self.to {
+            *self = Self {
+                from: self.tail(now),
+                to: caret,
+                moved: now,
+            };
+        }
+    }
+}
+
 pub struct TextInput {
     pub focus_handle: FocusHandle,
     content: SharedString,
@@ -135,6 +175,9 @@ pub struct TextInput {
     blink_task: Option<Task<()>>,
     focused_since: Option<Instant>,
     ime_caret: ImeCaretReport,
+    completion: Option<SharedString>,
+    leaves_trail: bool,
+    trail: Option<CaretTrail>,
 }
 
 impl TextInput {
@@ -165,7 +208,59 @@ impl TextInput {
             blink_task: None,
             focused_since: None,
             ime_caret: ImeCaretReport::default(),
+            completion: None,
+            leaves_trail: false,
+            trail: None,
         }
+    }
+
+    pub(crate) fn with_caret_trail(mut self) -> Self {
+        self.leaves_trail = true;
+        self
+    }
+
+    pub(crate) fn settle_caret_trail(&mut self) {
+        self.trail = None;
+    }
+
+    pub(crate) fn set_completion(
+        &mut self,
+        completion: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.completion != completion {
+            self.completion = completion;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn completion_shown(&self) -> Option<SharedString> {
+        let end = self.content.len();
+        if end == 0 || self.selected_range != (end..end) || self.marked_range.is_some() {
+            return None;
+        }
+        let rest = rest_after(self.completion.as_ref()?, &self.content)?;
+        (!rest.is_empty()).then(|| rest.to_owned().into())
+    }
+
+    fn trail_tail(&mut self, caret: Pixels, window: &mut Window) -> Option<Pixels> {
+        if !self.leaves_trail
+            || crate::ui_primitives::reduce_motion()
+            || !self.focus_handle.is_focused(window)
+        {
+            self.trail = None;
+            return None;
+        }
+        let now = Instant::now();
+        let trail = self
+            .trail
+            .get_or_insert_with(|| CaretTrail::settled(caret, now));
+        trail.follow(caret, now);
+        let tail = trail.tail(now);
+        if tail != caret {
+            window.request_animation_frame();
+        }
+        ((tail - caret).abs() >= TRAIL_MIN_LENGTH).then_some(tail)
     }
 
     pub fn with_accessible_name(mut self, name: impl Into<SharedString>) -> Self {
@@ -704,6 +799,17 @@ fn word_range(text: &str, offset: usize) -> Range<usize> {
         .map_or(offset..offset, |(idx, word)| idx..idx + word.len())
 }
 
+fn rest_after<'a>(text: &'a str, typed: &str) -> Option<&'a str> {
+    let mut rest = text.chars();
+    for wanted in typed.chars() {
+        let got = rest.next()?;
+        if !got.to_lowercase().eq(wanted.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
 fn caret_visible(since_activity: Duration) -> bool {
     (since_activity.as_millis() / u128::from(CARET_BLINK_MS)).is_multiple_of(2)
 }
@@ -843,7 +949,9 @@ struct TextElement {
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    completion: Option<ShapedLine>,
     scroll_left: Pixels,
+    trail: Option<PaintQuad>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -938,6 +1046,19 @@ impl Element for TextElement {
         let line = window
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
+        let completion = self.input.read(cx).completion_shown().map(|text| {
+            let run = TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: self.placeholder_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text, font_size, &[run], None)
+        });
 
         let cursor_pos = line.x_for_index(cursor);
         let caret_width = px(CARET_WIDTH);
@@ -950,11 +1071,43 @@ impl Element for TextElement {
                 .max(cursor_pos + caret_width - bounds.size.width)
                 .clamp(px(0.), max_scroll)
         };
-        self.input
-            .update(cx, |input, _| input.scroll_left = scroll_left);
+        let tail = self.input.update(cx, |input, _| {
+            input.scroll_left = scroll_left;
+            input.trail_tail(cursor_pos, window)
+        });
         let origin = bounds.left() - scroll_left;
         let caret_height = (font_size + px(2.)).min(bounds.size.height);
         let caret_top = bounds.top() + (bounds.size.height - caret_height) / 2.;
+        let trail = tail.map(|tail| {
+            let color = |alpha| self.caret_color.opacity(alpha);
+            let (left, right, left_color, right_color) = if tail < cursor_pos {
+                (
+                    tail,
+                    cursor_pos,
+                    color(TRAIL_TAIL_ALPHA),
+                    color(TRAIL_HEAD_ALPHA),
+                )
+            } else {
+                (
+                    cursor_pos,
+                    tail,
+                    color(TRAIL_HEAD_ALPHA),
+                    color(TRAIL_TAIL_ALPHA),
+                )
+            };
+            fill(
+                Bounds::new(
+                    point(origin + left, caret_top),
+                    size(right - left + caret_width, caret_height),
+                ),
+                linear_gradient(
+                    90.,
+                    linear_color_stop(left_color, 0.),
+                    linear_color_stop(right_color, 1.),
+                ),
+            )
+            .corner_radii(font_size * TRAIL_RADIUS_RATIO)
+        });
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -988,7 +1141,9 @@ impl Element for TextElement {
         };
         PrepaintState {
             line: Some(line),
+            completion,
             scroll_left,
+            trail,
             cursor,
             selection,
         }
@@ -1024,6 +1179,24 @@ impl Element for TextElement {
                 cx,
             )
             .ok();
+            if let Some(completion) = prepaint.completion.take() {
+                completion
+                    .paint(
+                        point(
+                            bounds.left() - prepaint.scroll_left + line.width,
+                            bounds.top(),
+                        ),
+                        window.line_height(),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
+            }
+            if let Some(trail) = prepaint.trail.take() {
+                window.paint_quad(trail);
+            }
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
             }
@@ -1434,5 +1607,40 @@ mod tests {
         assert!(caret_visible(Duration::from_millis(CARET_BLINK_MS - 1)));
         assert!(!caret_visible(Duration::from_millis(CARET_BLINK_MS)));
         assert!(caret_visible(Duration::from_millis(2 * CARET_BLINK_MS)));
+    }
+
+    #[test]
+    fn the_trail_eases_from_where_its_tail_is_to_the_caret() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut trail = CaretTrail::settled(px(10.), start);
+        assert_eq!(trail.tail(after(40)), px(10.));
+
+        trail.follow(px(50.), start);
+        assert_eq!(trail.tail(start), px(10.));
+        assert_eq!(trail.tail(after(75)), px(45.));
+        assert_eq!(trail.tail(after(150)), px(50.));
+
+        trail.follow(px(60.), after(75));
+        assert_eq!(trail.tail(after(75)), px(45.));
+        assert_eq!(trail.tail(after(500)), px(60.));
+    }
+
+    #[gpui::test]
+    fn the_rest_of_the_completion_shows_only_after_the_typed_text(cx: &mut gpui::TestAppContext) {
+        let input = cx.new(|cx| TextInput::new("SR", "", cx));
+        let shown = |cx: &mut gpui::TestAppContext| {
+            input.read_with(cx, |input, _| input.completion_shown().map(String::from))
+        };
+        input.update(cx, |input, cx| {
+            input.set_completion(Some("src/".into()), cx)
+        });
+        assert_eq!(shown(cx).as_deref(), Some("c/"));
+        input.update(cx, |input, cx| input.move_to(1, cx));
+        assert_eq!(shown(cx), None, "the caret is not at the end");
+        input.update(cx, |input, cx| input.set_value("sx", cx));
+        assert_eq!(shown(cx), None, "the text does not match");
+        input.update(cx, |input, cx| input.set_value("src/", cx));
+        assert_eq!(shown(cx), None, "nothing is left to complete");
     }
 }

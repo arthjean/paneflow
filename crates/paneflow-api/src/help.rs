@@ -31,10 +31,6 @@ pub const EVENTS: &[EventSpec] = &[
         summary: "Sent to clients attached to the workspace (workspace.attach or workspace.attach_all) when its view changes. The payload carries workspace_id and data.revision, not the view: a client holding a lower revision reads workspace.view. Titles, program status and agent state never send it.",
     },
     EventSpec {
-        name: "workspace_detached_changed",
-        summary: "Sent to clients attached to a workspace when its detached inventory changes. The payload carries workspace_id and data.revision. Read workspace.detached to refresh the inventory, even if the visible view revision is unchanged.",
-    },
-    EventSpec {
         name: "workspaces_changed",
         summary: "Sent to every attached client when a workspace is added, removed, renamed, reordered or made active: read workspace.list.",
     },

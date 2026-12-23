@@ -1,4 +1,3 @@
-mod detached;
 mod remote;
 pub(crate) use remote::{RemoteHost, RemoteHosts};
 
@@ -81,7 +80,6 @@ pub(crate) struct LayoutSync {
     render_due: bool,
     rereads: BTreeMap<u64, Reread>,
     list_reread: Option<Reread>,
-    detached: detached::Watch,
     settling_after_a_cut: bool,
     views_until_the_focus: BTreeMap<u64, u8>,
 }
@@ -115,7 +113,6 @@ impl Default for LayoutSync {
             render_due: false,
             rereads: BTreeMap::new(),
             list_reread: None,
-            detached: detached::Watch::default(),
             settling_after_a_cut: false,
             views_until_the_focus: BTreeMap::new(),
         }
@@ -123,6 +120,13 @@ impl Default for LayoutSync {
 }
 
 impl Pending {
+    fn changes_floating(&self) -> bool {
+        matches!(
+            self.kind,
+            "float_pane" | "open_floating" | "dock_pane" | "minimize_layer" | "show_layer"
+        )
+    }
+
     fn offered_surfaces(&self) -> impl Iterator<Item = u64> + '_ {
         self.placeholders
             .iter()
@@ -473,7 +477,6 @@ impl LayoutSync {
             return;
         }
         self.flush_unsaved();
-        self.read_detached();
         let waiting_for_ids = self
             .pending
             .values()
@@ -566,15 +569,12 @@ fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
 pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
     let message = match (kind, reason) {
         (
-            "split" | "undo_close" | "launch_template" | "place_detached_pane",
+            "split" | "undo_close" | "launch_template" | "open_floating",
             "pane_limit" | "ids_exhausted",
         ) => {
             format!("Maximum pane count reached ({MAX_PANES})")
         }
         ("split", "zoomed") => "Unzoom before splitting panes".to_string(),
-        ("place_detached_pane", "zoomed") => "Unzoom before placing a pane".to_string(),
-        ("place_detached_pane", _) => "The detached pane could not be placed".to_string(),
-        ("close_detached_pane", _) => "The detached pane could not be closed".to_string(),
         ("undo_close" | "open_tab" | "move_pane_to_new_tab", "tab_limit") => {
             "Tab limit reached for this workspace".to_string()
         }
@@ -586,24 +586,15 @@ pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
             "Another Paneflow window has unsaved files here".to_string()
         }
         ("close_tab", _) => "The tab could not be closed".to_string(),
-        ("detach_pane", _) => "The pane could not be detached".to_string(),
+        ("float_pane", "invalid") => crate::app::floating_panes::ONLY_PANE_MESSAGE.to_string(),
+        ("float_pane", _) => "The pane could not be floated".to_string(),
+        ("dock_pane", _) => "The pane could not be docked".to_string(),
         _ => return None,
     };
     Some(message)
 }
 
 impl PaneFlowApp {
-    pub(crate) fn detached_placement_target(
-        &self,
-        workspace: paneflow_layout::WorkspaceId,
-    ) -> Option<paneflow_layout::PaneId> {
-        self.layout
-            .model
-            .state()
-            .workspace(workspace)
-            .and_then(crate::app::detached_panes::inventory::placement_target)
-    }
-
     pub(crate) fn start_layout_client(&mut self, cx: &mut Context<Self>) {
         if self.layout.sync.link.is_some() {
             return;
@@ -669,7 +660,7 @@ impl PaneFlowApp {
             self.remote_hosts.label_new_shortcuts(cx);
             cx.notify();
         }
-        if let Some(message) = self.remote_hosts.take_detached_refusal() {
+        if let Some(message) = self.remote_hosts.take_refusal() {
             self.show_toast(message, cx);
         }
         self.layout.sync.converge();
@@ -688,14 +679,16 @@ impl PaneFlowApp {
     }
 
     pub(in crate::app::layout_bridge) fn focus_the_shown_layout_pane(&mut self) {
-        self.pending_pane_focus =
-            model_focus(self.layout.model.state()).and_then(|(_, pane)| self.layout.pane(pane));
+        self.pending_pane_focus = self.focused_layout_pane();
+    }
+
+    pub(crate) fn focused_layout_pane(&self) -> Option<gpui::Entity<crate::pane::Pane>> {
+        model_focus(self.layout.model.state()).and_then(|(_, pane)| self.layout.pane(pane))
     }
 
     pub(crate) fn handle_layout_incoming(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         match incoming {
             Incoming::Unavailable | Incoming::Disconnected => {
-                self.layout.sync.reset_detached();
                 if self.layout.sync.phase == Phase::Live {
                     self.layout.sync.phase = Phase::Away;
                 }
@@ -716,7 +709,6 @@ impl PaneFlowApp {
             }
             Incoming::Resumed => {
                 self.keep_the_focus_after_a_cut();
-                self.layout.sync.reset_detached();
                 self.layout.sync.push(Request::Hosts);
                 self.layout.sync.phase = Phase::Live;
                 self.layout.sync.unsaved_resumed();
@@ -735,7 +727,6 @@ impl PaneFlowApp {
                 let mut surfaces = self.layout.rekey_placeholders(&pending.placeholders, &ids);
                 surfaces.extend(pending.offered_surfaces().map(|id| (id, id)));
                 self.launch_surfaces_named(&surfaces, cx);
-                self.layout.sync.refresh_after_detached(&pending);
                 if let Some(workspace) = pending.workspace {
                     self.layout.sync.wanted.insert(workspace);
                 }
@@ -755,7 +746,6 @@ impl PaneFlowApp {
                     pending.kind
                 );
                 self.layout.sync.reread(pending.workspace);
-                self.layout.sync.refresh_after_detached(&pending);
                 if let Some(text) = refusal_message(pending.kind, &reason) {
                     self.show_toast(text, cx);
                 }
@@ -804,15 +794,6 @@ impl PaneFlowApp {
                 workspace,
                 revision,
             } => self.layout.sync.note_changed(workspace, revision),
-            Incoming::Detached { token, inventory } => {
-                if self.layout.sync.absorb_detached(token, inventory) {
-                    cx.notify();
-                }
-            }
-            Incoming::DetachedChanged {
-                workspace,
-                revision,
-            } => self.layout.sync.note_detached_changed(workspace, revision),
             Incoming::ListChanged => self.layout.sync.list_wanted = true,
             Incoming::Surface(event) => self.apply_surface_event(&event, cx),
             Incoming::Agent(event) => self.apply_agent_change(&event, cx),
@@ -823,7 +804,6 @@ impl PaneFlowApp {
     fn layout_connected(&mut self, connected: Connected, cx: &mut Context<Self>) {
         self.keep_the_focus_after_a_cut();
         let sync = &mut self.layout.sync;
-        sync.reset_detached();
         sync.phase = Phase::Live;
         sync.pending.clear();
         sync.closing_tabs.clear();
@@ -891,8 +871,7 @@ impl PaneFlowApp {
             .workspaces
             .iter()
             .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.root.as_ref())
-            .flat_map(paneflow_layout::Node::panes)
+            .flat_map(paneflow_layout::Tab::panes)
             .flat_map(|pane| pane.surfaces.iter())
             .filter_map(|surface| match self.layout.surface(surface.id)? {
                 crate::pane::PaneSurface::Terminal(view) => {
@@ -950,8 +929,7 @@ impl PaneFlowApp {
             .workspaces
             .iter()
             .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.root.as_ref())
-            .flat_map(paneflow_layout::Node::panes)
+            .flat_map(paneflow_layout::Tab::panes)
             .flat_map(|pane| pane.surfaces.iter())
             .filter(|surface| self.layout.surface(surface.id).is_none())
             .map(|surface| {
@@ -1141,11 +1119,12 @@ mod tests {
             name: None,
             focused_pane_id: None,
             zoomed_pane_id: None,
+            zoomed_floating_pane_id: None,
+            floating: Vec::new(),
             root: None,
             panes: vec![paneflow_api::methods::workspace::ViewPane {
                 pane_id: workspace * 10 + 1,
                 active_surface_id: None,
-                detached: false,
                 surfaces: surfaces
                     .iter()
                     .map(|id| paneflow_api::methods::workspace::ViewSurface {

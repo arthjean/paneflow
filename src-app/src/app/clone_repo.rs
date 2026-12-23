@@ -1,26 +1,29 @@
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, SharedString, Styled, Window,
-    deferred, div, prelude::*, px, svg,
+    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, deferred, div,
+    prelude::*, px, svg, uniform_list,
 };
 
 use crate::PaneFlowApp;
-use crate::settings::components::{MENU_MAX_HEIGHT, select_item_shaped, with_alpha};
+use crate::app::command_palette::matcher;
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::interface_style::with_rounded_shape;
-use crate::ui_primitives::quick_pick::{
-    self, FIELD_GAP, FIELD_INSET, ICON_GAP, ICON_SIZE, LABEL_SIZE, ROW_GAP, ROW_HEIGHT, ROW_RADIUS,
-    ROW_SPACING, ROW_TEXT_INSET,
+use crate::ui_primitives::compact_pick::{
+    self, FIELD_MARGIN, GLYPH_SIZE, LIST_PADDING, PAGE, ROW_HEIGHT, ROW_INSET,
 };
-use crate::ui_primitives::{FilterFieldStyle, filter_field};
+use crate::ui_primitives::filter_field;
+use crate::ui_primitives::interface_style::with_rounded_shape;
+use crate::ui_primitives::quick_pick;
 use crate::widgets::text_input::TextInput;
 
 const CLONE_PANEL_WIDTH: f32 = 560.;
 const CLONE_PANEL_TOP_MARGIN: f32 = 96.;
-const TRAILING_SIZE: f32 = 13.;
+const CLONE_PANEL_MARGIN: f32 = 12.;
+const CLONE_MAX_ROWS: usize = 14;
 const GITHUB_ICON: &str = "icons/brand-github.svg";
 const CLONE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 const CLONE_OUTPUT_CAP: u64 = 256 * 1024;
@@ -76,6 +79,9 @@ pub(crate) struct CloneRepoState {
     pub(crate) url_input: Entity<TextInput>,
     pub(crate) source: CloneSource,
     pub(crate) selected: usize,
+    query: String,
+    pointer: Point<Pixels>,
+    scroll: UniformListScrollHandle,
     pub(crate) error: Option<String>,
 }
 
@@ -89,6 +95,16 @@ enum CloneRow {
     GitHubSource,
     Url(String),
     Repo(GitHubRepo),
+}
+
+impl CloneRow {
+    fn completion(&self) -> Option<SharedString> {
+        match self {
+            Self::GitHubSource => Some(GITHUB_SOURCE_LABEL.into()),
+            Self::Repo(repo) => Some(repo.name_with_owner.clone().into()),
+            Self::Url(_) => None,
+        }
+    }
 }
 
 pub(crate) fn reject_unsafe_clone_url(url: &str) -> Option<&'static str> {
@@ -425,12 +441,15 @@ impl PaneFlowApp {
             return;
         }
         self.dismiss_transient_surfaces();
-        let url_input = cx.new(|cx| TextInput::new("", URL_PLACEHOLDER, cx));
+        let url_input = Self::clone_repo_input(URL_PLACEHOLDER, cx);
         let focus = url_input.read(cx).focus_handle.clone();
         self.clone_repo = Some(CloneRepoState {
             url_input,
             source: CloneSource::Url,
             selected: 0,
+            query: String::new(),
+            pointer: window.mouse_position(),
+            scroll: UniformListScrollHandle::new(),
             error: None,
         });
         window.focus(&focus, cx);
@@ -484,32 +503,85 @@ impl PaneFlowApp {
         }
     }
 
-    fn clone_repo_move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.clone_repo_rows(cx).len();
+    fn clone_repo_input(placeholder: &'static str, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let input = cx.new(|cx| TextInput::new("", placeholder, cx).with_caret_trail());
+        cx.observe(&input, |this, input, cx| {
+            let typed = input.read(cx).value();
+            let Some(clone) = this.clone_repo.as_mut() else {
+                return;
+            };
+            if clone.url_input == input && clone.query != typed {
+                clone.query = typed;
+                this.clone_repo_select(0, cx);
+            }
+        })
+        .detach();
+        input
+    }
+
+    fn clone_repo_select(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let last = self.clone_repo_rows(cx).len().saturating_sub(1);
+        if let Some(clone) = self.clone_repo.as_mut() {
+            clone.selected = idx.min(last);
+            clone
+                .scroll
+                .scroll_to_item(clone.selected, ScrollStrategy::Nearest);
+            self.clone_repo_suggest(cx);
+            cx.notify();
+        }
+    }
+
+    fn clone_repo_suggest(&mut self, cx: &mut Context<Self>) {
+        let rows = self.clone_repo_rows(cx);
+        let Some(clone) = self.clone_repo.as_ref() else {
+            return;
+        };
+        let completion = rows.get(clone.selected).and_then(CloneRow::completion);
+        clone
+            .url_input
+            .clone()
+            .update(cx, |input, cx| input.set_completion(completion, cx));
+    }
+
+    fn clone_repo_point_at(&mut self, idx: usize, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(clone) = self.clone_repo.as_mut() else {
             return;
         };
-        if len == 0 {
-            clone.selected = 0;
-        } else {
-            let current = clone.selected.min(len - 1) as isize;
-            clone.selected = (current + delta).rem_euclid(len as isize) as usize;
+        let moved = std::mem::replace(&mut clone.pointer, pointer) != pointer;
+        if moved && clone.selected != idx {
+            self.clone_repo_select(idx, cx);
         }
-        cx.notify();
+    }
+
+    fn clone_repo_complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clone) = self.clone_repo.as_ref() else {
+            return;
+        };
+        let input = clone.url_input.clone();
+        match self.clone_repo_rows(cx).get(clone.selected) {
+            Some(CloneRow::GitHubSource) => self.clone_repo_pick_github(window, cx),
+            Some(CloneRow::Repo(repo)) => {
+                let name = repo.name_with_owner.clone();
+                input.update(cx, |input, cx| input.set_value(name, cx));
+            }
+            Some(CloneRow::Url(_)) | None => {}
+        }
     }
 
     fn clone_repo_pick_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url_input = Self::clone_repo_input(GITHUB_PLACEHOLDER, cx);
+        let focus = url_input.read(cx).focus_handle.clone();
         let Some(clone) = self.clone_repo.as_mut() else {
             return;
         };
-        let url_input = cx.new(|cx| TextInput::new("", GITHUB_PLACEHOLDER, cx));
-        let focus = url_input.read(cx).focus_handle.clone();
         clone.url_input = url_input;
         clone.source = CloneSource::GitHub {
             loading: true,
             repos: Vec::new(),
         };
         clone.selected = 0;
+        clone.query.clear();
+        clone.scroll = UniformListScrollHandle::new();
         clone.error = None;
         window.focus(&focus, cx);
         cx.notify();
@@ -530,6 +602,7 @@ impl PaneFlowApp {
                     Ok(listed) => *repos = listed,
                     Err(message) => clone.error = Some(message),
                 }
+                app.clone_repo_suggest(cx);
                 cx.notify();
             });
         })
@@ -537,14 +610,16 @@ impl PaneFlowApp {
     }
 
     fn clone_repo_back_to_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url_input = Self::clone_repo_input(URL_PLACEHOLDER, cx);
+        let focus = url_input.read(cx).focus_handle.clone();
         let Some(clone) = self.clone_repo.as_mut() else {
             return;
         };
-        let url_input = cx.new(|cx| TextInput::new("", URL_PLACEHOLDER, cx));
-        let focus = url_input.read(cx).focus_handle.clone();
         clone.url_input = url_input;
         clone.source = CloneSource::Url;
         clone.selected = 0;
+        clone.query.clear();
+        clone.scroll = UniformListScrollHandle::new();
         clone.error = None;
         window.focus(&focus, cx);
         cx.notify();
@@ -569,12 +644,7 @@ impl PaneFlowApp {
         let Some(clone) = self.clone_repo.as_ref() else {
             return;
         };
-        let typed = clone.url_input.read(cx).value().trim().to_string();
         let selected = clone.selected;
-        if matches!(clone.source, CloneSource::Url) && !typed.is_empty() {
-            self.clone_repo_start(typed, window, cx);
-            return;
-        }
         self.clone_repo_activate(selected, window, cx);
     }
 
@@ -637,6 +707,7 @@ impl PaneFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let selected = self.clone_repo.as_ref().map_or(0, |clone| clone.selected);
         match event.keystroke.key.as_str() {
             "escape" => {
                 let in_github = self
@@ -650,18 +721,22 @@ impl PaneFlowApp {
                 }
             }
             "enter" => self.clone_repo_confirm(window, cx),
-            "up" => self.clone_repo_move_selection(-1, cx),
-            "down" => self.clone_repo_move_selection(1, cx),
-            _ => {}
+            "tab" => self.clone_repo_complete(window, cx),
+            "up" => self.clone_repo_select(selected.saturating_sub(1), cx),
+            "down" => self.clone_repo_select(selected + 1, cx),
+            "pageup" => self.clone_repo_select(selected.saturating_sub(PAGE), cx),
+            "pagedown" => self.clone_repo_select(selected + PAGE, cx),
+            _ => return,
         }
+        cx.stop_propagation();
     }
 
     fn render_clone_row(
         &self,
-        idx: usize,
+        (idx, count): (usize, usize),
         row: &CloneRow,
         selected: bool,
-        count: usize,
+        query: &str,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -670,66 +745,49 @@ impl PaneFlowApp {
             CloneRow::Url(url) => (format!("Clone {url}"), Some("repository URL")),
             CloneRow::Repo(repo) => (repo.name_with_owner.clone(), None),
         };
-        let colors = quick_pick::row_colors(selected, ui);
-        let label_color = colors.label;
-        let muted_color = colors.muted;
+        let highlights = match row {
+            CloneRow::Repo(_) | CloneRow::GitHubSource => {
+                matcher::match_entry(&label, None, "", query)
+                    .map(|matched| matched.highlights)
+                    .unwrap_or_default()
+            }
+            CloneRow::Url(_) => Vec::new(),
+        };
+        let muted_color = ui.text_muted_color;
         let option = quick_pick::PickOption::new(label.clone(), idx, count)
             .selected(selected)
             .description(trailing);
-        let element = select_item_shaped(
+        compact_pick::row(
             SharedString::from(format!("clone-repo-row-{idx}")),
-            selected,
+            option,
             ui,
-            colors.fill,
-            ROW_RADIUS,
-        );
-        quick_pick::expose_option(element, option)
-            .h(px(ROW_HEIGHT))
-            .px(px(ROW_TEXT_INSET))
-            .gap(px(ROW_GAP))
-            .text_size(px(LABEL_SIZE))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.clone_repo_activate(idx, window, cx);
-                cx.stop_propagation();
-            }))
-            .child(
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            this.clone_repo_point_at(idx, event.position, cx);
+        }))
+        .on_activate(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.clone_repo_activate(idx, window, cx);
+            cx.stop_propagation();
+        }))
+        .child(
+            svg()
+                .relative()
+                .flex_none()
+                .size(px(GLYPH_SIZE))
+                .path(GITHUB_ICON)
+                .text_color(muted_color),
+        )
+        .child(compact_pick::label(label, &highlights, ui))
+        .when_some(trailing, |row, group| {
+            row.child(
                 div()
                     .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(ICON_GAP))
-                    .child(
-                        svg()
-                            .flex_none()
-                            .size(px(ICON_SIZE))
-                            .path(GITHUB_ICON)
-                            .text_color(with_alpha(label_color, 0.8)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(label_color)
-                            .child(label),
-                    ),
+                    .flex_none()
+                    .text_color(muted_color)
+                    .child(group),
             )
-            .when_some(trailing, |row, group| {
-                row.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .text_size(px(TRAILING_SIZE))
-                        .text_color(muted_color)
-                        .child(group),
-                )
-            })
-            .into_any_element()
+        })
+        .into_any_element()
     }
 
     fn render_clone_field(
@@ -748,7 +806,7 @@ impl PaneFlowApp {
             "clone-repo-field-clear",
             "Repository URL",
             ui,
-            FilterFieldStyle::palette(),
+            compact_pick::field_style(),
             focused,
             has_query,
             true,
@@ -762,8 +820,7 @@ impl PaneFlowApp {
             },
         )
         .flex_none()
-        .mx(px(FIELD_INSET))
-        .mb(px(FIELD_GAP))
+        .m(px(FIELD_MARGIN))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&focus, cx);
             cx.stop_propagation();
@@ -785,16 +842,7 @@ impl PaneFlowApp {
         let loading = matches!(clone.source, CloneSource::GitHub { loading: true, .. });
         let url_input = clone.url_input.clone();
         let error = clone.error.clone();
-
-        let mut list = div()
-            .id("clone-repo-list")
-            .role(gpui::Role::ListBox)
-            .aria_label(CLONE_LIST_LABEL)
-            .flex()
-            .flex_col()
-            .gap(px(ROW_SPACING))
-            .max_h(MENU_MAX_HEIGHT)
-            .overflow_y_scroll();
+        let viewport = window.viewport_size();
 
         let status_row = |text: String, color: gpui::Hsla| {
             div()
@@ -802,50 +850,80 @@ impl PaneFlowApp {
                 .role(gpui::Role::Label)
                 .aria_label(text.clone())
                 .min_h(px(ROW_HEIGHT))
-                .px(px(ROW_TEXT_INSET))
-                .py(px(6.))
+                .px(px(ROW_INSET))
+                .py(px(5.))
                 .flex()
                 .items_center()
-                .text_size(px(LABEL_SIZE))
                 .text_color(color)
                 .child(text)
         };
 
-        if let Some(error) = error {
-            list = list.child(status_row(error, ui.deleted_color));
+        let list = if let Some(error) = error {
+            status_row(error, ui.deleted_color).into_any_element()
         } else if loading {
-            list = list.child(status_row(
+            status_row(
                 "Loading your GitHub repositories…".to_string(),
                 ui.text_muted_color,
-            ));
+            )
+            .into_any_element()
         } else if rows.is_empty() {
-            list = list.child(status_row(
-                "No matching repository".to_string(),
-                ui.text_muted_color,
-            ));
+            status_row("No matching repository".to_string(), ui.text_muted_color).into_any_element()
         } else {
             let count = rows.len();
-            for (idx, row) in rows.iter().enumerate() {
-                list = list.child(self.render_clone_row(idx, row, idx == selected, count, ui, cx));
-            }
-        }
+            let query = clone.query.clone();
+            let shown = compact_pick::whole_rows(
+                viewport.height - px(CLONE_PANEL_TOP_MARGIN + CLONE_PANEL_MARGIN),
+                CLONE_MAX_ROWS,
+            );
+            quick_pick::list_box("clone-repo-options", CLONE_LIST_LABEL)
+                .child(
+                    uniform_list(
+                        "clone-repo-list",
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            range
+                                .filter_map(|idx| {
+                                    let row = rows.get(idx)?;
+                                    let place = (idx, count);
+                                    Some(with_rounded_shape(|| {
+                                        this.render_clone_row(
+                                            place,
+                                            row,
+                                            idx == selected,
+                                            &query,
+                                            ui,
+                                            cx,
+                                        )
+                                    }))
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .w_full()
+                    .h(px(ROW_HEIGHT) * count.min(shown) as f32)
+                    .track_scroll(&clone.scroll),
+                )
+                .into_any_element()
+        };
 
-        let panel = div()
-            .id("clone-repo")
-            .occlude()
-            .track_focus(&self.clone_repo_focus)
-            .on_key_down(cx.listener(Self::handle_clone_repo_key_down))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.close_clone_repo(cx);
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        let panel = quick_pick::shell(
-            panel,
-            px(CLONE_PANEL_WIDTH),
+        let panel = compact_pick::panel(
+            "clone-repo",
+            compact_pick::width_within(CLONE_PANEL_WIDTH, viewport, CLONE_PANEL_MARGIN),
             ui,
-            self.render_clone_field(url_input, ui, window, cx),
-            list.into_any_element(),
+        )
+        .track_focus(&self.clone_repo_focus)
+        .on_key_down(cx.listener(Self::handle_clone_repo_key_down))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_clone_repo(cx);
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(self.render_clone_field(url_input, ui, window, cx))
+        .child(
+            div()
+                .flex_none()
+                .px(px(LIST_PADDING))
+                .pb(px(LIST_PADDING))
+                .child(list),
         );
 
         deferred(
@@ -859,10 +937,7 @@ impl PaneFlowApp {
                 .items_start()
                 .justify_center()
                 .pt(px(CLONE_PANEL_TOP_MARGIN))
-                .child(crate::ui_primitives::menu_reveal(
-                    "clone-repo-reveal",
-                    panel,
-                )),
+                .child(panel),
         )
         .with_priority(7)
         .into_any_element()

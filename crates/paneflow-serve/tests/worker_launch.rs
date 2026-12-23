@@ -113,7 +113,6 @@ fn session_file(cwd: &Path) -> SessionState {
                 }),
                 ..TabSession::default()
             }],
-            detached: Vec::new(),
             active_tab: 0,
             legacy_layout: None,
             custom_buttons: Vec::new(),
@@ -123,7 +122,6 @@ fn session_file(cwd: &Path) -> SessionState {
             muted: false,
             space: None,
         }],
-        detached_panes: Vec::new(),
         active_space: None,
         next_layout_id: Some(20),
         layout_revision: Some(1),
@@ -239,7 +237,7 @@ fn an_op_from_a_client_with_no_window_starts_its_terminal_and_binds_the_session(
 }
 
 #[test]
-fn a_batch_that_opens_then_detaches_launches_in_the_original_worktree() {
+fn a_batch_that_opens_then_floats_launches_in_the_original_worktree() {
     let home = tempfile::tempdir().unwrap();
     let worktree = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -249,7 +247,7 @@ fn a_batch_that_opens_then_detaches_launches_in_the_original_worktree() {
     let starter = FakeStarter::default();
     let worker = open_worker(home.path(), &starter);
     let endpoint = paneflow_home::host_endpoint_path(home.path());
-    let mut cli = support::Client::connect(&endpoint, "detach-batch-test").unwrap();
+    let mut cli = support::Client::connect(&endpoint, "float-batch-test").unwrap();
     let tab = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
     let pane = tab + 1;
     let surface = tab + 2;
@@ -264,15 +262,22 @@ fn a_batch_that_opens_then_detaches_launches_in_the_original_worktree() {
                         }]
                     }
                 }},
-                {"op": "detach_pane", "pane": pane},
+                {"op": "float_pane", "pane": pane, "bounds": {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5}},
                 {"op": "update_surface", "surface": surface, "definition": {"cwd": updated_cwd}}
             ]}),
         )
         .unwrap();
-    let inventory = cli
-        .request("workspace.detached", json!({"workspace_id": 10}))
+    let view = cli
+        .request("workspace.view", json!({"workspace_id": 10}))
         .unwrap();
-    let entry = &inventory["panes"][0];
+    let floating = view["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["floating"] != json!([]))
+        .unwrap();
+    assert_eq!(floating["root"], serde_json::Value::Null);
+    let entry = &floating["panes"][0];
     assert_eq!(entry["pane_id"], outcome["ids"][pane.to_string()]);
     assert_eq!(
         entry["surfaces"][0]["surface_id"],

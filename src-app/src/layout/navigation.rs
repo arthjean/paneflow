@@ -136,61 +136,52 @@ impl LayoutTree {
             }
         }
     }
+}
 
-    pub fn focus_first(&self, window: &mut Window, cx: &mut App) {
-        match self {
-            LayoutTree::Leaf(pane) => pane.read(cx).focus_handle(cx).focus(window, cx),
-            LayoutTree::Container { children, .. } => {
-                if let Some(first) = children.first() {
-                    first.node.focus_first(window, cx);
-                }
-            }
+pub(crate) fn focus_in_direction(
+    trees: &[(&LayoutTree, [f32; 4])],
+    dir: FocusDirection,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusNav {
+    let mut leaves = Vec::new();
+    for (tree, bounds) in trees {
+        tree.collect_leaf_rects(*bounds, &mut leaves);
+    }
+    let Some(current_idx) = leaves
+        .iter()
+        .position(|leaf| leaf.pane.read(cx).focus_handle(cx).is_focused(window))
+    else {
+        return FocusNav::NotHere;
+    };
+
+    let current = &leaves[current_idx];
+    let mut best: Option<(usize, (f32, f32, usize))> = None;
+    for (idx, candidate) in leaves.iter().enumerate() {
+        if idx == current_idx {
+            continue;
+        }
+        let Some((primary, cross)) = focus_score(dir, current, candidate) else {
+            continue;
+        };
+        let score = (primary, cross, idx);
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_score)| compare_focus_score(score, *best_score).is_lt())
+        {
+            best = Some((idx, score));
         }
     }
 
-    pub fn focus_in_direction(
-        &self,
-        dir: FocusDirection,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> FocusNav {
-        let mut leaves = Vec::new();
-        self.collect_leaf_rects([0.0, 0.0, 1.0, 1.0], &mut leaves);
-        let Some(current_idx) = leaves
-            .iter()
-            .position(|leaf| leaf.pane.read(cx).focus_handle(cx).is_focused(window))
-        else {
-            return FocusNav::NotHere;
-        };
-
-        let current = &leaves[current_idx];
-        let mut best: Option<(usize, (f32, f32, usize))> = None;
-        for (idx, candidate) in leaves.iter().enumerate() {
-            if idx == current_idx {
-                continue;
-            }
-            let Some((primary, cross)) = focus_score(dir, current, candidate) else {
-                continue;
-            };
-            let score = (primary, cross, idx);
-            if best
-                .as_ref()
-                .is_none_or(|(_, best_score)| compare_focus_score(score, *best_score).is_lt())
-            {
-                best = Some((idx, score));
-            }
-        }
-
-        let Some((target_idx, _)) = best else {
-            return FocusNav::FocusedHere;
-        };
-        leaves[target_idx]
-            .pane
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
-        FocusNav::Moved
-    }
+    let Some((target_idx, _)) = best else {
+        return FocusNav::FocusedHere;
+    };
+    leaves[target_idx]
+        .pane
+        .read(cx)
+        .focus_handle(cx)
+        .focus(window, cx);
+    FocusNav::Moved
 }
 
 #[cfg(test)]
@@ -230,7 +221,12 @@ mod tests {
             bottom_left.read(cx).focus_handle(cx).focus(window, cx);
 
             assert_eq!(
-                tree.focus_in_direction(FocusDirection::Right, window, cx),
+                focus_in_direction(
+                    &[(&tree, [0., 0., 1., 1.])],
+                    FocusDirection::Right,
+                    window,
+                    cx
+                ),
                 FocusNav::Moved
             );
             assert!(bottom_right.read(cx).focus_handle(cx).is_focused(window));

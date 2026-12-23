@@ -21,7 +21,7 @@ impl Pattern {
         Self { folded, mask }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.folded.is_empty()
     }
 
@@ -40,7 +40,7 @@ pub(super) fn mask_of(text: &str) -> u32 {
     text.chars().fold(0, |mask, ch| mask | char_bit(fold(ch)))
 }
 
-pub(super) fn score_name(name: &str, pattern: &Pattern, positions: &mut Vec<usize>) -> Option<i32> {
+fn score_name(name: &str, pattern: &Pattern, positions: &mut Vec<usize>) -> Option<i32> {
     if !align(name, &pattern.folded, positions) {
         return None;
     }
@@ -51,25 +51,8 @@ pub(super) fn score_name(name: &str, pattern: &Pattern, positions: &mut Vec<usiz
     Some(total)
 }
 
-pub(super) fn score_path(path: &str, pattern: &Pattern, positions: &mut Vec<usize>) -> Option<i32> {
+fn score_path(path: &str, pattern: &Pattern, positions: &mut Vec<usize>) -> Option<i32> {
     align(path, &pattern.folded, positions).then(|| score(path, positions))
-}
-
-pub(super) fn advance(text: &str, pattern: &Pattern, matched: usize) -> usize {
-    let mut matched = matched;
-    for ch in text.chars() {
-        let Some(&wanted) = pattern.folded.get(matched) else {
-            break;
-        };
-        if fold(ch) == wanted {
-            matched += 1;
-        }
-    }
-    matched
-}
-
-pub(super) fn is_complete(pattern: &Pattern, matched: usize) -> bool {
-    matched >= pattern.folded.len()
 }
 
 pub(super) fn match_path(path: &str, pattern: &Pattern) -> Option<PathMatch> {
@@ -295,15 +278,6 @@ mod tests {
             score_path(&path, &pattern, &mut positions),
             Some(score_of(&path, "lic"))
         );
-    }
-
-    #[test]
-    fn advancing_across_folders_matches_an_in_order_path() {
-        let pattern = Pattern::new("srcmain");
-        let matched = advance("src", &pattern, 0);
-        assert_eq!(matched, 3);
-        assert!(is_complete(&pattern, advance("main.rs", &pattern, matched)));
-        assert!(!is_complete(&pattern, advance("mod.rs", &pattern, matched)));
     }
 
     #[test]

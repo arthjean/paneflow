@@ -15,21 +15,24 @@ impl PaneFlowApp {
         let Some(ws_idx) = self.shown_workspace_idx() else {
             return;
         };
-        let ws = &self.workspaces[ws_idx];
-        if ws.is_zoomed() {
+        let tab = self.workspaces[ws_idx].active_tab();
+        let focused = tab.focused_pane(window, cx);
+        let restores = tab.floating_zoomed.is_some()
+            || (tab.is_zoomed()
+                && focused
+                    .as_ref()
+                    .is_none_or(|pane| tab.layer_of(pane).is_none()));
+        if restores {
             if let Some(pane) = self.exit_zoom_through_model(ws_idx, cx) {
                 self.pending_pane_focus = None;
                 pane.read(cx).focus_handle(cx).focus(window, cx);
             }
             return;
         }
-        let Some(root) = &ws.active_tab().root else {
-            return;
-        };
-        if root.leaf_count() <= 1 {
+        if tab.pane_count() <= 1 {
             return;
         }
-        let Some(focused) = root.focused_pane(window, cx) else {
+        let Some(focused) = focused else {
             return;
         };
         if self.zoom_pane_through_model(ws_idx, &focused, cx) {
@@ -43,25 +46,16 @@ impl PaneFlowApp {
         pane: &gpui::Entity<crate::pane::Pane>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws_idx) = self.workspaces.iter().position(|ws| {
-            ws.active_tab()
-                .root
-                .as_ref()
-                .is_some_and(|root| root.contains_leaf(pane))
-        }) else {
+        let Some(ws_idx) = self
+            .workspaces
+            .iter()
+            .position(|ws| ws.active_tab().shows_pane(pane))
+        else {
             return;
         };
-        let ws = &self.workspaces[ws_idx];
-        if ws.is_zoomed() {
+        if pane.read(cx).place().zoomed {
             self.exit_zoom_through_model(ws_idx, cx);
-            return;
-        }
-        if ws
-            .active_tab()
-            .root
-            .as_ref()
-            .is_some_and(|root| root.leaf_count() > 1)
-        {
+        } else if self.workspaces[ws_idx].active_tab().pane_count() > 1 {
             self.zoom_pane_through_model(ws_idx, pane, cx);
         }
     }
@@ -76,7 +70,7 @@ impl PaneFlowApp {
             return;
         };
         let tab = self.workspaces[ws_idx].active_tab();
-        let Some(tree) = tab.saved_layout.as_ref().or(tab.root.as_ref()) else {
+        let Some(tree) = tab.tiled() else {
             return;
         };
         if tree.leaf_count() <= 1 {
@@ -142,7 +136,7 @@ impl PaneFlowApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.nav_root().is_some() {
+        if self.shown_tab().is_some_and(|tab| tab.root.is_some()) {
             self.equalize_through_model(cx);
         }
     }

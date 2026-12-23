@@ -5,7 +5,7 @@ use paneflow_config::schema::{PaneFlowConfig, SessionId, WorkspaceId};
 use paneflow_host::{CellSize, CreateSession, SessionAppearance};
 
 use crate::pty_env::{assemble_pty_env, augment_wslenv, is_wsl_shell};
-use crate::shell::{resolve_shell_for_spawn, setup_shell_integration};
+use crate::shell::{ResolvedShell, resolve_shell, startup_args};
 
 pub const DEFAULT_SIZE: (usize, usize) = (120, 40);
 
@@ -22,6 +22,7 @@ impl LaunchHome {
 
 pub struct LaunchSpec<'a> {
     pub config: &'a PaneFlowConfig,
+    pub shell: Option<&'a str>,
     pub working_directory: Option<PathBuf>,
     pub workspace_id: u64,
     pub surface_id: u64,
@@ -43,6 +44,7 @@ pub struct Launch {
 pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String>) {
     let LaunchSpec {
         config,
+        shell: requested_shell,
         working_directory,
         workspace_id,
         surface_id,
@@ -50,26 +52,28 @@ pub fn resolve(spec: LaunchSpec<'_>, home: LaunchHome) -> (Launch, Option<String
         space_env,
         user_env,
     } = spec;
-    let (shell, shell_notice) = {
-        let configured = config
-            .default_shell
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let (resolved, notice) = resolve_shell_for_spawn(configured);
-        log::info!(
-            target: "paneflow::terminal::backend",
-            "Terminal shell resolved: {resolved:?} (default_shell={configured:?})"
-        );
-        (resolved, notice)
-    };
+    let ResolvedShell {
+        program: shell,
+        args,
+        notice: shell_notice,
+    } = resolve_shell(config, requested_shell);
+    log::info!(
+        target: "paneflow::terminal::backend",
+        "Terminal shell resolved: {shell:?} (requested={requested_shell:?}, default_shell={:?})",
+        config.default_shell
+    );
     let global_env = config.terminal.as_ref().and_then(|t| t.env.clone());
     let merged_env = crate::space::layered_env([global_env, space_env.cloned(), user_env]);
     let mut env = HashMap::new();
     let extra_args = if config.shell_integration.unwrap_or(true) {
-        setup_shell_integration(home.shell_integration_dir.as_deref(), &shell, &mut env)
+        startup_args(
+            home.shell_integration_dir.as_deref(),
+            &shell,
+            args,
+            &mut env,
+        )
     } else {
-        vec![]
+        args
     };
     let mut env = assemble_pty_env(
         env,

@@ -34,6 +34,7 @@ fn settings_section_named(name: &str) -> Option<crate::SettingsSection> {
         "appearance" => Section::Appearance,
         "shortcuts" => Section::Shortcuts,
         "terminal" => Section::Terminal,
+        "shells" => Section::Shells,
         "editor" => Section::Editor,
         "agents" => Section::Agents,
         "usage" => Section::Usage,

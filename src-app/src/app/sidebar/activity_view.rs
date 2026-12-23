@@ -85,6 +85,17 @@ impl PaneFlowApp {
         self.activity_view_open() && !sidebar_is_compact(self.sidebar_width())
     }
 
+    pub(crate) fn activity_toggle_shows_activity(&self) -> bool {
+        !(self.primary_sidebar_visible() && self.activity_rows_shown())
+    }
+
+    pub(crate) fn switch_activity_from_the_main_menu(&mut self, cx: &mut Context<Self>) {
+        if self.activity_view_open() != self.activity_toggle_shows_activity() {
+            self.toggle_activity_view(cx);
+        }
+        self.show_primary_sidebar_in_full(cx);
+    }
+
     pub(super) fn agents_section_shown(&self) -> bool {
         self.cached_config.sidebar_show.agents_enabled() && !self.activity_view_open()
     }

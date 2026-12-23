@@ -24,15 +24,10 @@ pub const LAYOUT_EVENT_TYPES: &[&str] = &[
 ];
 
 pub const WORKSPACE_VIEW_CHANGED: &str = "workspace_view_changed";
-pub const WORKSPACE_DETACHED_CHANGED: &str = "workspace_detached_changed";
 pub const WORKSPACES_CHANGED: &str = "workspaces_changed";
 
 pub fn is_structural_event_type(kind: &str) -> bool {
-    is_layout_event_type(kind)
-        || matches!(
-            kind,
-            WORKSPACE_VIEW_CHANGED | WORKSPACE_DETACHED_CHANGED | WORKSPACES_CHANGED
-        )
+    is_layout_event_type(kind) || matches!(kind, WORKSPACE_VIEW_CHANGED | WORKSPACES_CHANGED)
 }
 
 pub const TERMINAL_EVENT_TYPES: &[&str] = &[

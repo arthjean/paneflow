@@ -494,11 +494,7 @@ impl PaneFlowApp {
         context.workspace_id = self.workspace_id_for_workspace_idx(self.active_idx);
         let tab = workspace.active_tab();
         context.tab_id = Some(tab.id);
-        if let Some(pane) = tab
-            .root
-            .as_ref()
-            .and_then(|root| root.focused_pane(window, cx))
-        {
+        if let Some(pane) = tab.focused_pane(window, cx) {
             let pane = pane.read(cx);
             if let Some(crate::pane::PaneSurface::Terminal(view)) =
                 pane.surfaces().get(pane.active_surface_idx())
@@ -559,7 +555,6 @@ impl PaneFlowApp {
 
     pub(super) fn handle_client_shortcut(
         &mut self,
-        detached: Option<&gpui::Entity<crate::pane::Pane>>,
         event: &gpui::KeyDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
@@ -569,17 +564,12 @@ impl PaneFlowApp {
         let contexts = window.context_stack();
         let in_a_terminal = contexts
             .last()
-            .is_some_and(|context| context.contains("Terminal") && !context.contains("Search"));
-        if (detached.is_none() && self.recording_shortcut.is_some())
-            || (in_a_terminal && event.prefer_character_input)
-        {
+            .is_some_and(|context| context.contains("Terminal"));
+        if self.recording_shortcut.is_some() || (in_a_terminal && event.prefer_character_input) {
             return;
         }
         let typed = TypedShortcut::pressed(event, cx);
-        let remote = detached
-            .is_none()
-            .then(|| self.remote_hosts.shortcuts())
-            .flatten();
+        let remote = self.remote_hosts.shortcuts();
         let Some(row) = remote
             .unwrap_or(&self.lua_config.shortcuts)
             .typed(&typed, &contexts)
@@ -598,23 +588,12 @@ impl PaneFlowApp {
             self.notify_scripting_unavailable(cx);
             return;
         }
-        let (workspace_id, surface_id) = if let Some(pane) = detached {
-            let pane = pane.read(cx);
-            (
-                Some(pane.workspace_id),
-                pane.active_terminal_opt()
-                    .map(|view| view.read(cx).surface_id()),
-            )
-        } else {
-            let context = self.focused_invoke_context("key", window, cx);
-            (
-                context.workspace_id,
-                context.surface_id.or_else(|| {
-                    self.focused_terminal(cx)
-                        .map(|terminal| terminal.read(cx).surface_id())
-                }),
-            )
-        };
+        let context = self.focused_invoke_context("key", window, cx);
+        let workspace_id = context.workspace_id;
+        let surface_id = context.surface_id.or_else(|| {
+            self.focused_terminal(cx)
+                .map(|terminal| terminal.read(cx).surface_id())
+        });
         let Some(endpoint) = crate::control_link::current_endpoint() else {
             self.notify_scripting_unavailable(cx);
             return;

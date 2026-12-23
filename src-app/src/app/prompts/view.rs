@@ -5,34 +5,33 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, deferred, div, px, svg,
-    uniform_list,
+    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Role, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    deferred, div, px, svg, uniform_list,
 };
 use paneflow_api::methods::prompt::{OtherAnswer, PickItem, PromptAnswer, PromptKind, PromptSpec};
 
 use super::{PendingPrompt, send_reply};
 use crate::PaneFlowApp;
 use crate::app::command_palette::matcher;
-use crate::settings::components::{MENU_MAX_HEIGHT, select_item_shaped, with_alpha};
 use crate::ui_primitives::AccessibleControlExt as _;
-use crate::ui_primitives::interface_style::with_rounded_shape;
-use crate::ui_primitives::quick_pick::{
-    self, FIELD_GAP, FIELD_INSET, ICON_GAP, ICON_SIZE, LABEL_SIZE, ROW_GAP, ROW_HEIGHT, ROW_RADIUS,
-    ROW_SPACING, ROW_TEXT_INSET, highlighted_label,
+use crate::ui_primitives::compact_pick::{
+    self, FIELD_MARGIN, GLYPH_SIZE, LINE_HEIGHT, LIST_PADDING, PAGE, ROW_HEIGHT, ROW_INSET,
 };
-use crate::ui_primitives::{FilterFieldStyle, filter_field};
+use crate::ui_primitives::filter_field;
+use crate::ui_primitives::interface_style::with_rounded_shape;
+use crate::ui_primitives::quick_pick;
 
 const PROMPT_WIDTH: f32 = 560.;
 const PROMPT_TOP_MARGIN: f32 = 96.;
-const PROMPT_CHROME: f32 = 112.;
-const PROMPT_BOTTOM_GAP: f32 = 16.;
-const ORIGIN_SIZE: f32 = 13.;
+const PROMPT_MARGIN: f32 = 12.;
+const PROMPT_MAX_ROWS: usize = 14;
+const PROMPT_HEADER: f32 = HEADER_TOP + 3. * LINE_HEIGHT + HEADER_GAP;
 const QUESTION_MAX_HEIGHT: f32 = 120.;
 const BODY_MAX_HEIGHT: f32 = 160.;
 const DETAIL_MAX_WIDTH: f32 = 200.;
 const HEADER_GAP: f32 = 2.;
-const HEADER_BOTTOM: f32 = 8.;
+const HEADER_TOP: f32 = 10.;
 const PICK_PLACEHOLDER: &str = "Filter…";
 const DEFAULT_CONFIRM: &str = "Confirm";
 const NO_ITEMS: &str = "No items";
@@ -202,6 +201,7 @@ pub(crate) struct ShownPrompt {
     pub(crate) generation: u64,
     pub(crate) filtering: bool,
     pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) pointer: Point<Pixels>,
     pub(crate) return_focus: crate::FocusReturn,
 }
 
@@ -259,87 +259,65 @@ pub(crate) fn prompt_option(
     ui: crate::theme::ColorPalette,
     on_press: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    let colors = quick_pick::row_colors(state.selected, ui);
-    let mut label = div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(ICON_GAP));
-    if let Some(icon) = row.icon.as_deref().and_then(icon_path) {
-        label = label.child(
+    let ticked = state.ticked;
+    let option = quick_pick::PickOption::new(row.label.clone(), index, state.count)
+        .selected(state.selected)
+        .description(row_description(row, state.trailing.as_deref()))
+        .checked(ticked);
+    let label = compact_pick::label(row.label.clone(), &row.highlights, ui);
+    compact_pick::row(
+        SharedString::from(format!("prompt-row-{index}")),
+        option,
+        ui,
+    )
+    .on_activate(on_press)
+    .when_some(row.icon.as_deref().and_then(icon_path), |element, icon| {
+        element.child(
             svg()
+                .relative()
                 .flex_none()
-                .size(px(ICON_SIZE))
+                .size(px(GLYPH_SIZE))
                 .path(icon)
-                .text_color(with_alpha(colors.label, 0.8)),
-        );
-    }
-    label = label.child(
-        div()
-            .flex_none()
-            .max_w_full()
-            .overflow_x_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(colors.label)
-            .child(highlighted_label(&row.label, &row.highlights)),
-    );
-    if let Some(subtitle) = &row.subtitle {
-        label = label.child(
+                .text_color(ui.text_muted_color),
+        )
+    })
+    .map(|element| match &row.subtitle {
+        None => element.child(label),
+        Some(subtitle) => element.child(label.flex_initial()).child(
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .overflow_x_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_color(colors.muted)
+                .text_color(ui.text_muted_color)
                 .child(SharedString::from(subtitle.clone())),
-        );
-    }
-    let option = quick_pick::PickOption::new(row.label.clone(), index, state.count)
-        .selected(state.selected)
-        .description(row_description(row, state.trailing.as_deref()))
-        .checked(state.ticked);
-    let element = select_item_shaped(
-        SharedString::from(format!("prompt-row-{index}")),
-        state.selected,
-        ui,
-        colors.fill,
-        ROW_RADIUS,
-    )
-    .h(px(ROW_HEIGHT))
-    .px(px(ROW_TEXT_INSET))
-    .gap(px(ROW_GAP))
-    .text_size(px(LABEL_SIZE))
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_activate(on_press)
-    .child(label);
-    quick_pick::expose_option(element, option)
-        .when_some(state.trailing, |row, value| {
-            row.child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .max_w(px(DETAIL_MAX_WIDTH))
-                    .overflow_x_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(colors.muted)
-                    .child(SharedString::from(value)),
-            )
-        })
-        .when(state.ticked == Some(true), |row| {
-            row.child(
-                svg()
-                    .relative()
-                    .flex_none()
-                    .size(px(13.))
-                    .path("icons/check.svg")
-                    .text_color(colors.label),
-            )
-        })
+        ),
+    })
+    .when_some(state.trailing, |row, value| {
+        row.child(
+            div()
+                .relative()
+                .flex_none()
+                .max_w(px(DETAIL_MAX_WIDTH))
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(ui.text_muted_color)
+                .child(SharedString::from(value)),
+        )
+    })
+    .when(ticked == Some(true), |row| {
+        row.child(
+            svg()
+                .relative()
+                .flex_none()
+                .size(px(13.))
+                .path("icons/check.svg")
+                .text_color(ui.text_color),
+        )
+    })
 }
 
 fn body_room(has_body: bool) -> f32 {
@@ -351,12 +329,9 @@ fn body_room(has_body: bool) -> f32 {
 }
 
 pub(crate) fn list_height(rows: usize, viewport_height: f32, has_body: bool) -> Pixels {
-    let row = ROW_HEIGHT + ROW_SPACING;
-    let chrome = PROMPT_CHROME + body_room(has_body);
-    let room = (viewport_height - PROMPT_TOP_MARGIN - chrome - PROMPT_BOTTOM_GAP).max(row);
-    px((rows as f32 * row)
-        .min(f32::from(MENU_MAX_HEIGHT))
-        .min(room))
+    let room =
+        viewport_height - PROMPT_TOP_MARGIN - PROMPT_MARGIN - PROMPT_HEADER - body_room(has_body);
+    px(ROW_HEIGHT) * rows.min(compact_pick::whole_rows(px(room), PROMPT_MAX_ROWS)) as f32
 }
 
 impl PaneFlowApp {
@@ -413,12 +388,15 @@ impl PaneFlowApp {
             generation: 0,
             filtering: false,
             scroll: UniformListScrollHandle::new(),
+            pointer: window.mouse_position(),
             return_focus,
         });
         self.prompt_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, cx);
             input.set_value(value, cx);
+            input.settle_caret_trail();
         });
+        self.suggest_prompt_row(cx);
         let focus = self.prompt_input.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
         cx.notify();
@@ -438,6 +416,7 @@ impl PaneFlowApp {
         let spec = shown.prompt.spec.clone();
         if spec.kind == PromptKind::Input {
             shown.rows = Rc::new(input_rows(&spec, &typed));
+            self.suggest_prompt_row(cx);
             cx.notify();
             return;
         }
@@ -458,6 +437,7 @@ impl PaneFlowApp {
                     }
                     shown.filtering = false;
                     shown.rows = Rc::new(rows);
+                    app.suggest_prompt_row(cx);
                     cx.notify();
                 });
             },
@@ -484,7 +464,42 @@ impl PaneFlowApp {
         if let Some(shown) = self.prompts.shown.as_mut() {
             shown.selected = index;
             shown.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            self.suggest_prompt_row(cx);
             cx.notify();
+        }
+    }
+
+    fn selected_prompt_item(&self) -> Option<SharedString> {
+        let shown = self.prompts.shown.as_ref()?;
+        let row = shown.rows.get(shown.selected)?;
+        matches!(row.kind, RowKind::Item(_)).then(|| row.label.clone().into())
+    }
+
+    fn suggest_prompt_row(&mut self, cx: &mut Context<Self>) {
+        let completion = self.selected_prompt_item();
+        self.prompt_input
+            .update(cx, |input, cx| input.set_completion(completion, cx));
+    }
+
+    fn complete_prompt_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(label) = self.selected_prompt_item() {
+            self.prompt_input
+                .update(cx, |input, cx| input.set_value(label, cx));
+        }
+    }
+
+    fn point_at_prompt_row(
+        &mut self,
+        index: usize,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = self.prompts.shown.as_mut() else {
+            return;
+        };
+        let moved = std::mem::replace(&mut shown.pointer, pointer) != pointer;
+        if moved && shown.selected != index {
+            self.select_prompt_row(index, cx);
         }
     }
 
@@ -524,7 +539,7 @@ impl PaneFlowApp {
         }
     }
 
-    fn handle_prompt_key_down(
+    pub(crate) fn handle_prompt_key_down(
         &mut self,
         event: &KeyDownEvent,
         _window: &mut Window,
@@ -538,14 +553,17 @@ impl PaneFlowApp {
         else {
             return;
         };
+        let last = len.saturating_sub(1);
         match event.keystroke.key.as_str() {
             "escape" => self.cancel_prompt(cx),
             "enter" if event.keystroke.modifiers.secondary(cx) => self.confirm_prompt(cx),
             "enter" if selected < len => self.activate_prompt_row(selected, cx),
             "enter" => {}
-            "up" if selected > 0 => self.select_prompt_row(selected - 1, cx),
-            "down" if selected + 1 < len => self.select_prompt_row(selected + 1, cx),
-            "up" | "down" => {}
+            "tab" => self.complete_prompt_row(cx),
+            "up" => self.select_prompt_row(selected.saturating_sub(1), cx),
+            "down" => self.select_prompt_row((selected + 1).min(last), cx),
+            "pageup" => self.select_prompt_row(selected.saturating_sub(PAGE), cx),
+            "pagedown" => self.select_prompt_row((selected + PAGE).min(last), cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -569,6 +587,9 @@ impl PaneFlowApp {
                 cx.stop_propagation();
             }),
         )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            this.point_at_prompt_row(index, event.position, cx);
+        }))
         .into_any_element()
     }
 
@@ -588,7 +609,7 @@ impl PaneFlowApp {
             "prompt-field-clear",
             SharedString::from(title.replace('\n', " ")),
             ui,
-            FilterFieldStyle::palette(),
+            compact_pick::field_style(),
             focused,
             has_query,
             true,
@@ -602,6 +623,7 @@ impl PaneFlowApp {
             }),
         )
         .flex_none()
+        .m(px(FIELD_MARGIN))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&focus, cx);
             cx.stop_propagation();
@@ -610,21 +632,18 @@ impl PaneFlowApp {
             .flex()
             .flex_col()
             .flex_none()
-            .mx(px(FIELD_INSET))
-            .mb(px(FIELD_GAP))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(HEADER_GAP))
-                    .px(px(ROW_TEXT_INSET))
-                    .pb(px(HEADER_BOTTOM))
+                    .px(px(FIELD_MARGIN + ROW_INSET))
+                    .pt(px(HEADER_TOP))
                     .child(
                         div()
                             .id("prompt-question")
                             .max_h(px(QUESTION_MAX_HEIGHT))
                             .overflow_y_scroll()
-                            .text_size(px(LABEL_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui.text_color)
                             .child(SharedString::from(title)),
@@ -635,14 +654,12 @@ impl PaneFlowApp {
                                 .id("prompt-body")
                                 .max_h(px(BODY_MAX_HEIGHT))
                                 .overflow_y_scroll()
-                                .text_size(px(LABEL_SIZE))
                                 .text_color(ui.text_color)
                                 .child(SharedString::from(body)),
                         )
                     })
                     .child(
                         div()
-                            .text_size(px(ORIGIN_SIZE))
                             .text_color(ui.text_muted_color)
                             .overflow_x_hidden()
                             .whitespace_nowrap()
@@ -678,7 +695,7 @@ impl PaneFlowApp {
         let list = div()
             .flex()
             .flex_col()
-            .children(empty.map(|message| quick_pick::empty_notice("prompt-empty", message, ui)))
+            .children(empty.map(|message| compact_pick::notice("prompt-empty", message, ui)))
             .when(!rows.is_empty(), |list| {
                 let items = rows.clone();
                 list.child(
@@ -693,18 +710,9 @@ impl PaneFlowApp {
                                 range
                                     .filter_map(|index| {
                                         let row = items.get(index)?;
-                                        Some(
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .flex_col()
-                                                .pb(px(ROW_SPACING))
-                                                .child(with_rounded_shape(|| {
-                                                    this.render_prompt_row(
-                                                        index, row, shown, ui, cx,
-                                                    )
-                                                })),
-                                        )
+                                        Some(with_rounded_shape(|| {
+                                            this.render_prompt_row(index, row, shown, ui, cx)
+                                        }))
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -721,14 +729,24 @@ impl PaneFlowApp {
             })
             .into_any_element();
         let panel = prompt_group(
+            compact_pick::panel(
+                "prompt",
+                compact_pick::width_within(PROMPT_WIDTH, window.viewport_size(), PROMPT_MARGIN),
+                ui,
+            ),
             &shown.prompt.spec,
             self.prompt_origin_line(&shown.prompt, cx),
         )
-        .occlude()
         .on_key_down(cx.listener(Self::handle_prompt_key_down))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.cancel_prompt(cx)))
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        let panel = quick_pick::shell(panel, px(PROMPT_WIDTH), ui, header, list);
+        .child(header)
+        .child(
+            div()
+                .flex_none()
+                .px(px(LIST_PADDING))
+                .pb(px(LIST_PADDING))
+                .child(list),
+        );
         deferred(
             div()
                 .id("prompt-backdrop")
@@ -740,14 +758,18 @@ impl PaneFlowApp {
                 .items_start()
                 .justify_center()
                 .pt(px(PROMPT_TOP_MARGIN))
-                .child(crate::ui_primitives::menu_reveal("prompt-reveal", panel)),
+                .child(panel),
         )
         .with_priority(7)
         .into_any_element()
     }
 }
 
-pub(crate) fn prompt_group(spec: &PromptSpec, origin: String) -> Stateful<Div> {
+pub(crate) fn prompt_group(
+    panel: Stateful<Div>,
+    spec: &PromptSpec,
+    origin: String,
+) -> Stateful<Div> {
     let description = spec
         .body
         .iter()
@@ -756,8 +778,7 @@ pub(crate) fn prompt_group(spec: &PromptSpec, origin: String) -> Stateful<Div> {
         .filter(|part| !part.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    div()
-        .id("prompt")
+    panel
         .role(Role::Group)
         .aria_label(SharedString::from(one_line(&spec.title)))
         .aria_description(SharedString::from(description))
@@ -836,6 +857,7 @@ mod tests {
             generation: 0,
             filtering: false,
             scroll: UniformListScrollHandle::new(),
+            pointer: Point::default(),
             return_focus: crate::FocusReturn::default(),
         };
         shown
@@ -912,7 +934,11 @@ mod tests {
             answer_for(&spec, &rows[1].kind, "", &[false, false]),
             Some(PromptAnswer::Text("deny".into()))
         );
-        let group = exposed(&prompt_group(&spec, "Asked by an agent in gsh".into()));
+        let group = exposed(&prompt_group(
+            div().id("prompt"),
+            &spec,
+            "Asked by an agent in gsh".into(),
+        ));
         assert_eq!(group.role(), Role::Group);
         assert_eq!(group.label(), Some(spec.title.as_str()));
         assert_eq!(
@@ -953,7 +979,7 @@ mod tests {
         assert_eq!(nodes[0].toggled(), Some(gpui::accesskit::Toggled::True));
         assert_eq!(nodes[1].description(), Some("2 selected"));
         assert_eq!(nodes[1].toggled(), None);
-        let empty = exposed(&quick_pick::empty_notice(
+        let empty = exposed(&compact_pick::notice(
             "prompt-empty",
             NO_MATCHING_ITEM,
             crate::theme::active_palette(),
@@ -1072,21 +1098,24 @@ mod tests {
 
     #[test]
     fn the_list_never_runs_past_the_bottom_of_the_smallest_window() {
-        let row = ROW_HEIGHT + ROW_SPACING;
-        assert_eq!(list_height(3, 1000., false), px(3. * row));
-        assert_eq!(list_height(2_000, 1000., false), MENU_MAX_HEIGHT);
+        let chrome = PROMPT_TOP_MARGIN + PROMPT_HEADER + compact_pick::CHROME_HEIGHT;
+        assert_eq!(list_height(3, 1000., false), px(3. * ROW_HEIGHT));
+        assert_eq!(
+            list_height(2_000, 1000., false),
+            px(PROMPT_MAX_ROWS as f32 * ROW_HEIGHT)
+        );
         let short = f32::from(list_height(2_000, 500., false));
-        assert!(short + PROMPT_TOP_MARGIN + PROMPT_CHROME <= 500.);
+        assert!(short + chrome <= 500.);
         assert_eq!(
             list_height(2_000, 100., false),
-            px(row),
+            px(ROW_HEIGHT),
             "one row stays reachable"
         );
         let with_body = f32::from(list_height(3, 500., true));
-        assert!(with_body + PROMPT_TOP_MARGIN + PROMPT_CHROME + body_room(true) <= 500.);
+        assert!(with_body + chrome + body_room(true) <= 500.);
         assert_eq!(
             list_height(3, 500., true),
-            px(3. * row),
+            px(3. * ROW_HEIGHT),
             "a permission's three choices still fit the smallest window under its input"
         );
     }

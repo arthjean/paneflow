@@ -6,6 +6,7 @@ pub(crate) enum SettingsSection {
     Appearance,
     Shortcuts,
     Terminal,
+    Shells,
     Editor,
     Agents,
     Usage,
@@ -90,6 +91,7 @@ pub(crate) enum GeneralDropdown {
     Editor,
     Shell,
     OnQuit,
+    TaskbarCorner,
     InterfaceStyle,
     BackgroundStyle,
     Appearance,
@@ -144,6 +146,11 @@ impl TabKey {
 #[derive(Clone, Copy)]
 pub(crate) struct TabContextMenu {
     pub(crate) tab: TabKey,
+    pub(crate) position: Point<Pixels>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaneButtonsMenu {
     pub(crate) position: Point<Pixels>,
 }
 

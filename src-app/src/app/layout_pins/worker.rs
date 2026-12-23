@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Focusable, TestAppContext};
+use gpui::{AppContext as _, Context, Focusable as _, TestAppContext};
 use paneflow_host::{HostClient, protocol::ClientHello};
 use paneflow_layout::{Node, Op, Snapshot};
 use serde_json::{Value, json};
@@ -226,10 +226,7 @@ fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
     loop {
         pump(rig, "the window settling with the server", settled);
         let window = window_snapshot(rig).state;
-        let mut server = server_view(home).state;
-        for workspace in &mut server.workspaces {
-            workspace.detached.clear();
-        }
+        let server = server_view(home).state;
         if window.workspaces == server.workspaces
             && window.active_workspace == server.active_workspace
         {
@@ -246,19 +243,6 @@ fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
 fn attach(rig: &mut Rig<'_>) {
     rig.act(|app, _, cx| app.start_layout_client(cx));
     pump(rig, "the window attaching", settled);
-}
-
-fn wait_for_detached_inventory(rig: &mut Rig<'_>) -> u64 {
-    let workspace = rig.act(|app, _, cx| {
-        let _ = app.render_local_detached(cx);
-        app.layout_workspace_id(app.active_workspace().expect("a shown workspace").id)
-            .expect("the server assigned the workspace id")
-            .get()
-    });
-    pump(rig, "the detached inventory arriving", |app| {
-        app.layout.sync.can_detach(workspace)
-    });
-    workspace
 }
 
 fn finish(rig: &mut Rig<'_>, server: Running) {
@@ -2014,19 +1998,13 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
             .and_then(|root| root.first_leaf())
             .expect("beta's only pane")
     });
-    wait_for_detached_inventory(&mut rig);
     let sent = changes_sent(&mut rig).len();
-    rig.act(|app, window, cx| app.toggle_detached_pane(pane, window, cx));
-    assert!(
-        rig.cx
-            .update(|_, cx| rig.app.read(cx).unsaved_dialog.is_some())
-    );
+    rig.act(|app, _, cx| app.toggle_floating_pane(&pane, cx));
     assert_eq!(
         changes_since(&mut rig, sent),
         NO_CHANGE,
-        "the last pane waits for the user's decision before submitting a detach"
+        "the only pane of a tab stays tiled"
     );
-    rig.act(|app, window, cx| app.close_unsaved_dialog(window, cx));
 
     let refused = call_as_script(&home, "workspace.close", json!({"index": beta}))
         .expect_err("closing beta from a script would lose the unsaved draft");
@@ -2187,104 +2165,138 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
 }
 
 #[gpui::test]
-fn pin_a_confirmed_detach_clears_zoom_and_focuses_the_remaining_pane(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_a_confirmed_detach_clears_zoom_and_focuses_the_remaining_pane)
-    {
+fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock,
+    ) {
         return;
     }
     let mut rig = Rig::mount_rendered(cx);
     let home = paneflow_home::paneflow_home().expect("the isolated home");
     let server = open_alpha(&home);
     attach(&mut rig);
-    let workspace = wait_for_detached_inventory(&mut rig);
     rig.focus("a");
     split(&mut rig);
     assert_converged(&mut rig, &home);
-    let ws = rig
-        .cx
-        .update(|_, cx| rig.app.read(cx).shown_workspace_idx())
-        .expect("a shown workspace");
-    assert_eq!(rig.shape(ws, 0), "V(0.500 a, 0.500 b)");
-    let windows = rig.cx.update(|_, cx| cx.windows().len());
+    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
     let a = rig.pane("a");
     rig.focus("a");
     rig.act(|app, window, cx| app.handle_toggle_zoom(&ToggleZoom, window, cx));
     pump(&mut rig, "a being zoomed", |app| {
         app.active_workspace().is_some_and(|ws| ws.is_zoomed())
     });
-    rig.act(|app, window, cx| app.toggle_detached_pane(a, window, cx));
-    pump(&mut rig, "the zoom clearing", |app| {
-        app.active_workspace().is_some_and(|ws| !ws.is_zoomed())
+    rig.act(|app, _, cx| app.toggle_floating_pane(&a, cx));
+    pump(&mut rig, "the pane floating", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| !ws.is_zoomed() && ws.active_tab().visible_layers().count() == 1)
     });
     assert_converged(&mut rig, &home);
-    assert_eq!(rig.shape(ws, 0), "b");
-    assert_eq!(rig.focused().as_deref(), Some("b"));
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
-    let b_surface = rig.surface_id("b");
-    assert_eq!(
-        rig.cx.update(|_, cx| {
-            rig.app
-                .read(cx)
-                .viewed_terminals(true, cx)
-                .iter()
-                .map(|terminal| terminal.read(cx).surface_id())
-                .collect::<Vec<_>>()
-        }),
-        [b_surface],
-    );
-    let b = rig.pane("b");
-    rig.act(|app, window, cx| app.toggle_detached_pane(b, window, cx));
-    pump(&mut rig, "the last pane leaving its tab", |app| {
-        shown_panes(app) == 0
-    });
-    assert_converged(&mut rig, &home);
-    assert!(server_view(&home).state.workspaces[0].tabs.is_empty());
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
-    pump(&mut rig, "both panes appearing in the inventory", |app| {
-        app.layout
-            .sync
-            .detached_inventory(workspace)
-            .is_some_and(|inventory| inventory.panes.len() == 2)
-    });
-    let detached_pane = rig
-        .act(|app, _, _| app.layout.sync.detached_inventory(workspace).unwrap().panes[0].pane_id);
-    let click = |rig: &mut Rig<'_>, selector: &'static str| {
-        rig.act(|_, window, _| window.refresh());
-        let button = rig
-            .cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is painted"));
-        rig.cx
-            .simulate_click(button.center(), gpui::Modifiers::none());
-        rig.cx.run_until_parked();
-    };
-    click(&mut rig, "detached-panes-toggle");
-    click(&mut rig, "detached-panes-new-tab");
-    pump(&mut rig, "a new pane in the empty workspace", |app| {
-        shown_panes(app) == 1
-    });
-    assert_converged(&mut rig, &home);
-    assert_eq!(server_view(&home).state.workspaces[0].tabs.len(), 1);
-    let target = rig.act(|app, window, cx| {
-        let target = app
-            .nav_root()
-            .and_then(|root| root.first_leaf())
-            .expect("one placed pane");
-        target.read(cx).focus_handle(cx).focus(window, cx);
-        target
-    });
-    let place: &'static str =
-        Box::leak(format!("detached-pane-{detached_pane}-place").into_boxed_str());
-    click(&mut rig, place);
-    pump(&mut rig, "the inventory placing the pane", |app| {
-        shown_panes(app) == 2
-    });
-    assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "b");
+    assert_eq!(rig.focused().as_deref(), Some("a"));
+
+    let layer = server_view(&home).state.workspaces[0].tabs[0].floating[0].clone();
+    let frame: &'static str = Box::leak(format!("floating-window-{}", layer.id.0).into_boxed_str());
+    std::thread::sleep(Duration::from_millis(250));
+    rig.act(|_, window, _| window.refresh());
+    let before = rig.cx.debug_bounds(frame).expect("the window is painted");
+    let grab = before.origin + gpui::point(before.size.width / 2., gpui::px(14.));
+    let by = gpui::point(gpui::px(60.), gpui::px(40.));
+    let none = gpui::Modifiers::none();
+    rig.cx
+        .simulate_mouse_down(grab, gpui::MouseButton::Left, none);
+    rig.cx
+        .simulate_mouse_move(grab + by, gpui::MouseButton::Left, none);
+    let during = rig.cx.debug_bounds(frame).expect("the dragged window");
+    assert_eq!(during.size, before.size);
     assert!(
-        rig.cx
-            .update(|window, cx| target.read(cx).focus_handle(cx).is_focused(window))
+        (during.origin.x - before.origin.x - by.x).abs() < gpui::px(1.)
+            && (during.origin.y - before.origin.y - by.y).abs() < gpui::px(1.),
+        "the window follows the pointer: {before:?} {during:?}"
     );
-    assert_eq!(rig.cx.update(|_, cx| cx.windows().len()), windows);
+    rig.cx
+        .simulate_mouse_up(grab + by, gpui::MouseButton::Left, none);
+    assert_converged(&mut rig, &home);
+    let moved = server_view(&home).state.workspaces[0].tabs[0].floating[0].bounds;
+    assert!(
+        moved.x > layer.bounds.x && moved.y > layer.bounds.y,
+        "the server keeps the place: {:?} {moved:?}",
+        layer.bounds
+    );
+
+    rig.act(|app, _, cx| app.minimize_layer_of(&a, cx));
+    pump(&mut rig, "the window minimizing", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| ws.active_tab().visible_layers().count() == 0)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.focused().as_deref(), Some("b"));
+    rig.act(|_, window, _| window.refresh());
+    let capsule: &'static str =
+        Box::leak(format!("floating-capsule-{}", layer.id.0).into_boxed_str());
+    let at = rig.cx.debug_bounds(capsule).expect("the capsule").center();
+    rig.cx.simulate_click(at, none);
+    pump(&mut rig, "the window coming back", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| ws.active_tab().visible_layers().count() == 1)
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.focused().as_deref(), Some("a"));
+
+    rig.act(|app, _, cx| app.toggle_floating_pane(&a, cx));
+    pump(&mut rig, "the pane docking", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| ws.active_tab().floating.is_empty())
+    });
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.shape(0, 0), "V(0.500 b, 0.500 a)");
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_a_tab_added_to_a_floating_pane_keeps_the_focus_in_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_tab_added_to_a_floating_pane_keeps_the_focus_in_it) {
+        return;
+    }
+    let mut rig = Rig::mount_rendered(cx);
+    rig.cx.update(|window, _| window.activate_window());
+    rig.act(|_, window, cx| {
+        cx.on_focus_lost(window, |app, window, cx| app.handle_focus_lost(window, cx))
+            .detach();
+    });
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    let b = rig.pane("b");
+    rig.act(|app, _, cx| app.toggle_floating_pane(&b, cx));
+    pump(&mut rig, "the pane floating", |app| {
+        app.active_workspace()
+            .is_some_and(|ws| ws.active_tab().visible_layers().count() == 1)
+    });
+    assert_converged(&mut rig, &home);
+    rig.act(|_, window, _| window.refresh());
+    rig.act(|_, window, cx| b.read(cx).focus_handle(cx).focus(window, cx));
+    rig.act(|_, window, _| window.refresh());
+
+    rig.act(|_, _, cx| b.update(cx, |_, cx| cx.emit(crate::pane::PaneEvent::NewTab)));
+    let deadline = Instant::now() + PATIENCE;
+    while rig.act(|_, _, cx| b.read(cx).terminals().count()) < 2 {
+        assert!(Instant::now() < deadline, "the tab never opened");
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..3 {
+        rig.act(|_, window, _| window.refresh());
+        assert_converged(&mut rig, &home);
+    }
+    assert!(
+        rig.act(|_, window, cx| b.read(cx).focus_handle(cx).is_focused(window)),
+        "the new tab of the floating pane has the keyboard"
+    );
     finish(&mut rig, server);
 }
 

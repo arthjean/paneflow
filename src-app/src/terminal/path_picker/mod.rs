@@ -1,57 +1,55 @@
-mod catalog;
+mod folder;
 mod fuzzy;
-mod history;
-mod index;
-mod listing;
 pub(crate) mod project_files;
+mod rank;
 mod render;
-mod search;
+mod word;
 pub(in crate::terminal) mod wsl;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    Pixels, Subscription, UniformListScrollHandle, Window,
+    Keystroke, Pixels, Point, Subscription, Task, UniformListScrollHandle, Window,
 };
 
 use crate::app::diff_dock::code::spawn_blocking_then;
 use crate::terminal::types::ShellQuoting;
+use crate::ui_primitives::compact_pick::PAGE;
 use crate::widgets::text_input::TextInput;
-use catalog::{Discovery, Shared};
-use index::{GLOBAL_CAP, LOCAL_CAP};
-use listing::{Cancel, Listing, Query, Recent, Request, Row, Status};
-use wsl::WslRoots;
+use folder::{Folder, Listing, Places, Row, Status, Typed};
+pub(crate) use word::Insertion;
+use word::Word;
+
+const LOADING_GRACE: Duration = Duration::from_millis(150);
 
 pub(crate) enum PathPickerEvent {
-    Picked(String),
+    Picked(Insertion),
+    Refused,
     Dismissed { refocus: bool },
 }
 
 pub(crate) struct PathPicker {
     input: Entity<TextInput>,
-    base: Option<PathBuf>,
-    home: Option<PathBuf>,
-    wsl: Option<Arc<WslRoots>>,
-    located: bool,
-    scoped: bool,
+    places: Option<Places>,
     quoting: ShellQuoting,
     anchor: Bounds<Pixels>,
-    catalog: Shared,
-    sealed: Arc<[PathBuf]>,
-    recents: Arc<[Recent]>,
-    walks_cancelled: Arc<AtomicBool>,
-    navigation: Option<(PathBuf, Arc<AtomicBool>)>,
-    generation: Arc<AtomicU64>,
+    word: Word,
+    typed: String,
+    opened: bool,
+    folders: HashMap<PathBuf, Option<Folder>>,
     listing: Listing,
+    outdated: bool,
+    grace: Option<Task<()>>,
     query: String,
     selected: usize,
+    pointer: Option<Point<Pixels>>,
     above: bool,
     reveal_selected: bool,
     scroll: UniformListScrollHandle,
+    _opening: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -66,29 +64,24 @@ impl Focusable for PathPicker {
 impl PathPicker {
     pub(crate) fn new(
         cwd: Option<String>,
+        line: &str,
         quoting: ShellQuoting,
         anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_catalog(cwd, quoting, anchor, catalog::machine(), window, cx)
-    }
-
-    fn with_catalog(
-        cwd: Option<String>,
-        quoting: ShellQuoting,
-        anchor: Bounds<Pixels>,
-        catalog: Shared,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let input = cx.new(|cx| TextInput::new("", "", cx).with_accessible_name("Filter paths"));
+        let input = cx.new(|cx| {
+            TextInput::new("", "Path", cx)
+                .with_accessible_name("Path")
+                .with_caret_trail()
+        });
         let focus = input.read(cx).focus_handle.clone();
         let subscriptions = [
             cx.observe(&input, |picker, input, cx| {
                 let query = input.read(cx).value();
                 if query != picker.query {
                     picker.query = query;
+                    picker.selected = 0;
                     picker.refresh(cx);
                 }
             }),
@@ -96,30 +89,29 @@ impl PathPicker {
                 cx.emit(PathPickerEvent::Dismissed { refocus: false });
             }),
         ];
-        catalog::lock(&catalog).opened();
-        #[cfg(not(test))]
-        release_when_idle(&catalog, cx);
+        let opening = cx.spawn(async move |picker, cx| {
+            cx.background_executor().timer(LOADING_GRACE).await;
+            let _ = picker.update(cx, |picker, cx| picker.open(cx));
+        });
         let mut picker = Self {
             input,
-            base: None,
-            home: None,
-            wsl: None,
-            located: false,
-            scoped: false,
+            places: None,
             quoting,
             anchor,
-            catalog,
-            sealed: Arc::from([]),
-            recents: Arc::from([]),
-            walks_cancelled: Arc::new(AtomicBool::new(false)),
-            navigation: None,
-            generation: Arc::new(AtomicU64::new(0)),
-            listing: Listing::Status(Status::Indexing),
+            word: Word::ending(line, quoting),
+            typed: String::new(),
+            opened: false,
+            folders: HashMap::new(),
+            listing: Listing::Status(Status::Loading),
+            outdated: false,
+            grace: None,
             query: String::new(),
             selected: 0,
+            pointer: None,
             above: false,
             reveal_selected: false,
             scroll: UniformListScrollHandle::new(),
+            _opening: opening,
             _subscriptions: subscriptions,
         };
         if quoting == ShellQuoting::Wsl {
@@ -130,50 +122,168 @@ impl PathPicker {
                     _ => Some(PathBuf::from(cwd)),
                 });
                 let home = roots.as_ref().map(|roots| roots.home());
-                picker.locate(base, home, roots, cx);
+                picker.locate(
+                    Places {
+                        base,
+                        home,
+                        wsl: roots,
+                    },
+                    cx,
+                );
             });
         } else {
-            picker.locate(cwd.map(PathBuf::from), dirs::home_dir(), None, cx);
+            picker.locate(
+                Places {
+                    base: cwd.map(PathBuf::from),
+                    home: dirs::home_dir(),
+                    wsl: None,
+                },
+                cx,
+            );
         }
         picker
     }
 
-    fn locate(
-        &mut self,
-        base: Option<PathBuf>,
-        home: Option<PathBuf>,
-        wsl: Option<Arc<WslRoots>>,
-        cx: &mut Context<Self>,
-    ) {
-        let placeholder = listing::placeholder(base.as_deref(), home.as_deref(), wsl.as_deref());
-        self.input
-            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-        let mut homes: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
-        if let Some(home) = home.as_ref().filter(|home| !homes.contains(home)) {
-            homes.push(home.clone());
+    fn locate(&mut self, places: Places, cx: &mut Context<Self>) {
+        let base = places.resolve("");
+        self.places = Some(places);
+        if let Some(base) = base {
+            self.load(base, cx);
         }
-        self.sealed = homes
-            .iter()
-            .flat_map(|home| index::platform_data_dirs(home))
-            .collect();
-        self.base = base;
-        self.home = home;
-        self.wsl = wsl;
-        self.located = true;
-        if let Some(base) = self.base.clone() {
-            self.visit(base, self.walks_cancelled.clone(), cx);
+        self.settle(cx);
+    }
+
+    fn load(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.folders.contains_key(&folder) {
+            return;
         }
-        let catalog = self.catalog.clone();
+        self.folders.insert(folder.clone(), None);
         spawn_blocking_then(
             cx,
-            move || discover(&catalog, &homes),
-            |picker: &mut Self, recents, cx| {
-                picker.recents = recents.into();
-                picker.scoped = true;
-                picker.refresh(cx);
-                picker.load_globals(cx);
+            move || (folder::read(&folder), folder),
+            |picker: &mut Self, (read, folder), cx| {
+                picker.folders.insert(folder, Some(read));
+                picker.settle(cx);
             },
         );
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.show_placeholder(cx);
+        if !self.opened {
+            self.adopt_word(cx);
+        }
+        self.refresh(cx);
+    }
+
+    fn show_placeholder(&mut self, cx: &mut Context<Self>) {
+        let Some(places) = &self.places else {
+            return;
+        };
+        let readable = places
+            .resolve("")
+            .is_some_and(|base| matches!(self.folders.get(&base), Some(Some(Ok(_)))));
+        if readable && let Some(placeholder) = places.placeholder(self.quoting) {
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
+    }
+
+    fn adopt_word(&mut self, cx: &mut Context<Self>) {
+        let Some(places) = &self.places else {
+            return;
+        };
+        let typed = Typed::new(&self.word.plain);
+        let Some(folder) = places.resolve(typed.folder) else {
+            self.open(cx);
+            return;
+        };
+        let known = match self.folders.get(&folder) {
+            None => {
+                self.load(folder, cx);
+                return;
+            }
+            Some(None) => return,
+            Some(Some(read)) => read
+                .as_ref()
+                .is_ok_and(|entries| folder::offers(entries, typed.name)),
+        };
+        let untouched = self.input.read(cx).value().is_empty();
+        if known && untouched && !self.word.plain.is_empty() {
+            let word = std::mem::take(&mut self.word);
+            self.typed = word.raw;
+            self.query = word.plain.clone();
+            self.input.update(cx, |input, cx| {
+                input.set_value(word.plain, cx);
+                input.settle_caret_trail();
+            });
+        }
+        self.open(cx);
+    }
+
+    fn open(&mut self, cx: &mut Context<Self>) {
+        if !self.opened {
+            self.opened = true;
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(places) = &self.places else {
+            return;
+        };
+        let typed = Typed::new(&self.query);
+        let Some(folder) = places.resolve(typed.folder) else {
+            self.show(Listing::Status(Status::Unavailable), cx);
+            return;
+        };
+        let listing = match self.folders.get(&folder) {
+            Some(Some(Ok(entries))) => folder::list(entries, typed, self.quoting),
+            Some(Some(Err(failure))) => Listing::Status(Status::Failed(failure.clone())),
+            loading => {
+                if loading.is_none() {
+                    self.load(folder, cx);
+                }
+                self.wait_for_the_folder(cx);
+                return;
+            }
+        };
+        self.show(listing, cx);
+    }
+
+    fn show(&mut self, listing: Listing, cx: &mut Context<Self>) {
+        self.listing = listing;
+        self.outdated = false;
+        self.grace = None;
+        self.selected = self.selected.min(self.rows().len().saturating_sub(1));
+        self.reveal_selected = true;
+        self.suggest(cx);
+        cx.notify();
+    }
+
+    fn wait_for_the_folder(&mut self, cx: &mut Context<Self>) {
+        self.outdated = true;
+        if self.grace.is_none() {
+            self.grace = Some(cx.spawn(async move |picker, cx| {
+                cx.background_executor().timer(LOADING_GRACE).await;
+                let _ = picker.update(cx, |picker, cx| {
+                    picker.listing = Listing::Status(Status::Loading);
+                    picker.suggest(cx);
+                    cx.notify();
+                });
+            }));
+        }
+        self.reveal_selected = true;
+        cx.notify();
+    }
+
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let completion = self
+            .rows()
+            .get(self.selected)
+            .map(|row| row.value.clone().into());
+        self.input
+            .update(cx, |input, cx| input.set_completion(completion, cx));
     }
 
     fn rows(&self) -> &[Row] {
@@ -183,276 +293,109 @@ impl PathPicker {
         }
     }
 
-    fn navigate_into(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        if let Some((current, cancelled)) = &self.navigation {
-            if index::same_path(current, &dir) && !cancelled.load(Ordering::Relaxed) {
-                return;
-            }
-            cancelled.store(true, Ordering::Relaxed);
-        }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.navigation = Some((dir.clone(), cancelled.clone()));
-        self.visit(dir, cancelled, cx);
-    }
-
-    fn visit(&mut self, root: PathBuf, cancelled: Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if !catalog::lock(&self.catalog).begin_visit(&root, &cancelled) {
-            return;
-        }
-        let catalog = self.catalog.clone();
-        let sealed = self.sealed.clone();
-        spawn_blocking_then(
-            cx,
-            move || {
-                let index = index::walk(&root, LOCAL_CAP, &sealed, &cancelled);
-                catalog::lock(&catalog).finish_visit(&root, &cancelled, index);
-            },
-            |picker: &mut Self, (), cx| picker.refresh_in_background(cx),
-        );
-    }
-
-    fn load_globals(&mut self, cx: &mut Context<Self>) {
-        let store = {
-            let mut catalog = catalog::lock(&self.catalog);
-            if catalog.begin_disk_read() {
-                catalog.store()
-            } else {
-                None
-            }
-        };
-        let Some(store) = store else {
-            self.walk_globals(cx);
-            return;
-        };
-        let catalog = self.catalog.clone();
-        spawn_blocking_then(
-            cx,
-            move || {
-                let indexes = catalog::read_store(&store);
-                catalog::lock(&catalog).finish_disk_read(indexes);
-            },
-            |picker: &mut Self, (), cx| {
-                picker.refresh_in_background(cx);
-                picker.walk_globals(cx);
-            },
-        );
-    }
-
-    fn walk_globals(&mut self, cx: &mut Context<Self>) {
-        let walk = Arc::new(AtomicBool::new(false));
-        let (root, store) = {
-            let mut catalog = catalog::lock(&self.catalog);
-            let Some(root) = catalog.next_stale(SystemTime::now(), &walk) else {
-                return;
-            };
-            (root, catalog.store())
-        };
-        let catalog = self.catalog.clone();
-        let sealed = self.sealed.clone();
-        spawn_blocking_then(
-            cx,
-            move || {
-                let index = index::walk(&root, GLOBAL_CAP, &sealed, &walk);
-                let persisted = catalog::lock(&catalog).finish_global(&root, &walk, index);
-                if let Some(store) = store {
-                    catalog::write_store(&store, &persisted);
-                }
-            },
-            |picker: &mut Self, (), cx| {
-                picker.refresh_in_background(cx);
-                picker.walk_globals(cx);
-            },
-        );
-    }
-
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.recompute(false, cx);
-    }
-
-    fn refresh_in_background(&mut self, cx: &mut Context<Self>) {
-        if listing::parse(&self.query) != Query::Browse {
-            self.recompute(true, cx);
-        }
-    }
-
-    fn recompute(&mut self, keep_selection: bool, cx: &mut Context<Self>) {
-        if !self.located || !self.scoped {
-            return;
-        }
-        let mine = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let snapshot = catalog::lock(&self.catalog).snapshot(self.base.as_deref());
-        let request = Request {
-            query: self.query.clone(),
-            base: self.base.clone(),
-            home: self.home.clone(),
-            wsl: self.wsl.clone(),
-            local: snapshot.local,
-            globals: snapshot.globals,
-            visited: snapshot.visited,
-            recents: self.recents.clone(),
-            pending: snapshot.pending,
-        };
-        let cancel = Cancel::new(self.generation.clone(), mine);
-        spawn_blocking_then(
-            cx,
-            move || listing::compute(&request, &cancel),
-            move |picker: &mut Self, outcome, cx| {
-                if picker.generation.load(Ordering::Relaxed) != mine {
-                    return;
-                }
-                let Some(outcome) = outcome else {
-                    return;
-                };
-                let kept = keep_selection
-                    .then(|| {
-                        picker
-                            .rows()
-                            .get(picker.selected)
-                            .map(|row| row.path.clone())
-                    })
-                    .flatten();
-                picker.listing = outcome.listing;
-                picker.selected = kept
-                    .and_then(|path| picker.rows().iter().position(|row| row.path == path))
-                    .unwrap_or(0);
-                picker.reveal_selected = true;
-                cx.notify();
-                if let Some(dir) = outcome.walk {
-                    picker.navigate_into(dir, cx);
-                }
-            },
-        );
-    }
-
-    fn step(&mut self, away_from_field: bool, cx: &mut Context<Self>) {
-        let last = self.rows().len().saturating_sub(1);
-        let next = if away_from_field {
-            (self.selected + 1).min(last)
-        } else {
-            self.selected.saturating_sub(1)
-        };
-        if next != self.selected {
-            self.selected = next;
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        let index = index.min(self.rows().len().saturating_sub(1));
+        if index != self.selected {
+            self.selected = index;
             self.reveal_selected = true;
+            self.suggest(cx);
             cx.notify();
         }
     }
 
-    fn complete(&mut self, cx: &mut Context<Self>) {
-        let Some(completion) = self
-            .rows()
-            .get(self.selected)
-            .map(|row| row.completion.clone())
-        else {
-            return;
+    fn step(&mut self, rows: usize, away_from_field: bool, cx: &mut Context<Self>) {
+        let next = if away_from_field {
+            self.selected.saturating_add(rows)
+        } else {
+            self.selected.saturating_sub(rows)
         };
-        self.input
-            .update(cx, |input, cx| input.set_value(completion, cx));
+        self.select(next, cx);
     }
 
-    fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows().get(index) else {
+    fn point_at(&mut self, index: usize, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.pointer.replace(pointer) != Some(pointer) {
+            self.select(index, cx);
+        }
+    }
+
+    fn current(&self, index: usize) -> Option<&Row> {
+        self.rows().get(index).filter(|_| !self.outdated)
+    }
+
+    fn complete(&mut self, cx: &mut Context<Self>) {
+        if let Some(value) = self.current(self.selected).map(|row| row.value.clone()) {
+            self.input
+                .update(cx, |input, cx| input.set_value(value, cx));
+        }
+    }
+
+    fn accept(&mut self, index: usize, cx: &mut Context<Self>) {
+        let value = match self.current(index) {
+            Some(row) => row.value.as_str(),
+            None if !self.query.is_empty() => self.query.as_str(),
+            None => return,
+        };
+        let Some(places) = &self.places else {
             return;
         };
-        let Some(text) = listing::insertion_text(
-            &row.path,
-            self.base.as_deref(),
-            self.quoting,
-            self.wsl.as_deref(),
-        ) else {
-            return;
-        };
-        let path = row.path.clone();
-        spawn_blocking_then(cx, move || history::record(path), |_: &mut Self, (), _| {});
-        cx.emit(PathPickerEvent::Picked(text));
+        cx.emit(
+            match word::insertion(value, &self.typed, self.quoting, places) {
+                Ok(insertion) => PathPickerEvent::Picked(insertion),
+                Err(word::HasControlCharacters) => PathPickerEvent::Refused,
+            },
+        );
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if is_own_shortcut(&event.keystroke, cx) {
+            cx.emit(PathPickerEvent::Dismissed { refocus: true });
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(PathPickerEvent::Dismissed { refocus: true }),
-            "enter" => self.pick(self.selected, cx),
+            "enter" => self.accept(self.selected, cx),
             "tab" => self.complete(cx),
-            "up" => self.step(self.above, cx),
-            "down" => self.step(!self.above, cx),
+            "up" => self.step(1, self.above, cx),
+            "down" => self.step(1, !self.above, cx),
+            "pageup" => self.step(PAGE, self.above, cx),
+            "pagedown" => self.step(PAGE, !self.above, cx),
             _ => return,
         }
         cx.stop_propagation();
     }
 }
 
-impl Drop for PathPicker {
-    fn drop(&mut self) {
-        self.walks_cancelled.store(true, Ordering::Relaxed);
-        if let Some((_, cancelled)) = &self.navigation {
-            cancelled.store(true, Ordering::Relaxed);
-        }
-        catalog::lock(&self.catalog).closed();
-    }
-}
-
-fn discover(catalog: &Shared, homes: &[PathBuf]) -> Vec<Recent> {
-    let discovery = catalog::lock(catalog).discovery();
-    let (roots, recents) = match discovery {
-        Discovery::Machine => {
-            let projects: Vec<PathBuf> = crate::app::recents::load()
-                .into_iter()
-                .map(|workspace| workspace.path)
-                .collect();
-            let extra: Vec<PathBuf> = paneflow_home::worktrees_dir().into_iter().collect();
-            (
-                catalog::global_roots(homes, &projects, &extra, &std::env::temp_dir()),
-                history::recent(),
-            )
-        }
-        Discovery::Fixed(roots) => (roots, Vec::new()),
-    };
-    catalog::lock(catalog).set_roots(roots);
-    listing::existing_recents(recents)
-}
-
-#[cfg(not(test))]
-fn release_when_idle(catalog: &Shared, cx: &mut Context<PathPicker>) {
-    const PERIOD: std::time::Duration = std::time::Duration::from_secs(60);
-    if !catalog::lock(catalog).claim_janitor() {
-        return;
-    }
-    let catalog = catalog.clone();
-    cx.background_spawn(async move {
-        loop {
-            smol::Timer::after(PERIOD).await;
-            if catalog::lock(&catalog)
-                .release_if_idle(catalog::IDLE_RELEASE, std::time::Instant::now())
-            {
-                break;
-            }
-        }
-    })
-    .detach();
+fn is_own_shortcut(keystroke: &Keystroke, cx: &App) -> bool {
+    cx.key_bindings()
+        .borrow()
+        .bindings_for_action(&crate::InsertPath)
+        .any(|binding| binding.match_keystrokes(std::slice::from_ref(keystroke)) == Some(false))
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::path::MAIN_SEPARATOR;
+    use std::path::Path;
     use std::rc::Rc;
-    use std::sync::Mutex;
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, point, px};
 
     use super::*;
-    use catalog::Catalog;
 
-    fn open(
-        cx: &mut TestAppContext,
-        base: PathBuf,
-        catalog: Shared,
-    ) -> (Entity<PathPicker>, &mut VisualTestContext) {
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        base: &Path,
+        line: &str,
+    ) -> (Entity<PathPicker>, &'a mut VisualTestContext) {
+        let cwd = Some(base.to_string_lossy().into_owned());
+        let line = line.to_owned();
         let (picker, cx) = cx.add_window_view(|window, cx| {
-            PathPicker::with_catalog(
-                Some(base.to_string_lossy().into_owned()),
+            PathPicker::new(
+                cwd,
+                &line,
                 ShellQuoting::Posix,
                 Bounds::default(),
-                catalog,
                 window,
                 cx,
             )
@@ -465,101 +408,168 @@ mod tests {
         (picker, cx)
     }
 
-    fn isolated(roots: Vec<PathBuf>, store: Option<PathBuf>) -> Shared {
-        Arc::new(Mutex::new(Catalog::new(Discovery::Fixed(roots), store)))
-    }
-
-    #[gpui::test]
-    fn tab_completes_the_selected_folder_and_browses_into_it(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join("src")).expect("src");
-        std::fs::write(dir.path().join("src").join("main.rs"), b"").expect("main.rs");
-        let (picker, cx) = open(cx, dir.path().to_path_buf(), isolated(Vec::new(), None));
-
-        cx.simulate_input("sr");
-        cx.run_until_parked();
-        picker.read_with(cx, |picker, _| {
-            assert_eq!(picker.rows()[0].label, "src");
-        });
-
-        cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
-        picker.read_with(cx, |picker, _| {
-            assert_eq!(picker.query, format!("src{MAIN_SEPARATOR}"));
-            let labels: Vec<&str> = picker.rows().iter().map(|row| row.label.as_str()).collect();
-            assert_eq!(labels, [format!("src{MAIN_SEPARATOR}main.rs")]);
-        });
-    }
-
-    #[gpui::test]
-    fn arrows_move_the_selection_and_escape_asks_to_refocus_the_terminal(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("a.txt"), b"").expect("a.txt");
-        std::fs::write(dir.path().join("b.txt"), b"").expect("b.txt");
-        let (picker, cx) = open(cx, dir.path().to_path_buf(), isolated(Vec::new(), None));
-        let dismissed = Rc::new(RefCell::new(Vec::new()));
-        let sink = dismissed.clone();
+    fn insertions(
+        picker: &Entity<PathPicker>,
+        cx: &mut VisualTestContext,
+    ) -> Rc<RefCell<Vec<Insertion>>> {
+        let inserted = Rc::new(RefCell::new(Vec::new()));
+        let sink = inserted.clone();
         cx.update(|_, cx| {
-            cx.subscribe(&picker, move |_, event: &PathPickerEvent, _| {
-                if let PathPickerEvent::Dismissed { refocus } = event {
-                    sink.borrow_mut().push(*refocus);
+            cx.subscribe(picker, move |_, event: &PathPickerEvent, _| {
+                if let PathPickerEvent::Picked(insertion) = event {
+                    sink.borrow_mut().push(insertion.clone());
                 }
             })
             .detach();
         });
+        inserted
+    }
 
-        cx.simulate_keystrokes("down");
-        picker.read_with(cx, |picker, _| assert_eq!(picker.selected, 1));
-        cx.simulate_keystrokes("down");
-        picker.read_with(cx, |picker, _| assert_eq!(picker.selected, 1));
-        cx.simulate_keystrokes("up");
-        picker.read_with(cx, |picker, _| assert_eq!(picker.selected, 0));
+    fn insertion(erased: usize, text: &str) -> Insertion {
+        Insertion {
+            erased,
+            text: text.to_owned(),
+        }
+    }
 
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert_eq!(*dismissed.borrow(), [true]);
+    fn values(picker: &Entity<PathPicker>, cx: &mut VisualTestContext) -> Vec<String> {
+        picker.read_with(cx, |picker, _| {
+            picker.rows().iter().map(|row| row.value.clone()).collect()
+        })
+    }
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("src")).expect("src");
+        std::fs::write(dir.path().join("src").join("main.rs"), b"").expect("main.rs");
+        std::fs::write(dir.path().join("readme.md"), b"").expect("readme");
+        dir
     }
 
     #[gpui::test]
-    fn a_search_reaches_a_global_root_and_its_index_is_stored(cx: &mut TestAppContext) {
-        let workdir = tempfile::tempdir().expect("tempdir");
-        let elsewhere = tempfile::tempdir().expect("tempdir");
-        let cache = tempfile::tempdir().expect("tempdir");
-        std::fs::write(workdir.path().join("main.rs"), b"").expect("main.rs");
-        std::fs::create_dir(elsewhere.path().join("notes")).expect("notes");
-        std::fs::write(elsewhere.path().join("notes").join("todo.md"), b"").expect("todo.md");
-        let store = cache.path().join("path-index.bin");
-        let catalog = isolated(vec![elsewhere.path().to_path_buf()], Some(store.clone()));
-        let (picker, cx) = open(cx, workdir.path().to_path_buf(), catalog);
+    fn tab_enters_the_selected_folder_and_enter_inserts_the_path(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "$ cat ");
+        let inserted = insertions(&picker, cx);
+        assert_eq!(values(&picker, cx), ["readme.md", "src/"]);
 
-        cx.simulate_input("todo");
+        cx.simulate_input("sr");
         cx.run_until_parked();
-        picker.read_with(cx, |picker, _| {
+        picker.read_with(cx, |picker, cx| {
             assert_eq!(
-                picker.rows()[0].path,
-                elsewhere.path().join("notes").join("todo.md")
+                picker.input.read(cx).completion_shown().as_deref(),
+                Some("c/")
             );
         });
-        let stored = catalog::read_store(&store);
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].root(), elsewhere.path());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(values(&picker, cx), ["src/", "src/main.rs"]);
+
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(*inserted.borrow(), [insertion(0, "src/main.rs")]);
     }
 
     #[gpui::test]
-    fn a_navigated_folder_is_searched_below_once_it_is_walked(cx: &mut TestAppContext) {
-        let workdir = tempfile::tempdir().expect("tempdir");
-        let elsewhere = tempfile::tempdir().expect("tempdir");
-        let deep = elsewhere.path().join("a").join("b");
-        std::fs::create_dir_all(&deep).expect("deep");
-        std::fs::write(deep.join("needle.txt"), b"").expect("needle");
-        let (picker, cx) = open(cx, workdir.path().to_path_buf(), isolated(Vec::new(), None));
+    fn the_word_before_the_cursor_fills_the_field_and_is_continued(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "$ cat src/ma");
+        let inserted = insertions(&picker, cx);
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.input.read(cx).value(), "src/ma");
+            assert!(picker.opened);
+        });
+        assert_eq!(values(&picker, cx), ["src/main.rs"]);
 
-        let typed = format!("{}{MAIN_SEPARATOR}need", elsewhere.path().display());
-        cx.simulate_input(&typed);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*inserted.borrow(), [insertion(0, "in.rs")]);
+    }
+
+    #[gpui::test]
+    fn a_replaced_word_is_erased_before_the_path(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "$ cat src/");
+        let inserted = insertions(&picker, cx);
+        picker.update(cx, |picker, cx| {
+            picker
+                .input
+                .update(cx, |input, cx| input.set_value("read", cx))
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*inserted.borrow(), [insertion(4, "readme.md")]);
+    }
+
+    #[gpui::test]
+    fn a_word_that_names_nothing_leaves_the_field_empty(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "$ zzz");
+        let inserted = insertions(&picker, cx);
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.input.read(cx).value(), "");
+        });
+        cx.simulate_input("new.txt");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            *inserted.borrow(),
+            [insertion(0, "new.txt")],
+            "a path that matches nothing is inserted as typed"
+        );
+    }
+
+    #[gpui::test]
+    fn arrows_stop_at_the_ends_and_typing_selects_the_first_row(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "");
+        let selected =
+            |cx: &mut VisualTestContext| picker.read_with(cx, |picker, _| picker.selected);
+        cx.simulate_keystrokes("down down down");
+        assert_eq!(selected(cx), 1);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(selected(cx), 0);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(selected(cx), 1);
+        cx.simulate_input("r");
+        cx.run_until_parked();
+        assert_eq!(selected(cx), 0);
+    }
+
+    #[gpui::test]
+    fn a_still_pointer_does_not_take_the_selection(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "");
+        picker.update(cx, |picker, cx| {
+            let still = point(px(5.), px(5.));
+            picker.point_at(1, still, cx);
+            assert_eq!(picker.selected, 1);
+            picker.select(0, cx);
+            picker.point_at(1, still, cx);
+            assert_eq!(picker.selected, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn the_previous_rows_stay_until_a_slow_folder_has_had_its_grace(cx: &mut TestAppContext) {
+        let dir = project();
+        let (picker, cx) = open(cx, dir.path(), "");
+        let slow = dir.path().join("src");
+        picker.update(cx, |picker, cx| {
+            picker.folders.insert(slow, None);
+            picker
+                .input
+                .update(cx, |input, cx| input.set_value("src/", cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(values(&picker, cx), ["readme.md", "src/"]);
+
+        cx.executor().advance_clock(LOADING_GRACE);
         cx.run_until_parked();
         picker.read_with(cx, |picker, _| {
-            assert_eq!(picker.rows().len(), 1);
-            assert_eq!(picker.rows()[0].path, deep.join("needle.txt"));
+            assert_eq!(picker.listing, Listing::Status(Status::Loading));
         });
     }
 }

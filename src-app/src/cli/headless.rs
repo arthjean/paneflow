@@ -261,10 +261,7 @@ mod tests {
         let mut surfaces = Vec::new();
         for (workspace_index, ws) in state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {
-                let Some(root) = tab.root.as_ref() else {
-                    continue;
-                };
-                for pane in root.panes() {
+                for pane in tab.panes() {
                     for surface in &pane.surfaces {
                         surfaces.push(LayoutSurface {
                             surface_id: surface.id.get(),
@@ -285,11 +282,7 @@ mod tests {
             .workspaces
             .get(state.active_workspace)
             .map_or(0, |ws| {
-                ws.tabs
-                    .iter()
-                    .filter_map(|tab| tab.root.as_ref())
-                    .map(|root| root.panes().len())
-                    .sum()
+                ws.tabs.iter().map(paneflow_layout::Tab::pane_count).sum()
             });
         WorkerLayout {
             surfaces,
@@ -318,7 +311,7 @@ mod tests {
     }
 
     fn pane(id: u64, surfaces: Vec<Value>) -> Value {
-        json!({"kind": "pane", "id": id, "surfaces": surfaces, "active": 0, "detached": false})
+        json!({"kind": "pane", "id": id, "surfaces": surfaces, "active": 0})
     }
 
     fn workspace(id: u64, title: &str, space: Option<&SpaceId>, root: Value) -> Value {
@@ -378,12 +371,21 @@ mod tests {
                 "active_space": null
             }
         });
+        let mut view = view;
+        view["state"]["workspaces"][1]["tabs"][0]["floating"] = json!([{
+            "id": 30,
+            "root": pane(31, vec![
+                layout_surface(32, "terminal", Some("afloat"), None, "0aa99b53-e5c7-4587-ae7f-588cf7c4cb71"),
+            ]),
+            "bounds": {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5},
+            "minimized": true
+        }]);
         let snapshot: paneflow_layout::Snapshot =
             serde_json::from_value(view).expect("a layout.view snapshot");
         let wire = serde_json::to_value(&snapshot).expect("the snapshot serializes");
         let typed = typed_walk(&snapshot);
-        assert_eq!(typed.surfaces.len(), 4, "{typed:?}");
-        assert_eq!(typed.active_pane_count, 1);
+        assert_eq!(typed.surfaces.len(), 5, "{typed:?}");
+        assert_eq!(typed.active_pane_count, 2);
         assert_eq!(worker_layout_of(&wire), typed);
     }
 

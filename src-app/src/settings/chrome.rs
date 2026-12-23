@@ -66,8 +66,6 @@ const NAV_GROUPS: &[NavGroup] = &[
                     "window",
                     "decorations",
                     "mode",
-                    "shell",
-                    "default shell",
                     "permissions",
                     "bypass",
                     "notifications",
@@ -104,6 +102,24 @@ const NAV_GROUPS: &[NavGroup] = &[
                 label: "Terminal",
                 icon: "icons/settings/nav/terminal.svg",
                 keywords: &["cursor", "font", "font family", "font size"],
+            },
+            NavItem {
+                section: SettingsSection::Shells,
+                label: "Shells",
+                icon: "icons/settings/nav/shells.svg",
+                keywords: &[
+                    "shell",
+                    "default shell",
+                    "command prompt",
+                    "cmd",
+                    "powershell",
+                    "wsl",
+                    "bash",
+                    "zsh",
+                    "fish",
+                    "administrator",
+                    "new tab",
+                ],
             },
             NavItem {
                 section: SettingsSection::Editor,
@@ -237,6 +253,7 @@ pub(crate) fn section_title(section: SettingsSection) -> &'static str {
         SettingsSection::Appearance => "Themes",
         SettingsSection::Shortcuts => "Shortcuts",
         SettingsSection::Terminal => "Terminal",
+        SettingsSection::Shells => "Shells",
         SettingsSection::Editor => "Editor",
         SettingsSection::Agents => "Agents",
         SettingsSection::Devices => "Devices",
@@ -588,11 +605,12 @@ impl PaneFlowApp {
             window.request_animation_frame();
         }
         let body = match section {
-            SettingsSection::General => self.render_general_content(cx).into_any_element(),
+            SettingsSection::General => self.render_general_content(window, cx).into_any_element(),
             SettingsSection::Appearance => self
                 .render_appearance_content(window, cx)
                 .into_any_element(),
             SettingsSection::Terminal => self.render_terminal_content(cx).into_any_element(),
+            SettingsSection::Shells => self.render_shells_content(cx),
             SettingsSection::Editor => self.render_editor_content(cx).into_any_element(),
             SettingsSection::Agents => self.render_agents_content(cx),
             SettingsSection::Devices => self.render_devices(cx),
@@ -701,6 +719,7 @@ impl PaneFlowApp {
         self.font_search.clear();
         self.terminal_dropdown = None;
         self.general_dropdown = None;
+        self.shells_page.close();
         self.workspace_template_dropdown = None;
         self.workspace_template_detail_open = false;
         self.workspace_template_delete_armed = false;
@@ -718,6 +737,9 @@ impl PaneFlowApp {
         if section == SettingsSection::Shortcuts {
             self.seed_shortcut_search(cx);
             self.rebuild_shortcut_rows(cx);
+        }
+        if section == SettingsSection::Shells {
+            self.seed_startup_command(cx);
         }
         if section == SettingsSection::Worktrees {
             self.refresh_worktree_listings(cx);
@@ -967,6 +989,14 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn app_icon_search_opens_general() {
+        assert_eq!(
+            first_matching_section("app icon", &[]),
+            Some(SettingsSection::General),
+        );
     }
 
     #[test]

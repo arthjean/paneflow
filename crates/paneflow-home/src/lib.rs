@@ -132,10 +132,6 @@ pub fn recents_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("recents.json"))
 }
 
-pub fn path_history_path() -> Option<PathBuf> {
-    paneflow_home().map(|home| home.join("path-history.json"))
-}
-
 pub fn window_state_path() -> Option<PathBuf> {
     paneflow_home().map(|home| home.join("window-state.json"))
 }
@@ -158,10 +154,6 @@ pub fn cache_dir() -> Option<PathBuf> {
 
 pub fn cache_dir_in(home: &Path) -> PathBuf {
     home.join("cache")
-}
-
-pub fn path_index_path() -> Option<PathBuf> {
-    cache_dir().map(|cache| cache.join("path-index.bin"))
 }
 
 pub fn kept_worktrees_path() -> Option<PathBuf> {
@@ -495,18 +487,10 @@ mod tests {
         );
         assert_eq!(config_path().expect("config"), home.join("paneflow.json"));
         assert_eq!(session_path().expect("session"), home.join("session.json"));
-        assert_eq!(
-            path_history_path().expect("path history"),
-            home.join("path-history.json")
-        );
         assert_eq!(cache_dir().expect("cache"), home.join("cache"));
         assert_eq!(
             language_server_trust_path().expect("language server trust"),
             home.join("language-server-trust.json")
-        );
-        assert_eq!(
-            path_index_path().expect("path index"),
-            home.join("cache").join("path-index.bin")
         );
         assert_eq!(worktrees_dir().expect("worktrees"), home.join("worktrees"));
         assert_eq!(init_lua_path().expect("init.lua"), home.join("init.lua"));
