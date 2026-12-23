@@ -17,7 +17,7 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/paneflow-home/src/endpoint.rs",
     "crates/paneflow-agent-integrations/src/legacy_mcp.rs",
     "src-app/src/app_icon/shortcut.rs",
-    "src-app/src/runtime_paths.rs",
+    "crates/paneflow-bootstrap/src/paths.rs",
 ];
 
 const SKIPPED_DIRECTORIES: &[&str] = &["target", "vendor", "node_modules"];

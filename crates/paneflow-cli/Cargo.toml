@@ -1,0 +1,64 @@
+[package]
+name = "paneflow-cli"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "The paneflow command line without a window: the verbs, the agent integrations and the SSH bridge, installed as paneflow on a machine without a screen"
+publish = false
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "paneflow-cli"
+path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+ctrlc.workspace = true
+dirs.workspace = true
+env_logger = "0.11"
+log.workspace = true
+paneflow-agent-config.workspace = true
+paneflow-agent-integrations.workspace = true
+paneflow-agents.workspace = true
+paneflow-api.workspace = true
+paneflow-bootstrap.workspace = true
+paneflow-config.workspace = true
+paneflow-git.workspace = true
+paneflow-home.workspace = true
+paneflow-host.workspace = true
+paneflow-ipc-client.workspace = true
+paneflow-launch.workspace = true
+paneflow-layout.workspace = true
+paneflow-program-resume.workspace = true
+paneflow-script.workspace = true
+paneflow-serve.workspace = true
+paneflow-wire.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+toml = "0.8"
+
+[dev-dependencies]
+paneflow-git = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+win32job = "2.0.3"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

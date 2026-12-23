@@ -1428,7 +1428,7 @@ fn pin_a_command_that_opens_a_worktree_waits_for_a_slow_checkout(cx: &mut TestAp
         .expect("a hook that runs");
     let server = open_alpha(&home);
 
-    let opened = crate::cli::call_server(
+    let opened = paneflow_cli::call_server(
         "workspace.up",
         json!({"name": "slow", "panes": [{"cwd": repo, "worktree": {"branch": "feat/slow"}}]}),
     )

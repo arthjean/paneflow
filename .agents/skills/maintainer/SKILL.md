@@ -35,7 +35,7 @@ Keep the GPL-3.0-or-later metadata in sync with `LICENSE` and `Cargo.toml`.
 When shipping a new binary, add it to the roots in
 `scripts/generate-crate-licenses.sh`. A new package format must install the
 target's `CRATE_LICENSES.md` and check it with `scripts/require-crate-licenses.sh`.
-`src-app/build.rs` enforces the wide helper size ceilings.
+`crates/paneflow-bootstrap/build.rs` enforces the wide helper size ceilings.
 
 Summarize verdicts and decisions in the commit message, in about 15 lines at
 most, and keep the evidence under `tasks/` (R6.4).

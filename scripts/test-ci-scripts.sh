@@ -956,7 +956,7 @@ EOF
   expect "a file under docs/ fails" 1 "docs/guide.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
   expect "a README in a subdirectory fails" 1 "crates/a/README.md:1: a documentation file outside the prose files RULES.md R6.4 allows" env HYGIENE_ROOT="$dir" "$check"
   dir="$(hygiene_repo app-rules)"
-  mkdir -p "$dir/src-app/src/app/ipc_handler" "$dir/src-app/src/cli" "$dir/src-app/tests" "$dir/crates/paneflow-git/src"
+  mkdir -p "$dir/src-app/src/app/ipc_handler" "$dir/crates/paneflow-cli/src" "$dir/src-app/tests" "$dir/crates/paneflow-git/src"
   printf 'fn shown(&self) {\n    let w = &self.workspaces[ self.active_idx ];\n}\n' > "$dir/src-app/src/shown.rs"
   printf 'fn f() {\n    self.agent.follow(id);\n    call(METHOD_AGENT_FOLLOW);\n}\n' > "$dir/src-app/src/app/stream.rs"
   printf 'fn a() {\n    svg().path("x").size(px(4.))\n}\nfn b() {\n    svg().path("y").text_color(c)\n}\n' > "$dir/src-app/src/glyph.rs"
@@ -970,7 +970,7 @@ EOF
   printf 'fn fixture() {\n    Command::new("git");\n}\n' > "$dir/src-app/tests/fixture.rs"
   printf 'pub fn git() {\n    Command::new("git");\n}\n' > "$dir/crates/paneflow-git/src/command.rs"
   printf 'fn link() {\n    let c = HostClient::connect(path);\n}\n' > "$dir/src-app/src/link.rs"
-  printf 'fn link() {\n    let c = HostClient::connect(path);\n}\n' > "$dir/src-app/src/cli/link.rs"
+  printf 'fn link() {\n    let c = HostClient::connect(path);\n}\n' > "$dir/crates/paneflow-cli/src/link.rs"
   printf 'fn close() {\n    client.stop(id);\n}\n' > "$dir/src-app/src/close.rs"
   expect "AU-079 a shown workspace read by index fails with its line, whatever the spacing" 1 "src-app/src/shown.rs:2: 'workspaces\[self.active_idx\]' reads the shown workspace by index" env HYGIENE_ROOT="$dir" "$check"
   expect "AU-080 an agent.follow call in the window fails with its line" 1 "src-app/src/app/stream.rs:2: the window never follows the agent stream" env HYGIENE_ROOT="$dir" "$check"
@@ -1761,6 +1761,7 @@ crate_licenses_metadata() {
     def normal($id): {pkg: $id, dep_kinds: [{kind: null}]};
     def dev($id): {pkg: $id, dep_kinds: [{kind: "dev"}]};
     ([pkg("paneflow-app"; "GPL-3.0-or-later"; []), pkg("paneflow-server"; "GPL-3.0-or-later"; []),
+      pkg("paneflow-cli"; "GPL-3.0-or-later"; []),
       pkg("paneflow-shim"; "GPL-3.0-or-later"; []), pkg("paneflow-ai-hook"; "GPL-3.0-or-later"; []),
       pkg("paneflow-resume"; "GPL-3.0-or-later"; []), pkg("paneflow-config"; "GPL-3.0-or-later"; [])]) as $members
     | {
@@ -1771,6 +1772,7 @@ crate_licenses_metadata() {
         resolve: {nodes: [
           {id: "paneflow-app 1.0.0", deps: ([normal("paneflow-config 1.0.0"), normal("alpha 1.0.0"), dev("devonly 1.0.0")] + (if $extra then [normal("delta 1.0.0")] else [] end))},
           {id: "paneflow-server 1.0.0", deps: [normal("alpha-twin 1.0.0")]},
+          {id: "paneflow-cli 1.0.0", deps: [normal("paneflow-config 1.0.0")]},
           {id: "paneflow-shim 1.0.0", deps: [normal("beta 1.0.0")]},
           {id: "paneflow-ai-hook 1.0.0", deps: [normal("gamma 1.0.0")]},
           {id: "paneflow-resume 1.0.0", deps: [normal("paneflow-config 1.0.0")]},

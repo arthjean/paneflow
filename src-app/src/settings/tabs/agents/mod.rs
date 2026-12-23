@@ -593,7 +593,7 @@ impl PaneFlowApp {
                 if install {
                     let binaries = integration_binaries(
                         &action_slug,
-                        crate::ai_hooks::extract::ensure_home_helpers_extracted,
+                        paneflow_bootstrap::extract::ensure_home_helpers_extracted,
                     )?;
                     paneflow_agent_integrations::install_integration(&action_slug, &binaries, false)
                 } else {

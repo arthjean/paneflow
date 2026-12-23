@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $artifactDir = Join-Path 'target/embed-build' "$Target/release-min"
-$embedDir = Join-Path 'src-app/target/embed/bin' $Target
+$embedDir = Join-Path 'crates/paneflow-bootstrap/target/embed/bin' $Target
 $packagedHelperDir = Join-Path (Join-Path 'target' $Target) 'release/paneflow-helpers'
 New-Item -ItemType Directory -Path $embedDir -Force | Out-Null
 New-Item -ItemType Directory -Path $packagedHelperDir -Force | Out-Null

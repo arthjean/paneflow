@@ -405,7 +405,16 @@ paneflow_marker = "src-app/src/main.rs"
 git_builder = "crates/paneflow-git/src/command.rs"
 raw_git_spawn = 'Command::new("git")'
 crate_source = re.compile(r"^crates/[^/]+/src/")
-git_fixture_roots = ("src-app/src/", "src-app/tests/", "crates/paneflow-git/src/", "crates/paneflow-git/tests/")
+git_fixture_roots = (
+    "src-app/src/",
+    "src-app/tests/",
+    "crates/paneflow-agents/src/",
+    "crates/paneflow-bootstrap/src/",
+    "crates/paneflow-cli/src/",
+    "crates/paneflow-cli/tests/",
+    "crates/paneflow-git/src/",
+    "crates/paneflow-git/tests/",
+)
 legacy_keys_source = "crates/paneflow-config/src/schema/config.rs"
 public_schema = "schemas/paneflow.schema.json"
 declared_status = "app/declared_status.rs"
@@ -457,11 +466,11 @@ bridge_budgets = {
     "crates/paneflow-agent-integrations/src/integrations.rs": 4,
     "crates/paneflow-agent-integrations/tests/cli_without_bridge.rs": 5,
     "crates/paneflow-serve/tests/legacy_mcp_upgrade.rs": 4,
-    "src-app/src/ai_hooks/extract.rs": 2,
+    "crates/paneflow-bootstrap/src/extract.rs": 2,
     "src-app/src/launch.rs": 1,
     "src-app/src/settings/tabs/spaces.rs": 1,
     "crates/paneflow-agent-integrations/src/cli.rs": 1,
-    "src-app/tests/cli_mcp_tombstone.rs": 2,
+    "crates/paneflow-cli/tests/cli_mcp_tombstone.rs": 2,
     "crates/paneflow-agent-config/build_support.rs": 3,
 }
 rule_sources = (
@@ -649,7 +658,7 @@ def check_app_source(relative, text, legacy_keys):
         for number, line in enumerate(text.split("\n"), 1):
             if compares_a_method_name(line):
                 report(relative, number, "the dispatch module compares a method name by hand; route the method through the registry declaration instead (AU-085)")
-    if not any(part in ("cli", "layout_pins", "layout_bridge") for part in directories) and not name.endswith("_tests.rs"):
+    if not any(part in ("layout_pins", "layout_bridge") for part in directories) and not name.endswith("_tests.rs"):
         production_part = before_test_cfg_module(text)
         for needle in ("HostClient::connect(", "HostControl::connect("):
             for number in substring_lines(production_part, needle):

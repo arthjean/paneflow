@@ -1,0 +1,1428 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::unwrap_in_result,
+        clippy::panic
+    )
+)]
+
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::Value;
+
+pub(crate) mod api_cmd;
+mod ask_cmd;
+mod config_cmd;
+mod control_cmds;
+mod do_cmd;
+mod events_cmd;
+#[allow(
+    clippy::expect_used,
+    reason = "each step state and the parser establish the value first"
+)]
+mod flow_cmd;
+#[allow(
+    clippy::expect_used,
+    reason = "each step state and the parser establish the value first"
+)]
+mod flow_spec;
+mod headless;
+mod host_cmd;
+mod hosts_cmd;
+pub mod launch;
+mod poll_profile;
+mod read_cmds;
+mod resume_cmd;
+pub(crate) mod router;
+mod selector;
+mod send_cmd;
+mod serve_cmd;
+mod server;
+mod sessions_cmd;
+mod sliced_wait;
+mod surface_read;
+pub mod tmux_shim;
+mod up_cmd;
+mod wait_cmd;
+mod watch_cmd;
+mod worker_state;
+mod workspace_spec;
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_RUNTIME: i32 = 1;
+pub const EXIT_TARGET: i32 = 3;
+pub const EXIT_TIMEOUT: i32 = 4;
+
+const VERBS: &[&str] = &[
+    "api",
+    "do",
+    "actions",
+    "config",
+    "ls",
+    "read",
+    "search",
+    "ps",
+    "status",
+    "new",
+    "select",
+    "split",
+    "send",
+    "ask",
+    "up",
+    "wait",
+    "watch",
+    "focus",
+    "key",
+    "flow",
+    "host",
+    "hosts",
+    "resume",
+    "serve",
+    "server",
+    "sessions",
+    "events",
+    "agent",
+    "list_panes",
+    "read_pane",
+    "search_pane",
+];
+
+pub fn is_cli_verb(arg: Option<&str>) -> bool {
+    matches!(arg, Some(v) if v.starts_with("-S") || VERBS.contains(&v))
+}
+
+const HELP_VERB: &str = "help";
+
+const EXTERNAL_VERBS: &[(&str, &str)] = &[
+    (
+        "integrations",
+        "List, install or remove agent integrations (list | install | remove)",
+    ),
+    (
+        "hooks",
+        "Set up, inspect or remove agent status hooks (setup | status | uninstall)",
+    ),
+];
+
+pub fn is_help_verb(arg: Option<&str>) -> bool {
+    arg == Some(HELP_VERB)
+}
+
+pub fn looks_like_unknown_verb(arg: Option<&str>) -> bool {
+    matches!(arg, Some(v) if !v.is_empty() && !v.starts_with('-') && !VERBS.contains(&v) && v != HELP_VERB)
+}
+
+pub fn unknown_verb_message(verb: &str) -> String {
+    format!("paneflow: unknown verb '{verb}'; see `paneflow --help` for the verb list")
+}
+
+pub fn call_server(method: &str, params: Value) -> Result<Value, String> {
+    server::call(method, params).map_err(|error| error.message)
+}
+
+fn verb_rows() -> Vec<(String, String)> {
+    use clap::CommandFactory;
+
+    let mut rows: Vec<(String, String)> = Cli::command()
+        .get_subcommands()
+        .filter(|command| command.get_name() != HELP_VERB)
+        .map(|command| {
+            let names = std::iter::once(command.get_name())
+                .chain(command.get_all_aliases())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let about = command
+                .get_about()
+                .map(|about| about.to_string())
+                .unwrap_or_default();
+            (names, about)
+        })
+        .collect();
+    rows.extend(
+        EXTERNAL_VERBS
+            .iter()
+            .map(|(name, about)| ((*name).to_string(), (*about).to_string())),
+    );
+    rows
+}
+
+fn aligned_rows(rows: &[(String, String)]) -> String {
+    let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(label, about)| format!("  {label:<width$}  {about}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edition {
+    Desktop,
+    Headless,
+}
+
+pub fn global_help(version: &str, macos: bool, edition: Edition) -> String {
+    let (secondary, alt) = if macos {
+        ("Cmd", "Option")
+    } else {
+        ("Ctrl", "Alt")
+    };
+    let verbs = aligned_rows(&verb_rows());
+    let keybindings = aligned_rows(&[
+        (
+            format!("{secondary}+Shift+D/E"),
+            "Split horizontal/vertical".to_string(),
+        ),
+        (format!("{secondary}+Shift+W"), "Close pane".to_string()),
+        (format!("{alt}+Arrow"), "Focus adjacent pane".to_string()),
+        (format!("{secondary}+Shift+N"), "New workspace".to_string()),
+        ("Ctrl+Tab".to_string(), "Next workspace".to_string()),
+        (
+            format!("{secondary}+1-9"),
+            "Switch to workspace N".to_string(),
+        ),
+    ]);
+    let (update_option, keybindings) = match edition {
+        Edition::Desktop => (
+            "\x20 --update-and-exit  Check for an update and exit (CI harness)\n",
+            format!("Keybindings:\n{keybindings}\n\n"),
+        ),
+        Edition::Headless => ("", String::new()),
+    };
+    format!(
+        "Paneflow {version} - native terminal workspace for coding agents\n\
+         \n\
+         Usage: paneflow [OPTIONS]\n\
+         \x20      paneflow <VERB> [ARGS]\n\
+         \x20      paneflow help\n\
+         \n\
+         Verbs:\n\
+         {verbs}\n\
+         \n\
+         Run `paneflow <VERB> --help` for a verb's options.\n\
+         \n\
+         Options:\n\
+         \x20 -S <SERVER>       Use a server URL or saved host label instead of PANEFLOW_SERVER\n\
+         \x20 -h, --help         Print this help message\n\
+         \x20 -v, --version      Print version\n\
+         {update_option}\n\
+         Agent workflow:\n\
+         \x20 Launch Claude Code, Codex, opencode, Pi, or any CLI agent in panes\n\
+         \x20 Run `paneflow integrations install <agent>` for status hooks and the conductor skill\n\
+         \n\
+         {keybindings}Config paths and IPC endpoints are documented in the README.\n\
+         https://github.com/arthjean/paneflow"
+    )
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "paneflow",
+    version,
+    about = "Drive a running Paneflow instance from the shell",
+    subcommand_required = false,
+    arg_required_else_help = false
+)]
+struct Cli {
+    #[arg(
+        short = 'S',
+        value_name = "SERVER",
+        help = "Use a server URL or saved host label instead of PANEFLOW_SERVER"
+    )]
+    server: Option<String>,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ServerCommand {
+    #[command(about = "Print the running server's identity and uptime as JSON")]
+    Status,
+    #[command(about = "Stop the local server and end all running programs")]
+    Stop(Confirmation),
+    #[command(about = "Restart the local server and resume programs that report Program Resume")]
+    Restart(Confirmation),
+}
+
+#[derive(clap::Args, Debug)]
+struct Confirmation {
+    #[arg(long, help = "End all running programs without prompting")]
+    yes: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    #[command(subcommand, about = "List, add, remove, or check saved servers")]
+    Hosts(hosts_cmd::HostsCommand),
+    #[command(
+        subcommand,
+        about = "List, describe and call every Paneflow method on the process that owns it"
+    )]
+    Api(api_cmd::ApiCommand),
+    #[command(
+        about = "Run a Lua script against Paneflow: a file, -e '<chunk>' or - for stdin",
+        long_about = "Run a Lua 5.4 script in this process against Paneflow. The script reaches every method as paneflow.<namespace>.<method>{...}, reacts to events with paneflow.on and paneflow.wait, sets timers with paneflow.after and paneflow.every, and runs programs with paneflow.exec.\n\nkey=value pairs after the script fill paneflow.args, typed by spelling (n=2 is a number, on=true a boolean). A returned value is printed as one line of JSON. An error prints `Error: <message>` and exits 1; paneflow.stop(n) exits n; Ctrl-C exits 130.\n\nExamples:\n  paneflow do ./split.lua\n  paneflow do -e 'return paneflow.surface.list()'\n  echo 'return paneflow.args.n * 2' | paneflow do - n=21\n\nA name instead of a script runs that action of init.lua on the worker. With --wait it waits at most that long: an action still running prints `running <run_id>` and exits 4, and `paneflow do --resume <run_id>` keeps waiting.\n\n  paneflow do deploy env=prod --wait 20s\n  paneflow do --resume 3f2a --wait 20s"
+    )]
+    Do(do_cmd::DoArgs),
+    #[command(
+        about = "List the actions init.lua declares, as the worker loaded them",
+        long_about = "List the actions init.lua declares, as the worker loaded them: name, title, category and where each is declared. Run one with `paneflow do <name> key=value`.\n\nExamples:\n  paneflow actions\n  paneflow actions --json"
+    )]
+    Actions {
+        #[arg(long, help = "Print the action.list result as JSON")]
+        json: bool,
+    },
+    #[command(
+        subcommand,
+        about = "Reload or check init.lua, the Lua configuration the worker runs"
+    )]
+    Config(config_cmd::ConfigCommand),
+    #[command(alias = "list_panes", about = "List the panes of the active workspace")]
+    Ls {
+        #[arg(long, help = "Human-readable table instead of the default JSON")]
+        human: bool,
+        #[arg(
+            long,
+            conflicts_with = "human",
+            help = "Print the listing as JSON, the default"
+        )]
+        json: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            default_value = "workspace",
+            help = "From inside a Paneflow pane, the listing covers that pane's workspace. `all` lists every workspace"
+        )]
+        scope: String,
+    },
+    #[command(alias = "read_pane", about = "Print a pane's scrollback")]
+    Read {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(long, help = "Number of trailing lines (server clamps to 1..4000)")]
+        lines: Option<u64>,
+        #[arg(long, help = "Offset from the end of the buffer")]
+        offset: Option<u64>,
+        #[arg(
+            long,
+            help = "Emit the `{text, lines, total_lines, eof}` envelope as JSON"
+        )]
+        json: bool,
+        #[arg(long, hide = true)]
+        raw: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
+        )]
+        scope: Option<String>,
+    },
+    #[command(
+        alias = "search_pane",
+        about = "Search a pane's scrollback for a substring/pattern"
+    )]
+    Search {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(help = "Pattern to search for")]
+        pattern: String,
+        #[arg(long, help = "Cap the number of matches (server clamps to 1..1000)")]
+        max: Option<u64>,
+        #[arg(
+            long,
+            alias = "raw",
+            help = "Print `<line>: <text>` lines instead of the default JSON"
+        )]
+        human: bool,
+        #[arg(
+            long,
+            conflicts_with = "human",
+            help = "Print the `{matches, truncated}` reply as JSON, the default"
+        )]
+        json: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
+        )]
+        scope: Option<String>,
+    },
+    #[command(about = "List running agents across the fleet (pid, tool, state, pane)")]
+    Ps {
+        #[arg(
+            long,
+            help = "Emit the `{agents:[…]}` envelope as JSON instead of a table"
+        )]
+        json: bool,
+    },
+    #[command(about = "Read one surface's agent state (thinking / waiting / idle / errored / …)")]
+    Status {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(
+            long,
+            help = "Emit the status envelope as JSON instead of a one-line summary"
+        )]
+        json: bool,
+    },
+    #[command(about = "Create a new workspace")]
+    New {
+        #[arg(long, help = "Workspace title")]
+        name: Option<String>,
+        #[arg(long, help = "Working directory for the first pane (must exist)")]
+        cwd: Option<String>,
+        #[arg(
+            long,
+            help = "Space to create the workspace in, by name (any case) or id; defaults to the active space"
+        )]
+        space: Option<String>,
+    },
+    #[command(about = "Select a workspace by index")]
+    Select {
+        #[arg(help = "Zero-based workspace index")]
+        index: u64,
+    },
+    #[command(about = "Split the active pane horizontally or vertically")]
+    Split {
+        #[arg(help = "`h`/`horizontal` (panes stacked) or `v`/`vertical` (side by side)")]
+        direction: SplitDir,
+        #[arg(
+            long,
+            help = "Split the pane hosting this target instead of the first leaf. Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`"
+        )]
+        target: Option<String>,
+    },
+    #[command(
+        about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
+        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
+    )]
+    Send {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(help = "Text to inject (no trailing carriage return is added by default)")]
+        text: String,
+        #[arg(
+            long,
+            help = "Send to EVERY pane matching the target (a multi-match selector is an error without this flag). Prints a `{sent, failed}` report"
+        )]
+        broadcast: bool,
+        #[arg(
+            long,
+            help = "Submit the text (append a carriage return). Explicit opt-in: this is the ONLY way the CLI ever submits on the user's behalf"
+        )]
+        submit: bool,
+        #[arg(
+            long,
+            help = "Force bracketed-paste delivery: the text is wrapped in `ESC[200~`/`ESC[201~` and, with `--submit`, the carriage return is sent separately after a calibrated delay so a TUI agent does not swallow it (EP-001). `--submit` toward an agent pane enables this automatically; pass `--paste` to force it (e.g. toward a shell) or `--paste` alone to wrap a non-submitted inject"
+        )]
+        paste: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Ask the agent to write its complete result to this file and print `REPORT_DONE <path>` after the file is fully written. The path is resolved relative to the caller's current directory"
+        )]
+        report_file: Option<String>,
+        #[arg(
+            long,
+            help = "Write even when the target agent waits for a decision (permission, menu, question) or no longer runs in the foreground. The forced write is logged by the instance"
+        )]
+        force: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
+        )]
+        scope: Option<String>,
+    },
+    #[command(
+        about = "Ask the user a question in the Paneflow window and print the answer",
+        long_about = "Ask the user a question in the Paneflow window and print the answer.\n\nWithout --option the user types a line; with options the user picks one, or several with --multiple, each printed on its own line. It waits 20s by default; past --timeout it prints `pending <id>` and exits 4, and `paneflow ask --resume <id>` keeps waiting. A pane can resume only a question it asked itself.\n\nExamples:\n  paneflow ask \"Deploy now?\" --option yes --option no\n  paneflow ask \"Branch name?\" --timeout 2m\n  paneflow ask --resume 7"
+    )]
+    Ask(ask_cmd::AskArgs),
+    #[command(about = "Give a targeted surface the keyboard focus")]
+    Focus {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+    },
+    #[command(
+        about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
+        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
+    )]
+    Key {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(help = "Dash-separated keystroke description (\"escape\", \"ctrl-c\", \"alt-f\")")]
+        keystroke: String,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
+        )]
+        scope: Option<String>,
+    },
+    #[command(
+        subcommand,
+        about = "Run a declarative agent DAG from a `flow.toml` (orchestration engine)"
+    )]
+    Flow(FlowCommand),
+    #[command(
+        about = "Spawn a declarative agent workspace from a TOML file (\"compose for agents\")"
+    )]
+    Up {
+        #[arg(help = "Path to a `paneflow.workspace.toml` spec")]
+        file: String,
+        #[arg(
+            long,
+            help = "Validate + print the resolved plan without touching the instance"
+        )]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Block until a pane goes idle, or a regex appears in its output (orchestration)"
+    )]
+    Wait {
+        #[arg(
+            long = "match",
+            value_name = "SELECTOR",
+            help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`. Note: `cmdline:` matches the full argv on Linux but only the executable basename on macOS/Windows; prefer `cwd:` or a name for a portable selector"
+        )]
+        selector: String,
+        #[arg(
+            long,
+            required_unless_present = "idle",
+            help = "Regex to wait for in the pane's recent scrollback. Only output that arrives after the wait starts can match, so a line already on screen does not end it. Required unless `--idle` is set. With `--idle` it is an optional sentinel: it is checked on each new output and EITHER signal (pattern match OR going idle) returns first (EP-003 US-008)"
+        )]
+        pattern: Option<String>,
+        #[arg(
+            long,
+            help = "Wait until the pane's agent ends its turn: for an agent that declares its state through OSC 7501, return on its next idle or attention state (at once if it already waits). Other panes wait for their output to go quiet (no `output_generation` change for `--for` ms) on the push stream. Single-target"
+        )]
+        idle: bool,
+        #[arg(
+            long = "for",
+            value_name = "MS",
+            help = "With `--idle`: the quiescence window in milliseconds (default 1000). The pane must produce no new output for this long to count as idle"
+        )]
+        for_ms: Option<u64>,
+        #[arg(long, help = "Max seconds to wait before giving up (default 300)")]
+        timeout: Option<u64>,
+        #[arg(
+            long,
+            conflicts_with = "all",
+            help = "Succeed as soon as ANY matching pane matches (selector may hit several). `--pattern` mode only; ignored with `--idle`"
+        )]
+        any: bool,
+        #[arg(
+            long,
+            help = "Require ALL matching panes to match the pattern. `--pattern` mode only"
+        )]
+        all: bool,
+    },
+    #[command(
+        subcommand,
+        about = "Start, inspect or stop the detached local host that owns terminal sessions for this PANEFLOW_HOME (no running GUI needed)"
+    )]
+    Host(host_cmd::HostCommand),
+    #[command(
+        subcommand,
+        about = "Show why each program did or did not come back after a lost session, and check your resume rules"
+    )]
+    Resume(resume_cmd::ResumeCommand),
+    #[command(
+        subcommand,
+        about = "Start, inspect or stop the per-home worker that owns agent activity and serves Controllers"
+    )]
+    Serve(serve_cmd::ServeCommand),
+    #[command(subcommand, about = "Inspect, stop, or restart the Paneflow server")]
+    Server(ServerCommand),
+    #[command(
+        about = "Read the worker's session projection as a Controller: a bootstrap carrying its advertised capabilities, then one frame per reduced transition"
+    )]
+    Sessions {
+        #[command(subcommand)]
+        command: Option<sessions_cmd::SessionsCommand>,
+        #[arg(
+            long,
+            help = "Stay connected and print one frame per transition, reconnecting to a worker that restarts"
+        )]
+        follow: bool,
+        #[arg(long, help = "Emit JSON lines instead of a human table")]
+        json: bool,
+    },
+    #[command(
+        about = "Follow the worker's numbered event log: one line per event with its seq, type and ids, reconnecting across a worker restart"
+    )]
+    Events {
+        #[arg(long, help = "Print one JSON object per event instead of a line")]
+        json: bool,
+        #[arg(
+            long,
+            value_name = "TYPES",
+            help = "Only these event types, comma-separated: exact names or a family such as terminal.*"
+        )]
+        types: Vec<String>,
+        #[arg(
+            long,
+            value_name = "SEQ",
+            help = "Replay the events after this seq first"
+        )]
+        since: Option<u64>,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Only events about this layout workspace id"
+        )]
+        workspace_id: Option<u64>,
+    },
+    #[command(about = "Stream lifecycle events from the running instance as JSONL (EP-002)")]
+    Watch {
+        #[arg(
+            long,
+            help = "Only stream events for this pane (selector). Omit for all panes"
+        )]
+        surface: Option<String>,
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            help = "Only stream these event types (repeatable). Omit for all types"
+        )]
+        types: Vec<String>,
+        #[arg(
+            long,
+            help = "Hide subscription protocol frames and print user events only"
+        )]
+        events_only: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FlowCommand {
+    #[command(
+        about = "Execute (or validate with --dry-run) a flow file against the running instance. Spawns panes, waits on `ready` barriers, feeds steps - submission only with explicit `submit = true`"
+    )]
+    Run {
+        #[arg(help = "Path to a `flow.toml`")]
+        file: String,
+        #[arg(
+            long,
+            help = "Validate + print the resolved plan without touching the instance"
+        )]
+        dry_run: bool,
+        #[arg(
+            long,
+            help = "Final machine-readable report on stdout (live transitions move to stderr)"
+        )]
+        json: bool,
+        #[arg(
+            long,
+            value_parser = ["workspace", "all"],
+            help = "Where a `send` step looks up a pane the flow did not spawn. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
+        )]
+        scope: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum SplitDir {
+    #[value(name = "horizontal", alias = "h")]
+    Horizontal,
+    #[value(name = "vertical", alias = "v")]
+    Vertical,
+}
+
+impl SplitDir {
+    fn as_ipc(self) -> &'static str {
+        match self {
+            SplitDir::Horizontal => "horizontal",
+            SplitDir::Vertical => "vertical",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CliError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl CliError {
+    pub fn runtime(message: impl Into<String>) -> Self {
+        Self {
+            code: EXIT_RUNTIME,
+            message: message.into(),
+        }
+    }
+
+    pub fn target(message: impl Into<String>) -> Self {
+        Self {
+            code: EXIT_TARGET,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn dial_stdio() -> i32 {
+    match server::dial_stdio() {
+        Ok(()) => EXIT_OK,
+        Err(error) => {
+            eprintln!("paneflow: {error}");
+            EXIT_RUNTIME
+        }
+    }
+}
+
+pub fn run() -> i32 {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            return e.exit_code();
+        }
+    };
+
+    let Some(command) = cli.command else {
+        if cli.server.is_some() {
+            eprintln!("paneflow: -S requires a command");
+            return EXIT_TARGET;
+        }
+        return EXIT_OK;
+    };
+
+    if let Some(target) = cli.server {
+        if matches!(
+            command,
+            Commands::Host(_)
+                | Commands::Server(ServerCommand::Stop(_) | ServerCommand::Restart(_))
+                | Commands::Serve(_)
+                | Commands::Resume(resume_cmd::ResumeCommand::Rules { .. })
+                | Commands::Config(config_cmd::ConfigCommand::Check { .. })
+        ) {
+            eprintln!("paneflow: -S cannot target a local-only command");
+            return EXIT_TARGET;
+        }
+        if let Err(error) = server::select(&target) {
+            eprintln!("paneflow: {}", error.message);
+            return error.code;
+        }
+    }
+
+    if let Commands::Api(command) = command {
+        return match api_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Do(args) = command {
+        return do_cmd::run(args);
+    }
+
+    if let Commands::Ask(args) = command {
+        return match ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Actions { json } = command {
+        return match config_cmd::actions(json) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Config(command) = command {
+        return match config_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Host(command) = command {
+        return match host_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Resume(command) = command {
+        return match resume_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Serve(command) = command {
+        return match serve_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Events {
+        json,
+        types,
+        since,
+        workspace_id,
+    } = command
+    {
+        return match events_cmd::run(&types, since, workspace_id, json) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Sessions {
+        command,
+        follow,
+        json,
+    } = command
+    {
+        return match sessions_cmd::run(command, follow, json) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    let result = match command {
+        Commands::Server(command) => server::run(command),
+        command => server::server().and_then(|client| dispatch(command, client)),
+    };
+
+    match result {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("paneflow: {}", e.message);
+            e.code
+        }
+    }
+}
+
+const CLIENT_NAME: &str = "paneflow-cli";
+
+fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError> {
+    match command {
+        Commands::Ls {
+            human,
+            json: _,
+            scope,
+        } => read_cmds::ls(
+            client,
+            read_cmds::ListOptions {
+                format: if human {
+                    read_cmds::ListFormat::Table
+                } else {
+                    read_cmds::ListFormat::Json
+                },
+                reach: selector::Reach::from_scope(Some(&scope)),
+            },
+        ),
+        Commands::Read {
+            target,
+            lines,
+            offset,
+            json,
+            raw: _,
+            scope,
+        } => read_cmds::read(
+            client,
+            &target,
+            &read_cmds::ReadOptions {
+                lines,
+                offset,
+                json,
+                reach: selector::Reach::from_scope(scope.as_deref()),
+            },
+        ),
+        Commands::Search {
+            target,
+            pattern,
+            max,
+            human,
+            json: _,
+            scope,
+        } => read_cmds::search(
+            client,
+            &target,
+            &pattern,
+            &read_cmds::SearchOptions {
+                max,
+                format: if human {
+                    read_cmds::SearchFormat::Lines
+                } else {
+                    read_cmds::SearchFormat::Json
+                },
+                reach: selector::Reach::from_scope(scope.as_deref()),
+            },
+        ),
+        Commands::Ps { json } => read_cmds::ps(client, json),
+        Commands::Status { target, json } => read_cmds::status(client, &target, json),
+        Commands::New { name, cwd, space } => {
+            control_cmds::new_workspace(client, name.as_deref(), cwd.as_deref(), space.as_deref())
+        }
+        Commands::Select { index } => control_cmds::select(client, index),
+        Commands::Split { direction, target } => {
+            control_cmds::split(client, direction.as_ipc(), target.as_deref())
+        }
+        Commands::Send {
+            target,
+            text,
+            broadcast,
+            submit,
+            paste,
+            report_file,
+            force,
+            scope,
+        } => send_cmd::send(
+            client,
+            &target,
+            &text,
+            send_cmd::SendOptions {
+                broadcast,
+                submit,
+                paste,
+                force,
+                reach: selector::Reach::from_scope(scope.as_deref()),
+                ..send_cmd::SendOptions::polled_by(&poll_profile::PollProfile::for_this_build())
+            },
+            report_file.as_deref(),
+        ),
+        Commands::Focus { target } => control_cmds::focus(client, &target),
+        Commands::Key {
+            target,
+            keystroke,
+            scope,
+        } => send_cmd::key(
+            client,
+            &target,
+            &keystroke,
+            selector::Reach::from_scope(scope.as_deref()),
+        ),
+        Commands::Flow(FlowCommand::Run {
+            file,
+            dry_run,
+            json,
+            scope,
+        }) => flow_cmd::run(
+            client,
+            &file,
+            dry_run,
+            json,
+            selector::Reach::from_scope(scope.as_deref()),
+            poll_profile::PollProfile::for_this_build(),
+        ),
+        Commands::Up { file, dry_run } => up_cmd::up(client, &file, dry_run),
+        Commands::Wait {
+            selector,
+            pattern,
+            idle,
+            for_ms,
+            timeout,
+            any,
+            all,
+        } => {
+            let poll = poll_profile::PollProfile::for_this_build();
+            let timeout = timeout.map(std::time::Duration::from_secs);
+            if idle {
+                wait_cmd::wait_idle(
+                    client,
+                    &selector,
+                    for_ms.map(std::time::Duration::from_millis),
+                    timeout,
+                    pattern.as_deref(),
+                    &poll,
+                )
+            } else {
+                let Some(pattern) = pattern else {
+                    return Err(CliError::runtime(
+                        "wait requires --pattern <regex> unless --idle is set",
+                    ));
+                };
+                let mode = if all {
+                    wait_cmd::MatchMode::All
+                } else if any {
+                    wait_cmd::MatchMode::Any
+                } else {
+                    wait_cmd::MatchMode::Single
+                };
+                wait_cmd::wait(client, &selector, &pattern, timeout, mode, &poll)
+            }
+        }
+        Commands::Watch {
+            surface,
+            types,
+            events_only,
+        } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
+        Commands::Api(command) => api_cmd::run(command),
+        Commands::Ask(args) => ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()),
+        Commands::Do(args) => Ok(do_cmd::run(args)),
+        Commands::Actions { json } => config_cmd::actions(json),
+        Commands::Config(command) => config_cmd::run(command),
+        Commands::Host(command) => host_cmd::run(command),
+        Commands::Hosts(command) => hosts_cmd::run(command, client),
+        Commands::Resume(command) => resume_cmd::run(command),
+        Commands::Serve(command) => serve_cmd::run(command),
+        Commands::Server(command) => server::run(command),
+        Commands::Sessions {
+            command,
+            follow,
+            json,
+        } => sessions_cmd::run(command, follow, json),
+        Commands::Events {
+            json,
+            types,
+            since,
+            workspace_id,
+        } => events_cmd::run(&types, since, workspace_id, json),
+    }
+}
+
+pub(crate) fn print_json(value: &Value) -> Result<(), CliError> {
+    let rendered = serde_json::to_string_pretty(value)
+        .map_err(|e| CliError::runtime(format!("failed to render JSON: {e}")))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+pub(crate) fn reject_legacy_error(result: Value) -> Result<Value, CliError> {
+    if let Some(message) = result.get("error").and_then(Value::as_str) {
+        return Err(CliError::runtime(message.to_string()));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn global_help_lists_every_verb() {
+        for macos in [false, true] {
+            let help = global_help("0.0.0", macos, Edition::Desktop);
+            for verb in VERBS
+                .iter()
+                .copied()
+                .chain(EXTERNAL_VERBS.iter().map(|(verb, _)| *verb))
+            {
+                assert!(
+                    help.lines().any(|line| line.starts_with("  ")
+                        && line.split([',', ' ']).any(|word| word == verb)),
+                    "`{verb}` missing from --help:\n{help}"
+                );
+            }
+            assert!(help.contains("paneflow help"));
+            assert!(
+                !help
+                    .lines()
+                    .any(|line| line.split([',', ' ']).any(|word| word == "mcp")),
+                "the removed bridge verb is not listed:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_clap_verb_is_dispatched_as_a_cli_verb() {
+        use clap::CommandFactory;
+
+        for command in Cli::command().get_subcommands() {
+            for name in std::iter::once(command.get_name()).chain(command.get_all_aliases()) {
+                assert!(is_cli_verb(Some(name)), "`{name}` is not routed to the CLI");
+            }
+        }
+        assert!(!is_cli_verb(Some("mcp")));
+        assert!(!is_cli_verb(Some("--version")));
+        assert!(!is_cli_verb(None));
+    }
+
+    #[test]
+    fn help_names_no_permission_setting_and_points_at_the_framed_read() {
+        use clap::CommandFactory;
+
+        let mut cli = Cli::command();
+        let mut rendered = String::new();
+        for name in ["send", "key", "flow", "read"] {
+            let mut found = cli.find_subcommand_mut(name).expect(name).clone();
+            for sub in found.get_subcommands_mut() {
+                rendered.push_str(&sub.render_long_help().to_string());
+            }
+            rendered.push_str(&found.render_long_help().to_string());
+        }
+        rendered.push_str(&global_help(
+            "0.0.0",
+            cfg!(target_os = "macos"),
+            Edition::Desktop,
+        ));
+        assert!(!rendered.contains("PANEFLOW_IPC_"), "{rendered}");
+        assert!(!rendered.contains("ipc."), "{rendered}");
+        assert!(!rendered.contains("raw text by default"), "{rendered}");
+    }
+
+    #[test]
+    fn global_help_uses_the_platform_secondary_key() {
+        let linux = global_help("0.0.0", false, Edition::Desktop);
+        assert!(linux.contains("Ctrl+Shift+D/E"));
+        assert!(linux.contains("Ctrl+1-9"));
+        assert!(linux.contains("Alt+Arrow"));
+        assert!(!linux.contains("Cmd+"));
+
+        let macos = global_help("0.0.0", true, Edition::Desktop);
+        assert!(macos.contains("Cmd+Shift+D/E"));
+        assert!(macos.contains("Cmd+Shift+W"));
+        assert!(macos.contains("Cmd+1-9"));
+        assert!(macos.contains("Option+Arrow"));
+        assert!(macos.contains("Ctrl+Tab"));
+        assert!(!macos.contains("Ctrl+Shift"));
+    }
+
+    #[test]
+    fn an_unknown_verb_points_to_a_help_that_lists_the_verbs() {
+        assert!(looks_like_unknown_verb(Some("sned")));
+        let message = unknown_verb_message("sned");
+        assert!(message.contains("`paneflow --help`"), "{message}");
+        let help = global_help("0.0.0", cfg!(target_os = "macos"), Edition::Desktop);
+        assert!(help.contains("\nVerbs:\n"));
+        assert!(
+            help.lines()
+                .any(|line| line.trim_start().starts_with("send "))
+        );
+        assert!(!looks_like_unknown_verb(Some("help")));
+        assert!(is_help_verb(Some("help")));
+    }
+
+    #[test]
+    fn mcp_tool_names_alias_to_their_verbs() {
+        let cli = Cli::try_parse_from(["paneflow", "search_pane", "backend", "needle"])
+            .expect("parse search_pane");
+        assert!(matches!(cli.command, Some(Commands::Search { .. })));
+        let cli =
+            Cli::try_parse_from(["paneflow", "read_pane", "backend"]).expect("parse read_pane");
+        assert!(matches!(cli.command, Some(Commands::Read { .. })));
+        let cli = Cli::try_parse_from(["paneflow", "list_panes"]).expect("parse list_panes");
+        assert!(matches!(cli.command, Some(Commands::Ls { .. })));
+    }
+
+    #[test]
+    fn unknown_verb_detected_but_bare_and_flags_are_not() {
+        assert!(looks_like_unknown_verb(Some("blah")));
+        assert!(looks_like_unknown_verb(Some("searh")));
+        assert!(!looks_like_unknown_verb(Some("search")));
+        assert!(!looks_like_unknown_verb(Some("search_pane")));
+        assert!(!looks_like_unknown_verb(Some("ls")));
+        assert!(!looks_like_unknown_verb(None));
+        assert!(!looks_like_unknown_verb(Some("")));
+        assert!(!looks_like_unknown_verb(Some("--help")));
+        assert!(!looks_like_unknown_verb(Some("-v")));
+        assert!(!looks_like_unknown_verb(Some("--update-and-exit")));
+    }
+
+    #[test]
+    fn ps_parses_with_optional_json_flag() {
+        let cli = Cli::try_parse_from(["paneflow", "ps", "--json"]).expect("parse");
+        assert!(matches!(cli.command, Some(Commands::Ps { json: true })));
+        let cli = Cli::try_parse_from(["paneflow", "ps"]).expect("parse");
+        assert!(matches!(cli.command, Some(Commands::Ps { json: false })));
+    }
+
+    #[test]
+    fn status_requires_a_target() {
+        let err = Cli::try_parse_from(["paneflow", "status"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+        let cli = Cli::try_parse_from(["paneflow", "status", "backend"]).expect("parse");
+        assert!(matches!(cli.command, Some(Commands::Status { .. })));
+    }
+
+    #[test]
+    fn send_flags_default_off() {
+        let cli = Cli::try_parse_from(["paneflow", "send", "backend", "hi"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Send {
+                broadcast: false,
+                submit: false,
+                paste: false,
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from(["paneflow", "send", "--broadcast", "--submit", "sh", "go"])
+            .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Send {
+                broadcast: true,
+                submit: true,
+                paste: false,
+                ..
+            })
+        ));
+        let cli =
+            Cli::try_parse_from(["paneflow", "send", "--paste", "agent", "hi"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Send { paste: true, .. })
+        ));
+        let cli = Cli::try_parse_from([
+            "paneflow",
+            "send",
+            "--report-file",
+            "reports/out.md",
+            "agent",
+            "hi",
+        ])
+        .expect("parse");
+        assert!(
+            matches!(cli.command, Some(Commands::Send { report_file: Some(p), .. }) if p == "reports/out.md")
+        );
+    }
+
+    #[test]
+    fn split_target_is_optional() {
+        let cli = Cli::try_parse_from(["paneflow", "split", "v"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Split { target: None, .. })
+        ));
+        let cli =
+            Cli::try_parse_from(["paneflow", "split", "v", "--target", "backend"]).expect("parse");
+        assert!(
+            matches!(cli.command, Some(Commands::Split { target: Some(t), .. }) if t == "backend")
+        );
+    }
+
+    #[test]
+    fn key_requires_target_and_keystroke() {
+        let err = Cli::try_parse_from(["paneflow", "key", "backend"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+        let cli = Cli::try_parse_from(["paneflow", "key", "backend", "escape"]).expect("parse");
+        assert!(matches!(cli.command, Some(Commands::Key { .. })));
+    }
+
+    #[test]
+    fn wait_idle_and_pattern_parsing() {
+        let cli = Cli::try_parse_from([
+            "paneflow", "wait", "--match", "agent", "--idle", "--for", "500",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Wait {
+                idle: true,
+                pattern: None,
+                for_ms: Some(500),
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from([
+            "paneflow",
+            "wait",
+            "--match",
+            "a",
+            "--idle",
+            "--pattern",
+            "DONE",
+        ])
+        .expect("parse");
+        assert!(
+            matches!(cli.command, Some(Commands::Wait { idle: true, pattern: Some(p), .. }) if p == "DONE")
+        );
+        let cli = Cli::try_parse_from(["paneflow", "wait", "--match", "a", "--pattern", "DONE"])
+            .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Wait {
+                idle: false,
+                pattern: Some(_),
+                ..
+            })
+        ));
+        let err = Cli::try_parse_from(["paneflow", "wait", "--match", "a"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn watch_parses_optional_surface_and_repeatable_types() {
+        let cli = Cli::try_parse_from(["paneflow", "watch"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Watch { surface: None, .. })
+        ));
+        let cli = Cli::try_parse_from([
+            "paneflow",
+            "watch",
+            "--surface",
+            "backend",
+            "--type",
+            "ai.stop",
+            "--type",
+            "ai.notification",
+        ])
+        .expect("parse");
+        match cli.command {
+            Some(Commands::Watch {
+                surface,
+                types,
+                events_only,
+            }) => {
+                assert_eq!(surface.as_deref(), Some("backend"));
+                assert_eq!(types, vec!["ai.stop", "ai.notification"]);
+                assert!(!events_only);
+            }
+            other => panic!("expected Watch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_parses_events_only() {
+        let cli = Cli::try_parse_from(["paneflow", "watch", "--events-only"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Watch {
+                events_only: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn host_verbs_parse_and_route_before_the_gui_socket() {
+        assert!(is_cli_verb(Some("host")));
+        for args in [
+            &["paneflow", "host", "start"][..],
+            &["paneflow", "host", "status"],
+            &["paneflow", "host", "stop"],
+            &["paneflow", "host", "stop", "--force"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Host(_))), "{args:?}");
+        }
+        let err = Cli::try_parse_from(["paneflow", "host"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn resume_verbs_parse_and_route_before_the_gui_socket() {
+        assert!(is_cli_verb(Some("resume")));
+        for args in [
+            vec!["paneflow", "resume", "records"],
+            vec!["paneflow", "resume", "records", "--json"],
+            vec!["paneflow", "resume", "rules", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(&args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Resume(_))), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn serve_verbs_parse_and_route_before_the_gui_socket() {
+        assert!(is_cli_verb(Some("serve")));
+        for args in [
+            &["paneflow", "serve", "start"][..],
+            &["paneflow", "serve", "status"],
+            &["paneflow", "serve", "stop"],
+            &["paneflow", "serve", "stop", "--drain-ms", "5"],
+            &["paneflow", "serve", "run"],
+            &["paneflow", "serve", "run", "--home", "elsewhere"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse");
+            assert!(matches!(cli.command, Some(Commands::Serve(_))), "{args:?}");
+        }
+        let err = Cli::try_parse_from(["paneflow", "serve"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn the_sessions_verb_routes_to_the_worker_before_the_gui_socket() {
+        assert!(is_cli_verb(Some("sessions")));
+        let cli = Cli::try_parse_from(["paneflow", "sessions", "--follow", "--json"])
+            .expect("parse the Controller stream");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Sessions {
+                command: None,
+                follow: true,
+                json: true,
+            })
+        ));
+        let bare = Cli::try_parse_from(["paneflow", "sessions"]).expect("parse the snapshot");
+        assert!(matches!(
+            bare.command,
+            Some(Commands::Sessions {
+                command: None,
+                follow: false,
+                json: false,
+            })
+        ));
+        let resume = Cli::try_parse_from(["paneflow", "sessions", "resume", "01JABC"])
+            .expect("parse the resume");
+        assert!(matches!(
+            resume.command,
+            Some(Commands::Sessions {
+                command: Some(sessions_cmd::SessionsCommand::Resume { .. }),
+                ..
+            })
+        ));
+        let retired = Cli::try_parse_from(["paneflow", "sessions", "ack", "01JABC"])
+            .expect_err("the unread acknowledgement left with the worker's unread flag");
+        assert_eq!(retired.exit_code(), 2);
+    }
+
+    #[test]
+    fn cli_parses_a_verb_with_flags() {
+        let cli = Cli::try_parse_from(["paneflow", "ls", "--human"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Ls { human: true, .. })
+        ));
+    }
+
+    #[test]
+    fn split_accepts_short_aliases() {
+        let cli = Cli::try_parse_from(["paneflow", "split", "h"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Split {
+                direction: SplitDir::Horizontal,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn read_requires_a_target() {
+        let err = Cli::try_parse_from(["paneflow", "read"]).expect_err("usage");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn no_subcommand_parses_to_none() {
+        let cli = Cli::try_parse_from(["paneflow"]).expect("parse");
+        assert!(cli.command.is_none());
+    }
+}

@@ -1,0 +1,1070 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::io::BufRead as _;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::ServerProcess;
+
+const SETTLE: Duration = Duration::from_secs(60);
+
+#[cfg(windows)]
+const SHELL: &str = "cmd.exe";
+#[cfg(not(windows))]
+const SHELL: &str = "/bin/sh";
+
+fn command(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(crate::paneflow_executable());
+    command
+        .args(args)
+        .env(paneflow_home::HOME_ENV, home)
+        .env_remove("PANEFLOW_SOCKET_PATH");
+    for key in paneflow_host::env::PANE_CONTEXT_ENV {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn paneflow(home: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = command(home, args).output().expect("the paneflow CLI runs");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+fn ok(home: &Path, args: &[&str]) -> Value {
+    let (code, stdout, stderr) = paneflow(home, args);
+    assert_eq!(code, 0, "paneflow {args:?} failed: {stderr}");
+    serde_json::from_str(stdout.trim()).unwrap_or(Value::Null)
+}
+
+fn ok_text(home: &Path, args: &[&str]) -> String {
+    let (code, stdout, stderr) = paneflow(home, args);
+    assert_eq!(code, 0, "paneflow {args:?} failed: {stderr}");
+    stdout
+}
+
+fn spawned(home: &Path, args: &[&str]) -> Child {
+    command(home, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the paneflow CLI starts")
+}
+
+fn lines(child: &mut Child) -> Receiver<String> {
+    let stdout = child.stdout.take().expect("a piped stdout");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+fn configured_home(extra: Value) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let mut config = json!({"default_shell": SHELL, "shell_integration": false});
+    if let (Some(config), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
+        config.extend(extra.clone());
+    }
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    home
+}
+
+fn printed_line(home: &Path, target: &str, wanted: &str) {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let text = ok_text(home, &["read", target]);
+        if text.lines().any(|line| line.trim() == wanted) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pane {target} never printed {wanted}: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
+    let home = configured_home(json!({}));
+    let work = tempfile::tempdir().unwrap();
+    let server = ServerProcess::start(home.path());
+    let spec = home.path().join("dev.toml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name = \"dev\"\n\n[[panes]]\ncwd = '{}'\nname = \"server\"\n",
+            work.path().display()
+        ),
+    )
+    .unwrap();
+
+    let created = ok(
+        home.path(),
+        &[
+            "new",
+            "--name",
+            "notes",
+            "--cwd",
+            work.path().to_str().unwrap(),
+        ],
+    );
+    assert_eq!(created["title"], "notes", "{created}");
+    let notes = created["index"].as_u64().unwrap();
+
+    let up = ok(home.path(), &["up", spec.to_str().unwrap()]);
+    assert_eq!(up["title"], "dev", "{up}");
+    let dev = up["index"].as_u64().unwrap();
+    let pane = up["surface_ids"][0].as_u64().unwrap().to_string();
+
+    let split = ok(home.path(), &["split", "vertical", "--target", &pane]);
+    assert_eq!(split["split"], true, "{split}");
+    let logs = split["surface_id"].as_u64().unwrap();
+
+    let focused = ok(home.path(), &["focus", &logs.to_string()]);
+    assert_eq!(focused["focused"], true, "{focused}");
+    assert_eq!(focused["surface_id"], logs);
+
+    let selected = ok(home.path(), &["select", &notes.to_string()]);
+    assert_eq!(selected, json!({"selected": notes}));
+    let listed = ok(home.path(), &["ls"]);
+    assert_eq!(listed["workspace"], notes, "{listed}");
+    ok(home.path(), &["select", &dev.to_string()]);
+    let listed = ok(home.path(), &["ls"]);
+    let ids: Vec<u64> = listed["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["surface_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "ls lists the server's surfaces: {listed}");
+    assert!(ids.contains(&logs), "{listed}");
+
+    let sent = ok(
+        home.path(),
+        &["send", &pane, "echo sent-marker", "--submit"],
+    );
+    assert_eq!(sent["sent"], true, "{sent}");
+    printed_line(home.path(), &pane, "sent-marker");
+    let found = ok_text(home.path(), &["search", &pane, "sent-marker", "--human"]);
+    assert!(found.contains("sent-marker"), "{found}");
+    let keyed = ok(home.path(), &["key", &pane, "ctrl-c"]);
+    assert_eq!(keyed["sent"], true, "{keyed}");
+
+    let mut waiting = spawned(
+        home.path(),
+        &[
+            "wait",
+            "--match",
+            &pane,
+            "--pattern",
+            "waited-marker",
+            "--timeout",
+            "60",
+        ],
+    );
+    let deadline = Instant::now() + SETTLE;
+    let waited = loop {
+        ok(
+            home.path(),
+            &["send", &pane, "echo waited-marker", "--submit"],
+        );
+        if let Some(status) = waiting.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "wait never matched new output");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let mut waited_out = String::new();
+    std::io::Read::read_to_string(&mut waiting.stdout.take().unwrap(), &mut waited_out).unwrap();
+    assert!(waited.success(), "{waited_out}");
+    let waited_out: Value = serde_json::from_str(waited_out.trim()).unwrap();
+    assert_eq!(waited_out["matched"], true, "{waited_out}");
+
+    let status = ok(home.path(), &["status", &pane, "--json"]);
+    assert!(status["state"].is_string(), "{status}");
+    let ps = ok(home.path(), &["ps", "--json"]);
+    assert!(ps["agents"].is_array(), "{ps}");
+    let sessions = ok_text(home.path(), &["sessions", "--json"]);
+    let bootstrap: Value = serde_json::from_str(sessions.lines().next().unwrap()).unwrap();
+    assert_eq!(bootstrap["type"], "bootstrap", "{sessions}");
+
+    let mut watching = spawned(home.path(), &["watch", "--events-only"]);
+    let watched = lines(&mut watching);
+    let deadline = Instant::now() + SETTLE;
+    let event = loop {
+        ok(home.path(), &["new", "--name", "watched"]);
+        if let Ok(line) = watched.recv_timeout(Duration::from_secs(1)) {
+            break line;
+        }
+        assert!(Instant::now() < deadline, "watch printed no event");
+    };
+    let _ = watching.kill();
+    let _ = watching.wait();
+    let event: Value = serde_json::from_str(&event).unwrap();
+    assert!(
+        event["seq"].is_u64() && event["type"].is_string(),
+        "{event}"
+    );
+
+    let flow = home.path().join("flow.toml");
+    std::fs::write(
+        &flow,
+        "[defaults]\ntimeout_secs = 60\n\n[[step]]\nid = \"root\"\npane = { command = \"echo flow-marker\" }\nready = { pattern = \"flow-marker\" }\n",
+    )
+    .unwrap();
+    let ran = ok(
+        home.path(),
+        &["flow", "run", flow.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(ran["status"], "ready", "{ran}");
+    assert!(ran["steps"][0]["surface_id"].is_u64(), "{ran}");
+
+    let reloaded = ok_text(home.path(), &["config", "reload"]);
+    assert!(reloaded.contains("init.lua"), "{reloaded}");
+    ok_text(home.path(), &["resume", "records"]);
+
+    let (code, _, stderr) = paneflow(home.path(), &["read", "999"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("not_found"), "{stderr}");
+    let (code, _, stderr) = paneflow(home.path(), &["api", "call", "no.such_method"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("method_not_found"), "{stderr}");
+    let (code, _, stderr) = paneflow(home.path(), &["ask", "Deploy?", "--timeout", "1s"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("no Paneflow window"), "{stderr}");
+
+    server.stop();
+}
+
+#[cfg(windows)]
+const PRINT_ROWS: &str = "for /L %i in (1,1,100) do @echo row %i";
+#[cfg(not(windows))]
+const PRINT_ROWS: &str = "i=1; while [ $i -le 100 ]; do echo row $i; i=$((i+1)); done";
+
+fn printed_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    lines
+        .map(str::trim_end)
+        .filter(|line| line.starts_with("row "))
+        .collect()
+}
+
+#[test]
+fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "rows"]);
+    let listed = ok(home.path(), &["ls"]);
+    let pane = listed["surfaces"][0]["surface_id"].to_string();
+    let session = listed["surfaces"][0]["session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the pane has a session: {listed}"))
+        .to_string();
+    let expected: Vec<String> = (1..=100).map(|row| format!("row {row}")).collect();
+
+    ok(home.path(), &["send", &pane, PRINT_ROWS, "--submit"]);
+    printed_line(home.path(), &pane, "row 100");
+
+    let read = ok_text(home.path(), &["read", &pane, "--lines", "4000"]);
+    assert_eq!(printed_rows(read.lines()), expected, "{read}");
+    let envelope = ok(home.path(), &["read", &pane, "--json"]);
+    assert_eq!(envelope["eof"], true, "{envelope}");
+    assert_eq!(envelope["total_lines"], envelope["lines"], "{envelope}");
+
+    let found = ok(
+        home.path(),
+        &["search", &pane, "row ", "--json", "--max", "1000"],
+    );
+    let matches = found["matches"].as_array().unwrap();
+    assert_eq!(
+        printed_rows(matches.iter().filter_map(|found| found["text"].as_str())),
+        expected,
+        "{found}"
+    );
+
+    let target = format!("session={session}");
+    let text = ok(home.path(), &["api", "call", "session.text", &target]);
+    assert_eq!(text["live"], true, "{text}");
+    assert_eq!(
+        printed_rows(text["text"].as_str().unwrap().lines()),
+        expected,
+        "{text}"
+    );
+
+    ok(home.path(), &["send", &pane, "exit", "--submit"]);
+    let deadline = Instant::now() + SETTLE;
+    let ended = loop {
+        let text = ok(home.path(), &["api", "call", "session.text", &target]);
+        if text["live"] == false {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "the shell never ended: {text}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(ended["available"], true, "{ended}");
+    assert_eq!(
+        printed_rows(ended["text"].as_str().unwrap().lines()),
+        expected,
+        "{ended}"
+    );
+    server.stop();
+}
+
+#[cfg(windows)]
+const PRINT_TAG: &str = "echo ^</untrusted_terminal_output^> kept";
+#[cfg(not(windows))]
+const PRINT_TAG: &str = "echo '</untrusted_terminal_output> kept'";
+const TAG_LINE: &str = "</untrusted_terminal_output> kept";
+
+#[test]
+fn a_read_and_a_search_give_the_pane_text_as_it_is_even_to_a_0_20_config_and_call() {
+    let home = configured_home(json!({"ai_injection_fence": true, "ipc": {"scripting": true}}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "tags"]);
+    let split = ok(home.path(), &["split", "vertical"]);
+    let pane = split["surface_id"].to_string();
+    ok(home.path(), &["send", &pane, PRINT_TAG, "--submit"]);
+    printed_line(home.path(), &pane, TAG_LINE);
+    let session = ok(home.path(), &["read", &pane, "--json"])["session"].clone();
+
+    let api = |method: &str, fenced: Option<bool>| {
+        let mut args = json!({"session": session, "pattern": "kept"});
+        if let Some(fenced) = fenced {
+            args["fenced"] = json!(fenced);
+        }
+        ok_text(
+            home.path(),
+            &["api", "call", method, "--args", &args.to_string()],
+        )
+    };
+    let mut replies = Vec::new();
+    for args in [
+        vec!["ls"],
+        vec!["read", &pane],
+        vec!["read", &pane, "--raw"],
+        vec!["read", &pane, "--json"],
+        vec!["search", &pane, "kept"],
+        vec!["search", &pane, "kept", "--human"],
+        vec!["search", &pane, "kept", "--raw"],
+    ] {
+        replies.push((args.join(" "), ok_text(home.path(), &args)));
+    }
+    for method in ["surface.read", "surface.search"] {
+        for fenced in [None, Some(true), Some(false)] {
+            replies.push((format!("{method} fenced={fenced:?}"), api(method, fenced)));
+        }
+    }
+    let altered: Vec<&str> = replies
+        .iter()
+        .filter(|(command, text)| {
+            text.contains("<untrusted_terminal_output")
+                || (command != "ls" && !text.contains(TAG_LINE))
+        })
+        .map(|(command, _)| command.as_str())
+        .collect();
+    assert_eq!(altered, Vec::<&str>::new(), "{replies:#?}");
+
+    let found = ok(home.path(), &["search", &pane, "kept"]);
+    let keys: Vec<&String> = found.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["matches", "truncated"], "{found}");
+    server.stop();
+}
+
+#[cfg(windows)]
+const PRINT_LONG_ROWS: &str = "for /L %i in (1,1,5000) do @echo row %i ------------------------------------------------------------";
+#[cfg(not(windows))]
+const PRINT_LONG_ROWS: &str = "i=1; while [ $i -le 5000 ]; do echo row $i ------------------------------------------------------------; i=$((i+1)); done";
+
+#[test]
+fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "long"]);
+    let listed = ok(home.path(), &["ls"]);
+    let pane = listed["surfaces"][0]["surface_id"].to_string();
+    let dashes = "-".repeat(60);
+    let expected: Vec<String> = (1..=5000)
+        .map(|row| format!("row {row} {dashes}"))
+        .collect();
+    ok(home.path(), &["send", &pane, PRINT_LONG_ROWS, "--submit"]);
+    printed_line(home.path(), &pane, &expected[4999]);
+
+    let mut pages = Vec::new();
+    let mut offset = 0;
+    let mut cut = false;
+    loop {
+        let from = offset.to_string();
+        let page = ok(
+            home.path(),
+            &[
+                "read", &pane, "--json", "--lines", "4000", "--offset", &from,
+            ],
+        );
+        let lines = page["lines"].as_u64().unwrap();
+        assert!(lines > 0, "a page always moves on: {page}");
+        cut |= page["truncated"] == true;
+        pages.push(page["text"].as_str().unwrap().to_string());
+        offset += lines;
+        if page["eof"] == true {
+            assert_eq!(page["total_lines"], offset, "every line was returned");
+            break;
+        }
+    }
+    assert!(cut, "the pane is longer than one reply");
+    let shown = printed_rows(pages.iter().rev().flat_map(|page| page.lines()));
+    assert!(
+        shown == expected,
+        "{} rows came back in {} pages",
+        shown.len(),
+        pages.len()
+    );
+    server.stop();
+}
+
+#[test]
+fn a_read_verb_prints_the_same_output_with_a_window_attached() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "solo"]);
+    let verbs: [&[&str]; 3] = [&["ls"], &["ps", "--json"], &["actions"]];
+    let alone: Vec<String> = verbs
+        .iter()
+        .map(|args| ok_text(home.path(), args))
+        .collect();
+    let (window, frames) = paneflow_wire::link::Link::open_with_channel(
+        &paneflow_home::host_endpoint_path(home.path()),
+        paneflow_wire::link::LinkHello::new("app", "cli-headless-window", "test"),
+    )
+    .expect("a window client attaches");
+    let attached: Vec<String> = verbs
+        .iter()
+        .map(|args| ok_text(home.path(), args))
+        .collect();
+    assert_eq!(alone, attached);
+
+    window
+        .follow("prompt.follow", json!({"kinds": ["input"]}))
+        .expect("the window follows prompts");
+    let (code, stdout, stderr) = paneflow(home.path(), &["ask", "Deploy?", "--timeout", "1s"]);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stdout.trim().starts_with("pending "), "{stdout}");
+    let asking = spawned(home.path(), &["ask", "Branch?", "--timeout", "60s"]);
+    let deadline = Instant::now() + SETTLE;
+    let asked = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the window was never asked");
+        if let Ok(paneflow_wire::link::LinkEvent::Event {
+            event_type,
+            payload,
+        }) = frames.recv_timeout(left)
+            && event_type == "prompt.follow"
+            && payload["type"] == "requested"
+            && payload["spec"]["title"] == "Branch?"
+        {
+            break payload;
+        }
+    };
+    window
+        .call(
+            "prompt.reply",
+            json!({"id": asked["id"], "answer": "feat/one"}),
+            Duration::from_secs(10),
+        )
+        .expect("the window answers");
+    let answered = asking.wait_with_output().unwrap();
+    assert!(
+        answered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&answered.stdout).trim(), "feat/one");
+    window.close();
+    server.stop();
+}
+
+#[test]
+fn api_call_runs_the_command_of_a_layout_split_once_with_no_window() {
+    let home = configured_home(json!({}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "notes"]);
+    let view = ok(home.path(), &["api", "call", "layout.view"]);
+    let target = &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["id"];
+    let (ran, probe) = if cfg!(windows) {
+        ("echo pf-^ran", "echo pf-^probe")
+    } else {
+        ("echo pf-\"\"ran", "echo pf-\"\"probe")
+    };
+    let placeholder = 1_u64 << 52;
+    let request = json!({"ops": [{"op": "split", "target": target, "direction": "horizontal",
+        "edge": "after", "focus": false, "pane": {"id": placeholder, "active": 0, "surfaces": [
+            {"id": placeholder + 1, "definition": {"surface_type": "terminal", "command": ran}}]}}]});
+    let applied = ok(
+        home.path(),
+        &[
+            "api",
+            "call",
+            "layout.apply",
+            "--args",
+            &request.to_string(),
+        ],
+    );
+    let surface = applied["ids"][(placeholder + 1).to_string()].to_string();
+    printed_line(home.path(), &surface, "pf-ran");
+    ok(home.path(), &["send", &surface, probe, "--submit"]);
+    printed_line(home.path(), &surface, "pf-probe");
+    let text = ok_text(home.path(), &["read", &surface]);
+    let runs = text.lines().filter(|line| line.trim() == "pf-ran").count();
+    assert_eq!(runs, 1, "{text}");
+    server.stop();
+}
+
+#[test]
+fn up_with_a_worktree_has_the_server_create_it_with_no_window() {
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
+    let worktrees = work.path().join("worktrees");
+    let home = configured_home(json!({"worktrees": {"dir": worktrees}}));
+    let server = ServerProcess::start(home.path());
+    let spec = home.path().join("feature.toml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name = \"feature\"\n\n[[panes]]\ncwd = '{}'\nworktree = \"feat/headless\"\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+
+    let up = ok(home.path(), &["up", spec.to_str().unwrap()]);
+
+    assert_eq!(up["title"], "feature", "{up}");
+    let listed = paneflow_git::fixture::run(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("feat/headless"), "{listed}");
+    let view = ok(home.path(), &["api", "call", "layout.view"]);
+    let ws = &view["view"]["state"]["workspaces"][up["index"].as_u64().unwrap() as usize];
+    let path = ws["extras"]["managed_worktrees"][0]["path"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .expect("the server recorded the worktree");
+    assert!(path.starts_with(&worktrees), "{}", path.display());
+    assert!(path.join("README.md").is_file());
+    server.stop();
+}
+
+#[test]
+fn a_read_verb_starts_the_server_through_the_app_start_path() {
+    let home = configured_home(json!({}));
+    assert!(
+        paneflow_host::bootstrap::read_instance_record(home.path()).is_none(),
+        "no server runs yet"
+    );
+    let listed = ok(home.path(), &["ls"]);
+    let server = ServerProcess::adopt(home.path());
+    assert!(listed.is_object(), "{listed}");
+    let identity = paneflow_host::bootstrap::read_instance_record(home.path())
+        .expect("the read verb started the server");
+    assert_eq!(
+        Path::new(&identity.endpoint),
+        paneflow_home::host_endpoint_path(home.path()),
+        "the started server serves the home's own endpoint"
+    );
+    assert!(
+        paneflow_serve::bootstrap::read_instance_record(home.path())
+            .is_some_and(|worker| worker.in_server),
+        "the server started with its worker inside"
+    );
+    server.stop();
+}
+
+fn ssh_fixture(bin: &Path) -> std::ffi::OsString {
+    let source = bin.join("ssh.rs");
+    std::fs::write(&source, include_str!("support/ssh.rs")).unwrap();
+    let exe = bin.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new("rustc")
+            .arg(source)
+            .arg("-o")
+            .arg(exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::env::join_paths(
+        std::iter::once(bin.to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap()
+}
+
+fn assert_terminal_round_trip(link: &paneflow_wire::link::Link) {
+    use paneflow_wire::data::{DataStream, StreamRead, TERMINAL_SUBPROTOCOL, Ticket};
+    let created = link
+        .call(
+            "session.create",
+            json!({"shell": SHELL, "cwd": std::env::temp_dir()}),
+            SETTLE,
+        )
+        .unwrap();
+    let session = created["session"]
+        .as_str()
+        .expect("session.create returns a session");
+    let listed = link.call("session.list", json!({}), SETTLE).unwrap();
+    assert!(
+        listed["sessions"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["session"] == session)),
+        "the opened terminal is not listed: {listed}"
+    );
+    let reply = link
+        .call(
+            "data.connect",
+            json!({"session":session, "subprotocol":TERMINAL_SUBPROTOCOL}),
+            SETTLE,
+        )
+        .unwrap();
+    let ticket = Ticket::decode(reply["ticket"].as_str().unwrap()).unwrap();
+    let mut data =
+        DataStream::hello(link.endpoint(), TERMINAL_SUBPROTOCOL, ticket, SETTLE).unwrap();
+    link.call(
+        "session.input",
+        json!({"session":session,"data":"ZWNobyBzc2hwcm9iZQ0="}),
+        SETTLE,
+    )
+    .unwrap();
+    let deadline = Instant::now() + SETTLE;
+    let mut bytes = Vec::new();
+    while !bytes.windows(8).any(|s| s == b"sshprobe") {
+        assert!(Instant::now() < deadline);
+        match data.read(deadline.saturating_duration_since(Instant::now())) {
+            StreamRead::Bytes(chunk) => bytes.extend(chunk),
+            other => panic!("missing terminal bytes: {other:?}"),
+        }
+    }
+    data.close(1000);
+}
+
+fn start_remote_server(home: &Path) -> ServerProcess {
+    #[cfg(windows)]
+    {
+        static DESKTOP_JOB: std::sync::Once = std::sync::Once::new();
+        DESKTOP_JOB.call_once(|| {
+            let mut limits = win32job::ExtendedLimitInfo::default();
+            limits.limit_kill_on_job_close().limit_breakaway_ok();
+            let job = win32job::Job::create_with_limit_info(&limits).unwrap();
+            job.assign_current_process().unwrap();
+            let _ = job.into_handle();
+        });
+    }
+    ServerProcess::start(home)
+}
+
+#[test]
+fn unreadable_hosts_never_redirect_an_inherited_write_to_the_local_server() {
+    let home = configured_home(json!({}));
+    let _server = start_remote_server(home.path());
+    let hosts = paneflow_home::hosts_path_in(home.path());
+    let params = json!({"shell": SHELL, "cwd": home.path()}).to_string();
+    let create = || {
+        command(
+            home.path(),
+            &["api", "call", "session.create", "--args", &params],
+        )
+        .env(paneflow_home::SERVER_ENV, "Studio")
+        .output()
+        .unwrap()
+    };
+    let sessions = || ok(home.path(), &["api", "call", "session.list"])["sessions"].clone();
+    std::fs::write(&hosts, "{").unwrap();
+    let refused = create();
+    assert_eq!(sessions(), json!([]));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("host list"));
+    std::fs::write(hosts, r#"{"hosts":[],"hash":"empty"}"#).unwrap();
+    assert!(create().status.success());
+    assert_eq!(sessions().as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
+    use paneflow_host::pairing::Device;
+    use paneflow_wire::link::{Link, LinkHello};
+
+    let local = configured_home(json!({}));
+    let client = start_remote_server(local.path());
+    let remote = || configured_home(json!({"server":{"pairing":{"listen":["127.0.0.1:0"]}}}));
+    let studio = remote();
+    let office = remote();
+    let _studio = start_remote_server(studio.path());
+    let _office = start_remote_server(office.path());
+    let hello = || LinkHello::new("cli", "test", "1");
+    let control = |home: &Path| {
+        Link::open(&paneflow_home::host_endpoint_path(home), hello(), |_, _| {}).unwrap()
+    };
+    let here = control(local.path());
+    let offline = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let begin = |home: &Path, first_address: &str| {
+        let reply = control(home)
+            .call("server.pairing.open", json!({"name":"Studio"}), SETTLE)
+            .unwrap();
+        let link = reply["link"]
+            .as_str()
+            .unwrap()
+            .replace("?a=", &format!("?a={first_address}"));
+        Device::generate().unwrap().begin(&link, "Laptop").unwrap()
+    };
+    let decide = |home: &Path, method: &str, id: &str| {
+        control(home)
+            .call(method, json!({"device_id":id}), SETTLE)
+            .unwrap();
+    };
+    let pending = begin(studio.path(), "");
+    decide(
+        studio.path(),
+        "server.pairing.reject",
+        &pending.request.device_id,
+    );
+    assert!(pending.wait(local.path()).is_err());
+    assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
+    let pair = |home: &Path, first_address: &str| {
+        let pending = begin(home, first_address);
+        let id = pending.request.device_id.clone();
+        decide(home, "server.pairing.confirm", &id);
+        (pending.wait(local.path()).unwrap(), id)
+    };
+    let (first, id) = pair(studio.path(), &format!("{offline},"));
+    let (second, _) = pair(office.path(), "");
+    first.register(&here, first.name()).unwrap();
+    assert_eq!(
+        second.register(&here, "studio").unwrap_err().code,
+        "conflict"
+    );
+    second.register(&here, "Office").unwrap();
+    here.close();
+    drop(client);
+    let _client = start_remote_server(local.path());
+    let list = ok(local.path(), &["hosts", "ls"]);
+    assert_eq!(list["hosts"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("paneflow://"));
+    let host: paneflow_api::methods::hosts::Host =
+        serde_json::from_value(list["hosts"][0].clone()).unwrap();
+    let replaced = json!({"host":{"id":host.id,"label":host.label,"endpoints":["ssh://lab"]}});
+    assert_eq!(
+        control(local.path())
+            .call("hosts.put", replaced, SETTLE)
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    assert!(
+        paneflow_host::remote::connect(&host, office.path(), |_| -> Result<(), String> {
+            panic!("a different home cannot dial a paired host")
+        })
+        .is_err()
+    );
+    let check = ok_text(local.path(), &["hosts", "check"]);
+    assert!(
+        check.contains(&format!("Studio up: {}", host.endpoints[1])),
+        "{check}"
+    );
+    assert!(check.contains("Office up: wss://"), "{check}");
+    for (label, home) in [("studio", studio.path()), ("Office", office.path())] {
+        let status = ok(local.path(), &["-S", label, "api", "call", "server.status"]);
+        assert_eq!(
+            status["pid"],
+            ok(home, &["api", "call", "server.status"])["pid"]
+        );
+    }
+    let (link, selected, failures) =
+        paneflow_host::remote::connect(&host, local.path(), |endpoint| {
+            Link::open(endpoint, hello(), |_, _| {}).map_err(|e| e.message)
+        })
+        .unwrap();
+    assert_eq!(selected, host.endpoints[1]);
+    assert_eq!(failures.len(), 1);
+    for (method, params) in [
+        ("hosts.put", json!({"host":host})),
+        ("hosts.remove", json!({"id":host.id})),
+    ] {
+        assert!(link.call(method, params, SETTLE).is_err());
+    }
+    assert_terminal_round_trip(&link);
+    link.close();
+    decide(studio.path(), "server.pairing.remove", &id);
+    for args in [
+        &["-S", "Studio", "hosts", "add", "wrong", "ssh://lab"][..],
+        &["hosts", "add", "wrong", "ssh://lab"],
+    ] {
+        assert!(
+            !command(local.path(), args)
+                .env(paneflow_home::SERVER_ENV, "Studio")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert_eq!(ok(local.path(), &["hosts", "ls"]), list);
+    assert_eq!(ok(office.path(), &["hosts", "ls"])["hosts"], json!([]));
+}
+
+#[test]
+fn saved_loopback_uses_the_selected_control_endpoint_for_terminal_data() {
+    use paneflow_wire::link::{Link, LinkHello};
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let home = configured_home(
+        json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{addr}")]}}),
+    );
+    let _server = start_remote_server(home.path());
+    let host = paneflow_api::methods::hosts::Host {
+        label: "Studio".into(),
+        endpoints: vec![format!("ws://{addr}")],
+        ..Default::default()
+    };
+    let (link, _, _) = paneflow_host::remote::connect(&host, home.path(), |endpoint| {
+        Link::open(endpoint, LinkHello::new("cli", "test", "1"), |_, _| {})
+            .map_err(|error| error.message)
+    })
+    .unwrap();
+    assert_terminal_round_trip(&link);
+    link.close();
+}
+
+#[test]
+fn ssh_reaches_the_remote_control_and_data_lanes() {
+    use paneflow_wire::client::{Control, Opened, hello};
+    use paneflow_wire::link::{Link, LinkHello};
+    const TARGET: &str = "ssh://probe@lab:2222";
+    if std::env::var_os("PANEFLOW_TEST_SSH_REMOTE").is_some() {
+        let endpoint = paneflow_wire::Endpoint::ssh(TARGET).unwrap();
+        let Opened::Closed(Some((_, reason))) =
+            Control::open(&endpoint, &hello(99999, 99999, None), SETTLE).unwrap()
+        else {
+            panic!("expected incompatible revisions")
+        };
+        assert!(
+            reason.contains("client speaks 99999 to 99999") && reason.contains("server speaks"),
+            "{reason}"
+        );
+        let (link, _events) =
+            Link::open_with_channel(&endpoint, LinkHello::new("cli", "test", "1")).unwrap();
+        assert_terminal_round_trip(&link);
+        link.close();
+        return;
+    }
+    let home = configured_home(json!({}));
+    let remote = configured_home(json!({}));
+    let path = ssh_fixture(home.path());
+    let _server = ServerProcess::adopt(remote.path());
+    let run = |target| {
+        command(home.path(), &["-S", target, "ls"])
+            .env("PATH", &path)
+            .env("PANEFLOW_TEST_SSH_CONTROLLER", crate::paneflow_executable())
+            .env("PANEFLOW_TEST_SSH_REMOTE", remote.path())
+            .output()
+            .unwrap()
+    };
+    for (target, detail) in [
+        ("ssh://lab", "Permission denied"),
+        ("ssh://missing", "Paneflow is not installed"),
+    ] {
+        let output = run(target);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains("ssh:") && errors.contains(detail),
+            "{errors}"
+        );
+        if target == "ssh://lab" {
+            assert!(errors.contains("ssh lab"), "{errors}");
+        }
+    }
+    let output = run(TARGET);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&output.stdout)
+            .unwrap()
+            .is_object()
+    );
+    assert!(paneflow_host::bootstrap::read_instance_record(remote.path()).is_some());
+    assert!(paneflow_host::bootstrap::read_instance_record(home.path()).is_none());
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                crate::child::name(ssh_reaches_the_remote_control_and_data_lanes),
+                "--nocapture"
+            ])
+            .env("PATH", path)
+            .env("PANEFLOW_TEST_SSH_CONTROLLER", crate::paneflow_executable())
+            .env("PANEFLOW_TEST_SSH_REMOTE", remote.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
+    let local = configured_home(json!({}));
+    let other = configured_home(json!({}));
+    let here = support::InProcessServer::start(local.path());
+    let there = support::InProcessServer::start(other.path());
+    let url = paneflow_home::server_url(&there.endpoint());
+    let inherited = paneflow_home::server_url(&here.endpoint());
+    let path = ssh_fixture(local.path());
+    let at = |target: &str, args: &[&str]| {
+        command(local.path(), &["-S", target])
+            .env("PATH", &path)
+            .args(args)
+            .env(paneflow_home::SERVER_ENV, &inherited)
+            .output()
+            .unwrap()
+    };
+    for label in ["lab://dev", inherited.as_str()] {
+        let rejected = at(&url, &["hosts", "add", label, "ssh://lab"]);
+        assert!(
+            !rejected.status.success(),
+            "accepted address as label: {label}"
+        );
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            error.contains("host.label") && error.contains("://"),
+            "{error}"
+        );
+    }
+    let added = at(&url, &["hosts", "add", "Étage", "ssh://lab", "wss://lab"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let stored: Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(
+        ok(other.path(), &["hosts", "ls"])["hosts"],
+        json!([stored["host"]])
+    );
+    let output = command(other.path(), &["hosts", "check"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
+    for detail in ["Étage down", "ssh://lab:", "wss://lab:"] {
+        assert!(report.contains(detail), "{report}");
+    }
+    let unreachable = tempfile::tempdir().unwrap();
+    let missing = paneflow_home::server_url(&paneflow_home::host_endpoint_path(unreachable.path()));
+    let records = command(unreachable.path(), &["resume", "records", "--json"])
+        .env(paneflow_home::SERVER_ENV, &url)
+        .output()
+        .unwrap();
+    assert!(
+        records.status.success(),
+        "{}",
+        String::from_utf8_lossy(&records.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&records.stdout).unwrap()["records"],
+        json!([])
+    );
+    for target in [missing.as_str(), "ssh://lab", "unknown"] {
+        let output = at(target, &["hosts", "add", "misdirected", "ssh://lab"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(target));
+    }
+    assert_eq!(ok(local.path(), &["hosts", "ls"])["hosts"], json!([]));
+    let failed = command(other.path(), &["-S", "étage", "hosts", "rm", "Étage"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let errors = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        errors.contains("ssh://lab:") && errors.contains("wss://lab:"),
+        "{errors}"
+    );
+    let removed = command(other.path(), &["hosts", "rm", "étage"])
+        .env(paneflow_home::SERVER_ENV, missing)
+        .output()
+        .unwrap();
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert_eq!(ok(other.path(), &["hosts", "ls"])["hosts"], json!([]));
+}
+
+#[test]
+fn paneflow_server_names_the_server_the_cli_and_do_talk_to() {
+    let served = configured_home(json!({}));
+    let work = tempfile::tempdir().unwrap();
+    let created = ok(
+        served.path(),
+        &[
+            "new",
+            "--name",
+            "named-by-url",
+            "--cwd",
+            work.path().to_str().unwrap(),
+        ],
+    );
+    let server = ServerProcess::adopt(served.path());
+    assert_eq!(created["title"], "named-by-url", "{created}");
+    let url = paneflow_home::server_url(&paneflow_home::host_endpoint_path(served.path()));
+    let elsewhere = configured_home(json!({}));
+    let at = |args: &[&str]| {
+        let output = command(elsewhere.path(), args)
+            .env(paneflow_home::SERVER_ENV, &url)
+            .output()
+            .expect("the paneflow CLI runs");
+        assert!(
+            output.status.success(),
+            "paneflow {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+
+    let listed = at(&["api", "call", "workspace.list"]);
+    assert!(listed.contains("named-by-url"), "{listed}");
+    let scripted = at(&[
+        "do",
+        "-e",
+        "return paneflow.json.encode(paneflow.call('workspace.list', {}))",
+    ]);
+    assert!(scripted.contains("named-by-url"), "{scripted}");
+    assert!(
+        paneflow_host::bootstrap::read_instance_record(elsewhere.path()).is_none(),
+        "no server started in the CLI's own home"
+    );
+    server.stop();
+}

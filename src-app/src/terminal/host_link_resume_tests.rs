@@ -80,7 +80,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        crate::ai_hooks::extract::extract_binaries_in_home(home.path()).unwrap();
+        paneflow_bootstrap::extract::extract_binaries_in_home(home.path()).unwrap();
         let tools = home.path().join("tools");
         let work = home.path().join("work");
         std::fs::create_dir_all(&tools).unwrap();

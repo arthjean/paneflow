@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $releaseDir = Join-Path 'target' "$Target/release"
-$embedDir = Join-Path 'src-app/target/embed/bin' $Target
+$embedDir = Join-Path 'crates/paneflow-bootstrap/target/embed/bin' $Target
 $helperDir = Join-Path $releaseDir 'paneflow-helpers'
 $files = [System.Collections.Generic.List[string]]::new()
 $files.Add((Join-Path $releaseDir 'paneflow.exe'))

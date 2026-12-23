@@ -15,14 +15,18 @@ fn embedded_helpers(build_rs: &str) -> Vec<String> {
         .and_then(|rest| rest.split_once("= ["))
         .and_then(|(_, rest)| rest.split_once(']'))
         .map(|(list, _)| list)
-        .unwrap_or_else(|| panic!("src-app/build.rs declares no EMBEDDED_HELPERS list"));
+        .unwrap_or_else(|| {
+            panic!("crates/paneflow-bootstrap/build.rs declares no EMBEDDED_HELPERS list")
+        });
     list.split(',')
         .map(str::trim)
         .filter(|item| !item.is_empty())
         .map(|item| match item.strip_prefix('"') {
             Some(literal) => literal.trim_end_matches('"').to_string(),
             None => string_const(build_rs, item)
-                .unwrap_or_else(|| panic!("src-app/build.rs declares no string const {item}"))
+                .unwrap_or_else(|| {
+                    panic!("crates/paneflow-bootstrap/build.rs declares no string const {item}")
+                })
                 .to_string(),
         })
         .collect()
@@ -48,8 +52,10 @@ fn helpers_without_policy(embedded: &[String]) -> Vec<String> {
 
 #[test]
 fn every_embedded_helper_has_a_dependency_policy_entry() {
-    let build_rs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
-        .unwrap_or_else(|error| panic!("read src-app/build.rs: {error}"));
+    let build_rs = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/paneflow-bootstrap/build.rs"),
+    )
+    .unwrap_or_else(|error| panic!("read crates/paneflow-bootstrap/build.rs: {error}"));
     let embedded = embedded_helpers(&build_rs);
     assert_eq!(
         embedded, POLICY_HELPERS,

@@ -1,31 +1,12 @@
 use super::*;
+use paneflow_cli::Edition;
+use paneflow_cli::launch::{self as cli_launch, Invocation};
 
 fn should_load_login_shell_env_for_startup(
-    is_msi_relay: bool,
-    is_mcp_subcommand: bool,
-    is_cli_subcommand: bool,
-    is_hooks_subcommand: bool,
+    invocation: Option<Invocation>,
     is_update_and_exit: bool,
-    is_unknown_verb: bool,
 ) -> bool {
-    !(is_msi_relay
-        || is_mcp_subcommand
-        || is_cli_subcommand
-        || is_hooks_subcommand
-        || is_update_and_exit
-        || is_unknown_verb)
-}
-
-fn extract_integration_binaries(
-    command: &str,
-) -> Option<paneflow_agent_integrations::IntegrationBinaries> {
-    match ai_hooks::extract::ensure_home_helpers_extracted() {
-        Ok(hook_binary) => Some(paneflow_agent_integrations::IntegrationBinaries { hook_binary }),
-        Err(error) => {
-            eprintln!("{command}: hook extraction failed: {error:#}");
-            None
-        }
-    }
+    invocation.is_none() && !is_update_and_exit
 }
 
 fn run_update_and_exit() -> i32 {
@@ -216,94 +197,35 @@ fn open_main_window<V: Render + 'static>(
 }
 
 pub(crate) fn run() {
-    if let Some(notice) = paneflow_home::retired_socket_notice_from_process() {
-        eprintln!("{notice}");
-    }
-    if crate::tmux_compat::is_shim_invocation(std::env::args_os().next().as_deref()) {
-        let argv: Vec<String> = std::env::args_os()
-            .skip(1)
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        std::process::exit(crate::tmux_compat::run_shim(&argv));
-    }
+    cli_launch::enter();
     startup_trace::begin();
     let args: Vec<String> = std::env::args().collect();
-    if let Some(home) = paneflow_home::paneflow_home()
-        && let Err(error) =
-            paneflow_home::secure_home_dir(&home, paneflow_home::is_default_home(&home))
-    {
-        eprintln!("paneflow: cannot secure {}: {error}", home.display());
-    }
-    for migrated in paneflow_home::migrate_legacy_home() {
-        eprintln!(
-            "paneflow: copied legacy user state to {}",
-            migrated.display()
-        );
-    }
+    cli_launch::open_home();
     startup_trace::mark("home_migrated");
     #[cfg(target_os = "windows")]
     if external_open::is_open_url_helper_invocation(&args) {
         std::process::exit(external_open::run_open_url_helper_from_args(&args));
     }
-    #[cfg(windows)]
-    let is_msi_relay = update::windows::msi::is_relay_invocation(&args);
-    #[cfg(not(windows))]
-    let is_msi_relay = false;
-    let is_mcp_subcommand = args.get(1).map(String::as_str) == Some("mcp");
-    let is_cli_subcommand = cli::is_cli_verb(args.get(1).map(String::as_str));
-    let is_hooks_subcommand = args.get(1).map(String::as_str) == Some("hooks");
-    let is_integrations_subcommand = args.get(1).map(String::as_str) == Some("integrations");
-    let is_hook_utility_subcommand = is_hooks_subcommand || is_integrations_subcommand;
-    let is_global_help = !is_msi_relay
-        && !is_mcp_subcommand
-        && !is_cli_subcommand
-        && !is_hook_utility_subcommand
-        && (args.iter().any(|a| a == "--help" || a == "-h")
-            || cli::is_help_verb(args.get(1).map(String::as_str)));
-    let is_global_version = !is_msi_relay
-        && !is_mcp_subcommand
-        && !is_cli_subcommand
-        && !is_hook_utility_subcommand
-        && args.iter().any(|a| a == "--version" || a == "-v");
-    let is_update_and_exit = !is_msi_relay
-        && !is_mcp_subcommand
-        && !is_cli_subcommand
-        && !is_hook_utility_subcommand
+    let invocation = Invocation::of(&args);
+    let is_update_and_exit = matches!(invocation, None | Some(Invocation::Unknown))
         && args.iter().any(|a| a == "--update-and-exit");
-    let is_unknown_verb = args
-        .get(1)
-        .is_some_and(|verb| cli::looks_like_unknown_verb(Some(verb.as_str())));
 
     #[cfg(windows)]
-    detach_lonely_windows_console_for_gui_launch(
-        is_msi_relay
-            || is_mcp_subcommand
-            || is_cli_subcommand
-            || is_hook_utility_subcommand
-            || is_global_help
-            || is_global_version
-            || is_update_and_exit
-            || is_unknown_verb,
-    );
-
-    #[cfg(windows)]
-    if is_msi_relay {
-        std::process::exit(update::windows::msi::run_relay_from_args(&args));
-    }
-
-    if is_global_help {
-        println!(
-            "{}",
-            cli::global_help(env!("CARGO_PKG_VERSION"), cfg!(target_os = "macos"))
+    {
+        let is_msi_relay = update::windows::msi::is_relay_invocation(&args);
+        detach_lonely_windows_console_for_gui_launch(
+            is_msi_relay || invocation.is_some() || is_update_and_exit,
         );
-        return;
-    }
-    if is_global_version {
-        println!("paneflow {}", env!("CARGO_PKG_VERSION"));
-        return;
+        if is_msi_relay {
+            std::process::exit(update::windows::msi::run_relay_from_args(&args));
+        }
     }
 
-    unsafe { agents::parent_guard::scrub_claudecode_env_before_threads() };
+    if let Some(about) = invocation.filter(|invocation| invocation.is_about()) {
+        std::process::exit(about.run(&args, Edition::Desktop));
+    }
+
+    unsafe { paneflow_bootstrap::process::scrub_claudecode_env_before_threads() };
 
     let logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER),
@@ -321,35 +243,16 @@ pub(crate) fn run() {
     cap_malloc_arenas();
     crate::terminal::kitty::install_png_decoder();
 
-    match agents::parent_guard::install_process_job() {
-        Ok(agents::parent_guard::ParentGuardStatus::Installed) => {}
-        Ok(agents::parent_guard::ParentGuardStatus::Unsupported) => {
-            log::debug!(
-                "parent_guard: process-wide job guard unsupported on Unix; shim-wrapped agents use shim guards"
-            );
-        }
-        Err(err) => {
-            log::warn!(
-                "parent_guard: failed to install Job Object; kill -9 of Paneflow may orphan agent CLIs ({err})"
-            );
-        }
-    }
+    paneflow_bootstrap::process::guard_process_tree();
     startup_trace::mark("process_job_installed");
 
-    if should_load_login_shell_env_for_startup(
-        is_msi_relay,
-        is_mcp_subcommand,
-        is_cli_subcommand,
-        is_hook_utility_subcommand,
-        is_update_and_exit,
-        is_unknown_verb,
-    ) {
+    if should_load_login_shell_env_for_startup(invocation, is_update_and_exit) {
         login_shell_env::load_login_shell_env();
     }
     startup_trace::mark("login_shell_env_loaded");
 
-    if args[1..] == ["__internal", "dial-stdio"] {
-        std::process::exit(cli::dial_stdio());
+    if let Some(invocation) = invocation.filter(|_| !is_update_and_exit) {
+        std::process::exit(invocation.run(&args, Edition::Desktop));
     }
 
     runtime_paths::augment_path_for_gui_launch();
@@ -358,63 +261,23 @@ pub(crate) fn run() {
         std::process::exit(run_update_and_exit());
     }
 
-    if is_mcp_subcommand {
-        std::process::exit(paneflow_agent_integrations::run_cli(&args[2..]));
-    }
-
-    if is_hooks_subcommand {
-        let binaries = if args.get(2).map(String::as_str) == Some("setup") {
-            extract_integration_binaries("paneflow hooks")
-        } else {
-            None
-        };
-        std::process::exit(paneflow_agent_integrations::run_hooks_cli(
-            &args[2..],
-            binaries,
-        ));
-    }
-
-    if is_integrations_subcommand {
-        let binaries = if args.get(2).map(String::as_str) == Some("install")
-            && args
-                .get(3)
-                .is_none_or(|slug| paneflow_agent_integrations::needs_hook_helpers(slug))
-        {
-            extract_integration_binaries("paneflow integrations")
-        } else {
-            None
-        };
-        std::process::exit(paneflow_agent_integrations::run_integrations_cli(
-            &args[2..],
-            binaries,
-        ));
-    }
-
-    if is_cli_subcommand {
-        std::process::exit(cli::run());
-    }
-
-    if is_unknown_verb && let Some(verb) = args.get(1) {
-        eprintln!("{}", cli::unknown_verb_message(verb));
-        std::process::exit(2);
-    }
-
     unsafe { runtime_paths::shed_inherited_instance_env() };
 
     warn_if_legacy_run_install();
 
-    if let Err(error) = ai_hooks::extract::remove_retired_bridge_off_thread(runtime_paths::data_dir)
+    if let Err(error) =
+        paneflow_bootstrap::extract::remove_retired_bridge_off_thread(runtime_paths::data_dir)
     {
         log::warn!("paneflow: cannot start the retired MCP bridge removal ({error})");
     }
-    if let Err(error) = ai_hooks::extract::ensure_home_helpers_extracted() {
+    if let Err(error) = paneflow_bootstrap::extract::ensure_home_helpers_extracted() {
         log::warn!("paneflow: AI hook extraction failed ({error:#})");
     }
-    if let Err(error) = ai_hooks::extract::ensure_binaries_extracted() {
+    if let Err(error) = paneflow_bootstrap::extract::ensure_binaries_extracted() {
         log::warn!("paneflow: agent shim extraction failed ({error:#})");
     }
     #[cfg(unix)]
-    crate::tmux_compat::ensure_shim_link();
+    paneflow_cli::tmux_shim::ensure_shim_link();
     startup_trace::mark("helpers_extracted");
 
     let legacy = paneflow_home::paneflow_home()
@@ -547,7 +410,7 @@ mod windows_startup_console_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_LOG_FILTER, MAIN_WINDOW_TITLE, main_window_titlebar,
+        DEFAULT_LOG_FILTER, Invocation, MAIN_WINDOW_TITLE, main_window_titlebar,
         should_load_login_shell_env_for_startup,
     };
 
@@ -586,23 +449,20 @@ mod tests {
 
     #[test]
     fn login_shell_env_capture_only_runs_for_gui_launches() {
-        assert!(should_load_login_shell_env_for_startup(
-            false, false, false, false, false, false
-        ));
-        assert!(!should_load_login_shell_env_for_startup(
-            false, true, false, false, false, false
-        ));
-        assert!(!should_load_login_shell_env_for_startup(
-            false, false, true, false, false, false
-        ));
-        assert!(!should_load_login_shell_env_for_startup(
-            false, false, false, true, false, false
-        ));
-        assert!(!should_load_login_shell_env_for_startup(
-            false, false, false, false, true, false
-        ));
-        assert!(!should_load_login_shell_env_for_startup(
-            false, false, false, false, false, true
-        ));
+        assert!(should_load_login_shell_env_for_startup(None, false));
+        assert!(!should_load_login_shell_env_for_startup(None, true));
+        for invocation in [
+            Invocation::DialStdio,
+            Invocation::Mcp,
+            Invocation::Hooks,
+            Invocation::Integrations,
+            Invocation::Verb,
+            Invocation::Unknown,
+        ] {
+            assert!(
+                !should_load_login_shell_env_for_startup(Some(invocation), false),
+                "{invocation:?}"
+            );
+        }
     }
 }

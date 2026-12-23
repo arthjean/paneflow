@@ -98,6 +98,26 @@ pub fn without_format_characters(text: &str) -> String {
     text.chars().filter(|c| !is_format_character(*c)).collect()
 }
 
+const LINE_MAX_CHARS: usize = 512;
+
+fn is_hidden_control(c: char) -> bool {
+    is_format_character(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+pub fn one_line(raw: &str) -> Option<String> {
+    let visible: String = raw.chars().filter(|c| !is_hidden_control(*c)).collect();
+    let line: String = visible
+        .split(['\n', '\r'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(LINE_MAX_CHARS)
+        .collect();
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 pub fn state_wire(state: ProgramStatusState) -> &'static str {
     match state {
         ProgramStatusState::Idle => "idle",
@@ -207,5 +227,38 @@ mod tests {
             })
         );
         assert_eq!(to_json(None), Value::Null);
+    }
+
+    #[test]
+    fn displayed_text_drops_every_hidden_control_range_then_keeps_one_line() {
+        let ranges: &[(u32, u32)] = &[
+            (0x202A, 0x202E),
+            (0x2066, 0x2069),
+            (0x200B, 0x200F),
+            (0x2028, 0x2028),
+            (0x2029, 0x2029),
+            (0x206A, 0x206F),
+        ];
+        for (start, end) in ranges {
+            for code in *start..=*end {
+                let hidden = char::from_u32(code).unwrap();
+                assert_eq!(
+                    one_line(&format!("Ap{hidden}ply")).as_deref(),
+                    Some("Apply"),
+                    "U+{code:04X}"
+                );
+            }
+        }
+        assert_eq!(
+            one_line("first line\nsecond line").as_deref(),
+            Some("first line")
+        );
+        assert_eq!(one_line("first\r\nsecond").as_deref(), Some("first"));
+        assert_eq!(one_line("\u{1b}[31mred").as_deref(), Some("[31mred"));
+        assert_eq!(one_line("  \u{202E}  "), None);
+        assert_eq!(
+            one_line(&"é".repeat(LINE_MAX_CHARS + 10)).map(|line| line.chars().count()),
+            Some(LINE_MAX_CHARS)
+        );
     }
 }

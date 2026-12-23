@@ -153,7 +153,7 @@ pub(crate) fn resolve_target_space(
     let Some(value) = requested else {
         return Ok(active.cloned());
     };
-    crate::app::spaces::find_space(config, value)
+    paneflow_launch::space::find_space(config, value)
         .ok_or_else(|| JsonRpcError::invalid_params(format!("unknown space: {value}")))
 }
 

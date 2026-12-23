@@ -1,0 +1,31 @@
+[package]
+name = "paneflow-bootstrap"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "Prepares a Paneflow process and starts its server: the embedded helpers, their paths and the process guard, shared by the window and the command line"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+log.workspace = true
+paneflow-agent-integrations.workspace = true
+paneflow-agents.workspace = true
+paneflow-home.workspace = true
+paneflow-host.workspace = true
+paneflow-resume-handoff.workspace = true
+paneflow-serve.workspace = true
+rust-embed = { version = "8.11", features = ["deterministic-timestamps"] }
+sha2 = "0.10"
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2.0.3"
+
+[lints]
+workspace = true

@@ -47,7 +47,7 @@ impl SpawnHome {
     fn installed() -> Self {
         Self {
             shell_integration_dir: crate::runtime_paths::shell_integration_dir(),
-            helper_bin_dir: crate::ai_hooks::extract::ensure_binaries_extracted(),
+            helper_bin_dir: paneflow_bootstrap::extract::ensure_binaries_extracted(),
         }
     }
 
@@ -55,7 +55,7 @@ impl SpawnHome {
     fn at(home: &std::path::Path) -> Self {
         Self {
             shell_integration_dir: Some(crate::runtime_paths::shell_integration_dir_in(home)),
-            helper_bin_dir: crate::ai_hooks::extract::extract_binaries_in_home(home),
+            helper_bin_dir: paneflow_bootstrap::extract::extract_binaries_in_home(home),
         }
     }
 

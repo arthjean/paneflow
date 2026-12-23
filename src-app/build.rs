@@ -1,18 +1,10 @@
 #![allow(clippy::panic)]
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
-const EMBED_SIZE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
-const RESUME_SIZE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
-const CAPPED_TOGETHER: [&str; 2] = ["paneflow-shim", "paneflow-ai-hook"];
-const RESUME_HELPER: &str = "paneflow-resume";
-const EMBEDDED_HELPERS: [&str; 3] = ["paneflow-shim", "paneflow-ai-hook", RESUME_HELPER];
 fn main() {
-    println!("cargo:rerun-if-env-changed=PANEFLOW_SKIP_EMBED_BUILD");
-
     assert_ghostty_target_is_supported();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -36,43 +28,10 @@ fn main() {
     #[cfg(windows)]
     embed_windows_app_icon(&workspace_root);
 
-    let embed_root = manifest_dir.join("target").join("embed").join("bin");
-    let embed_dir = embed_root.join(&target);
-    fs::create_dir_all(&embed_dir).unwrap_or_else(|e| {
-        panic!(
-            "US-008: cannot create embed staging dir {}: {e}",
-            embed_dir.display()
-        )
-    });
-
-    println!(
-        "cargo:rerun-if-changed={}",
-        workspace_root.join("crates/paneflow-shim").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        workspace_root.join("crates/paneflow-ai-hook").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        workspace_root.join("crates").join(RESUME_HELPER).display()
-    );
     println!(
         "cargo:rerun-if-changed={}",
         workspace_root.join("Cargo.toml").display()
     );
-    let skip_nested_build =
-        std::env::var_os("PANEFLOW_SKIP_EMBED_BUILD").is_some_and(|value| value == "1");
-    if !skip_nested_build {
-        stage_ai_hook_binaries(&workspace_root, &target, &embed_dir);
-    } else {
-        println!(
-            "cargo:warning=PANEFLOW_SKIP_EMBED_BUILD=1 - assuming {} is already populated",
-            embed_dir.display()
-        );
-    }
-
-    enforce_embed_size_budget(&embed_dir);
 }
 
 fn build_date() -> String {
@@ -106,151 +65,6 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
-}
-
-fn stage_ai_hook_binaries(workspace_root: &Path, target: &str, embed_dir: &Path) {
-    let nested_target_dir = workspace_root.join("target").join("embed-build");
-
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let profile = "release-min";
-
-    let mut cmd = Command::new(&cargo);
-    cmd.current_dir(workspace_root)
-        .arg("build")
-        .arg("--locked")
-        .arg("--profile")
-        .arg(profile)
-        .arg("--target")
-        .arg(target)
-        .arg("--target-dir")
-        .arg(&nested_target_dir)
-        .arg("-p")
-        .arg("paneflow-shim")
-        .arg("-p")
-        .arg("paneflow-ai-hook")
-        .arg("-p")
-        .arg(RESUME_HELPER)
-        .env_remove("CARGO_TARGET_DIR");
-
-    let status = cmd
-        .status()
-        .unwrap_or_else(|e| panic!("US-008: failed to spawn nested cargo build: {e}"));
-    if !status.success() {
-        panic!(
-            "US-008: nested `cargo build --locked --profile {profile} -p paneflow-shim -p paneflow-ai-hook -p {RESUME_HELPER} --target {target}` \
-             failed with {status}. Re-run the outer build with verbose logging to see the child cargo output."
-        );
-    }
-
-    let artifact_dir = nested_target_dir.join(target).join(profile);
-
-    let bin_exe = if target.contains("windows") {
-        ".exe"
-    } else {
-        ""
-    };
-
-    remove_retired_helpers(embed_dir, bin_exe);
-
-    for bin in EMBEDDED_HELPERS {
-        let src = artifact_dir.join(format!("{bin}{bin_exe}"));
-        let dst = embed_dir.join(format!("{bin}{bin_exe}"));
-
-        if !src.exists() {
-            panic!(
-                "US-008: expected nested build artifact {} is missing - \
-                 did the child cargo build silently skip this binary?",
-                src.display()
-            );
-        }
-        fs::copy(&src, &dst).unwrap_or_else(|e| {
-            panic!(
-                "US-008: copy {} → {} failed: {e}",
-                src.display(),
-                dst.display()
-            )
-        });
-    }
-}
-
-fn remove_retired_helpers(embed_dir: &Path, bin_exe: &str) {
-    let iter = match fs::read_dir(embed_dir) {
-        Ok(iter) => iter,
-        Err(e) => panic!(
-            "US-008: cannot read embed staging dir {}: {e}",
-            embed_dir.display()
-        ),
-    };
-    let staged: Vec<String> = EMBEDDED_HELPERS
-        .iter()
-        .map(|bin| format!("{bin}{bin_exe}"))
-        .collect();
-    for entry in iter.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if staged.contains(&name) || !entry.path().is_file() {
-            continue;
-        }
-        fs::remove_file(entry.path()).unwrap_or_else(|e| {
-            panic!(
-                "US-012: cannot remove the retired helper {} from the embed staging dir: {e}",
-                entry.path().display()
-            )
-        });
-    }
-}
-
-fn enforce_embed_size_budget(embed_dir: &Path) {
-    let mut total: u64 = 0;
-    let mut resume: u64 = 0;
-    let mut per_file: BTreeMap<String, u64> = BTreeMap::new();
-    let iter = match fs::read_dir(embed_dir) {
-        Ok(iter) => iter,
-        Err(e) => panic!(
-            "US-008: cannot read embed staging dir {}: {e}",
-            embed_dir.display()
-        ),
-    };
-    for entry in iter {
-        let entry = entry
-            .unwrap_or_else(|e| panic!("US-008: broken embed dir entry in {embed_dir:?}: {e}"));
-        let metadata = entry
-            .metadata()
-            .unwrap_or_else(|e| panic!("US-008: cannot stat {}: {e}", entry.path().display()));
-        if metadata.is_file() {
-            let size = metadata.len();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stem = name.strip_suffix(".exe").unwrap_or(&name);
-            if CAPPED_TOGETHER.contains(&stem) {
-                total = total.saturating_add(size);
-            } else if stem == RESUME_HELPER {
-                resume = size;
-            }
-            per_file.insert(name, size);
-        }
-    }
-
-    if resume > RESUME_SIZE_LIMIT_BYTES {
-        panic!(
-            "the embedded {RESUME_HELPER} is {resume} bytes, over its {RESUME_SIZE_LIMIT_BYTES}-byte cap.\n\
-             Staging dir: {}\n\
-             A heavy dependency was probably added by accident.",
-            embed_dir.display()
-        );
-    }
-
-    if total > EMBED_SIZE_LIMIT_BYTES {
-        let mut details = String::new();
-        for (name, size) in &per_file {
-            details.push_str(&format!("  {name}: {size} bytes\n"));
-        }
-        panic!(
-            "paneflow-shim and paneflow-ai-hook exceed their {EMBED_SIZE_LIMIT_BYTES}-byte combined cap ({total} bytes).\n\
-             Staging dir: {}\n\
-             Per-file:\n{details}\
-             A heavy dependency was probably added by accident.",
-            embed_dir.display()
-        );
-    }
 }
 
 fn assert_ghostty_target_is_supported() {

@@ -31,6 +31,9 @@ resvg = { version = "0.46.0", default-features = false }
 
 ttf-parser = "0.25"
 
+paneflow-agents.workspace = true
+paneflow-bootstrap.workspace = true
+paneflow-cli.workspace = true
 paneflow-config = { path = "../crates/paneflow-config" }
 paneflow-git.workspace = true
 paneflow-launch.workspace = true
@@ -38,7 +41,6 @@ paneflow-layout = { workspace = true }
 paneflow-home = { workspace = true }
 paneflow-agent-config = { workspace = true, features = ["config-io"] }
 paneflow-program-resume.workspace = true
-paneflow-resume-handoff.workspace = true
 gethostname = "1.1"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 paneflow-host = { workspace = true }
@@ -55,7 +57,6 @@ paneflow-lsp = { workspace = true }
 paneflow-ipc-client = { workspace = true }
 paneflow-api.workspace = true
 paneflow-wire.workspace = true
-paneflow-script.workspace = true
 notify = "7"
 
 parking_lot = "0.12"
@@ -63,7 +64,6 @@ parking_lot = "0.12"
 toml = "0.8"
 
 anyhow.workspace = true
-clap = { version = "4.5", features = ["derive"] }
 futures = "0.3"
 tracing.workspace = true
 log.workspace = true
@@ -76,7 +76,6 @@ smol = "2.0"
 libc = "0.2"
 libm = "0.2.16"
 regex = "1"
-ctrlc.workspace = true
 open = "5"
 pulldown-cmark = { version = "0.10", default-features = false }
 ureq.workspace = true
@@ -206,6 +205,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+paneflow-bootstrap = { workspace = true, features = ["test-support"] }
 ruzstd = "0.9.1"
 ctor = "1.0.13"
 paneflow-git = { workspace = true, features = ["test-support"] }

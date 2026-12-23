@@ -2,19 +2,17 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, SharedString};
-use paneflow_host::program_status::DeclaredStatus;
+use paneflow_host::program_status::{DeclaredStatus, one_line};
 
 use crate::PaneFlowApp;
 use crate::app::attention::AttentionLevel;
-use crate::app::host_agents::{HostAgentRow, host_observed_agent};
 use crate::terminal::TerminalView;
 use crate::workspace::Workspace;
+use paneflow_agents::host_row::{HostAgentRow, host_observed_agent};
 
 pub(crate) const NOTIFICATION_INTERVAL: Duration = Duration::from_secs(10);
 
 const CHIP_MAX_CHARS: usize = 48;
-
-const LINE_MAX_CHARS: usize = 512;
 
 const UNNAMED_PROGRAM: &str = "A program";
 
@@ -101,24 +99,6 @@ fn kind_label(kind: Option<&str>) -> Option<&'static str> {
         "auth" => Some("auth"),
         _ => None,
     }
-}
-
-fn is_hidden_control(c: char) -> bool {
-    paneflow_host::program_status::is_format_character(c) || matches!(c, '\u{2028}' | '\u{2029}')
-}
-
-pub(crate) fn one_line(raw: &str) -> Option<String> {
-    let visible: String = raw.chars().filter(|c| !is_hidden_control(*c)).collect();
-    let line: String = visible
-        .split(['\n', '\r'])
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(LINE_MAX_CHARS)
-        .collect();
-    let line = line.trim();
-    (!line.is_empty()).then(|| line.to_string())
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -426,7 +406,7 @@ mod tests {
     #[test]
     fn a_new_program_title_alone_is_no_new_status_and_a_new_record_is() {
         let row = |title: &str, state: &str| {
-            crate::app::host_agents::row_from_snapshot(&serde_json::json!({
+            paneflow_agents::host_row::row_from_snapshot(&serde_json::json!({
                 "session": paneflow_host::SessionId::new().to_string(),
                 "live": true,
                 "title": title,
@@ -579,39 +559,6 @@ mod tests {
     #[test]
     fn a_declared_idle_hides_the_progress_chip_instead_of_falling_back() {
         assert_eq!(declared_chip(Some(&status("idle"))), DeclaredChip::Hidden);
-    }
-
-    #[test]
-    fn displayed_text_drops_every_hidden_control_range_then_keeps_one_line() {
-        let ranges: &[(u32, u32)] = &[
-            (0x202A, 0x202E),
-            (0x2066, 0x2069),
-            (0x200B, 0x200F),
-            (0x2028, 0x2028),
-            (0x2029, 0x2029),
-            (0x206A, 0x206F),
-        ];
-        for (start, end) in ranges {
-            for code in *start..=*end {
-                let hidden = char::from_u32(code).unwrap();
-                assert_eq!(
-                    one_line(&format!("Ap{hidden}ply")).as_deref(),
-                    Some("Apply"),
-                    "U+{code:04X}"
-                );
-            }
-        }
-        assert_eq!(
-            one_line("first line\nsecond line").as_deref(),
-            Some("first line")
-        );
-        assert_eq!(one_line("first\r\nsecond").as_deref(), Some("first"));
-        assert_eq!(one_line("\u{1b}[31mred").as_deref(), Some("[31mred"));
-        assert_eq!(one_line("  \u{202E}  "), None);
-        assert_eq!(
-            one_line(&"é".repeat(LINE_MAX_CHARS + 10)).map(|line| line.chars().count()),
-            Some(LINE_MAX_CHARS)
-        );
     }
 
     #[test]

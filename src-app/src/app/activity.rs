@@ -86,7 +86,7 @@ pub(crate) fn headline(
 }
 
 pub(crate) fn detail_of(record: &ProgramRecord, state: PaneState) -> String {
-    crate::app::declared_status::one_line(&record.message)
+    paneflow_host::program_status::one_line(&record.message)
         .unwrap_or_else(|| state_wording(state).to_string())
 }
 

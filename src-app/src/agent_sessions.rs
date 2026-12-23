@@ -365,7 +365,7 @@ pub fn enabled_session_agents_from_config(
 ) -> Vec<SessionAgent> {
     crate::agent_launcher::TerminalAgent::visible(cfg)
         .into_iter()
-        .filter_map(|agent| agent.session_agent())
+        .filter_map(SessionAgent::of)
         .collect()
 }
 
@@ -942,5 +942,88 @@ mod tests {
 
         let multi = format_relative_time("café-timestamp-very-long");
         assert_eq!(multi.chars().count(), 10);
+    }
+
+    #[test]
+    fn catalog_tables_match_the_pre_catalog_reference() {
+        let reference: [(&str, &str, Option<&str>); 16] = [
+            (
+                "com.anthropic.claude-code",
+                "claude_code_button_visible",
+                Some("claude"),
+            ),
+            ("com.openai.codex", "codex_button_visible", Some("codex")),
+            (
+                "ai.opencode.cli",
+                "opencode_button_visible",
+                Some("opencode"),
+            ),
+            ("dev.mariozechner.pi", "pi_button_visible", Some("pi")),
+            ("ai.hermes.agent", "hermes_agent_button_visible", None),
+            ("ai.x.grok-cli", "grok_button_visible", Some("grok")),
+            ("com.sourcegraph.amp", "amp_button_visible", None),
+            ("ai.mistral.vibe", "vibe_button_visible", Some("vibe")),
+            (
+                "com.google.gemini-cli",
+                "gemini_button_visible",
+                Some("gemini"),
+            ),
+            ("org.aaif.goose", "goose_button_visible", Some("goose")),
+            ("com.github.copilot-cli", "copilot_button_visible", None),
+            ("com.factory.droid", "factory_button_visible", None),
+            ("ai.openclaw.cli", "openclaw_button_visible", None),
+            ("com.muse.code", "muse_button_visible", None),
+            ("sh.fx.cli", "fx_button_visible", Some("fx")),
+            ("com.google.antigravity", "antigravity_button_visible", None),
+        ];
+        let generated = TerminalAgent::all()
+            .map(|agent| {
+                (
+                    agent.runtime().id,
+                    agent.visibility_config_key(),
+                    SessionAgent::of(agent).map(|session| session.reader().name()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(generated, reference);
+
+        let everything_visible: paneflow_config::schema::PaneFlowConfig =
+            serde_json::from_value(serde_json::Value::Object(
+                reference
+                    .iter()
+                    .map(|(_, key, _)| (key.to_string(), serde_json::Value::Bool(true)))
+                    .collect(),
+            ))
+            .unwrap();
+        assert_eq!(
+            TerminalAgent::visible(&everything_visible)
+                .into_iter()
+                .map(|agent| agent.runtime().id)
+                .collect::<Vec<_>>(),
+            reference
+                .iter()
+                .map(|(id, _, _)| *id)
+                .filter(|id| paneflow_agent_config::runtime_by_id(id)
+                    .is_some_and(paneflow_agent_config::Runtime::supports_current_platform))
+                .collect::<Vec<_>>(),
+            "launcher order"
+        );
+        assert_eq!(
+            SessionAgent::all()
+                .map(|session| session.terminal_agent().runtime().id)
+                .collect::<Vec<_>>(),
+            [
+                "com.anthropic.claude-code",
+                "com.openai.codex",
+                "ai.opencode.cli",
+                "dev.mariozechner.pi",
+                "ai.x.grok-cli",
+                "ai.mistral.vibe",
+                "com.google.gemini-cli",
+                "org.aaif.goose",
+                "sh.fx.cli",
+            ],
+            "session sidebar groups keep the order of the former SessionAgent enum"
+        );
     }
 }

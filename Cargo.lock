@@ -4457,6 +4457,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "paneflow-agents"
+version = "0.20.0"
+dependencies = [
+ "dirs",
+ "log",
+ "paneflow-agent-config",
+ "paneflow-config",
+ "paneflow-host",
+ "paneflow-ipc-client",
+ "paneflow-launch",
+ "paneflow-process",
+ "paneflow-serve",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "which",
+]
+
+[[package]]
 name = "paneflow-ai-hook"
 version = "0.20.0"
 dependencies = [
@@ -4483,11 +4502,9 @@ name = "paneflow-app"
 version = "0.20.0"
 dependencies = [
  "anyhow",
- "clap",
  "core-foundation",
  "core-text",
  "ctor",
- "ctrlc",
  "dirs",
  "env_logger",
  "flate2",
@@ -4516,7 +4533,10 @@ dependencies = [
  "open",
  "paneflow-agent-config",
  "paneflow-agent-integrations",
+ "paneflow-agents",
  "paneflow-api",
+ "paneflow-bootstrap",
+ "paneflow-cli",
  "paneflow-config",
  "paneflow-dock-tile",
  "paneflow-git",
@@ -4531,8 +4551,6 @@ dependencies = [
  "paneflow-peer",
  "paneflow-process",
  "paneflow-program-resume",
- "paneflow-resume-handoff",
- "paneflow-script",
  "paneflow-scroll",
  "paneflow-serve",
  "paneflow-telemetry",
@@ -4592,6 +4610,60 @@ dependencies = [
  "windows-sys 0.59.0",
  "winresource",
  "zbus",
+]
+
+[[package]]
+name = "paneflow-bootstrap"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "log",
+ "paneflow-agent-integrations",
+ "paneflow-agents",
+ "paneflow-home",
+ "paneflow-host",
+ "paneflow-resume-handoff",
+ "paneflow-serve",
+ "rust-embed",
+ "sha2 0.10.9",
+ "tempfile",
+ "win32job",
+]
+
+[[package]]
+name = "paneflow-cli"
+version = "0.20.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "dirs",
+ "env_logger",
+ "libc",
+ "log",
+ "paneflow-agent-config",
+ "paneflow-agent-integrations",
+ "paneflow-agents",
+ "paneflow-api",
+ "paneflow-bootstrap",
+ "paneflow-config",
+ "paneflow-git",
+ "paneflow-home",
+ "paneflow-host",
+ "paneflow-ipc-client",
+ "paneflow-launch",
+ "paneflow-layout",
+ "paneflow-program-resume",
+ "paneflow-script",
+ "paneflow-serve",
+ "paneflow-wire",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+ "win32job",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

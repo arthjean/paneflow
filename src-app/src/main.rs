@@ -9,20 +9,18 @@
     )
 )]
 
-mod agent_launcher;
+use paneflow_agents::launcher as agent_launcher;
 mod agent_resume;
 mod agent_sessions;
 mod agent_updates;
 mod agents;
-mod ai_hooks;
-mod ai_types;
+use paneflow_agents::session as ai_types;
 #[cfg(test)]
 mod allocation_probe;
 mod app;
 mod app_icon;
 mod assets;
 mod claude_sessions;
-mod cli;
 mod codex_sessions;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
@@ -94,7 +92,7 @@ mod test_server;
 #[cfg(test)]
 mod text_wrap_probe;
 pub mod theme;
-mod tmux_compat;
+use paneflow_host::tmux_compat;
 mod ui_primitives;
 mod update;
 mod user_clipboard;

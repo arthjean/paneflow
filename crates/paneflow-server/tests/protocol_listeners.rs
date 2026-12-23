@@ -16,7 +16,7 @@ const SERVER_TRANSPORT: &[&str] = &[
     "crates/paneflow-host/src/pairing/transport.rs",
 ];
 
-const PORT_PROBES: &[&str] = &["src-app/src/cli/up_cmd.rs"];
+const PORT_PROBES: &[&str] = &["crates/paneflow-cli/src/up_cmd.rs"];
 
 const TEST_SERVER: &str = "src-app/src/test_server.rs";
 

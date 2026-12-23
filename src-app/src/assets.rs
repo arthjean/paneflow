@@ -69,7 +69,24 @@ impl Assets {
     }
 }
 
-#[derive(RustEmbed)]
-#[folder = "target/embed/bin"]
-#[prefix = "bin/"]
-pub struct Bins;
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn every_agent_wears_an_embedded_catalog_tile_and_round_badge() {
+        for agent in crate::agent_launcher::TerminalAgent::all() {
+            for light in [true, false] {
+                for path in [agent.badge_icon(light), agent.round_icon(light)] {
+                    let asset = super::Assets::get(path).unwrap_or_else(|| {
+                        panic!("{} icon `{path}` is not embedded", agent.display_name())
+                    });
+                    assert!(
+                        asset.data.starts_with(b"<svg"),
+                        "{} icon `{path}` is not an SVG",
+                        agent.display_name()
+                    );
+                }
+            }
+        }
+    }
+}

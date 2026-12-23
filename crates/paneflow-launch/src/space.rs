@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use paneflow_config::schema::{PaneFlowConfig, SpaceId};
+use paneflow_config::schema::{DEFAULT_SPACE_NAME, PaneFlowConfig, SpaceId};
 
 pub const CONFIG_DIR_KEYS: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_CONFIG_DIR"];
 
@@ -238,6 +238,27 @@ pub fn subprocess_env(config: &PaneFlowConfig, space: Option<&SpaceId>) -> Vec<(
         .unwrap_or_default()
 }
 
+pub fn space_json(config: &PaneFlowConfig, space: Option<&SpaceId>) -> serde_json::Value {
+    space.and_then(|id| config.space(id)).map_or(
+        serde_json::Value::Null,
+        |space| serde_json::json!({ "id": space.id, "name": space.name }),
+    )
+}
+
+pub fn find_space(config: &PaneFlowConfig, value: &str) -> Option<Option<SpaceId>> {
+    let folded = value.trim().to_lowercase();
+    if folded == DEFAULT_SPACE_NAME.to_lowercase() {
+        return Some(None);
+    }
+    config
+        .spaces
+        .iter()
+        .find(|space| {
+            space.id.as_str() == value.trim() || space.name.trim().to_lowercase() == folded
+        })
+        .map(|space| Some(space.id.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +470,48 @@ mod tests {
         }
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with(&format!("Could not create {}", target.display())));
+    }
+
+    fn space(n: u8) -> SpaceId {
+        SpaceId::parse(&format!("550e8400-e29b-41d4-a716-44665544000{n}")).unwrap()
+    }
+
+    fn config_named(names: &[&str]) -> PaneFlowConfig {
+        let mut config = PaneFlowConfig::default();
+        for (n, name) in (1..).zip(names) {
+            config.spaces.push(paneflow_config::schema::SpaceConfig {
+                id: space(n),
+                name: (*name).to_string(),
+                color: None,
+                avatar: None,
+                env: BTreeMap::new(),
+            });
+        }
+        config
+    }
+
+    #[test]
+    fn a_script_names_a_space_by_its_name_in_any_case_or_by_its_id() {
+        let config = config_named(&["Work", "Perso"]);
+        assert_eq!(find_space(&config, "work"), Some(Some(space(1))));
+        assert_eq!(find_space(&config, " PERSO "), Some(Some(space(2))));
+        assert_eq!(find_space(&config, space(2).as_str()), Some(Some(space(2))));
+        assert_eq!(find_space(&config, "default"), Some(None));
+        assert_eq!(find_space(&config, "Client"), None);
+        assert_eq!(find_space(&PaneFlowConfig::default(), "Work"), None);
+    }
+
+    #[test]
+    fn the_default_space_is_null_and_others_carry_their_id_and_name() {
+        let config = config_named(&["Work"]);
+        assert_eq!(space_json(&config, None), serde_json::Value::Null);
+        assert_eq!(
+            space_json(&config, Some(&space(1))),
+            serde_json::json!({ "id": space(1).as_str(), "name": "Work" })
+        );
+        assert_eq!(
+            space_json(&config, Some(&space(2))),
+            serde_json::Value::Null
+        );
     }
 }

@@ -1,0 +1,240 @@
+use paneflow_agent_integrations::IntegrationBinaries;
+
+use crate::{Edition, tmux_shim};
+
+const USAGE: i32 = 2;
+
+pub fn enter() {
+    if let Some(notice) = paneflow_home::retired_socket_notice_from_process() {
+        eprintln!("{notice}");
+    }
+    if tmux_shim::is_shim_invocation(std::env::args_os().next().as_deref()) {
+        let argv: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(tmux_shim::run_shim(&argv));
+    }
+}
+
+pub fn open_home() {
+    if let Some(home) = paneflow_home::paneflow_home()
+        && let Err(error) =
+            paneflow_home::secure_home_dir(&home, paneflow_home::is_default_home(&home))
+    {
+        eprintln!("paneflow: cannot secure {}: {error}", home.display());
+    }
+    for migrated in paneflow_home::migrate_legacy_home() {
+        eprintln!(
+            "paneflow: copied legacy user state to {}",
+            migrated.display()
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invocation {
+    Help,
+    Version,
+    DialStdio,
+    Mcp,
+    Hooks,
+    Integrations,
+    Verb,
+    Unknown,
+}
+
+impl Invocation {
+    pub fn of(args: &[String]) -> Option<Self> {
+        let verb = args.get(1).map(String::as_str);
+        let given = |flags: [&str; 2]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+        match verb {
+            Some("mcp") => Some(Self::Mcp),
+            Some("hooks") => Some(Self::Hooks),
+            Some("integrations") => Some(Self::Integrations),
+            _ if crate::is_cli_verb(verb) => Some(Self::Verb),
+            _ if given(["--help", "-h"]) || crate::is_help_verb(verb) => Some(Self::Help),
+            _ if given(["--version", "-v"]) => Some(Self::Version),
+            _ if args
+                .get(1..)
+                .is_some_and(|rest| rest == ["__internal", "dial-stdio"]) =>
+            {
+                Some(Self::DialStdio)
+            }
+            _ if crate::looks_like_unknown_verb(verb) => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    pub fn is_about(self) -> bool {
+        matches!(self, Self::Help | Self::Version)
+    }
+
+    pub fn run(self, args: &[String], edition: Edition) -> i32 {
+        if !self.is_about() && self != Self::DialStdio {
+            paneflow_bootstrap::paths::augment_path_for_gui_launch();
+        }
+        let rest = args.get(2..).unwrap_or_default();
+        let first = rest.first().map(String::as_str);
+        match self {
+            Self::Help => {
+                println!(
+                    "{}",
+                    crate::global_help(
+                        env!("CARGO_PKG_VERSION"),
+                        cfg!(target_os = "macos"),
+                        edition
+                    )
+                );
+                crate::EXIT_OK
+            }
+            Self::Version => {
+                println!("paneflow {}", env!("CARGO_PKG_VERSION"));
+                crate::EXIT_OK
+            }
+            Self::DialStdio => crate::dial_stdio(),
+            Self::Mcp => paneflow_agent_integrations::run_cli(rest),
+            Self::Hooks => {
+                let binaries = (first == Some("setup"))
+                    .then(|| extract_integration_binaries("paneflow hooks"))
+                    .flatten();
+                paneflow_agent_integrations::run_hooks_cli(rest, binaries)
+            }
+            Self::Integrations => {
+                let binaries = (first == Some("install")
+                    && rest
+                        .get(1)
+                        .is_none_or(|slug| paneflow_agent_integrations::needs_hook_helpers(slug)))
+                .then(|| extract_integration_binaries("paneflow integrations"))
+                .flatten();
+                paneflow_agent_integrations::run_integrations_cli(rest, binaries)
+            }
+            Self::Verb => crate::run(),
+            Self::Unknown => {
+                eprintln!(
+                    "{}",
+                    crate::unknown_verb_message(args.get(1).map_or("", String::as_str))
+                );
+                USAGE
+            }
+        }
+    }
+}
+
+pub fn headless() -> i32 {
+    enter();
+    let args: Vec<String> = std::env::args().collect();
+    open_home();
+    let Some(invocation) = Invocation::of(&args) else {
+        eprintln!(
+            "{}",
+            crate::global_help(
+                env!("CARGO_PKG_VERSION"),
+                cfg!(target_os = "macos"),
+                Edition::Headless
+            )
+        );
+        return USAGE;
+    };
+    if !invocation.is_about() {
+        unsafe { paneflow_bootstrap::process::scrub_claudecode_env_before_threads() };
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+        paneflow_bootstrap::process::guard_process_tree();
+    }
+    invocation.run(&args, Edition::Headless)
+}
+
+fn extract_integration_binaries(command: &str) -> Option<IntegrationBinaries> {
+    match paneflow_bootstrap::extract::ensure_home_helpers_extracted() {
+        Ok(hook_binary) => Some(IntegrationBinaries { hook_binary }),
+        Err(error) => {
+            eprintln!("{command}: hook extraction failed: {error:#}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invocation(args: &[&str]) -> Option<Invocation> {
+        let argv: Vec<String> = std::iter::once("paneflow")
+            .chain(args.iter().copied())
+            .map(str::to_string)
+            .collect();
+        Invocation::of(&argv)
+    }
+
+    #[test]
+    fn a_command_line_names_one_invocation_and_a_verb_keeps_its_own_help_flag() {
+        for (args, expected) in [
+            (&[][..], None),
+            (&["--update-and-exit"], None),
+            (&["--help"], Some(Invocation::Help)),
+            (&["help"], Some(Invocation::Help)),
+            (&["nope", "-h"], Some(Invocation::Help)),
+            (&["-v"], Some(Invocation::Version)),
+            (&["ls", "--help"], Some(Invocation::Verb)),
+            (&["-Slab", "ls"], Some(Invocation::Verb)),
+            (&["mcp", "--help"], Some(Invocation::Mcp)),
+            (&["hooks", "setup"], Some(Invocation::Hooks)),
+            (&["integrations", "list"], Some(Invocation::Integrations)),
+            (&["__internal", "dial-stdio"], Some(Invocation::DialStdio)),
+            (
+                &["__internal", "dial-stdio", "x"],
+                Some(Invocation::Unknown),
+            ),
+            (&["__internal"], Some(Invocation::Unknown)),
+            (&["sned"], Some(Invocation::Unknown)),
+        ] {
+            assert_eq!(invocation(args), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_desktop_help_offers_the_window_shortcuts_and_the_updater() {
+        let desktop = crate::global_help("0.0.0", false, Edition::Desktop);
+        let headless = crate::global_help("0.0.0", false, Edition::Headless);
+        for window_only in ["Keybindings:", "--update-and-exit"] {
+            assert!(desktop.contains(window_only), "{desktop}");
+            assert!(!headless.contains(window_only), "{headless}");
+        }
+        assert!(headless.contains("\nVerbs:\n"), "{headless}");
+    }
+
+    #[test]
+    fn the_resolved_dependencies_draw_no_window() {
+        let lock: toml::Table = toml::from_str(include_str!("../../../Cargo.lock")).unwrap();
+        let packages = lock["package"].as_array().unwrap();
+        let mut reached = std::collections::BTreeSet::new();
+        let mut waiting = vec![env!("CARGO_PKG_NAME")];
+        while let Some(name) = waiting.pop() {
+            if !reached.insert(name) {
+                continue;
+            }
+            waiting.extend(
+                packages
+                    .iter()
+                    .filter(|package| package["name"].as_str() == Some(name))
+                    .filter_map(|package| package.get("dependencies")?.as_array())
+                    .flatten()
+                    .filter_map(|dependency| dependency.as_str()?.split(' ').next()),
+            );
+        }
+        assert!(reached.contains("paneflow-host"), "{reached:?}");
+        let drawing: Vec<_> = reached
+            .iter()
+            .filter(|name| {
+                **name == "paneflow-app"
+                    || ["gpui", "wgpu", "wayland", "x11", "winit", "metal", "font"]
+                        .iter()
+                        .any(|library| name.starts_with(library))
+            })
+            .collect();
+        assert!(
+            drawing.is_empty(),
+            "the headless command line links {drawing:?}"
+        );
+    }
+}

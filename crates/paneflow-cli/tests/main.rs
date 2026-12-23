@@ -1,0 +1,32 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "../../test_support/child.rs"]
+mod child;
+mod install;
+#[path = "support/server.rs"]
+mod support;
+
+mod agents_act_on_any_pane;
+mod caller_identity;
+mod cli_api;
+mod cli_controller;
+mod cli_delivery;
+mod cli_do;
+mod cli_events;
+mod cli_headless;
+mod cli_integrations_skill;
+mod cli_mcp_tombstone;
+mod cli_read_scope;
+mod cli_relay;
+mod server_adoption;
+mod worker_executable_lock;
+
+fn paneflow_executable() -> &'static str {
+    static INSTALLED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        install::as_paneflow(std::path::Path::new(env!("CARGO_BIN_EXE_paneflow-cli")))
+            .into_os_string()
+            .into_string()
+            .expect("a UTF-8 target directory")
+    });
+    &INSTALLED
+}

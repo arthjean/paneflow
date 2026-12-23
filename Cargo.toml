@@ -3,8 +3,11 @@ resolver = "2"
 members = [
     "crates/paneflow-agent-config",
     "crates/paneflow-agent-integrations",
+    "crates/paneflow-agents",
     "crates/paneflow-ai-hook",
     "crates/paneflow-api",
+    "crates/paneflow-bootstrap",
+    "crates/paneflow-cli",
     "crates/paneflow-colrv1",
     "crates/paneflow-config",
     "crates/paneflow-dock-tile",
@@ -74,7 +77,10 @@ widestring = "1"
 
 paneflow-agent-config = { path = "crates/paneflow-agent-config", default-features = false }
 paneflow-agent-integrations = { path = "crates/paneflow-agent-integrations" }
+paneflow-agents = { path = "crates/paneflow-agents" }
 paneflow-api = { path = "crates/paneflow-api" }
+paneflow-bootstrap = { path = "crates/paneflow-bootstrap" }
+paneflow-cli = { path = "crates/paneflow-cli" }
 paneflow-config = { path = "crates/paneflow-config" }
 paneflow-highlights = { path = "crates/paneflow-highlights" }
 paneflow-git = { path = "crates/paneflow-git" }

@@ -12,6 +12,10 @@ pub fn compat_dir_in(home: &Path) -> PathBuf {
     home.join("bin").join(COMPAT_DIR)
 }
 
+pub fn compat_dir() -> Option<PathBuf> {
+    paneflow_home::paneflow_home().map(|home| compat_dir_in(&home))
+}
+
 fn double_quotable(text: &str) -> Option<&str> {
     (!text.contains(['"', '$', '`', '\\', '\n', '\r'])).then_some(text)
 }
