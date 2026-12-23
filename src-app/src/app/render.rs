@@ -238,6 +238,7 @@ impl Render for PaneFlowApp {
         startup_trace::on_app_render(window);
         self.lua_config.window = Some(window.window_handle());
         let sidebar_view = self.sidebar_view(cx);
+        self.watch_worker_boot(cx);
         crate::terminal::link_fallback::sync_workspace_roots(
             self.workspaces
                 .iter()
@@ -456,8 +457,8 @@ impl Render for PaneFlowApp {
             if self.unsaved_dialog.is_some() {
                 content = content.child(self.render_unsaved_dialog(window, cx));
             }
-            if let Some(toast) = &self.toast {
-                content = content.child(self.render_toast(toast, ui, cx));
+            if let Some(toast) = self.shown_toast(self.primary_sidebar_visible()) {
+                content = content.child(self.render_toast(&toast, ui, cx));
             }
             let content = Self::menu_bar_actions(content, cx).capture_key_down(cx.listener(
                 |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1154,8 +1155,10 @@ impl Render for PaneFlowApp {
         if self.clone_job.is_some() {
             app_content = app_content.child(self.render_clone_bubble(window, cx));
         }
-        if let Some(toast) = &self.toast {
-            app_content = app_content.child(self.render_toast(toast, ui, cx));
+        if let Some(toast) =
+            self.shown_toast(self.primary_sidebar_visible() && self.settings_section.is_none())
+        {
+            app_content = app_content.child(self.render_toast(&toast, ui, cx));
         }
 
         if let Some(anchor) = self.title_bar_menu_open {

@@ -122,6 +122,21 @@ pub(crate) fn sidebar_title_action_slots(sidebar_width: f32, brand_extent: f32) 
     (room / SIDEBAR_HEADER_BUTTON_WIDTH).floor().max(0.) as usize
 }
 
+fn worker_notice_shell(fill: gpui::Hsla) -> gpui::Div {
+    div()
+        .flex_none()
+        .mx(px(SIDEBAR_ROW_MARGIN_X))
+        .mb(px(4.))
+        .pl(px(SIDEBAR_ROW_PADDING_LEFT))
+        .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
+        .py(px(SIDEBAR_ROW_PADDING_Y))
+        .rounded(rail_row_radius())
+        .bg(fill)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+}
+
 fn sidebar_no_match_message(query: &str, ui: crate::theme::ColorPalette) -> gpui::Div {
     div()
         .px(px(SIDEBAR_ROW_MARGIN_X + SIDEBAR_ROW_PADDING_LEFT))
@@ -571,7 +586,7 @@ impl PaneFlowApp {
             .flex()
             .flex_col();
 
-        if let Some(banner) = self.render_worker_banner(ui, cx) {
+        if let Some(banner) = self.render_worker_notice(ui, cx) {
             sidebar = sidebar.child(banner);
         }
 
@@ -737,12 +752,50 @@ impl PaneFlowApp {
         sidebar
     }
 
-    fn render_worker_banner(
+    fn render_worker_notice(
         &self,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let message = crate::worker_bootstrap::banner(&crate::worker_bootstrap::state())?;
+        Some(match crate::worker_bootstrap::notice()? {
+            crate::worker_bootstrap::Notice::Waiting(step) => self.render_server_wait(step, ui),
+            crate::worker_bootstrap::Notice::Failed(message) => {
+                self.render_worker_failure(message, ui, cx)
+            }
+        })
+    }
+
+    fn render_server_wait(&self, step: &'static str, ui: crate::theme::ColorPalette) -> AnyElement {
+        let name = SharedString::from(crate::app::server_wait::message(step));
+        if sidebar_is_compact(self.sidebar_width()) {
+            return sidebar_compact_status("server-wait", "icons/clock.svg", name, ui)
+                .into_any_element();
+        }
+        worker_notice_shell(crate::app::constants::sidebar_tab_hover_background())
+            .id("server-wait")
+            .role(Role::Status)
+            .aria_label(name)
+            .text_size(px(11.))
+            .child(
+                div()
+                    .text_color(ui.text_color)
+                    .child(crate::worker_bootstrap::WAITING_FOR_THE_SERVER),
+            )
+            .child(
+                div()
+                    .debug_selector(|| step.to_string())
+                    .text_color(ui.text_muted_color)
+                    .child(step),
+            )
+            .into_any_element()
+    }
+
+    fn render_worker_failure(
+        &self,
+        message: String,
+        ui: crate::theme::ColorPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let label = SharedString::from(message.clone());
         if sidebar_is_compact(self.sidebar_width()) {
             let retry = sidebar_compact_tile(
@@ -755,26 +808,14 @@ impl PaneFlowApp {
                     cx.notify();
                 }),
             );
-            return Some(retry.into_any_element());
+            return retry.into_any_element();
         }
-        let mut banner = div()
-            .flex_none()
-            .mx(px(SIDEBAR_ROW_MARGIN_X))
-            .mb(px(4.))
-            .pl(px(SIDEBAR_ROW_PADDING_LEFT))
-            .pr(px(SIDEBAR_ROW_PADDING_RIGHT))
-            .py(px(SIDEBAR_ROW_PADDING_Y))
-            .rounded(rail_row_radius())
-            .bg(with_alpha(ui.danger_color, 0.08))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(ui.danger_color)
-                    .child(label),
-            );
+        let mut banner = worker_notice_shell(with_alpha(ui.danger_color, 0.08)).child(
+            div()
+                .text_size(px(11.))
+                .text_color(ui.danger_color)
+                .child(label),
+        );
         let hover_bg = crate::app::constants::sidebar_tab_hover_background();
         banner = banner.child(
             squircle_skin(
@@ -803,7 +844,7 @@ impl PaneFlowApp {
                     .child("Retry"),
             ),
         );
-        Some(banner.into_any_element())
+        banner.into_any_element()
     }
 
     fn render_compact_empty_state(

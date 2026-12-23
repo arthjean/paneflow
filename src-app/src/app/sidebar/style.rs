@@ -503,6 +503,32 @@ pub(super) fn sidebar_compact_tile(
         )
 }
 
+pub(super) fn sidebar_compact_status(
+    id: &'static str,
+    icon: &'static str,
+    label: SharedString,
+    ui: crate::theme::ColorPalette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(|| label.to_string())
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .delayed_tooltip(crate::ui_primitives::text_tooltip(label))
+        .h(px(SIDEBAR_ROW_MIN_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .flex_none()
+                .size(px(SIDEBAR_COMPACT_ICON_SIZE))
+                .path(icon)
+                .text_color(ui.text_muted_color),
+        )
+}
+
 pub(super) fn sidebar_compact_tile_icon(ui: crate::theme::ColorPalette) -> AnyElement {
     svg()
         .flex_none()

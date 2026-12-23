@@ -1,21 +1,15 @@
-use std::time::Duration;
-
 use gpui::{
     AnyView, Context, Div, Entity, IntoElement, ParentElement, Pixels, Render, StyleRefinement,
-    Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Styled, Subscription, WeakEntity, Window, div, px,
 };
 
 use crate::PaneFlowApp;
-use crate::worker_bootstrap::WorkerBoot;
 
 use super::SpinnerClock;
-
-const WORKER_BOOT_POLL: Duration = Duration::from_millis(250);
 
 pub(crate) struct SidebarView {
     app: WeakEntity<PaneFlowApp>,
     spinner_clock: SpinnerClock,
-    worker_boot_watch: Option<Task<()>>,
     _app_changes: Subscription,
 }
 
@@ -24,7 +18,6 @@ impl SidebarView {
         Self {
             app: app.downgrade(),
             spinner_clock: SpinnerClock::default(),
-            worker_boot_watch: None,
             _app_changes: cx.observe(app, |_, _, cx| cx.notify()),
         }
     }
@@ -57,25 +50,6 @@ impl SidebarView {
                 Self::cached_style(sidebar_width),
             ))
     }
-
-    fn watch_worker_boot(&mut self, boot: &WorkerBoot, cx: &mut Context<Self>) {
-        if *boot != WorkerBoot::Pending {
-            self.worker_boot_watch = None;
-            return;
-        }
-        if self.worker_boot_watch.is_some() {
-            return;
-        }
-        self.worker_boot_watch = Some(cx.spawn(async move |view, cx| {
-            loop {
-                cx.background_executor().timer(WORKER_BOOT_POLL).await;
-                if crate::worker_bootstrap::state() != WorkerBoot::Pending {
-                    let _ = view.update(cx, |_, cx| cx.notify());
-                    break;
-                }
-            }
-        }));
-    }
 }
 
 impl Render for SidebarView {
@@ -91,7 +65,6 @@ impl Render for SidebarView {
         if super::pane_fan::take_frame_wanted() {
             window.request_animation_frame();
         }
-        self.watch_worker_boot(&crate::worker_bootstrap::state(), cx);
         sidebar
     }
 }

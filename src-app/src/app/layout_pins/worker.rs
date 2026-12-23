@@ -72,7 +72,7 @@ impl paneflow_serve::launcher::SessionLink for RecordingLink {
     }
 }
 
-struct Running {
+pub(super) struct Running {
     server: Option<paneflow_host::ServerHandle>,
     worker: Option<paneflow_serve::worker::RunningWorker>,
     host: Option<Arc<paneflow_host::SessionHost>>,
@@ -81,7 +81,15 @@ struct Running {
 }
 
 impl Running {
-    fn open(home: &Path) -> Self {
+    pub(super) fn tell_to_stop(&self) {
+        self.host
+            .as_ref()
+            .expect("the server runs")
+            .request_shutdown(true)
+            .expect("the server is told to stop");
+    }
+
+    pub(super) fn open(home: &Path) -> Self {
         Self::open_at(home, home)
     }
 
@@ -130,7 +138,7 @@ impl Running {
         self.shut();
     }
 
-    fn shut(&mut self) {
+    pub(super) fn shut(&mut self) {
         if let Some(server) = self.server.take() {
             let _ = server.stop();
         }

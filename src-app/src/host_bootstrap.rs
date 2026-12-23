@@ -1,4 +1,4 @@
-use paneflow_host::bootstrap::{BootstrapError, HostAdoption, HostLifetime};
+use paneflow_host::bootstrap::{BootstrapError, HostAdoption, HostLifetime, StartupStep};
 use std::path::{Path, PathBuf};
 
 pub fn prepare(controller: &Path, home: &Path) -> Result<PathBuf, BootstrapError> {
@@ -14,9 +14,22 @@ pub fn ensure(
     controller: &Path,
     client: &str,
 ) -> Result<HostAdoption, BootstrapError> {
-    paneflow_host::bootstrap::ensure_host_with(home, client, HostLifetime::OutlivesCaller, || {
-        prepare(controller, home)
-    })
+    ensure_reporting(home, controller, client, &|_| {})
+}
+
+pub fn ensure_reporting(
+    home: &Path,
+    controller: &Path,
+    client: &str,
+    report: &dyn Fn(StartupStep),
+) -> Result<HostAdoption, BootstrapError> {
+    paneflow_host::bootstrap::ensure_host_reporting(
+        home,
+        client,
+        HostLifetime::OutlivesCaller,
+        report,
+        || prepare(controller, home),
+    )
 }
 
 const CLIENT_NAME: &str = "paneflow-desktop";

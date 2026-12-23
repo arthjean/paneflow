@@ -144,12 +144,12 @@ pub struct HostClient {
 }
 
 impl HostClient {
-    pub(crate) fn legacy(endpoint: &Path) -> Option<Self> {
+    pub(crate) fn legacy(endpoint: &Path, patience: Duration) -> Option<Self> {
         let mut wire =
-            Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, REQUEST_DEADLINE).ok()?;
-        wire.write_raw_with_timeout(b"GET /api/control HTTP/1.0\r\n\r\n", REQUEST_DEADLINE)
+            Wire::connect_with_timeout(endpoint, MAX_CONTROL_FRAME_BYTES, patience).ok()?;
+        wire.write_raw_with_timeout(b"GET /api/control HTTP/1.0\r\n\r\n", patience)
             .ok()?;
-        let LineRead::Line(line) = wire.read_line(REQUEST_DEADLINE).ok()? else {
+        let LineRead::Line(line) = wire.read_line(patience).ok()? else {
             return None;
         };
         let response: Value = serde_json::from_str(&line).ok()?;
@@ -162,7 +162,7 @@ impl HostClient {
         Self::greet(
             Transport::Wire(wire),
             &ClientHello::control("paneflow-desktop-bootstrap"),
-            REQUEST_DEADLINE,
+            patience,
         )
         .ok()
     }

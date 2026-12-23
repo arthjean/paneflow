@@ -20,6 +20,7 @@ use crate::ui_primitives::{ROW_RADIUS, squircle_skin};
 use crate::{PaneFlowApp, StartSelfUpdate, update};
 
 const TOAST_QUEUE_LIMIT: usize = 5;
+const STANDING_TOAST_ID: u64 = 0;
 
 static NEXT_TOAST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -42,6 +43,15 @@ impl Toast {
             message,
             actions,
             hold_ms,
+        }
+    }
+
+    pub(crate) fn standing(message: String) -> Self {
+        Self {
+            id: STANDING_TOAST_ID,
+            message,
+            actions: Vec::new(),
+            hold_ms: 0,
         }
     }
 
@@ -137,6 +147,7 @@ fn toast_message(message: SharedString, framed: bool, ui: ColorPalette) -> gpui:
             message.font_weight(gpui::FontWeight::MEDIUM)
         })
         .text_color(ui.text_color)
+        .debug_selector(|| message.to_string())
         .child(message)
 }
 
@@ -404,10 +415,15 @@ impl PaneFlowApp {
             .collect();
 
         let hold_ms = toast.hold_ms;
-        let static_motion = toast_motion_is_static(cx);
+        let static_motion = toast.id == STANDING_TOAST_ID || toast_motion_is_static(cx);
         let rest = 20.0 + self.clone_bubble_clearance();
         let frame = div()
             .id(SharedString::from(format!("copy-toast-{}", toast.id)))
+            .when(toast.id == STANDING_TOAST_ID, |toast_el| {
+                toast_el
+                    .role(gpui::Role::Status)
+                    .aria_label(SharedString::from(toast.message.clone()))
+            })
             .absolute()
             .right(px(18.))
             .bottom(px(18.))

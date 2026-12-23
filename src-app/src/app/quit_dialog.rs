@@ -20,6 +20,8 @@ use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{BODY, LABEL_SM};
 use crate::update;
 
+const PROGRAMS_KEEP_RUNNING: &str = "Paneflow cannot stop everything before it reaches the server. \
+                                     If you quit now, your programs keep running.";
 const DIALOG_WIDTH: Pixels = px(460.);
 const QUIET_STOP: std::time::Duration = std::time::Duration::from_secs(1);
 const CARD_RADIUS: Pixels = crate::app::constants::PANE_CARD_RADIUS;
@@ -100,6 +102,7 @@ pub(crate) struct QuitDialog {
     stop_step: Option<String>,
     focused: bool,
     return_focus: crate::FocusReturn,
+    server_step: Option<&'static str>,
     failure: Option<StopAllOutcome>,
     details_open: bool,
     selected: Option<QuitAction>,
@@ -108,6 +111,7 @@ pub(crate) struct QuitDialog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitFailure {
     None,
+    OutOfReach,
     Unresolved,
     DurabilityOnly,
 }
@@ -134,6 +138,11 @@ impl QuitFooter {
     fn for_exit(failure: QuitFailure) -> Self {
         use QuitAction::*;
         match failure {
+            QuitFailure::OutOfReach => Self {
+                leading: None,
+                trailing: [Cancel, KeepSessions],
+                default: KeepSessions,
+            },
             QuitFailure::DurabilityOnly => Self {
                 leading: Some(QuitUnsaved),
                 trailing: [Cancel, RetrySave],
@@ -162,6 +171,7 @@ fn quit_action_label(action: QuitAction, failure: QuitFailure) -> &'static str {
         (QuitAction::ToggleDetails, _) => "Show details",
         (QuitAction::Cancel, _) => "Cancel",
         (QuitAction::KeepSessions, QuitFailure::None) => "Keep sessions running",
+        (QuitAction::KeepSessions, QuitFailure::OutOfReach) => "Quit anyway",
         (QuitAction::KeepSessions, _) => "Keep running and quit",
         (QuitAction::StopEverything, QuitFailure::None) => "Stop everything and quit",
         (QuitAction::StopEverything, _) => "Retry stopping",
@@ -186,8 +196,16 @@ impl PaneFlowApp {
         if self.quit_dialog.is_some() || self.session_exit_pending {
             return;
         }
+        let policy = self.cached_config.resolved_on_quit();
         let sessions = self.live_session_targets(cx).len();
-        match quit_plan(self.cached_config.resolved_on_quit(), sessions) {
+        if sessions == 0 && crate::worker_bootstrap::server_is_out_of_reach() {
+            match crate::worker_bootstrap::step_of_a_server_not_stopping() {
+                Some(step) if policy == OnQuit::Stop => self.warn_of_programs_left(step, cx),
+                _ => self.quit_keeping_sessions(cx),
+            }
+            return;
+        }
+        match quit_plan(policy, sessions) {
             QuitPlan::QuitNow => self.quit_keeping_sessions(cx),
             QuitPlan::StopEverything => self.exit_stopping_everything(cx),
             QuitPlan::Ask => self.open_exit_dialog(sessions, cx),
@@ -226,11 +244,19 @@ impl PaneFlowApp {
             stop_step: None,
             focused: false,
             return_focus: crate::FocusReturn::default(),
+            server_step: None,
             failure: None,
             details_open: false,
             selected: None,
         });
         cx.notify();
+    }
+
+    fn warn_of_programs_left(&mut self, step: &'static str, cx: &mut Context<Self>) {
+        self.open_exit_dialog(0, cx);
+        if let Some(dialog) = self.quit_dialog.as_mut() {
+            dialog.server_step = Some(step);
+        }
     }
 
     fn show_stop_step(&mut self, sessions: usize, step: String, cx: &mut Context<Self>) {
@@ -294,6 +320,7 @@ impl PaneFlowApp {
             stop_step: None,
             focused: false,
             return_focus,
+            server_step: None,
             failure: Some(outcome),
             details_open,
             selected: None,
@@ -517,7 +544,7 @@ impl PaneFlowApp {
 
     fn quit_dialog_footer_state(&self) -> Option<(QuitFooter, Vec<QuitAction>, QuitAction)> {
         let dialog = self.quit_dialog.as_ref()?;
-        let footer = QuitFooter::for_exit(quit_failure(dialog.failure.as_ref()));
+        let footer = QuitFooter::for_exit(quit_failure(dialog));
         let order = footer.focus_order(quit_body_toggle(dialog));
         let selected = dialog
             .selected
@@ -627,6 +654,9 @@ impl PaneFlowApp {
                 "Quit Paneflow?",
                 dialog.stop_step.clone().unwrap_or_default(),
             ),
+            None if dialog.server_step.is_some() => {
+                ("Quit Paneflow?", PROGRAMS_KEEP_RUNNING.to_string())
+            }
             None => (
                 "Quit Paneflow?",
                 "Kept sessions come back the next time Paneflow opens. \
@@ -654,6 +684,8 @@ impl PaneFlowApp {
             )
         } else if durability_only {
             "All sessions stopped.".to_string()
+        } else if let Some(step) = dialog.server_step {
+            step.to_string()
         } else {
             quit_summary(dialog.sessions, dialog.working, dialog.waiting)
         };
@@ -666,16 +698,18 @@ impl PaneFlowApp {
             .text_size(BODY)
             .line_height(px(18.))
             .text_color(ui.text_muted_color)
+            .debug_selector(|| explanation_text.clone())
             .child(explanation_text);
 
         let remember = dialog.remember;
-        let failure_state = quit_failure(failure.as_ref());
+        let failure_state = quit_failure(dialog);
         let remember_shown = quit_remember_shown(dialog);
         let Some((footer_actions, _, selected)) = self.quit_dialog_footer_state() else {
             return div().into_any_element();
         };
         let remember_row = div()
             .id("quit-dialog-remember")
+            .debug_selector(|| "quit-dialog-remember".to_string())
             .relative()
             .flex()
             .flex_row()
@@ -794,6 +828,7 @@ impl PaneFlowApp {
             div()
                 .relative()
                 .flex_none()
+                .debug_selector(|| id.to_string())
                 .child(control)
                 .when(selected == action, |slot| {
                     slot.child(quit_focus_ring(crate::ui_primitives::ROW_RADIUS, ui))
@@ -841,8 +876,9 @@ const QUIT_DETAILS_MAX_HEIGHT: Pixels = px(160.);
 const QUIT_DETAILS_LINE_HEIGHT: Pixels = px(16.);
 const QUIT_DETAILS_FONT: &str = "Geist Mono";
 
-fn quit_failure(failure: Option<&StopAllOutcome>) -> QuitFailure {
-    match failure {
+fn quit_failure(dialog: &QuitDialog) -> QuitFailure {
+    match &dialog.failure {
+        None if dialog.server_step.is_some() => QuitFailure::OutOfReach,
         None => QuitFailure::None,
         Some(outcome) if outcome.durability_only() => QuitFailure::DurabilityOnly,
         Some(_) => QuitFailure::Unresolved,
@@ -850,7 +886,7 @@ fn quit_failure(failure: Option<&StopAllOutcome>) -> QuitFailure {
 }
 
 fn quit_remember_shown(dialog: &QuitDialog) -> bool {
-    !dialog.stopping && dialog.failure.is_none()
+    !dialog.stopping && dialog.failure.is_none() && dialog.server_step.is_none()
 }
 
 fn quit_details_shown(dialog: &QuitDialog) -> bool {
@@ -982,6 +1018,7 @@ mod tests {
             stop_step: None,
             focused: false,
             return_focus: crate::FocusReturn::default(),
+            server_step: None,
             failure,
             details_open: false,
             selected: None,

@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{HostClient, HostClientError};
 use crate::endpoint::host_endpoint_path;
-use crate::protocol::{ClientHello, HostIdentity, SHUTDOWN_REPLY_WAIT};
+use crate::process::ProcessIdentity;
+use crate::protocol::{ClientHello, HostIdentity, REQUEST_DEADLINE, SHUTDOWN_REPLY_WAIT};
 
 pub const SERVER_EXECUTABLE_STEM: &str = "paneflow-server";
 pub const SERVER_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
@@ -26,6 +27,9 @@ pub const LEGACY_HOST_EXECUTABLE_FILE_NAME: &str = if cfg!(windows) {
 };
 pub const OWNER_LOCK_FILE_NAME: &str = "owner.lock";
 pub const BOOTSTRAP_LOCK_FILE_NAME: &str = "bootstrap.lock";
+const STARTUP_STEP_FILE_NAME: &str = "bootstrap.step.json";
+const MAX_STARTUP_STEP_BYTES: u64 = 1024;
+const STARTUP_STEP_RECHECK: Duration = Duration::from_millis(250);
 pub const HOST_LOG_FILE_NAME: &str = "host.log";
 pub const MAINTAIN_INTEGRATIONS_FLAG: &str = "--maintain-integrations";
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
@@ -80,19 +84,100 @@ impl OwnerLock {
     }
 }
 
-struct BootstrapLock {
-    _file: File,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupStep {
+    HeldElsewhere,
+    AwaitingAnswer,
+    StoppingPrevious,
+    Starting,
+    Restoring,
 }
 
-impl BootstrapLock {
-    fn acquire(home: &Path) -> Result<Self, BootstrapError> {
+#[derive(Serialize, Deserialize)]
+struct PublishedStep {
+    step: StartupStep,
+    #[serde(flatten)]
+    holder: ProcessIdentity,
+}
+
+fn startup_step_path(home: &Path) -> PathBuf {
+    paneflow_home::host_dir_in(home).join(STARTUP_STEP_FILE_NAME)
+}
+
+fn step_of_the_lock_holder(home: &Path) -> StartupStep {
+    read_json_record::<PublishedStep>(&startup_step_path(home), MAX_STARTUP_STEP_BYTES)
+        .filter(|published| published.holder.is_provably_live())
+        .map_or(StartupStep::HeldElsewhere, |published| published.step)
+}
+
+struct BootstrapLock<'a> {
+    _file: File,
+    home: &'a Path,
+    report: &'a dyn Fn(StartupStep),
+    entered: Option<StartupStep>,
+}
+
+impl Drop for BootstrapLock<'_> {
+    fn drop(&mut self) {
+        if self.entered.is_some() {
+            let _ = std::fs::remove_file(startup_step_path(self.home));
+        }
+    }
+}
+
+impl<'a> BootstrapLock<'a> {
+    fn is_held(home: &Path) -> bool {
+        File::open(paneflow_home::host_dir_in(home).join(BOOTSTRAP_LOCK_FILE_NAME))
+            .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    fn enter(&mut self, step: StartupStep) {
+        if self.entered.replace(step) == Some(step) {
+            return;
+        }
+        let published = serde_json::to_vec(&PublishedStep {
+            step,
+            holder: ProcessIdentity::capture(std::process::id()),
+        })
+        .map_err(io::Error::from)
+        .and_then(|bytes| crate::manifest::write_atomically(&startup_step_path(self.home), &bytes));
+        if let Err(error) = published {
+            log::debug!("paneflow-host: other windows cannot see this startup step: {error}");
+        }
+        (self.report)(step);
+    }
+
+    fn await_an_answer(&mut self) {
+        if self.entered.is_none() {
+            self.enter(StartupStep::AwaitingAnswer);
+        }
+    }
+
+    fn acquire(home: &'a Path, report: &'a dyn Fn(StartupStep)) -> Result<Self, BootstrapError> {
         let path = paneflow_home::host_dir_in(home).join(BOOTSTRAP_LOCK_FILE_NAME);
         let file = open_lock_file(&path).map_err(BootstrapError::Lock)?;
         let deadline = Instant::now() + longest_restart();
+        let mut shown = None;
+        let mut next_look = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => {
+                    return Ok(Self {
+                        _file: file,
+                        home,
+                        report,
+                        entered: None,
+                    });
+                }
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    if Instant::now() >= next_look {
+                        next_look = Instant::now() + STARTUP_STEP_RECHECK;
+                        let step = step_of_the_lock_holder(home);
+                        if shown.replace(step) != Some(step) {
+                            report(step);
+                        }
+                    }
                     std::thread::sleep(LOCK_RETRY);
                 }
                 Err(TryLockError::WouldBlock) => {
@@ -475,15 +560,17 @@ impl<'a> PreviousServer<'a> {
     fn joined_unless_ended(
         mut self,
         hello: &ClientHello,
+        startup: &mut BootstrapLock<'_>,
     ) -> Result<Option<HostClient>, BootstrapError> {
         let stopped_by = Instant::now() + SHUTDOWN_REPLY_WAIT;
         loop {
-            let Some(client) = self.answer_unless_ended(hello)? else {
+            let Some(client) = self.answer_unless_ended(hello, startup)? else {
                 return Ok(None);
             };
             if !client.found_stopping() {
                 return Ok(Some(client));
             }
+            startup.enter(StartupStep::StoppingPrevious);
             let pid = client.identity().pid;
             drop(client);
             if Instant::now() >= stopped_by {
@@ -502,6 +589,7 @@ impl<'a> PreviousServer<'a> {
     fn answer_unless_ended(
         &mut self,
         hello: &ClientHello,
+        startup: &mut BootstrapLock<'_>,
     ) -> Result<Option<HostClient>, BootstrapError> {
         let mut home_was_free = false;
         loop {
@@ -554,6 +642,7 @@ impl<'a> PreviousServer<'a> {
                 }
                 _ => home_was_free = home_is_free,
             }
+            startup.await_an_answer();
         }
     }
 
@@ -744,17 +833,30 @@ pub fn ensure_host_with(
     lifetime: HostLifetime,
     prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
+    ensure_host_reporting(home, client_name, lifetime, &|_| {}, prepare)
+}
+
+pub fn ensure_host_reporting(
+    home: &Path,
+    client_name: &str,
+    lifetime: HostLifetime,
+    report: &dyn Fn(StartupStep),
+    prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
+) -> Result<HostAdoption, BootstrapError> {
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::local(client_name);
     let previous = PreviousServer::of(home, &endpoint);
-    let _lock = BootstrapLock::acquire(home)?;
-    match previous.joined_unless_ended(&hello)? {
+    let mut startup = BootstrapLock::acquire(home, report)?;
+    match previous.joined_unless_ended(&hello, &mut startup)? {
         Some(client) => Ok(HostAdoption {
             identity: client.identity().clone(),
             started: false,
             executable: None,
         }),
-        None => start_host(home, client_name, lifetime, prepare()?, false),
+        None => {
+            startup.enter(StartupStep::Starting);
+            start_host(home, client_name, lifetime, prepare()?, false)
+        }
     }
 }
 
@@ -791,7 +893,7 @@ fn longest_restart() -> Duration {
     replacement_wait() * 2 + SHUTDOWN_REPLY_WAIT + restored_ready_wait() + PROBE_PATIENCE
 }
 
-fn legacy_client(home: &Path) -> Option<HostClient> {
+fn legacy_client(home: &Path, patience: Duration) -> Option<HostClient> {
     let recorded = read_instance_record(home)?;
     let endpoint = host_endpoint_path(home);
     if recorded.name != "paneflow-host"
@@ -801,12 +903,20 @@ fn legacy_client(home: &Path) -> Option<HostClient> {
     {
         return None;
     }
-    let client = HostClient::legacy(&endpoint)?;
+    let client = HostClient::legacy(&endpoint, patience)?;
     (client.identity() == &recorded).then_some(client)
 }
 
+fn legacy_patience(home: &Path) -> Duration {
+    if BootstrapLock::is_held(home) {
+        FIRST_ANSWER_WINDOW
+    } else {
+        REQUEST_DEADLINE
+    }
+}
+
 pub fn legacy_host(home: &Path) -> Option<HostIdentity> {
-    legacy_client(home).map(|client| client.identity().clone())
+    legacy_client(home, legacy_patience(home)).map(|client| client.identity().clone())
 }
 
 pub fn migrate_legacy_host(
@@ -815,15 +925,16 @@ pub fn migrate_legacy_host(
     client_name: &str,
     prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
-    let _lock = BootstrapLock::acquire(home)?;
+    let mut startup = BootstrapLock::acquire(home, &|_| {})?;
     let executable = prepare()?;
-    let mut client = legacy_client(home)
+    let mut client = legacy_client(home, REQUEST_DEADLINE)
         .filter(|client| client.identity() == confirmed)
         .ok_or_else(|| {
             BootstrapError::Prepare(
                 "The previous host changed or stopped responding. Open Paneflow again.".into(),
             )
         })?;
+    startup.enter(StartupStep::StoppingPrevious);
     let reply = client
         .shut_down(serde_json::json!({"force": true, "save": true}))
         .map_err(|error| BootstrapError::Prepare(format!("host.shutdown: {error}")))?;
@@ -836,6 +947,7 @@ pub fn migrate_legacy_host(
     PreviousServer::of(home, &host_endpoint_path(home))
         .told_to_stop(confirmed.pid)
         .await_end()?;
+    startup.enter(StartupStep::Restoring);
     start_host(
         home,
         client_name,
@@ -850,17 +962,19 @@ pub fn restart_host_with(
     client_name: &str,
     prepare: impl FnOnce() -> Result<PathBuf, BootstrapError>,
 ) -> Result<HostAdoption, BootstrapError> {
-    let _lock = BootstrapLock::acquire(home)?;
+    let mut startup = BootstrapLock::acquire(home, &|_| {})?;
     let executable = prepare()?;
     let endpoint = host_endpoint_path(home);
     let hello = ClientHello::control(STOPPING_CLIENT);
     let mut previous = PreviousServer::of(home, &endpoint);
-    if let Some(mut client) = previous.answer_unless_ended(&hello)? {
+    if let Some(mut client) = previous.answer_unless_ended(&hello, &mut startup)? {
+        startup.enter(StartupStep::StoppingPrevious);
         request_shutdown(&mut client).map_err(BootstrapError::Prepare)?;
         let pid = client.identity().pid;
         drop(client);
         previous.told_to_stop(pid).await_end()?;
     }
+    startup.enter(StartupStep::Restoring);
     start_host(
         home,
         client_name,
@@ -1738,6 +1852,100 @@ mod tests {
         );
         stop_incompatible_host(home.path(), &endpoint, |_| {}).unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    fn first_step_seen_by_a_waiter(home: &Path) -> StartupStep {
+        let (seen, sees) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let holder = BootstrapLock::acquire(home, &|_| {}).unwrap();
+            scope.spawn(move || {
+                let report = |step| seen.send(step).unwrap_or_default();
+                BootstrapLock::acquire(home, &report).map(drop).unwrap();
+            });
+            let step = sees.recv().unwrap();
+            drop(holder);
+            step
+        })
+    }
+
+    #[test]
+    fn every_waiter_sees_each_step_of_the_lock_holder_and_the_file_goes_with_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let steps = [
+            StartupStep::StoppingPrevious,
+            StartupStep::Restoring,
+            StartupStep::Starting,
+        ];
+        std::thread::scope(|scope| {
+            let mut holder = BootstrapLock::acquire(home, &|_| {}).unwrap();
+            let windows = [(); 2].map(|()| {
+                let (seen, sees) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    let report = |step| seen.send(step).unwrap_or_default();
+                    BootstrapLock::acquire(home, &report).map(drop).unwrap();
+                });
+                sees
+            });
+            for sees in &windows {
+                assert_eq!(sees.recv().unwrap(), StartupStep::HeldElsewhere);
+            }
+            for step in steps {
+                holder.enter(step);
+                for sees in &windows {
+                    assert_eq!(sees.recv().unwrap(), step);
+                }
+            }
+            drop(holder);
+        });
+        assert!(!startup_step_path(home).exists());
+    }
+
+    #[test]
+    fn a_step_left_by_a_crash_or_written_by_a_stranger_is_never_shown() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(
+            first_step_seen_by_a_waiter(home),
+            StartupStep::HeldElsewhere,
+            "a holder that publishes no step"
+        );
+        let this_process = ProcessIdentity::capture(std::process::id());
+        let written_by = |started_at| {
+            serde_json::json!({
+                "step": "restoring",
+                "pid": this_process.pid,
+                "started_at": started_at,
+            })
+        };
+        let live = written_by(this_process.started_at);
+        let mut unknown_step = live.clone();
+        unknown_step["step"] = "<b>Call this number</b>".into();
+        let mut too_long = live.clone();
+        too_long["padding"] = "x".repeat(MAX_STARTUP_STEP_BYTES as usize).into();
+        let crashed = written_by(this_process.started_at.map(|at| at + 1));
+        for (left, seen) in [
+            (live.to_string(), StartupStep::Restoring),
+            (crashed.to_string(), StartupStep::HeldElsewhere),
+            (written_by(None).to_string(), StartupStep::HeldElsewhere),
+            (unknown_step.to_string(), StartupStep::HeldElsewhere),
+            (too_long.to_string(), StartupStep::HeldElsewhere),
+            ("{\"step\":".to_string(), StartupStep::HeldElsewhere),
+        ] {
+            std::fs::write(startup_step_path(home), &left).unwrap();
+            assert_eq!(first_step_seen_by_a_waiter(home), seen, "{left}");
+        }
+    }
+
+    #[test]
+    fn a_window_opened_during_a_restart_looks_for_a_legacy_host_only_briefly() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(legacy_patience(home), REQUEST_DEADLINE);
+        let restart = BootstrapLock::acquire(home, &|_| {}).unwrap();
+        assert_eq!(legacy_patience(home), FIRST_ANSWER_WINDOW);
+        drop(restart);
+        assert_eq!(legacy_patience(home), REQUEST_DEADLINE);
     }
 
     #[test]

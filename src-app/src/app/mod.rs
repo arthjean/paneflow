@@ -49,6 +49,7 @@ pub mod recents;
 pub mod render;
 pub mod self_update_flow;
 pub mod server_restart;
+pub mod server_wait;
 pub mod session;
 pub mod sessions_sidebar;
 pub mod settings;

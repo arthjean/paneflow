@@ -273,9 +273,7 @@ impl TerminalView {
                     request.session.clone(),
                     async || {
                         let attempt = request.clone();
-                        executor
-                            .spawn(async move { host_link::resolve(attempt) })
-                            .await
+                        smol::unblock(move || host_link::resolve(attempt)).await
                     },
                     async |pause| {
                         if !pause.quiet.is_zero() {

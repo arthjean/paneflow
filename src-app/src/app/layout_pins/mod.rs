@@ -14,6 +14,7 @@ mod relaunches;
 #[cfg(windows)]
 mod sandboxes;
 mod server_restart;
+mod server_wait;
 mod settings_writes;
 mod sidebar;
 mod team_tokens;
