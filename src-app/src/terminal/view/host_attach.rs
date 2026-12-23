@@ -212,6 +212,7 @@ impl TerminalView {
         let epoch = self.attach_epoch;
         let ghostty = self.terminal.ghostty_session();
         let ghostty_pending = pending.ghostty;
+        let started_for = ghostty.clone();
         let profile = params.profile;
         let config_dirs = self.launch.space_config_dirs(&params.env);
         let resume = self.pending_resume.take();
@@ -347,6 +348,10 @@ impl TerminalView {
                     })
                     .await;
                 let _ = this.update(cx, |view, cx| {
+                    if view.attach_epoch != epoch {
+                        started_for.shutdown();
+                        return;
+                    }
                     let recover = std::mem::take(&mut view.recover_on_restore);
                     for error in dir_errors {
                         cx.emit(TerminalEvent::Notice(error));
@@ -1063,6 +1068,8 @@ mod tests {
                 }
                 assert!(std::time::Instant::now() < deadline, "{link:?}: {known:?}");
                 std::thread::sleep(std::time::Duration::from_millis(25));
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(25));
             }
         }
 

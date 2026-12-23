@@ -525,7 +525,7 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             )
             .is_ok_and(|sha| sha == snapshot.head)
         {
-            run_git(held_path, &["switch", "--quiet", branch], GIT_DEADLINE)?;
+            run_git(held_path, &["switch", "--quiet", branch], ADD_DEADLINE)?;
         }
         let tree = format!("{}^{{tree}}", snapshot.commit);
         run_git(held_path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
@@ -1226,7 +1226,7 @@ pub(crate) fn is_clean_with_cap(worktree_path: &Path, output_cap: u64) -> Result
     crate::status::status(
         worktree_path,
         &options,
-        std::time::Instant::now() + GIT_DEADLINE,
+        std::time::Instant::now() + ADD_DEADLINE,
     )
     .map(|status| !status.truncated && status.entries.is_empty())
     .map_err(|reason| {

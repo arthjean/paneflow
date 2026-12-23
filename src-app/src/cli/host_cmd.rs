@@ -127,7 +127,7 @@ fn status_report(home: &Path) -> Result<(Value, i32), CliError> {
                 EXIT_RUNTIME,
             ));
         }
-        Probe::Unanswered(message) => json!({
+        Probe::Unanswered(message) | Probe::HungUp(message) => json!({
             "state": "unanswered",
             "home": home.display().to_string(),
             "endpoint": endpoint.display().to_string(),

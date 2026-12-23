@@ -840,8 +840,9 @@ impl WindowsProcessTreeOwner {
         &mut self,
         deadline: std::time::Instant,
     ) -> WindowsProcessTreeTerminationResult {
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::Foundation::{STATUS_CONTROL_C_EXIT, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+        const ENDED_BY_A_STOP: u32 = STATUS_CONTROL_C_EXIT.cast_unsigned();
         self.discover();
         let retry = std::mem::take(&mut self.unresolved);
         for identity in retry {
@@ -860,7 +861,7 @@ impl WindowsProcessTreeOwner {
                 result.already_exited += 1;
             } else if process.started_at() != process.identity.started_at {
                 result.failures += 1;
-            } else if unsafe { TerminateProcess(process.raw(), 1) } != 0 {
+            } else if unsafe { TerminateProcess(process.raw(), ENDED_BY_A_STOP) } != 0 {
                 result.terminate_requested += 1;
             } else if !process.exited() {
                 result.failures += 1;

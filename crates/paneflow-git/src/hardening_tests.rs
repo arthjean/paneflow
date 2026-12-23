@@ -564,6 +564,64 @@ fn a_teardown_refuses_a_git_directory_paneflow_did_not_create() {
     );
 }
 
+fn a_checkout_with_work(bench: &Bench, repo: &Path) -> PathBuf {
+    let checkout = worktree::create_branch_checkout(repo, "feat/slow", None)
+        .unwrap()
+        .path;
+    std::fs::write(checkout.join("a.txt"), "work of the user\n").unwrap();
+    assert!(checkout.starts_with(bench.at("worktrees")));
+    checkout
+}
+
+#[test]
+fn a_worktree_is_saved_and_removed_even_when_every_git_call_starts_slowly() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let checkout = a_checkout_with_work(&bench, &repo);
+
+    let _slow = PaneAtWork::on(|moment| {
+        if matches!(moment, Moment::BeforeGit) {
+            std::thread::sleep(Duration::from_millis(2_500));
+        }
+    });
+    let saved = worktree::snapshot_and_remove(&repo, &checkout);
+
+    let snapshot = saved.unwrap().unwrap();
+    assert!(!checkout.exists());
+    assert_eq!(
+        fixture::run(&repo, &["show", &format!("{}:a.txt", snapshot.commit)]),
+        "work of the user\n"
+    );
+}
+
+#[test]
+fn a_restored_worktree_waits_for_the_checkout_hook_of_the_repository() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let checkout = a_checkout_with_work(&bench, &repo);
+    let snapshot = worktree::snapshot_and_remove(&repo, &checkout)
+        .unwrap()
+        .unwrap();
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null && sleep 11\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let restored = worktree::restore_snapshot(&repo, &snapshot).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(restored.join("a.txt")).unwrap(),
+        "work of the user\n"
+    );
+}
+
 #[test]
 fn a_teardown_runs_nothing_for_a_submodule_the_pane_planted() {
     let bench = Bench::new();

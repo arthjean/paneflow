@@ -644,7 +644,6 @@ impl ControlLink {
     }
 }
 const CONTROL_SEND_RETRY: Duration = Duration::from_millis(5);
-const CONTROL_SEND_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct HostLinkShared {
@@ -1969,18 +1968,17 @@ fn push_host_output(mailbox: &RuntimeMailbox, bytes: &[u8]) -> bool {
     true
 }
 
-fn send_control_until(
+fn send_control_when_there_is_room(
     mailbox: &RuntimeMailbox,
     link: &HostLinkShared,
     mut message: RuntimeMessage,
 ) -> bool {
-    let deadline = Instant::now() + CONTROL_SEND_BUDGET;
     loop {
         match mailbox.try_send_control(message) {
             Ok(()) => return true,
             Err(TrySendError::Disconnected(_)) => return false,
             Err(TrySendError::Full(returned)) => {
-                if link.stopped() || Instant::now() >= deadline {
+                if link.stopped() {
                     return false;
                 }
                 message = returned;
@@ -2091,7 +2089,7 @@ fn forward_stream_bytes(
                         },
                         message => RuntimeMessage::HostStream(message),
                     };
-                    if !send_control_until(mailbox, link, message) {
+                    if !send_control_when_there_is_room(mailbox, link, message) {
                         return Forwarded::SinkClosed;
                     }
                 }
@@ -2273,7 +2271,7 @@ fn reopen_host_stream(
                     stream,
                     pending,
                 } = opened;
-                if !send_control_until(
+                if !send_control_when_there_is_room(
                     mailbox,
                     link,
                     RuntimeMessage::RestoreCheckpoint { snapshot },
@@ -6027,17 +6025,12 @@ paneflow.bind('y','broken')
             seen.contains(&HostLinkState::Reconnecting),
             "the follower loses its link when the server stops: {seen:?}"
         );
-        let evicting = home.path().join("evict.txt");
         let line = format!("{}\r\n", "e".repeat(126));
-        std::fs::write(
-            &evicting,
-            line.repeat(256 * 1024 / line.len()) + "EVICTED_END\r\n",
-        )
-        .expect("the eviction file");
-        #[cfg(windows)]
-        let print = format!("type \"{}\"\r\n", evicting.display());
-        #[cfg(unix)]
-        let print = format!("cat '{}'\r\n", evicting.display());
+        let print = print_file(
+            home.path(),
+            "evict",
+            &(line.repeat(256 * 1024 / line.len()) + "EVICTED_END\r\n"),
+        ) + "\r\n";
         host.input(&session, Some(generation), print.into_bytes())
             .expect("output past the resume window");
         let printed = Instant::now() + Duration::from_secs(180);
@@ -6310,6 +6303,30 @@ paneflow.bind('y','broken')
         server.stop().expect("server stop");
     }
 
+    #[cfg(windows)]
+    fn print_file(folder: &std::path::Path, name: &str, text: &str) -> String {
+        const PRINTED_WHOLE_BY_COPY: usize = 512 * 1024;
+        static FILES: AtomicUsize = AtomicUsize::new(0);
+        let copies: Vec<String> = text
+            .as_bytes()
+            .chunks(PRINTED_WHOLE_BY_COPY)
+            .map(|part| {
+                let index = FILES.fetch_add(1, Ordering::Relaxed);
+                let file = folder.join(format!("{name}-{index}.txt"));
+                std::fs::write(&file, part).expect("the printed file");
+                format!("copy /b \"{}\" con >nul", file.display())
+            })
+            .collect();
+        format!("({})", copies.join("&& "))
+    }
+
+    #[cfg(unix)]
+    fn print_file(folder: &std::path::Path, name: &str, text: &str) -> String {
+        let file = folder.join(format!("{name}.txt"));
+        std::fs::write(&file, text).expect("the printed file");
+        format!("cat '{}'", file.display())
+    }
+
     struct HostedShell {
         home: tempfile::TempDir,
         host: Arc<paneflow_host::SessionHost>,
@@ -6405,28 +6422,20 @@ paneflow.bind('y','broken')
         }
 
         fn prints(&self, bytes: usize, last: &str) -> String {
-            std::fs::write(
-                self.home.path().join("flood.txt"),
-                filler(bytes) + last + "\r\n",
-            )
-            .expect("the flood file");
-            #[cfg(windows)]
-            return "type flood.txt".to_owned();
-            #[cfg(unix)]
-            return "cat flood.txt".to_owned();
+            print_file(self.home.path(), "flood", &(filler(bytes) + last + "\r\n"))
         }
 
-        fn writes(&self, parts: &[&str]) {
-            std::fs::write(self.home.path().join("output.txt"), parts.concat())
-                .expect("the output file");
+        fn writes(&self, parts: &[&str]) -> String {
+            print_file(self.home.path(), "output", &parts.concat())
         }
 
         fn floods(&self, bytes: usize) -> String {
             let end = format!("FLOODED_{bytes}_END");
             self.types(&[&filler(bytes), &end]);
-            eventually("the program never ended its flood", || {
-                self.just_printed(&end)
-            });
+            eventually_or_else(
+                || self.saying("the program never ended its flood"),
+                || self.just_printed(&end),
+            );
             end
         }
 
@@ -6438,8 +6447,7 @@ paneflow.bind('y','broken')
         }
 
         fn types(&self, parts: &[&str]) {
-            self.writes(parts);
-            self.runs(PRINT_OUTPUT);
+            self.runs(&self.writes(parts));
         }
 
         #[cfg(windows)]
@@ -6461,6 +6469,19 @@ paneflow.bind('y','broken')
             journal
                 .read(recent, 4096)
                 .is_ok_and(|slice| String::from_utf8_lossy(&slice.data).contains(marker))
+        }
+
+        fn saying(&self, what: &str) -> String {
+            let journal = self.host.data_source(self.session(), None).unwrap().2;
+            let end = journal.end_offset();
+            let printed = journal
+                .read(end.saturating_sub(256), 256)
+                .map(|slice| String::from_utf8_lossy(&slice.data).into_owned());
+            let live = self
+                .host
+                .inspect(self.session())
+                .map(|summary| summary.live);
+            format!("{what}: live {live:?}, {end} bytes, last {printed:?}")
         }
 
         fn text(&self) -> String {
@@ -6509,10 +6530,14 @@ paneflow.bind('y','broken')
         format!("echo {start}{gap}{end}\r")
     }
 
-    fn eventually(what: &str, mut reached: impl FnMut() -> bool) {
+    fn eventually(what: &str, reached: impl FnMut() -> bool) {
+        eventually_or_else(|| what.to_owned(), reached);
+    }
+
+    fn eventually_or_else(what: impl Fn() -> String, mut reached: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(90);
         while !reached() {
-            assert!(Instant::now() < deadline, "{what}");
+            assert!(Instant::now() < deadline, "{}", what());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -6548,16 +6573,19 @@ paneflow.bind('y','broken')
         let held = pane.hold_runtime_for_test();
         let print = shell.prints(flood_bytes, "FINAL_LINE");
         shell.runs(&format!("{print}&& exit"));
-        eventually("the program never ended", || {
-            shell
-                .host
-                .inspect(shell.session())
-                .is_ok_and(|summary| !summary.live)
-                && shell
+        eventually_or_else(
+            || shell.saying("the program never ended"),
+            || {
+                shell
                     .host
-                    .output_stream(shell.session(), None)
-                    .is_ok_and(|stream| stream.is_err())
-        });
+                    .inspect(shell.session())
+                    .is_ok_and(|summary| !summary.live)
+                    && shell
+                        .host
+                        .output_stream(shell.session(), None)
+                        .is_ok_and(|stream| stream.is_err())
+            },
+        );
         std::thread::sleep(paneflow_host::HostTimings::default().tail_release_grace * 2);
         let server = shell.text();
         assert!(server.contains("FINAL_LINE"), "{server}");
@@ -6588,6 +6616,74 @@ paneflow.bind('y','broken')
     }
 
     #[test]
+    fn a_pane_whose_display_queue_stays_full_shows_what_its_program_prints_next() {
+        const LONGER_THAN_A_FULL_QUEUE_WAS_ENDURED: Duration = Duration::from_secs(8);
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings::default());
+        let (mut state, mut events) = shell.pane();
+        let pane = state.ghostty_session();
+
+        let held = pane.hold_runtime_for_test();
+        while pane.set_default_cursor(ghostty::CursorShape::Block, true) {}
+        shell
+            .host
+            .clear_history(shell.session(), None)
+            .expect("the server clears its history");
+        std::thread::sleep(LONGER_THAN_A_FULL_QUEUE_WAS_ENDURED);
+        assert!(held.still_held());
+        held.release();
+
+        shell.types(&["PRINTED_AFTER_THE_WAIT"]);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut screen = String::new();
+        while !screen.contains("PRINTED_AFTER_THE_WAIT") && Instant::now() < deadline {
+            take_events(&mut state, &mut events);
+            screen = pane.screen_text().unwrap_or_default();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            screen.contains("PRINTED_AFTER_THE_WAIT"),
+            "the pane is {:?} and still shows {screen:?} while the server shows {:?}",
+            state.host_link,
+            shell.text()
+        );
+        pane.shutdown();
+    }
+
+    #[test]
+    fn a_reader_waiting_for_room_ends_when_the_mirror_thread_panics() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open(paneflow_host::HostTimings::default());
+        let (state, _events) = shell.pane();
+        let pane = state.ghostty_session();
+        let mailbox = Arc::clone(&pane.inner.mailbox);
+
+        let held = pane.hold_runtime_for_test();
+        assert!(
+            mailbox
+                .try_send_control(RuntimeMessage::PanicForTest)
+                .is_ok()
+        );
+        while pane.set_default_cursor(ghostty::CursorShape::Block, true) {}
+        let (ended, reader_ended) = sync_channel(1);
+        std::thread::spawn(move || {
+            let link = HostLinkShared::default();
+            while send_control_when_there_is_room(
+                &mailbox,
+                &link,
+                RuntimeMessage::StallForTest(Duration::ZERO),
+            ) {}
+            let _ = ended.send(());
+        });
+        assert!(held.still_held());
+        held.release();
+
+        reader_ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the reader still waits for a mirror thread that is gone");
+    }
+
+    #[test]
     fn ctrl_c_typed_while_a_flooded_pane_reopens_stops_the_program_and_the_screen_catches_up() {
         let _accounting = checkpoint_accounting_lock();
         let mut shell = HostedShell::open(paneflow_host::HostTimings {
@@ -6605,9 +6701,10 @@ paneflow.bind('y','broken')
         #[cfg(unix)]
         shell.runs(&format!("while :; do {print}; done"));
         let journal = shell.host.data_source(shell.session(), None).unwrap().2;
-        eventually("the program never flooded its pane", || {
-            journal.end_offset() > 1024 * 1024
-        });
+        eventually_or_else(
+            || shell.saying("the program never flooded its pane"),
+            || journal.end_offset() > 1024 * 1024,
+        );
         let full_staging = [
             shell.host.checkpoint(shell.session(), None).unwrap(),
             shell.host.checkpoint(shell.session(), None).unwrap(),
@@ -6795,11 +6892,6 @@ paneflow.bind('y','broken')
     }
 
     const FLOOD_BYTES: usize = 1024 * 1024;
-    const PRINT_OUTPUT: &str = if cfg!(windows) {
-        "type output.txt"
-    } else {
-        "cat output.txt"
-    };
 
     #[gpui::test]
     fn a_window_whose_pane_fell_behind_notifies_and_copies_what_the_skipped_text_asked_for(
@@ -7097,18 +7189,21 @@ paneflow.bind('y','broken')
         let mut pane = WatchedPane::of(&mut shell, true);
         let held = pane.state.ghostty_session().hold_runtime_for_test();
         let filler = filler(FLOOD_BYTES);
-        shell.writes(&[
+        let print = shell.writes(&[
             &filler,
             &notifies("build finished"),
             &filler[..2 * 64 * 1024],
         ]);
-        shell.runs(&format!("{PRINT_OUTPUT}&& exit"));
-        eventually("the program never ended", || {
-            shell
-                .host
-                .inspect(shell.session())
-                .is_ok_and(|summary| !summary.live)
-        });
+        shell.runs(&format!("{print}&& exit"));
+        eventually_or_else(
+            || shell.saying("the program never ended"),
+            || {
+                shell
+                    .host
+                    .inspect(shell.session())
+                    .is_ok_and(|summary| !summary.live)
+            },
+        );
         assert!(held.still_held());
         held.release();
         eventually("the pane never learned that its program ended", || {

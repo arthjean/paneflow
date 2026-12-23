@@ -487,7 +487,7 @@ fn history(lines: u64) -> Result<(), u8> {
         "alpha", "beta", "gamma", "délta", "epsilon", "ζeta", "eta", "theta",
     ];
     {
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
         for index in 0..lines {
             let color = palette[(index % palette.len() as u64) as usize];
             let word = words[(index % words.len() as u64) as usize];

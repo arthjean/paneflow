@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -322,11 +323,20 @@ fn setup_command(setup: &str) -> std::process::Command {
 }
 
 pub fn run_setup(setup: &str, cwd: &Path, timeout: Duration) -> Result<(), String> {
+    run_setup_until(setup, cwd, timeout, &AtomicBool::new(false), Arc::default())
+}
+
+fn run_setup_until(
+    setup: &str,
+    cwd: &Path,
+    timeout: Duration,
+    expired: &AtomicBool,
+    tail: Arc<Mutex<Vec<u8>>>,
+) -> Result<(), String> {
     let mut command = setup_command(setup);
     command.current_dir(cwd);
-    let tail = Arc::new(Mutex::new(Vec::new()));
     let sink = tail.clone();
-    let result = paneflow_process::run_with_timeout_tapping_stderr(
+    let result = paneflow_process::run_cancelable_tapping_stderr(
         command,
         timeout,
         SETUP_STDOUT_CAP,
@@ -337,11 +347,12 @@ pub fn run_setup(setup: &str, cwd: &Path, timeout: Duration) -> Result<(), Strin
                 tail.drain(..excess);
             }
         },
+        expired,
     );
     match result {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(format!("exit {}", out.status.code().unwrap_or(-1))),
-        Err(paneflow_process::ProcError::Timeout) => {
+        Err(paneflow_process::ProcError::Timeout | paneflow_process::ProcError::Canceled) => {
             let last_lines = tail
                 .lock()
                 .map(|tail| last_stderr_lines(&tail, SETUP_STDERR_TAIL_LINES))
@@ -404,6 +415,7 @@ pub fn expand_tilde(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::fixture;
+    use std::sync::atomic::Ordering;
 
     #[cfg(unix)]
     const LOUD_SETUP: &str =
@@ -413,10 +425,11 @@ mod tests {
          \"[Console]::Error.Write('x' * 1048576)\" & echo done> setup-finished";
 
     #[cfg(unix)]
-    const HANGING_SETUP: &str = "for i in $(seq 1 30); do echo line$i >&2; done; sleep 30";
+    const HANGING_SETUP: &str =
+        "for i in $(seq 1 30); do echo line$i >&2; done; echo all > printed; sleep 300";
     #[cfg(windows)]
     const HANGING_SETUP: &str = "(for /L %i in (1,1,30) do @echo line%i 1>&2) & \
-         powershell -NoProfile -NonInteractive -Command Start-Sleep 30";
+         echo all> printed& powershell -NoProfile -NonInteractive -Command Start-Sleep 300";
 
     fn dummy_plan(idx: usize, path: &str, branch: &str) -> Plan {
         Plan {
@@ -528,11 +541,46 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_past_its_timeout_is_killed_and_reports_its_last_stderr_lines() {
+    fn a_setup_still_running_at_its_timeout_is_killed() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let reason = run_setup(HANGING_SETUP, tmp.path(), Duration::from_secs(1))
             .expect_err("a hanging setup must be killed");
-        assert!(reason.contains("1s timeout"), "got: {reason}");
+        assert!(
+            reason.starts_with("killed after its 1s timeout"),
+            "got: {reason}"
+        );
+    }
+
+    #[test]
+    fn a_setup_past_its_timeout_is_killed_and_reports_its_last_stderr_lines() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let expired = AtomicBool::new(false);
+        let tail: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let reason = std::thread::scope(|scope| {
+            let setup = scope.spawn(|| {
+                run_setup_until(
+                    HANGING_SETUP,
+                    tmp.path(),
+                    Duration::from_secs(240),
+                    &expired,
+                    Arc::clone(&tail),
+                )
+            });
+            let all_read = || {
+                tmp.path().join("printed").exists()
+                    && String::from_utf8_lossy(&tail.lock().unwrap()).contains("line30")
+            };
+            while !setup.is_finished() && !all_read() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            expired.store(true, Ordering::Release);
+            setup.join().unwrap()
+        })
+        .expect_err("a hanging setup must be killed");
+        assert!(
+            reason.contains("killed after its 240s timeout"),
+            "got: {reason}"
+        );
         let (_, tail) = reason
             .split_once("last stderr lines:\n")
             .unwrap_or_else(|| panic!("no stderr tail in: {reason}"));

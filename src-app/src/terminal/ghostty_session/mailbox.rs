@@ -92,6 +92,8 @@ pub(super) enum RuntimeMessage {
     #[cfg(test)]
     StallForTest(Duration),
     #[cfg(test)]
+    PanicForTest,
+    #[cfg(test)]
     HoldForTest {
         entered: SyncSender<()>,
         release: std::sync::mpsc::Receiver<()>,

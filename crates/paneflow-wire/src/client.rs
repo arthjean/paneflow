@@ -39,6 +39,10 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+fn hung_up(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, message)
+}
+
 fn read_response_head(
     recv: &mut RecvHalf,
     deadline: Instant,
@@ -75,7 +79,7 @@ fn read_response_head(
         }
         match recv.recv(&mut scratch, deadline) {
             Ok(0) if buffer.is_empty() => return Ok(None),
-            Ok(0) => return Err(invalid("the server closed inside the response head")),
+            Ok(0) => return Err(hung_up("the server closed inside the response head")),
             Ok(read) => buffer.extend_from_slice(&scratch[..read]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -200,7 +204,7 @@ pub fn upgrade(
     send.send_all(request.as_bytes(), timeout)?;
     let deadline = Instant::now() + timeout;
     let Some((head, rest)) = read_response_head(&mut recv, deadline)? else {
-        return Err(invalid(
+        return Err(hung_up(
             "the server closed the connection during the upgrade",
         ));
     };

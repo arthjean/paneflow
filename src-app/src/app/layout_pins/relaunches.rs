@@ -14,7 +14,7 @@ use crate::app::bootstrap::Startup;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::pane::PaneSurface;
 use crate::terminal::TerminalView;
-use crate::terminal::host_link::{HostLinkState, REFUSED_ATTACHES_FOR_TEST};
+use crate::terminal::host_link::{HELD_ATTACH_FOR_TEST, HostLinkState, REFUSED_ATTACHES_FOR_TEST};
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::test_server::{TestServer, call};
 
@@ -65,10 +65,19 @@ impl<'a> Bench<'a> {
         self.server.as_ref().expect("the server runs")
     }
 
-    fn shown_by_the_server(&self) -> (SurfaceId, Option<SessionId>) {
+    fn layout_of_the_server(&self) -> paneflow_layout::Snapshot {
         let view = call(&self.server().endpoint, "layout.view", json!({}), PATIENCE);
-        let view: paneflow_layout::Snapshot =
-            serde_json::from_value(view["view"].clone()).expect("the server's layout");
+        serde_json::from_value(view["view"].clone()).expect("the server's layout")
+    }
+
+    fn shown_by_the_server_if_any(&self) -> Option<SessionId> {
+        let view = self.layout_of_the_server();
+        let pane = view.state.workspaces.first()?.panes().next()?;
+        pane.surfaces.first()?.session().cloned()
+    }
+
+    fn shown_by_the_server(&self) -> (SurfaceId, Option<SessionId>) {
+        let view = self.layout_of_the_server();
         let pane = view.state.workspaces[0]
             .panes()
             .next()
@@ -418,6 +427,138 @@ fn a_pane_started_again_in_another_folder_keeps_its_program_in_every_window(
     assert_eq!(
         std::fs::canonicalize(cwd).expect("the program's folder"),
         std::fs::canonicalize(moved_to).expect("the other folder")
+    );
+    bench.close(windows);
+}
+
+const STUBBORN_SHELL: &str = "stubborn-shell";
+const STUBBORN_READY: &str = "STUBBORN_READY";
+
+#[cfg(windows)]
+#[ctor::ctor(unsafe, priority = late)]
+fn outlive_the_console_when_named_so() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    unsafe extern "system" fn hold(_: u32) -> i32 {
+        std::thread::sleep(PATIENCE);
+        1
+    }
+
+    let named_so = std::env::current_exe().is_ok_and(|program| {
+        program
+            .file_stem()
+            .is_some_and(|name| name == STUBBORN_SHELL)
+    });
+    if named_so && unsafe { SetConsoleCtrlHandler(Some(hold), 1) } != 0 {
+        println!("{STUBBORN_READY}");
+        std::thread::sleep(PATIENCE * 10);
+        std::process::exit(0);
+    }
+}
+
+fn stubborn_shell(folder: &std::path::Path) -> PathBuf {
+    let shell = folder.join(STUBBORN_SHELL).with_extension("exe");
+    #[cfg(windows)]
+    {
+        let program = std::env::current_exe().expect("the test binary");
+        std::fs::hard_link(&program, &shell)
+            .or_else(|_| std::fs::copy(&program, &shell).map(drop))
+            .expect("the stubborn shell");
+    }
+    #[cfg(unix)]
+    {
+        let script = format!(
+            "#!/bin/sh\ntrap '' HUP INT TERM\necho {STUBBORN_READY}\nwhile :; do sleep 1; done\n"
+        );
+        std::fs::write(&shell, script).expect("the stubborn shell");
+        std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("a shell that runs");
+    }
+    shell
+}
+
+#[gpui::test]
+fn a_program_killed_by_a_stop_keeps_its_pane_and_offers_a_restart(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_program_killed_by_a_stop_keeps_its_pane_and_offers_a_restart) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let lost = bench.attached(&windows);
+    bench.lose(&lost, &windows);
+    let shell = stubborn_shell(bench.folder.path());
+    bench.use_shell(&shell);
+    bench.press_the_bar(&windows[0]);
+    let session = bench.all_show_one_running_program(&windows, &lost);
+    bench.until(
+        &windows,
+        "the program ignores the end of its console",
+        |bench| {
+            bench
+                .server()
+                .host()
+                .text(&session)
+                .is_ok_and(|shown| shown.text.contains(STUBBORN_READY))
+        },
+    );
+
+    bench
+        .server()
+        .host()
+        .stop(&session, None)
+        .expect("the program stops");
+
+    bench.until(&windows, "every window hears of the end", |bench| {
+        bench.shown_by_the_server_if_any().is_none()
+            || windows.iter().all(|window| {
+                matches!(bench.shown_in(window).1, HostLinkState::Ended(end)
+                    if end.action_label() == Some("Restart"))
+            })
+    });
+    bench.act(&windows[0], |app, cx| app.process_layout_client(cx));
+    assert_eq!(
+        bench.shown_by_the_server_if_any(),
+        Some(session),
+        "the pane closed with the program the server stopped"
+    );
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_late_answer_about_the_earlier_program_never_replaces_the_one_shown(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_late_answer_about_the_earlier_program_never_replaces_the_one_shown,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window()];
+    let running = bench.attached(&windows);
+    let gone = SessionId::new();
+    *HELD_ATTACH_FOR_TEST.lock().expect("the held attach") = Some(gone.clone());
+    let view = bench.view_in(&windows[0]).expect("the pane");
+    let follow = |bench: &mut Bench, session: &SessionId| {
+        let session = session.clone();
+        bench
+            .rig
+            .cx
+            .update(|_, cx| view.update(cx, |view, cx| view.follow_session(session, cx)));
+        bench.rig.cx.run_until_parked();
+    };
+    follow(&mut bench, &gone);
+    std::thread::sleep(PAUSE * 10);
+    follow(&mut bench, &running);
+    bench.attached(&windows);
+
+    *HELD_ATTACH_FOR_TEST.lock().expect("the held attach") = None;
+    for _ in 0..100 {
+        bench.act(&windows[0], |app, cx| app.process_layout_client(cx));
+        std::thread::sleep(PAUSE);
+    }
+
+    assert_eq!(
+        bench.shown_in(&windows[0]),
+        (running, HostLinkState::Attached)
     );
     bench.close(windows);
 }

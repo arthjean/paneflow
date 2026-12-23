@@ -165,6 +165,10 @@ impl<'a> Bench<'a> {
             }
             assert!(Instant::now() < deadline, "not {what}: {link:?}");
             std::thread::sleep(Duration::from_millis(20));
+            self.rig
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(20));
         }
     }
 

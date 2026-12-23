@@ -52,6 +52,20 @@ impl HostClientError {
         )
     }
 
+    pub fn is_hang_up(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable { source, .. } | Self::Io(source)
+                if matches!(
+                    source.kind(),
+                    io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
+                )
+        )
+    }
+
     pub fn code(&self) -> Option<i64> {
         match self {
             Self::Rpc { code, .. } => Some(*code),
@@ -208,9 +222,10 @@ impl HostClient {
                 )));
             }
             Opened::Closed(_) | Opened::Dropped => {
-                return Err(HostClientError::Protocol(
-                    "the server closed the control connection".into(),
-                ));
+                return Err(HostClientError::Io(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "the server closed the control connection",
+                )));
             }
         };
         Self::greet_control(Transport::Direct(control), hello, handshake_deadline)

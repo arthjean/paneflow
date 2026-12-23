@@ -24,6 +24,8 @@ pub const MAX_ACTION_WAIT_MS: u64 = 25_000;
 
 pub const SLOW_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 
+pub const WORKTREE_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
+
 pub const ACTION_INVOKE: &str = "action.invoke";
 
 pub const ACTION_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
@@ -32,13 +34,31 @@ pub const ACTION_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from
 
 const GRANT_REQUEST: &str = "grant.request";
 
-pub fn reply_deadline(method: &str, default: std::time::Duration) -> std::time::Duration {
+fn creates_a_worktree(method: &str, params: &Value) -> bool {
+    let asks_for_one = |request: &Value| request.get("worktree").is_some_and(|it| !it.is_null());
+    match method {
+        "surface.split" => asks_for_one(params),
+        "workspace.up" => params
+            .get("panes")
+            .and_then(Value::as_array)
+            .is_some_and(|panes| panes.iter().any(asks_for_one)),
+        _ => false,
+    }
+}
+
+pub fn reply_deadline(
+    method: &str,
+    params: &Value,
+    default: std::time::Duration,
+) -> std::time::Duration {
     if method == ACTION_INVOKE {
         ACTION_REPLY_DEADLINE
     } else if method == super::prompt::AGENT_PROMPT_RESOLVE || method == GRANT_REQUEST {
         std::time::Duration::from_secs(
             super::prompt::AGENT_PROMPT_DEADLINE_SECS + SLOW_REPLY_DEADLINE.as_secs(),
         )
+    } else if creates_a_worktree(method, params) {
+        WORKTREE_REPLY_DEADLINE
     } else if SLOW_REPLY_METHODS.contains(&method) {
         SLOW_REPLY_DEADLINE
     } else {

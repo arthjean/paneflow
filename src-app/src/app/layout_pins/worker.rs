@@ -164,7 +164,7 @@ fn call(home: &Path, method: &str, params: Value) -> Value {
         &ClientHello::control("layout-pin-server"),
     )
     .expect("the server answers")
-    .call(method, params)
+    .call_within(method, params, PATIENCE)
     .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
 }
 
@@ -1428,6 +1428,37 @@ fn pin_a_worktree_the_server_creates_is_listed_by_the_window_and_removed_when_it
         rig.act(|app, _, cx| app.process_layout_client(cx));
         std::thread::sleep(Duration::from_millis(5));
     }
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_a_command_that_opens_a_worktree_waits_for_a_slow_checkout(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_command_that_opens_a_worktree_waits_for_a_slow_checkout) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let repo_dir = tempfile::tempdir().expect("a repository directory");
+    let repo = repo_dir.path().join("repo");
+    paneflow_git::fixture::committed_repo(&repo, &[("README.md", "init\n")]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().expect("the hooks folder")).expect("the hooks folder");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 32\n").expect("the checkout hook");
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("a hook that runs");
+    let server = open_alpha(&home);
+
+    let opened = crate::cli::call_server(
+        "workspace.up",
+        json!({"name": "slow", "panes": [{"cwd": repo, "worktree": {"branch": "feat/slow"}}]}),
+    )
+    .expect("the command waits for the checkout");
+
+    assert_eq!(
+        opened["surface_ids"].as_array().map(Vec::len),
+        Some(1),
+        "{opened}"
+    );
     finish(&mut rig, server);
 }
 

@@ -210,6 +210,7 @@ pub enum Probe<T = Box<HostIdentity>> {
     Incompatible(String),
     Busy(String),
     Unanswered(String),
+    HungUp(String),
     Faulted(String),
 }
 
@@ -332,6 +333,7 @@ fn classify_probe<T>(
             Probe::Busy(message)
         }
         Err(other) if other.is_unanswered() => Probe::Unanswered(other.to_string()),
+        Err(other) if other.is_hang_up() => Probe::HungUp(other.to_string()),
         Err(other) => Probe::Faulted(other.to_string()),
     }
 }
@@ -592,6 +594,7 @@ impl<'a> PreviousServer<'a> {
         startup: &mut BootstrapLock<'_>,
     ) -> Result<Option<HostClient>, BootstrapError> {
         let mut home_was_free = false;
+        let mut hung_up_until = None;
         loop {
             let now = Instant::now();
             let patience = self
@@ -608,6 +611,12 @@ impl<'a> PreviousServer<'a> {
                 Probe::Running(client) => return Ok(Some(client)),
                 Probe::Unreachable(_) => None,
                 Probe::Unanswered(message) => Some(message),
+                Probe::HungUp(message)
+                    if Instant::now()
+                        < *hung_up_until.get_or_insert_with(|| Instant::now() + PROBE_PATIENCE) =>
+                {
+                    Some(message)
+                }
                 Probe::Incompatible(message) => {
                     log::warn!(
                         "paneflow-host: the host on {} is incompatible with this controller and is left running: {message}",
@@ -624,7 +633,7 @@ impl<'a> PreviousServer<'a> {
                         message,
                     ));
                 }
-                Probe::Faulted(message) => {
+                Probe::HungUp(message) | Probe::Faulted(message) => {
                     return Err(BootstrapError::EndpointFaulted(
                         self.endpoint.to_path_buf(),
                         message,
@@ -1054,7 +1063,7 @@ fn start_host(
         )),
         Probe::Incompatible(message) => Err(BootstrapError::Incompatible(endpoint, message)),
         Probe::Busy(message) => Err(BootstrapError::EndpointBusy(endpoint, message)),
-        Probe::Unanswered(message) | Probe::Faulted(message) => {
+        Probe::Unanswered(message) | Probe::HungUp(message) | Probe::Faulted(message) => {
             Err(BootstrapError::EndpointFaulted(endpoint, message))
         }
         Probe::Unreachable(error) => {
@@ -1824,6 +1833,66 @@ mod tests {
             matches!(held, Err(BootstrapError::HomeStillHeld { .. })),
             "{held:?}"
         );
+    }
+
+    fn open_an_app(home: &Path) -> Result<HostAdoption, BootstrapError> {
+        ensure_host_with(home, "opened-late", HostLifetime::EndsWithCaller, || {
+            Err(BootstrapError::Prepare("a new server is needed".into()))
+        })
+    }
+
+    fn hang_up_on_the_next_client(listener: &interprocess::local_socket::Listener) {
+        use interprocess::local_socket::traits::Listener as _;
+        let stream = listener.accept().unwrap();
+        let (mut recv, _send) = paneflow_wire::Duplex::accepted(stream, Vec::new())
+            .unwrap()
+            .split();
+        paneflow_wire::http::read_head(&mut recv, 4096, Instant::now() + PROBE_PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn an_app_whose_connection_the_ending_server_drops_waits_for_the_end_and_starts_a_new_one() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = host_endpoint_path(home.path());
+        let ending = OwnerLock::acquire(home.path(), Duration::ZERO).unwrap();
+        let listener = crate::server::bind_owner_only(&endpoint, "ending-server").unwrap();
+        let server = std::thread::spawn(move || {
+            hang_up_on_the_next_client(&listener);
+            drop(listener);
+            #[cfg(unix)]
+            std::fs::remove_file(&endpoint).unwrap();
+            std::thread::sleep(REPLACEMENT_RECHECK * 2);
+            drop(ending);
+        });
+
+        let opened = open_an_app(home.path());
+
+        server.join().unwrap();
+        assert!(
+            opened
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("a new server is needed")),
+            "{opened:?}"
+        );
+    }
+
+    #[test]
+    fn an_app_says_so_when_the_endpoint_drops_every_connection() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = host_endpoint_path(home.path());
+        let listener = crate::server::bind_owner_only(&endpoint, "faulty-server").unwrap();
+        let server = std::thread::spawn(move || {
+            hang_up_on_the_next_client(&listener);
+            hang_up_on_the_next_client(&listener);
+        });
+
+        let opened = open_an_app(home.path());
+
+        assert!(
+            matches!(opened, Err(BootstrapError::EndpointFaulted(..))),
+            "{opened:?}"
+        );
+        server.join().unwrap();
     }
 
     #[test]

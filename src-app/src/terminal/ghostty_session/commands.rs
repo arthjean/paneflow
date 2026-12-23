@@ -352,6 +352,8 @@ pub(super) fn handle_terminal_command(
         #[cfg(test)]
         RuntimeMessage::StallForTest(duration) => std::thread::sleep(duration),
         #[cfg(test)]
+        RuntimeMessage::PanicForTest => std::panic::resume_unwind(Box::new("asked by a test")),
+        #[cfg(test)]
         RuntimeMessage::HoldForTest {
             entered,
             release,

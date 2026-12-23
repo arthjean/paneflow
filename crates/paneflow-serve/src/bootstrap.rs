@@ -59,6 +59,7 @@ fn probe_within_windows(
             ) {
                 Ok(reply) => reply,
                 Err(error) if error.is_capacity_refusal() => return Probe::Busy(error.to_string()),
+                Err(error) if error.is_hang_up() => return Probe::Unanswered(error.to_string()),
                 Err(error) => return Probe::Faulted(error.to_string()),
             };
             identify(home, endpoint, client.identity().pid, reply)
@@ -67,7 +68,7 @@ fn probe_within_windows(
         HostProbe::Running(probe) => probe,
         HostProbe::Busy(reason) => Probe::Busy(reason),
         HostProbe::Unreachable(error) => Probe::Unreachable(error.to_string()),
-        HostProbe::Unanswered(reason) => Probe::Unanswered(reason),
+        HostProbe::Unanswered(reason) | HostProbe::HungUp(reason) => Probe::Unanswered(reason),
         HostProbe::Faulted(reason) | HostProbe::Incompatible(reason) => Probe::Faulted(reason),
     }
 }

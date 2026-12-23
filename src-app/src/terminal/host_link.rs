@@ -779,6 +779,10 @@ fn end_of(client: &HostClient, summary: &SessionSummary) -> HostLinkEnd {
 #[cfg(test)]
 pub(crate) static REFUSED_ATTACHES_FOR_TEST: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(test)]
+pub(crate) static HELD_ATTACH_FOR_TEST: std::sync::Mutex<Option<SessionId>> =
+    std::sync::Mutex::new(None);
+
 pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLinkError> {
     #[cfg(test)]
     if REFUSED_ATTACHES_FOR_TEST
@@ -790,6 +794,19 @@ pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLink
         return Err(HostLinkError::NoHome);
     }
     let target = host_endpoint().ok_or(HostLinkError::NoHome)?;
+    #[cfg(test)]
+    {
+        let session = request.session.clone();
+        let resolved = resolve_at(request, target);
+        while HELD_ATTACH_FOR_TEST
+            .lock()
+            .is_ok_and(|held| held.as_ref() == Some(&session))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        resolved
+    }
+    #[cfg(not(test))]
     resolve_at(request, target)
 }
 

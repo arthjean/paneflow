@@ -367,8 +367,8 @@ pub(super) fn cli_error(error: &LinkError) -> CliError {
     }
 }
 
-fn deadline_of(method: &str) -> Duration {
-    paneflow_api::methods::config::reply_deadline(method, CALL_DEADLINE).max(CALL_DEADLINE)
+fn deadline_of(method: &str, params: &Value) -> Duration {
+    paneflow_api::methods::config::reply_deadline(method, params, CALL_DEADLINE).max(CALL_DEADLINE)
 }
 
 impl Server {
@@ -382,7 +382,8 @@ impl Server {
     }
 
     pub(super) fn raw(&self, method: &str, params: Value) -> Result<Value, LinkError> {
-        self.link.call(method, params, deadline_of(method))
+        let deadline = deadline_of(method, &params);
+        self.link.call(method, params, deadline)
     }
 
     pub(super) fn call(&self, method: &str, params: Value) -> Result<Value, CliError> {
@@ -516,6 +517,36 @@ mod tests {
             let prompt = String::from_utf8_lossy(&output);
             assert!(prompt.contains("ends everything"));
             assert!(prompt.contains("Only programs that report Program Resume"));
+        }
+    }
+
+    #[test]
+    fn only_a_call_that_creates_a_worktree_waits_past_the_usual_limit() {
+        let worktree = json!({"branch": "feat/slow", "setup": "bun install"});
+        for (method, params) in [
+            ("surface.split", json!({"worktree": worktree})),
+            (
+                "workspace.up",
+                json!({"panes": [{}, {"worktree": worktree}]}),
+            ),
+        ] {
+            assert_eq!(
+                deadline_of(method, &params),
+                paneflow_api::methods::config::WORKTREE_REPLY_DEADLINE,
+                "{method} {params}"
+            );
+        }
+        for (method, params) in [
+            ("surface.split", json!({"direction": "vertical"})),
+            ("surface.split", json!({"worktree": null})),
+            ("workspace.up", json!({"panes": [{}, {"worktree": null}]})),
+            ("workspace.up", json!({"panes": [{"managed_worktree": {}}]})),
+        ] {
+            assert_eq!(
+                deadline_of(method, &params),
+                CALL_DEADLINE,
+                "{method} {params}"
+            );
         }
     }
 
