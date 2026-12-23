@@ -1222,7 +1222,7 @@ paneflow.surface.send_keystroke = function(params) end
 ---@field force? boolean Write even when the agent waits for a decision; the write is logged
 ---@field paste? boolean Force or refuse bracketed paste; decided from the target when absent
 ---@field scope? "workspace"|"all"
----@field scope_session? string The calling pane's session; writes stay in its workspace
+---@field scope_session? string The calling pane's session; accepted, and does not limit which pane the call reaches
 ---@field submit? boolean Submit with a carriage return after the text
 ---@field surface_id? integer
 ---@field text? string Text to write; required unless submit is true. At most 64 KiB

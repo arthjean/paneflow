@@ -2889,7 +2889,7 @@
             ]
           },
           "scope_session": {
-            "description": "The calling pane's session; writes stay in its workspace",
+            "description": "The calling pane's session; accepted, and does not limit which pane the call reaches",
             "type": [
               "string",
               "null"

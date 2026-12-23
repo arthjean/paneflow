@@ -41,10 +41,6 @@ impl Plan {
     pub fn creates_worktree(&self) -> bool {
         self.create.is_some()
     }
-
-    pub fn runs_setup(&self) -> bool {
-        self.setup.as_deref().is_some_and(|setup| !setup.is_empty())
-    }
 }
 
 pub fn plan(idx: usize, request: &Request) -> Result<Plan, String> {

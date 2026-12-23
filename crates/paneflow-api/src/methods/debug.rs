@@ -85,7 +85,9 @@ pub struct ScrollReplayParams {
     )]
     pub open: Option<String>,
     pub scope: Option<WriteScope>,
-    #[schemars(description = "The calling pane's session; replays stay in its workspace")]
+    #[schemars(
+        description = "The calling pane's session; accepted, and does not limit which pane the call reaches"
+    )]
     pub scope_session: Option<String>,
 }
 

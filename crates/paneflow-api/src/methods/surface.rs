@@ -221,7 +221,9 @@ pub struct SendTextParams {
     )]
     pub force: Option<bool>,
     pub scope: Option<WriteScope>,
-    #[schemars(description = "The calling pane's session; writes stay in its workspace")]
+    #[schemars(
+        description = "The calling pane's session; accepted, and does not limit which pane the call reaches"
+    )]
     pub scope_session: Option<String>,
 }
 
