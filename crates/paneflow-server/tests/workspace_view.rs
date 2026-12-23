@@ -489,6 +489,41 @@ fn surface_ownership_does_not_follow_a_tab_to_an_unattached_workspace() {
 }
 
 #[test]
+fn a_restarted_terminal_stays_with_the_window_that_owned_it() {
+    let home = configured_home();
+    let server = start_server(home.path());
+    let (owner, _events) = open_link(&server, "app");
+    let (other, _other_events) = open_link(&server, "app");
+    let workspace = create_workspace(&owner, "shared", None);
+    let session = bound_session(&owner, workspace);
+    for link in [&owner, &other] {
+        call(link, "workspace.attach", json!({"workspace_id":workspace}));
+    }
+    let own = json!({
+        "session":session, "mode":"take", "preferred_size":{"cols":101,"rows":31}
+    });
+    call(&owner, "surface.own", own);
+    call(&owner, "session.stop", json!({"session":session}));
+    call(&owner, "session.restart", json!({"session":session}));
+
+    let resize = json!({"session":session,"cols":72,"rows":21});
+    assert_eq!(
+        call(&other, "terminal.resize", resize.clone())["owner"],
+        owner.client_id()
+    );
+    assert_eq!(refusal(&other, "session.resize", resize).code, "refused");
+    let known = call(&owner, "session.inspect", json!({"session":session}));
+    assert_eq!(known["generation"], 2, "{known}");
+    assert_eq!(known["launch"]["cols"], 101, "{known}");
+    let resize = json!({"session":session,"cols":102,"rows":32});
+    call(&owner, "terminal.resize", resize);
+    let known = call(&owner, "session.inspect", json!({"session":session}));
+    assert_eq!(known["launch"]["cols"], 102, "{known}");
+    owner.close();
+    other.close();
+}
+
+#[test]
 fn surface_ownership_needs_the_target_workspace_even_when_named_by_session() {
     let home = configured_home();
     let server = start_server(home.path());

@@ -40,6 +40,11 @@
       "method": "events.follow"
     },
     {
+      "id": "terminal_restarted_from_the_host_stream",
+      "summary": "A session that ended and runs again under the same id appends one terminal.restarted with its new generation and the lifecycle label of the new program, carrying the session id.",
+      "method": "events.follow"
+    },
+    {
       "id": "agent_state_changed_from_the_reducer",
       "summary": "A program that declares working then done through OSC 7501 appends agent.state_changed events carrying the tool, the previous state and the new state.",
       "method": "events.follow"

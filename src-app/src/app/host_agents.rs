@@ -11,6 +11,7 @@ use crate::PaneFlowApp;
 use crate::agent_launcher::TerminalAgent;
 use crate::ai_types::{AgentSession, AgentStateSource};
 use crate::app::declared_status::NotificationKind;
+use crate::terminal::host_link::LaunchedProgram;
 
 const FRAME_QUEUE_SLOTS: usize = 512;
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -564,9 +565,7 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn apply_surface_event(&mut self, event: &Value, cx: &mut Context<Self>) {
-        if event.get("type").and_then(Value::as_str) != Some("terminal.program_status_changed") {
-            return;
-        }
+        let kind = event.get("type").and_then(Value::as_str);
         let Some(session) = event
             .get("session")
             .and_then(Value::as_str)
@@ -574,6 +573,15 @@ impl PaneFlowApp {
         else {
             return;
         };
+        if kind == Some(paneflow_serve::state::TERMINAL_RESTARTED) {
+            if let Some(launched) = LaunchedProgram::from_report(&event["payload"]) {
+                self.show_launched_programs(&[(session, launched)].into(), true, cx);
+            }
+            return;
+        }
+        if kind != Some(paneflow_serve::state::TERMINAL_PROGRAM_STATUS_CHANGED) {
+            return;
+        }
         let declared = event["payload"]
             .get("declared_status")
             .cloned()
@@ -587,6 +595,22 @@ impl PaneFlowApp {
         row.declared_status = declared;
         self.refresh_declared_status(cx);
         cx.notify();
+    }
+
+    fn show_launched_programs(
+        &mut self,
+        launched: &BTreeMap<SessionId, LaunchedProgram>,
+        may_have_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for terminal in self.attached_terminals(cx) {
+            let session = &terminal.read(cx).terminal.session_id;
+            if let Some(launched) = launched.get(session).copied() {
+                terminal.update(cx, |view, cx| {
+                    view.note_launch(launched, may_have_changed, cx)
+                });
+            }
+        }
     }
 
     pub(crate) fn process_host_agent_frames(&mut self, cx: &mut Context<Self>) {
@@ -613,7 +637,15 @@ impl PaneFlowApp {
                         .host_agents
                         .accept_snapshot(&sessions, &capabilities, initial)
                     {
+                        let launched = sessions
+                            .iter()
+                            .filter_map(|row| {
+                                let session = SessionId::parse(row["session"].as_str()?).ok()?;
+                                Some((session, LaunchedProgram::from_report(row)?))
+                            })
+                            .collect();
                         self.apply_host_agent_snapshot(sessions, capabilities, cx);
+                        self.show_launched_programs(&launched, initial, cx);
                     }
                 }
                 HostAgentFrame::Usage(usage) => self.apply_worker_usage(&usage, cx),

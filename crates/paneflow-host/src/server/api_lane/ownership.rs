@@ -248,11 +248,32 @@ impl Surface {
         session: &SessionId,
         address: Option<(u64, u64)>,
     ) {
-        if self.address == address {
-            return;
+        if self.address != address {
+            self.address = address;
+            self.recheck_claims(host, session);
         }
+    }
+
+    fn carries_to(
+        &mut self,
+        host: &SessionHost,
+        session: &SessionId,
+        generation: SessionGeneration,
+    ) -> bool {
+        if self.generation != generation {
+            if self.address.is_none() {
+                return false;
+            }
+            self.generation = generation;
+            self.applied = None;
+            self.recheck_claims(host, session);
+        }
+        true
+    }
+
+    fn recheck_claims(&mut self, host: &SessionHost, session: &SessionId) {
+        let address = self.address;
         let previous = self.owner.clone();
-        self.address = address;
         let shared = host.control_shared();
         let generation = self.generation;
         self.retain_claims(
@@ -446,7 +467,8 @@ impl ControlShared {
     ) -> Result<(), HostError> {
         let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
         if owners.get(session).is_some_and(|s| {
-            s.owner.is_some() && host.current_generation(session) == Some(s.generation)
+            s.owner.is_some()
+                && (s.address.is_some() || host.current_generation(session) == Some(s.generation))
         }) {
             return Err(HostError::InvalidRequest(
                 "only the surface owner can resize this terminal".into(),
@@ -499,7 +521,8 @@ impl HostApi {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         owners.retain(|session, surface| {
-            if self.host.current_generation(session) != Some(surface.generation) {
+            let current = self.host.current_generation(session);
+            if !current.is_some_and(|current| surface.carries_to(&self.host, session, current)) {
                 return false;
             }
             let address = terminal_address(&self.host, session);
@@ -600,8 +623,8 @@ impl HostApi {
             .data_source(&session, requested)
             .map_err(host_error)?;
         if owners
-            .get(&session)
-            .is_some_and(|s| s.generation != generation)
+            .get_mut(&session)
+            .is_some_and(|s| !s.carries_to(&self.host, &session, generation))
         {
             owners.remove(&session);
         }

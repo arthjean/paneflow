@@ -40,6 +40,7 @@ pub const TERMINAL_EVENT_TYPES: &[&str] = &[
     "terminal.title_changed",
     "terminal.bell",
     "terminal.exited",
+    "terminal.restarted",
     "terminal.foreground_changed",
     "terminal.program_status_changed",
     "terminal.resume_record_changed",

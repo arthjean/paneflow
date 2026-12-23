@@ -18,6 +18,10 @@ pub(crate) struct TestServer {
 
 impl TestServer {
     pub(crate) fn start(home: &Path) -> Self {
+        Self::start_after(home, |_| {})
+    }
+
+    pub(crate) fn start_after(home: &Path, before_it_answers: impl FnOnce(&SessionHost)) -> Self {
         let endpoint = paneflow_home::host_endpoint_path(home);
         let deadline = Instant::now() + OPEN_PATIENCE;
         let host = loop {
@@ -36,6 +40,7 @@ impl TestServer {
             .expect("the worker part opens");
         host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
+        before_it_answers(&host);
         let handle = loop {
             match ServerHandle::spawn(Arc::clone(&host), endpoint.clone()) {
                 Ok(handle) => break handle,

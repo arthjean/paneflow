@@ -259,6 +259,9 @@ fn the_worker_event_log_passes_every_listed_conformance_case() {
     ran.push(case_terminal_events_from_the_host_stream(
         &mut owner, &mut first,
     ));
+    ran.push(case_terminal_restarted_from_the_host_stream(
+        &mut owner, &mut first,
+    ));
     ran.push(case_agent_state_changed_from_the_reducer(
         &mut owner, &mut first,
     ));
@@ -428,6 +431,29 @@ fn case_terminal_events_from_the_host_stream(
     assert_eq!(exited["data"]["exit_code"], 3, "{exited}");
     assert_eq!(exited["data"]["lifecycle"], "exited");
     "terminal_events_from_the_host_stream".to_string()
+}
+
+fn case_terminal_restarted_from_the_host_stream(
+    owner: &mut HostClient,
+    first: &mut Follower,
+) -> String {
+    let created = start_shell(owner);
+    let session = &created.manifest.session;
+    let generation = created.manifest.generation;
+    owner
+        .input(session, generation, exit_command(3).as_bytes())
+        .expect("the exit reaches the PTY");
+    first.until(|event| event["type"] == "terminal.exited" && event["session"] == session.as_str());
+    let restarted = owner
+        .restart(session, Some(generation))
+        .expect("the session restarts");
+    let announced = first.until(|event| event["type"].as_str() == Some("terminal.restarted"));
+    assert_eq!(announced["session"], session.as_str());
+    assert_eq!(
+        announced["data"],
+        json!({"generation": restarted.manifest.generation, "lifecycle": "running"})
+    );
+    "terminal_restarted_from_the_host_stream".to_string()
 }
 
 fn case_agent_state_changed_from_the_reducer(

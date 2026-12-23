@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Context, Entity, TestAppContext};
-use paneflow_config::schema::SessionId;
+use paneflow_config::schema::{SessionId, TerminalSurfaceProfile};
 use paneflow_layout::SurfaceId;
 use paneflow_wire::link::{Link, LinkHello};
 use serde_json::json;
@@ -10,19 +11,21 @@ use serde_json::json;
 use super::Rig;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
+use crate::app::workspace_ops::SurfaceLaunch;
 use crate::pane::PaneSurface;
 use crate::terminal::TerminalView;
-use crate::terminal::host_link::HostLinkState;
+use crate::terminal::host_link::{HostLinkState, REFUSED_ATTACHES_FOR_TEST};
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::test_server::{TestServer, call};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+const PAUSE: Duration = Duration::from_millis(20);
 
 type Window = Entity<PaneFlowApp>;
 
 struct Bench<'a> {
     folder: tempfile::TempDir,
-    server: TestServer,
+    server: Option<TestServer>,
     rig: Rig<'a>,
     surface: SurfaceId,
 }
@@ -49,7 +52,7 @@ impl<'a> Bench<'a> {
         );
         let mut bench = Self {
             folder,
-            server,
+            server: Some(server),
             rig,
             surface: SurfaceId(0),
         };
@@ -58,8 +61,12 @@ impl<'a> Bench<'a> {
         bench
     }
 
+    fn server(&self) -> &TestServer {
+        self.server.as_ref().expect("the server runs")
+    }
+
     fn shown_by_the_server(&self) -> (SurfaceId, Option<SessionId>) {
-        let view = call(&self.server.endpoint, "layout.view", json!({}), PATIENCE);
+        let view = call(&self.server().endpoint, "layout.view", json!({}), PATIENCE);
         let view: paneflow_layout::Snapshot =
             serde_json::from_value(view["view"].clone()).expect("the server's layout");
         let pane = view.state.workspaces[0]
@@ -119,7 +126,8 @@ impl<'a> Bench<'a> {
                     self.shown_by_the_server()
                 );
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(PAUSE);
+            self.rig.cx.executor().advance_clock(PAUSE);
         }
     }
 
@@ -142,14 +150,14 @@ impl<'a> Bench<'a> {
     }
 
     fn runs(&self, session: &SessionId) -> bool {
-        self.server
+        self.server()
             .host()
             .inspect(session)
             .is_ok_and(|known| known.live)
     }
 
     fn running(&self) -> Vec<SessionId> {
-        self.server
+        self.server()
             .host()
             .list(None)
             .into_iter()
@@ -187,7 +195,7 @@ impl<'a> Bench<'a> {
 
     fn lose(&mut self, session: &SessionId, windows: &[Window]) {
         for gone in self
-            .server
+            .server()
             .host()
             .stop_and_remove_all(&[(session.clone(), None)])
         {
@@ -230,13 +238,122 @@ impl<'a> Bench<'a> {
             .update(|_, cx| view.update(cx, |view, cx| view.resume_hosted_session(cx)));
     }
 
+    fn stop_the_program(&mut self, windows: &[Window]) -> SessionId {
+        let session = self.attached(windows);
+        self.end(&session);
+        self.until(windows, "the windows offer a restart", |bench| {
+            windows.iter().all(|window| {
+                matches!(bench.shown_in(window).1, HostLinkState::Ended(end)
+                    if end.action_label() == Some("Restart"))
+            })
+        });
+        session
+    }
+
+    fn end(&self, session: &SessionId) {
+        let killed = if cfg!(windows) {
+            "exit -1073741510\r"
+        } else {
+            "kill -9 $$\r"
+        };
+        let host = self.server().host();
+        host.input(session, None, killed.into())
+            .expect("the program reads");
+        let deadline = Instant::now() + PATIENCE;
+        while self.runs(session) {
+            assert!(Instant::now() < deadline, "the program never ended");
+            std::thread::sleep(PAUSE);
+        }
+    }
+
+    fn restart_from_a_script(&self, session: &SessionId) {
+        call(
+            &self.server().endpoint,
+            "session.restart",
+            json!({"session": session}),
+            PATIENCE,
+        );
+    }
+
+    fn generation(&self, session: &SessionId) -> u64 {
+        self.server()
+            .host()
+            .inspect(session)
+            .expect("the session")
+            .manifest
+            .generation
+            .get()
+    }
+
+    fn shown_generation(&mut self, window: &Window) -> Option<u64> {
+        let view = self.view_in(window).expect("the window shows the pane");
+        self.rig.cx.read(|cx| {
+            let hosted = view.read(cx).terminal.hosted.as_ref();
+            hosted.map(|hosted| hosted.generation.get())
+        })
+    }
+
+    fn all_show_generation(&mut self, windows: &[Window], session: &SessionId, generation: u64) {
+        self.until(windows, "every window shows the new program", |bench| {
+            windows.iter().all(|window| {
+                bench.shown_in(window) == (session.clone(), HostLinkState::Attached)
+                    && bench.shown_generation(window) == Some(generation)
+            })
+        });
+        assert_eq!(self.generation(session), generation);
+        assert_eq!(
+            self.running()
+                .iter()
+                .filter(|known| *known == session)
+                .count(),
+            1
+        );
+    }
+
+    fn print(&self, session: &SessionId, marker: &str) {
+        let host = self.server().host();
+        host.input(session, None, format!("echo {marker}\r").into_bytes())
+            .expect("the program reads");
+        let deadline = Instant::now() + PATIENCE;
+        while !host
+            .text(session)
+            .is_ok_and(|shown| shown.text.matches(marker).count() > 1)
+        {
+            assert!(Instant::now() < deadline, "{marker} never showed");
+            std::thread::sleep(PAUSE);
+        }
+    }
+
+    fn lay_out(&mut self, window: &Window, cols: usize, rows: usize) {
+        let view = self.view_in(window).expect("the window shows the pane");
+        self.rig
+            .cx
+            .read(|cx| view.read(cx).lay_out_for_test(cols, rows));
+    }
+
+    fn runs_at(&mut self, windows: &[Window], session: &SessionId, size: (u16, u16)) {
+        self.until(windows, "the program has the size of its window", |bench| {
+            let host = bench.server().host();
+            host.inspect(session)
+                .is_ok_and(|known| (known.manifest.launch.cols, known.manifest.launch.rows) == size)
+        });
+    }
+
+    fn text_in(&mut self, window: &Window) -> String {
+        let view = self.view_in(window).expect("the window shows the pane");
+        self.rig
+            .cx
+            .read(|cx| view.read(cx).all_text_for_test())
+            .unwrap_or_default()
+    }
+
     fn close(mut self, windows: Vec<Window>) {
         for window in &windows {
             self.act(window, |app, _| app.session_exit_pending = true);
         }
-        let _ = self.server.host().request_shutdown(true);
+        let _ = self.server().host().request_shutdown(true);
         drop(windows);
-        self.server.stop();
+        self.server.take().expect("the server").stop();
         self.rig.cx.run_until_parked();
     }
 }
@@ -286,13 +403,13 @@ fn a_pane_started_again_in_another_folder_keeps_its_program_in_every_window(
         .cx
         .update(|_, cx| view.update(cx, |view, cx| view.relaunch_in(folder, cx)));
     bench
-        .server
+        .server()
         .host()
         .stop(&before, None)
         .expect("the program stops");
     let started = bench.all_show_one_running_program(&windows, &before);
     let cwd = bench
-        .server
+        .server()
         .host()
         .inspect(&started)
         .expect("the new program")
@@ -368,11 +485,10 @@ fn a_new_terminal_that_first_failed_to_start_stays_the_program_of_its_pane(
     let restarted = bench.shown_in(&first).0;
     assert_eq!(bench.shown_by_the_server().1.as_ref(), Some(&restarted));
     assert_eq!(bench.shown_in(&second).0, restarted);
-    bench.press_the_bar(&second);
     let started = bench.all_show_one_running_program(&windows, &lost);
     assert_eq!(started, restarted);
     let window = Link::open(
-        &bench.server.endpoint,
+        &bench.server().endpoint,
         LinkHello::new("app", "relaunch-test", "test"),
         |_, _| {},
     )
@@ -385,5 +501,251 @@ fn a_new_terminal_that_first_failed_to_start_stays_the_program_of_its_pane(
     windows.push(bench.another_window());
     assert_eq!(bench.attached(&windows), started);
     assert_eq!(bench.running(), [started]);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_program_restarted_in_one_window_shows_in_the_others_without_a_click(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_program_restarted_in_one_window_shows_in_the_others_without_a_click,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let first = bench.first_window();
+    let second = bench.another_window();
+    let windows = vec![first.clone(), second.clone()];
+    let session = bench.attached(&windows);
+    bench.print(&session, "old-program");
+    bench.stop_the_program(&windows);
+    bench.until(&windows, "both windows keep the final text", |bench| {
+        windows
+            .iter()
+            .all(|window| bench.text_in(window).contains("old-program"))
+    });
+    let reading = bench.view_in(&second).expect("the pane");
+    bench.rig.cx.update(|_, cx| {
+        reading.update(cx, |view, _| view.hold_a_selection_for_test());
+    });
+
+    bench.press_the_bar(&first);
+    bench.all_show_generation(&windows, &session, 2);
+    bench.print(&session, "new-program");
+    bench.until(
+        &windows,
+        "both windows follow the same text rule",
+        |bench| {
+            let texts: Vec<_> = windows.iter().map(|window| bench.text_in(window)).collect();
+            texts[0].matches("new-program").count() > 1 && texts[0] == texts[1]
+        },
+    );
+    assert!(!bench.text_in(&second).contains("old-program"));
+    assert!(
+        !bench
+            .rig
+            .cx
+            .read(|cx| reading.read(cx).holds_a_selection_for_test()),
+        "a selection held over the old text does not go on in the new program"
+    );
+    assert_eq!(bench.running(), [session]);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn restarts_from_a_script_show_in_every_window_each_time(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(restarts_from_a_script_show_in_every_window_each_time) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let session = bench.attached(&windows);
+    for generation in 2..4 {
+        bench.stop_the_program(&windows);
+        bench.restart_from_a_script(&session);
+        bench.all_show_generation(&windows, &session, generation);
+    }
+    bench.stop_the_program(&windows);
+    for _ in 0..2 {
+        bench.restart_from_a_script(&session);
+        bench.end(&session);
+    }
+    bench.restart_from_a_script(&session);
+    bench.all_show_generation(&windows, &session, 6);
+    assert_eq!(bench.running(), [session]);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_restarted_program_that_ends_at_once_leaves_its_own_end_in_every_window(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_restarted_program_that_ends_at_once_leaves_its_own_end_in_every_window,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let session = bench.stop_the_program(&windows);
+    bench.restart_from_a_script(&session);
+    bench.print(&session, "brief-program");
+    bench.end(&session);
+    bench.until(&windows, "every window shows the second end", |bench| {
+        windows.iter().all(|window| {
+            matches!(bench.shown_in(window).1, HostLinkState::Ended(end)
+                if end.action_label() == Some("Restart"))
+                && bench.text_in(window).contains("brief-program")
+        })
+    });
+    assert_eq!(bench.generation(&session), 2);
+    assert!(bench.running().is_empty());
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_restart_by_the_server_missed_by_its_windows_shows_when_they_return(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_restart_by_the_server_missed_by_its_windows_shows_when_they_return,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let session = bench.stop_the_program(&windows);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    bench.server.take().expect("the server").stop();
+    bench.server = Some(TestServer::start_after(&home, |host| {
+        host.restart(&session, None)
+            .expect("the server restarts it");
+    }));
+    bench.all_show_generation(&windows, &session, 2);
+    assert_eq!(bench.running(), [session]);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_restart_shows_in_a_pane_of_a_background_tab(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_restart_shows_in_a_pane_of_a_background_tab) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let session = bench.attached(&windows);
+    bench.rig.cx.update(|window, cx| {
+        windows[0].update(cx, |app, cx| {
+            app.open_tab_with_surface(
+                0,
+                TerminalSurfaceProfile::Normal,
+                SurfaceLaunch::default(),
+                window,
+                cx,
+            );
+        });
+    });
+    bench.until(&windows, "both windows have another tab", |bench| {
+        bench.rig.cx.read(|cx| {
+            windows
+                .iter()
+                .all(|window| window.read(cx).workspaces[0].tabs().len() == 2)
+        })
+    });
+    for window in &windows {
+        bench.act(window, |app, cx| app.select_tab_through_model(0, 1, cx));
+    }
+    bench.until(&windows, "both windows show the other tab", |bench| {
+        bench.rig.cx.read(|cx| {
+            windows
+                .iter()
+                .all(|window| window.read(cx).workspaces[0].active_tab_idx() == 1)
+        })
+    });
+    bench.stop_the_program(&windows);
+    bench.restart_from_a_script(&session);
+    bench.all_show_generation(&windows, &session, 2);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_restarted_program_takes_the_size_of_the_window_that_restarted_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_restarted_program_takes_the_size_of_the_window_that_restarted_it,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let first = bench.first_window();
+    let second = bench.another_window();
+    let windows = vec![first.clone(), second.clone()];
+    let session = bench.attached(&windows);
+    bench.lay_out(&first, 101, 31);
+    bench.lay_out(&second, 72, 21);
+    let used = bench.view_in(&first).expect("the pane");
+    bench.rig.cx.read(|cx| used.read(cx).claim_terminal());
+    bench.runs_at(&windows, &session, (101, 31));
+
+    bench.stop_the_program(&windows);
+    bench.press_the_bar(&second);
+    bench.all_show_generation(&windows, &session, 2);
+    bench.runs_at(&windows, &session, (72, 21));
+    bench.lay_out(&first, 102, 32);
+    bench.lay_out(&second, 73, 22);
+    bench.runs_at(&windows, &session, (73, 22));
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_window_whose_attach_is_refused_tries_once_more_then_waits_for_news(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        a_window_whose_attach_is_refused_tries_once_more_then_waits_for_news,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    let session = bench.attached(&windows);
+    bench.until(&windows, "both windows read the first state", |bench| {
+        bench.rig.cx.read(|cx| {
+            windows
+                .iter()
+                .all(|window| window.read(cx).host_agents.row(&session).is_some())
+        })
+    });
+
+    bench.stop_the_program(&windows);
+    REFUSED_ATTACHES_FOR_TEST.store(windows.len(), Ordering::Release);
+    bench.restart_from_a_script(&session);
+    bench.all_show_generation(&windows, &session, 2);
+
+    bench.stop_the_program(&windows);
+    REFUSED_ATTACHES_FOR_TEST.store(100, Ordering::Release);
+    bench.restart_from_a_script(&session);
+    let attempts = windows.len() * 2;
+    bench.until(&windows, "each window tries twice", |_| {
+        REFUSED_ATTACHES_FOR_TEST.load(Ordering::Acquire) == 100 - attempts
+    });
+    bench.until(&windows, "each window offers to retry", |bench| {
+        windows
+            .iter()
+            .all(|window| matches!(bench.shown_in(window).1, HostLinkState::Unavailable(_)))
+    });
+    for _ in 0..10 {
+        bench.rig.cx.executor().advance_clock(PATIENCE);
+        bench.rig.cx.run_until_parked();
+        std::thread::sleep(PAUSE);
+    }
+    assert_eq!(
+        REFUSED_ATTACHES_FOR_TEST.swap(0, Ordering::AcqRel),
+        100 - attempts
+    );
+    for window in &windows {
+        let news = json!({
+            "type": "terminal.restarted",
+            "session": session,
+            "payload": {"generation": 3, "lifecycle": "running"},
+        });
+        bench.act(window, |app, cx| app.apply_surface_event(&news, cx));
+    }
+    bench.all_show_generation(&windows, &session, 3);
+    assert_eq!(bench.running(), [session]);
     bench.close(windows);
 }

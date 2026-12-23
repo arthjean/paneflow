@@ -165,6 +165,23 @@ pub(crate) enum SessionIntent {
     Restart { expected: Option<SessionGeneration> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaunchedProgram {
+    pub(crate) generation: SessionGeneration,
+    pub(crate) runs: bool,
+}
+
+impl LaunchedProgram {
+    pub(crate) fn from_report(report: &serde_json::Value) -> Option<Self> {
+        let lifecycle = &report["lifecycle"];
+        let state = lifecycle.as_str().or_else(|| lifecycle["state"].as_str())?;
+        (state != "starting").then_some(Self {
+            generation: serde_json::from_value(report["generation"].clone()).ok()?,
+            runs: state == "running",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HostLinkEndKind {
     Exited { code: i32, signal: Option<String> },
@@ -436,6 +453,10 @@ impl HostLinkEnd {
             HostLinkEndKind::Exited { code, signal } => Some((*code, signal.clone())),
             _ => None,
         }
+    }
+
+    pub(crate) fn ended_generation(&self) -> Option<SessionGeneration> {
+        self.observed_generation.filter(|_| self.restartable())
     }
 
     pub(crate) fn restartable(&self) -> bool {
@@ -755,7 +776,19 @@ fn end_of(client: &HostClient, summary: &SessionSummary) -> HostLinkEnd {
         .of_a_pane_launched_as(&summary.manifest)
 }
 
+#[cfg(test)]
+pub(crate) static REFUSED_ATTACHES_FOR_TEST: AtomicUsize = AtomicUsize::new(0);
+
 pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLinkError> {
+    #[cfg(test)]
+    if REFUSED_ATTACHES_FOR_TEST
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
+    {
+        return Err(HostLinkError::NoHome);
+    }
     let target = host_endpoint().ok_or(HostLinkError::NoHome)?;
     resolve_at(request, target)
 }
@@ -847,7 +880,7 @@ fn resolve_at(
     attach_live(
         HostRoute::Local(target.endpoint),
         request.session,
-        &client,
+        &mut client,
         live,
     )
 }
@@ -859,7 +892,7 @@ pub(super) fn resolve_remote(
     let route = HostRoute::Remote(link);
     let mut client = route.client(&hello())?;
     match inspect_optional(&mut client, &session) {
-        Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &client, live),
+        Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &mut client, live),
         Ok(Some(summary)) => {
             let end = end_of(&client, &summary);
             Ok(ended_with_final_text(&mut client, &session, end))
@@ -875,7 +908,7 @@ pub(super) fn resolve_remote(
 fn attach_live(
     route: HostRoute,
     session: SessionId,
-    client: &HostClient,
+    client: &mut HostClient,
     live: SessionSummary,
 ) -> Result<ResolveOutcome, HostLinkError> {
     let generation = live.manifest.generation;
@@ -888,6 +921,15 @@ fn attach_live(
                     paneflow_host::data_stream::StreamOpenError::SessionGone(_)
                 ) =>
         {
+            if matches!(route, HostRoute::Local(_))
+                && let Some(current) = inspect_optional(client, &session)?
+            {
+                if current.live && current.owned {
+                    return Ok(ResolveOutcome::Starting);
+                }
+                let end = end_of(client, &current);
+                return Ok(ended_with_final_text(client, &session, end));
+            }
             let end = HostLinkEnd::missing().of_a_pane_launched_as(&live.manifest);
             return Ok(ResolveOutcome::Ended(end, None));
         }

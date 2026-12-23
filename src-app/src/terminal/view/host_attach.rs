@@ -77,6 +77,8 @@ fn restore_recovery(
     end.restore_recovery(observed)
 }
 
+const FOLLOW_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 enum AttachOutcome {
     Attached(Box<HostedAttachment>),
     Ended(HostLinkEnd, Option<FinalText>),
@@ -202,6 +204,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.session_intent = intent;
+        self.claims_when_attached = false;
         self.attach_started_at = std::time::Instant::now();
         self.exit_announced = false;
         self.exit_runtime = None;
@@ -355,6 +358,7 @@ impl TerminalView {
                             return;
                         }
                         AttachOutcome::Attached(hosted) => {
+                            view.launches.shown = Some(hosted.attachment.generation);
                             view.replaces_its_session = false;
                             if std::mem::take(&mut view.follows_the_layout) {
                                 view.launch.cwd = Some(hosted.cwd.clone().into());
@@ -369,9 +373,13 @@ impl TerminalView {
                             if let Some(size) = view.recorded_window_size() {
                                 view.terminal.notify_window_size(size);
                             }
+                            if std::mem::take(&mut view.claims_when_attached) {
+                                view.claim_terminal();
+                            }
                         }
                         AttachOutcome::Ended(end, final_text) => {
                             view.launch.keep_sandbox(end.sandbox());
+                            view.launches.shown = view.launches.shown.max(end.ended_generation());
                             match final_text {
                                 Some(final_text)
                                     if final_text.available && !final_text.text.is_empty() =>
@@ -433,6 +441,8 @@ impl TerminalView {
                         }
                     }
                     log_backend_diagnostics(&view.terminal);
+                    view.follow_restart(cx);
+                    view.follow_again_later(cx);
                     cx.notify();
                 });
             },
@@ -458,6 +468,7 @@ impl TerminalView {
             return;
         };
         self.start_hosted_session(intent, fresh_identity, cx);
+        self.claims_when_attached = true;
     }
 
     pub(super) fn plan_user_restart(
@@ -523,6 +534,7 @@ impl TerminalView {
             return;
         }
         self.terminal.session_id = session;
+        self.launches = Launches::default();
         self.deferred_launch = None;
         self.relaunch_pending = false;
         self.pending_resume = None;
@@ -545,6 +557,86 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn note_launch(
+        &mut self,
+        launched: host_link::LaunchedProgram,
+        may_have_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if may_have_changed {
+            self.launches.followed = None;
+            self.launches.tried_again = false;
+        }
+        if self
+            .launches
+            .known
+            .is_none_or(|known| known.generation <= launched.generation)
+        {
+            self.launches.known = Some(launched);
+        }
+        self.follow_restart(cx);
+    }
+
+    pub(super) fn follow_restart(&mut self, cx: &mut Context<Self>) {
+        if self.terminal.remote || self.relaunch_pending {
+            return;
+        }
+        #[cfg(test)]
+        if cx.has_global::<DisplayOnlyTerminals>() {
+            return;
+        }
+        let known = self.launches.known;
+        let launched = match &self.terminal.host_link {
+            HostLinkState::Ended(end) => match end.kind {
+                host_link::HostLinkEndKind::Restarted { generation } => {
+                    known.map(|known| known.generation).max(Some(generation))
+                }
+                _ => known.map(|known| known.generation),
+            },
+            HostLinkState::Unavailable(_) => known
+                .filter(|known| known.runs || self.session_intent == SessionIntent::Reattach)
+                .map(|known| known.generation),
+            _ => None,
+        };
+        if launched <= self.launches.shown.max(self.launches.followed) {
+            return;
+        }
+        self.launches.followed = launched;
+        self.pending_resume = None;
+        self.drop_pointer_gestures();
+        self.start_hosted_session(SessionIntent::Reattach, false, cx);
+    }
+
+    fn follow_again_later(&mut self, cx: &mut Context<Self>) {
+        let unanswered = matches!(
+            self.terminal.host_link,
+            HostLinkState::Ended(_) | HostLinkState::Unavailable(_)
+        ) && self.launches.followed > self.launches.shown;
+        if !unanswered || std::mem::replace(&mut self.launches.tried_again, true) {
+            return;
+        }
+        let epoch = self.attach_epoch;
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(FOLLOW_AGAIN_AFTER).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.attach_epoch == epoch {
+                    view.launches.followed = None;
+                    view.follow_restart(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn drop_pointer_gestures(&mut self) {
+        self.selecting = false;
+        self.scrollbar_drag = None;
+        self.scrollbar_paging = None;
+        self.mouse_down_link = None;
+        self.mouse_down_cell = None;
+        self.mouse_down_address = None;
+    }
+
     pub(super) fn start_hosted_session(
         &mut self,
         intent: SessionIntent,
@@ -558,6 +650,7 @@ impl TerminalView {
             self.launch.refuse_a_sandbox_without_a_known_folder();
         }
         if fresh_identity {
+            self.launches = Launches::default();
             self.replaces_its_session = !self.outside_the_layout;
         }
         let surface_id = self.launch.surface_id;

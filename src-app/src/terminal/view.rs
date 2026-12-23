@@ -407,6 +407,8 @@ pub struct TerminalView {
     attach_started_at: std::time::Instant,
     exit_runtime: Option<std::time::Duration>,
     relaunch_pending: bool,
+    launches: Launches,
+    claims_when_attached: bool,
     shows_an_earlier_session: bool,
     outside_the_layout: bool,
     replaces_its_session: bool,
@@ -416,6 +418,14 @@ pub struct TerminalView {
     conversation: conversation::Conversation,
     program_resume: crate::terminal::program_resume::ResumeState,
     pending_resume: Option<paneflow_host::host::ResumeRequest>,
+}
+
+#[derive(Default)]
+struct Launches {
+    known: Option<host_link::LaunchedProgram>,
+    shown: Option<paneflow_config::schema::SessionGeneration>,
+    followed: Option<paneflow_config::schema::SessionGeneration>,
+    tried_again: bool,
 }
 
 impl TerminalView {
@@ -714,6 +724,36 @@ impl TerminalView {
         self.terminal.exit_signal = signal.map(str::to_string);
         self.exit_announced = true;
         self.exit_runtime = Some(runtime);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_text_for_test(&self) -> Option<String> {
+        self.terminal.session_backend().select_all_text()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_a_selection_for_test(&mut self) {
+        self.selecting = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_a_selection_for_test(&self) -> bool {
+        self.selecting
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lay_out_for_test(&self, cols: usize, rows: usize) {
+        let size = TerminalWindowSize {
+            cols,
+            rows,
+            cell_width: 9,
+            cell_height: 18,
+        };
+        *self
+            .terminal_window_size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(size);
+        self.terminal.notify_window_size(size);
     }
 
     pub(crate) fn surface_id(&self) -> u64 {
@@ -1054,6 +1094,8 @@ impl TerminalView {
             attach_started_at: std::time::Instant::now(),
             exit_runtime: None,
             relaunch_pending: false,
+            launches: Launches::default(),
+            claims_when_attached: false,
             shows_an_earlier_session: false,
             outside_the_layout: false,
             replaces_its_session: false,
@@ -2065,6 +2107,7 @@ fn spawn_event_pump_task(
                             view.arm_progress_expiry(cx);
                             view.process_dirty_terminal(cx);
                             view.relaunch_when_ended(cx);
+                            view.follow_restart(cx);
                             true
                         },
                     )
