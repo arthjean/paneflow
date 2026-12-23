@@ -928,13 +928,12 @@ impl Bench {
         });
     }
 
-    fn titled(&self, title: &str) -> Vec<String> {
-        self.as_window("session.list", json!({}))["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["title"] == title)
-            .map(|row| row["session"].as_str().unwrap().to_string())
+    fn created_as(&self, name: &str) -> Vec<String> {
+        self.sessions()
+            .into_iter()
+            .filter(|session| {
+                self.as_window("session.inspect", json!({"session": session}))["name"] == name
+            })
             .collect()
     }
 
@@ -960,8 +959,8 @@ impl Bench {
             .collect()
     }
 
-    fn unsandboxed(&self, title: &str) -> usize {
-        self.titled(title)
+    fn unsandboxed(&self, name: &str) -> usize {
+        self.created_as(name)
             .iter()
             .filter(|session| !self.launched_sandboxed(session))
             .count()
@@ -1216,7 +1215,7 @@ fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_a
     let named = json!({"cwd": cwd, "shell": shell(), "title": "by name"});
     let created = pane.call("session.create", named);
     assert!(created["result"].is_object(), "{created}");
-    assert_eq!(bench.titled("by name").len(), 1);
+    assert_eq!(bench.created_as("by name").len(), 1);
     assert_eq!(bench.unsandboxed("by name"), 0, "{created}");
 
     let positional = json!([null, null, cwd, shell(), [], {}, 80, 24, "by position"]);
@@ -1227,7 +1226,7 @@ fn a_sandboxed_pane_cannot_leave_its_sandbox_through_request_params_sent_as_an_a
         "a sandboxed pane started a session outside its sandbox: {answer}"
     );
     assert!(refused_as(&answer, "params must be an object"), "{answer}");
-    assert!(bench.titled("by position").is_empty(), "{answer}");
+    assert!(bench.created_as("by position").is_empty(), "{answer}");
 
     let nested = json!({"method": "events.follow", "params": [0]});
     let answer = pane.call("client.follow", nested);
@@ -1244,7 +1243,7 @@ fn a_sandboxed_pane_keeps_its_rights_and_its_sandbox_through_the_anonymous_liste
     let own = json!({"cwd": bench.pane_dir.path(), "shell": shell(), "title": "by network"});
     let created = pane.call_over_the_network("session.create", own);
     assert!(created["result"].is_object(), "{created}");
-    assert_eq!(bench.titled("by network").len(), 1);
+    assert_eq!(bench.created_as("by network").len(), 1);
     assert_eq!(
         bench.unsandboxed("by network"),
         0,
