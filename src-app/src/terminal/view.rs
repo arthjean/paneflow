@@ -401,6 +401,7 @@ pub struct TerminalView {
     launch: HostedLaunch,
     session_intent: SessionIntent,
     remote_link: Option<paneflow_wire::link::Link>,
+    remote_generation: Option<paneflow_config::schema::SessionGeneration>,
     attach_epoch: u64,
     saved_scrollback: Option<String>,
     pump_epoch: u64,
@@ -1089,6 +1090,7 @@ impl TerminalView {
             launch,
             session_intent: SessionIntent::Create,
             remote_link: None,
+            remote_generation: None,
             attach_epoch: 0,
             saved_scrollback: None,
             pump_epoch: 0,
@@ -2053,12 +2055,16 @@ fn spawn_event_pump_task(
                                 view.terminal.process_backend_wakeup();
                             }
                             let missing = view.remote_missing();
+                            let ended = view.remote_ended();
                             for event in batch {
                                 view.terminal.process_backend_event(event);
                             }
                             view.return_to_bottom_unless_scrolled();
                             if !missing && view.remote_missing() {
                                 cx.emit(TerminalEvent::RemoteSessionMissing);
+                            }
+                            if !ended && view.remote_ended() {
+                                view.follow_remote_restart(cx);
                             }
                             if let Some((point, seen, link)) =
                                 view.terminal.take_resolved_hover_link()

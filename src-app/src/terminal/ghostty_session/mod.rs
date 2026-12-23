@@ -604,6 +604,16 @@ impl GhosttySession {
         }
     }
 
+    pub(super) fn open_the_typing_gap(&self, lost_typed_at: Instant, pasted: bool) {
+        lock_typing_gap(&self.inner).open(lost_typed_at, pasted);
+    }
+
+    pub(super) fn guard_the_typing_under_way(&self, last_typed_at: Option<Instant>) {
+        if let Some(typed_at) = last_typed_at.filter(|at| at.elapsed() < TYPING_PAUSE) {
+            self.open_the_typing_gap(typed_at, false);
+        }
+    }
+
     pub(super) fn refuse_typed_input(&self, error: &str, pasted: bool) {
         lock_typing_gap(&self.inner).open(Instant::now(), pasted);
         refuse_input(

@@ -663,6 +663,7 @@ fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offer
         app.handle_layout_incoming(
             crate::app::layout_bridge::client::Incoming::Connected(Box::new(
                 crate::app::layout_bridge::client::Connected {
+                    server: None,
                     rows: rows.workspaces,
                     views: vec![
                         serde_json::from_value(before_the_start).expect("a view without sessions"),
@@ -2109,6 +2110,84 @@ fn pin_a_script_cannot_close_a_workspace_whose_file_the_window_holds_unsaved(
         ["*alpha"],
         "the window closes beta after its user discards"
     );
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it)
+    {
+        return;
+    }
+    use crate::app::layout_bridge::client::{Connected, Incoming};
+    let mut rig = Rig::mount_rendered(cx);
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    split(&mut rig);
+    assert_converged(&mut rig, &home);
+    let panes = [model_pane(&mut rig, "a"), model_pane(&mut rig, "b")];
+    let focus_at_the_server = |pane: u64| {
+        call(
+            &home,
+            "layout.apply",
+            json!({"ops": [{"op": "focus_pane", "pane": pane}]}),
+        );
+    };
+    let focused = |rig: &mut Rig<'_>| rig.cx.update(|window, cx| window.focused(cx));
+    for resumed in [true, false] {
+        rig.focus("a");
+        pump(&mut rig, "the server hearing of the first pane", |app| {
+            settled(app) && model_focus(app) == Some(panes[0])
+        });
+        rig.act(|app, window, cx| app.open_command_palette(window, cx));
+        let palette = focused(&mut rig);
+        assert!(palette.is_some());
+
+        rig.act(|app, _, cx| app.handle_layout_incoming(Incoming::Disconnected, cx));
+        focus_at_the_server(panes[1]);
+        let back = if resumed {
+            Incoming::Resumed
+        } else {
+            let listed: paneflow_api::methods::workspace::WorkspaceList =
+                serde_json::from_value(call(&home, "workspace.list", json!({}))).expect("a list");
+            let views = listed
+                .workspaces
+                .iter()
+                .map(|row| {
+                    let shown = json!({"workspace_id": row.workspace_id});
+                    serde_json::from_value(call(&home, "workspace.view", shown)).expect("a view")
+                })
+                .collect();
+            Incoming::Connected(Box::new(Connected {
+                server: None,
+                rows: listed.workspaces,
+                views,
+            }))
+        };
+        rig.act(|app, _, cx| app.handle_layout_incoming(back, cx));
+        pump(&mut rig, "the layout read after the cut", |app| {
+            settled(app) && model_focus(app) == Some(panes[1])
+        });
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert_eq!(
+            focused(&mut rig),
+            palette,
+            "the returning link took the focus from the palette (resumed: {resumed})"
+        );
+        rig.act(|app, window, cx| app.close_command_palette(window, cx));
+        assert_eq!(rig.focused().as_deref(), Some("a"));
+        pump(&mut rig, "the server told where the user is", |app| {
+            settled(app) && model_focus(app) == Some(panes[0])
+        });
+    }
+    focus_at_the_server(panes[1]);
+    pump(&mut rig, "a live change of another window", |app| {
+        settled(app) && model_focus(app) == Some(panes[1])
+    });
+    rig.act(|app, _, cx| app.process_layout_client(cx));
+    assert_eq!(rig.focused().as_deref(), Some("b"));
     finish(&mut rig, server);
 }
 

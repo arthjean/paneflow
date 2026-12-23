@@ -227,6 +227,7 @@ struct Inner {
     events: Mutex<Sender<LinkEvent>>,
     watchers: Mutex<Vec<Watcher>>,
     next_id: AtomicU64,
+    successor: Mutex<Option<Link>>,
 }
 
 #[derive(Clone)]
@@ -340,6 +341,7 @@ impl Link {
                 events: Mutex::new(events),
                 watchers: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
+                successor: Mutex::new(None),
             }),
         };
         let welcome = match greet(link.endpoint(), &link.inner.hello.message(None)) {
@@ -399,6 +401,38 @@ impl Link {
 
     pub fn identity(&self) -> usize {
         Arc::as_ptr(&self.inner).addr()
+    }
+
+    pub fn hand_over_to(&self, next: &Link) {
+        let last = self.latest();
+        let next = next.latest();
+        if last.identity() != next.identity() {
+            *lock(&last.inner.successor) = Some(next.clone());
+            if last.identity() != self.identity() {
+                *lock(&self.inner.successor) = Some(next);
+            }
+        }
+    }
+
+    pub fn successor(&self) -> Option<Link> {
+        let mut last = lock(&self.inner.successor).clone()?;
+        loop {
+            let next = lock(&last.inner.successor).clone();
+            match next {
+                Some(next) => last = next,
+                None => break,
+            }
+        }
+        *lock(&self.inner.successor) = Some(last.clone());
+        Some(last)
+    }
+
+    pub fn latest(&self) -> Link {
+        self.successor().unwrap_or_else(|| self.clone())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        lock(&self.inner.state).closed
     }
 
     pub fn watch(&self, event_type: &str, key: &str, value: Value) -> Watch {
@@ -997,6 +1031,34 @@ mod tests {
             "only the explicit call requests an update"
         );
         link.close();
+    }
+
+    #[test]
+    fn a_cut_link_leads_to_the_last_link_that_took_over() {
+        let server = crate::common::serve_api(crate::ControlLimits::default(), History::shipped());
+        let open = || {
+            Link::open_with_channel(server.path(), LinkHello::new("app", "successor", "1"))
+                .expect("a connection")
+                .0
+        };
+        let (first, second, third) = (open(), open(), open());
+        assert!(first.successor().is_none());
+        assert_eq!(first.latest().identity(), first.identity());
+
+        first.close();
+        assert!(first.latest().is_closed());
+        first.hand_over_to(&second);
+        assert_eq!(first.latest().identity(), second.identity());
+        assert!(!first.latest().is_closed());
+
+        second.close();
+        second.hand_over_to(&third);
+        third.hand_over_to(&first);
+        for link in [&first, &second, &third] {
+            assert_eq!(link.latest().identity(), third.identity());
+        }
+        assert!(third.successor().is_none(), "a link never follows itself");
+        third.close();
     }
 
     #[test]

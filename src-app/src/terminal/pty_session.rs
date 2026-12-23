@@ -118,6 +118,14 @@ impl PendingTerminalInput {
         }
     }
 
+    fn belongs_to_a_typed_line(&self) -> bool {
+        let only_scrolls = matches!(
+            self,
+            Self::Key(key) if matches!(key.bottom_return, BottomReturn::UnlessBound(_))
+        );
+        self.typed_by_the_user() && !only_scrolls
+    }
+
     fn fits_after(&self, queued_bytes: usize) -> bool {
         queued_bytes.saturating_add(self.queued_bytes()) <= self.queue_limit()
     }
@@ -180,6 +188,8 @@ pub struct TerminalState {
     pub(crate) host_link: HostLinkState,
     stream_link: HostLinkState,
     control_stalled: bool,
+    control_cut: bool,
+    last_typed_at: std::cell::Cell<Option<Instant>>,
     ghostty: GhosttySession,
     ghostty_events_rx: Option<UnboundedReceiver<GhosttyUiEvent>>,
     backend_failure: Option<TerminalBackendFailureDiagnostics>,
@@ -341,7 +351,9 @@ impl TerminalState {
             self.stream_link,
             HostLinkState::Attached | HostLinkState::CatchingUp
         );
-        let state = if self.control_stalled && streaming {
+        let state = if (self.control_stalled && streaming)
+            || (self.control_cut && self.stream_link.accepts_input())
+        {
             HostLinkState::Reconnecting
         } else {
             self.stream_link.clone()
@@ -360,6 +372,21 @@ impl TerminalState {
         }
         self.host_link = state;
         self.dirty = true;
+    }
+
+    pub(super) fn guard_typing_begun_in(&self, previous: &Self) {
+        let last_typed_at = previous.last_typed_at.get();
+        self.last_typed_at.set(last_typed_at);
+        self.ghostty.guard_the_typing_under_way(last_typed_at);
+    }
+
+    pub(super) fn mark_control_cut(&mut self, cut: bool) -> bool {
+        if self.control_cut == cut {
+            return false;
+        }
+        self.control_cut = cut;
+        self.mark_host_link(self.stream_link.clone());
+        true
     }
 
     pub(crate) fn hosted_stop_target(
@@ -497,6 +524,8 @@ impl TerminalState {
             host_link: HostLinkState::Attaching,
             stream_link: HostLinkState::Attaching,
             control_stalled: false,
+            control_cut: false,
+            last_typed_at: std::cell::Cell::default(),
             ghostty,
             ghostty_events_rx: Some(events_rx),
             backend_failure: None,
@@ -965,7 +994,15 @@ impl TerminalState {
         input: PendingTerminalInput,
         user_initiated: bool,
     ) -> BackendInputResult {
+        let typed_at = input.belongs_to_a_typed_line().then(Instant::now);
+        if typed_at.is_some() {
+            self.last_typed_at.set(typed_at);
+        }
         if !self.host_link.accepts_input() {
+            if let Some(typed_at) = typed_at {
+                let pasted = matches!(input, PendingTerminalInput::Paste { .. });
+                self.ghostty.open_the_typing_gap(typed_at, pasted);
+            }
             return BackendInputResult::Rejected;
         }
         let Ok(mut pending) = self.pending_input.lock() else {

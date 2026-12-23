@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use paneflow_api::methods::hosts::{Host, HostList};
 use paneflow_api::methods::workspace::WorkspaceRow;
+use paneflow_config::schema::HostInstanceToken;
 use paneflow_wire::link::Link;
 
 use super::{DRAIN_MAX_PER_TICK, Incoming, LayoutLink, LayoutSync, Phase, refusal_message};
@@ -33,6 +34,8 @@ pub(crate) struct RemoteHost {
     page: view::Page,
     connection: Arc<Mutex<()>>,
     generation: u64,
+    server: Option<HostInstanceToken>,
+    control: Option<Link>,
     shortcuts: ShortcutTable,
     pub(crate) error: Option<String>,
 }
@@ -40,6 +43,10 @@ pub(crate) struct RemoteHost {
 impl RemoteHost {
     pub(crate) fn reconnecting(&self) -> bool {
         self.sync.phase == Phase::Away
+    }
+
+    fn access_was_removed(&self) -> bool {
+        self.error.as_deref() == Some(crate::terminal::host_link::ACCESS_REMOVED)
     }
 
     fn start(&mut self, wake: AppWake) {
@@ -53,6 +60,7 @@ impl RemoteHost {
             self.connection.clone(),
             self.generation,
             self.delay,
+            self.page.workspace_shown(),
             wake,
             move |open| dial(host, open),
         ) {
@@ -79,6 +87,8 @@ impl RemoteHost {
 
     fn reset(&mut self) {
         self.dial = None;
+        self.server = None;
+        self.control = None;
         self.delay = Duration::ZERO;
         self.error = None;
         self.sync = LayoutSync::default();
@@ -115,11 +125,25 @@ impl RemoteHost {
         self.error = Some(crate::terminal::host_link::ACCESS_REMOVED.into());
     }
 
+    fn follow_the_new_link(&mut self, server: Option<HostInstanceToken>) {
+        let same_server = server.is_some() && server == self.server;
+        self.page.come_back(same_server);
+        if let Some(link) = self.sync.link.as_ref().and_then(LayoutLink::control) {
+            if same_server && let Some(cut) = &self.control {
+                cut.hand_over_to(&link);
+            }
+            self.control = Some(link);
+        }
+        self.server = server;
+    }
+
     fn receive(&mut self, incoming: Incoming) -> Option<(u64, String)> {
+        if let Incoming::Connected(connected) = &incoming {
+            self.follow_the_new_link(connected.server.clone());
+        }
         let sync = &mut self.sync;
         match incoming {
             Incoming::Connected(connected) => {
-                self.page = Default::default();
                 self.delay = Duration::ZERO;
                 sync.phase = Phase::Live;
                 sync.reset_detached();
@@ -165,6 +189,7 @@ impl RemoteHost {
                     && let Some(id) = request.workspace
                 {
                     sync.refresh_after_detached(&request);
+                    sync.expect_the_view_of_a_focus(&request);
                     sync.wanted.insert(id);
                 }
             }
@@ -233,6 +258,8 @@ impl RemoteHosts {
                     page: Default::default(),
                     connection: Arc::default(),
                     generation: 0,
+                    server: None,
+                    control: None,
                     shortcuts: ShortcutTable::default(),
                     dial: None,
                     delay: Duration::ZERO,
@@ -826,6 +853,11 @@ mod tests {
             hosts.title().as_deref(),
             Some("Lab / Original - Paneflow"),
             "the page that explains the removal stays open"
+        );
+        hosts.select("lab", workspace);
+        assert!(
+            hosts.selected("lab", workspace),
+            "a click on its row closes the page that explains the removal"
         );
 
         *entry.lock().unwrap() = pair_through(&network, &server, laptop.path()).0;

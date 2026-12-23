@@ -15,6 +15,7 @@ use super::{LayoutLink, LayoutSync, RemoteHosts};
 use crate::PaneFlowApp;
 use crate::app::detached_panes::inventory::{self, Action};
 use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER_FLOOR};
+use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
 use crate::settings::components::KeyboardStopExt as _;
 use crate::terminal::{TerminalEvent, TerminalView};
@@ -38,15 +39,85 @@ pub(crate) struct ShortcutTarget {
     pub(crate) window: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Return {
+    SameServer,
+    AnotherServer,
+}
+
 #[derive(Default)]
 pub(super) struct Page {
+    opened_from: Option<FocusReturn>,
+    back: Option<Return>,
     workspace: Option<(u64, Workspace)>,
     terminals: HashMap<SurfaceId, (SessionId, Entity<TerminalView>)>,
     focus: Option<SurfaceId>,
+    focus_asked: Option<PaneId>,
     notice: bool,
 }
 
 impl Page {
+    pub(super) fn workspace_shown(&self) -> Option<u64> {
+        self.workspace.as_ref().map(|(_, ws)| ws.id.0)
+    }
+
+    pub(super) fn come_back(&mut self, same_server: bool) {
+        self.focus_asked = None;
+        if self.opened_from.is_some() {
+            self.back = Some(if same_server && self.back != Some(Return::AnotherServer) {
+                Return::SameServer
+            } else {
+                Return::AnotherServer
+            });
+        }
+    }
+
+    fn surface_with_the_focus(&self, window: &Window, cx: &gpui::App) -> Option<SurfaceId> {
+        self.terminals.iter().find_map(|(surface, (_, terminal))| {
+            terminal
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+                .then_some(*surface)
+        })
+    }
+
+    fn ask_for_the_focus(&mut self, pane: PaneId, workspace: u64, sync: &mut LayoutSync) {
+        self.focus_asked = Some(pane);
+        sync.submit(&Op::FocusPane { pane }, Some(workspace));
+    }
+
+    fn follow_the_pane_in_use(&mut self, sync: &mut LayoutSync, window: &Window, cx: &gpui::App) {
+        let used = self.surface_with_the_focus(window, cx);
+        if used.is_none() || self.focus.is_none() {
+            return;
+        }
+        let Some((_, ws)) = &mut self.workspace else {
+            return;
+        };
+        let (workspace, shown) = (ws.id.0, ws.active_tab);
+        let Some(tab) = ws.tabs.get_mut(shown) else {
+            return;
+        };
+        let Some(pane) = tab.root.as_ref().and_then(|root| pane_showing(root, used)) else {
+            return;
+        };
+        self.focus = used;
+        if tab.focused == Some(pane) {
+            return;
+        }
+        tab.focused = Some(pane);
+        if self.focus_asked != Some(pane) {
+            self.ask_for_the_focus(pane, workspace, sync);
+        }
+    }
+
+    fn shows_nothing_of_a_closed_workspace(&mut self) {
+        self.workspace = None;
+        self.terminals.clear();
+        self.focus = None;
+    }
+
     pub(super) fn action(&mut self, target: u64, action: &str, sync: &mut LayoutSync) {
         let Some((revision, ws)) = &self.workspace else {
             return;
@@ -107,6 +178,13 @@ impl Page {
             sync.submit(&op, Some(ws.id.0));
         }
     }
+}
+
+fn pane_showing(root: &Node, surface: Option<SurfaceId>) -> Option<PaneId> {
+    root.panes()
+        .iter()
+        .find(|pane| surface.is_some() && pane.active_surface().map(|s| s.id) == surface)
+        .map(|pane| pane.id)
 }
 
 pub(super) fn split(target: PaneId, direction: Direction) -> Op {
@@ -224,7 +302,7 @@ impl RemoteHosts {
         if self
             .hosts
             .iter()
-            .any(|item| item.host.id == id && item.reconnecting())
+            .any(|item| item.host.id == id && (item.reconnecting() || item.access_was_removed()))
         {
             return;
         }
@@ -258,14 +336,23 @@ impl RemoteHosts {
         let workspace = route.workspace;
         let id = &route.id;
         let Some(item) = self.hosts.iter_mut().find(|item| {
-            item.host.id == *id && item.rows().iter().any(|row| row.workspace_id == workspace)
+            item.host.id == *id
+                && (item.page.back.is_some()
+                    || item.rows().iter().any(|row| row.workspace_id == workspace))
         }) else {
             self.local();
             return None;
         };
         let reconnecting = item.reconnecting();
-        item.sync.watch_detached(workspace);
+        let closed_during_the_cut = !item.rows().iter().any(|row| row.workspace_id == workspace);
+        if !closed_during_the_cut {
+            item.sync.watch_detached(workspace);
+        }
         let page = &mut item.page;
+        let opened_from = page
+            .opened_from
+            .get_or_insert_with(|| FocusReturn::capture(window, cx))
+            .clone();
         let ui = crate::theme::active_palette();
         let body = div()
             .flex()
@@ -275,6 +362,27 @@ impl RemoteHosts {
             .overflow_hidden()
             .bg(ui.background)
             .text_color(ui.text_color);
+        if closed_during_the_cut {
+            page.shows_nothing_of_a_closed_workspace();
+            let message = format!("This workspace is no longer open on {}.", item.host.label);
+            return Some(
+                body.child(
+                    div()
+                        .id("remote-workspace-closed")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .child(message),
+                )
+                .child(button("Local", cx, |app| {
+                    app.remote_hosts.local();
+                    app.focus_the_shown_layout_pane();
+                }))
+                .into_any_element(),
+            );
+        }
         let Some(view) = item.sync.views.get(&workspace) else {
             return Some(body.child("Loading workspace").into_any_element());
         };
@@ -284,11 +392,18 @@ impl RemoteHosts {
                 terminal.update(cx, |view, cx| view.suspend_remote(cx));
             }
         }
+        let focus_was_answered =
+            !reconnecting && page.focus_asked.is_some() && item.sync.focus_is_answered(workspace);
+        if focus_was_answered {
+            page.focus_asked = None;
+        }
         if !reconnecting
-            && page
-                .workspace
-                .as_ref()
-                .is_none_or(|(revision, _)| *revision != view.revision)
+            && (page.back.is_some()
+                || focus_was_answered
+                || page
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|(revision, _)| *revision != view.revision))
         {
             let Ok(ws) = serde_json::from_value::<Workspace>(serde_json::Value::Object(
                 view.layout.0.clone(),
@@ -301,13 +416,30 @@ impl RemoteHosts {
             let Some(link) = item.sync.link.as_ref().and_then(LayoutLink::control) else {
                 return Some(body.child("Connection lost.").into_any_element());
             };
+            let revision = view.revision;
+            let back = page.back.take();
+            let first_drawing = page.workspace.is_none();
+            let used = page.surface_with_the_focus(window, cx);
+            let typed_into = used.filter(|surface| {
+                page.terminals.get(surface).is_some_and(|(_, terminal)| {
+                    terminal.read(cx).focus_handle(cx).is_focused(window)
+                })
+            });
+            let keeps_the_pane_in_use = back.is_some() || page.focus_asked.is_some();
             let mut existing = std::mem::take(&mut page.terminals);
+            if back == Some(Return::AnotherServer) {
+                existing.clear();
+            }
             let previous = page.focus.take();
-            if let Some(tab) = ws.tabs.get(ws.active_tab)
+            let shown = ws.active_tab;
+            if let Some(tab) = ws.tabs.get(shown)
                 && let Some(root) = &tab.root
             {
                 let panes = root.panes();
-                let focused = tab.focused.or_else(|| panes.first().map(|pane| pane.id));
+                let focused = pane_showing(root, used)
+                    .filter(|_| keeps_the_pane_in_use)
+                    .or(tab.focused)
+                    .or_else(|| panes.first().map(|pane| pane.id));
                 for pane in panes {
                     let Some(surface) = pane.active_surface() else {
                         continue;
@@ -316,40 +448,51 @@ impl RemoteHosts {
                         continue;
                     };
                     let sid = surface.id;
-                    let entry = existing
-                        .remove(&sid)
-                        .filter(|(old, _)| old == session)
-                        .unwrap_or_else(|| {
-                            let terminal = cx.new(|cx| {
-                                TerminalView::attach_existing(
-                                    workspace,
-                                    None,
-                                    None,
-                                    session.clone(),
-                                    Some((sid.0, link.clone())),
-                                    cx,
-                                )
-                            });
-                            let route = route.clone();
-                            cx.subscribe(&terminal, move |app, source, event, cx| {
-                                if matches!(event, TerminalEvent::RemoteSessionMissing)
-                                    && let Some(host) = route.host(&mut app.remote_hosts)
-                                    && host
-                                        .page
-                                        .terminals
-                                        .get(&sid)
-                                        .is_some_and(|(_, current)| current == &source)
-                                {
-                                    host.sync.wanted.insert(workspace);
-                                    host.sync.converge();
-                                    cx.notify();
-                                }
-                            })
-                            .detach();
-                            (session.clone(), terminal)
+                    let kept = existing.remove(&sid).filter(|(old, _)| old == session);
+                    let replaced = kept.is_none();
+                    if back.is_some()
+                        && let Some((_, terminal)) = &kept
+                    {
+                        terminal.update(cx, |view, cx| view.resume_remote(cx));
+                    }
+                    let entry = kept.unwrap_or_else(|| {
+                        let terminal = cx.new(|cx| {
+                            TerminalView::attach_existing(
+                                workspace,
+                                None,
+                                None,
+                                session.clone(),
+                                Some((sid.0, link.clone())),
+                                cx,
+                            )
                         });
+                        let id = id.clone();
+                        cx.subscribe(&terminal, move |app, source, event, cx| {
+                            if matches!(event, TerminalEvent::RemoteSessionMissing)
+                                && let Some(host) = app.remote_hosts.live(&id)
+                                && host
+                                    .page
+                                    .terminals
+                                    .get(&sid)
+                                    .is_some_and(|(_, current)| current == &source)
+                            {
+                                host.sync.wanted.insert(workspace);
+                                host.sync.converge();
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        (session.clone(), terminal)
+                    });
                     if focused == Some(pane.id) {
-                        if previous != Some(sid) {
+                        let goes_there = if first_drawing {
+                            opened_from.still_holds(window, cx)
+                        } else if keeps_the_pane_in_use {
+                            replaced && typed_into == Some(sid)
+                        } else {
+                            previous != Some(sid)
+                        };
+                        if goes_there {
                             window.focus(&entry.1.read(cx).focus_handle(cx), cx);
                         }
                         page.focus = Some(sid);
@@ -357,7 +500,10 @@ impl RemoteHosts {
                     page.terminals.insert(sid, entry);
                 }
             }
-            page.workspace = Some((view.revision, ws));
+            page.workspace = Some((revision, ws));
+        }
+        if !reconnecting {
+            page.follow_the_pane_in_use(&mut item.sync, window, cx);
         }
         let Some((_, ws)) = page.workspace.as_ref() else {
             return Some(body.child("Reconnecting").into_any_element());
@@ -444,6 +590,12 @@ impl RemoteHosts {
         )
     }
 
+    fn live(&mut self, id: &str) -> Option<&mut super::RemoteHost> {
+        self.hosts
+            .iter_mut()
+            .find(|item| item.host.id == id && item.sync.phase == super::Phase::Live)
+    }
+
     pub(crate) fn notice(&mut self, visible: bool) {
         if let Some(Route { id, .. }) = &self.current
             && let Some(host) = self.hosts.iter_mut().find(|item| item.host.id == *id)
@@ -505,6 +657,13 @@ impl Route {
     pub(super) fn apply(&self, hosts: &mut RemoteHosts, op: Op) {
         if let Some(host) = self.host(hosts) {
             host.sync.submit(&op, Some(self.workspace));
+        }
+    }
+
+    fn focus_pane(&self, hosts: &mut RemoteHosts, pane: PaneId) {
+        if let Some(host) = self.host(hosts) {
+            host.page
+                .ask_for_the_focus(pane, self.workspace, &mut host.sync);
         }
     }
 
@@ -666,7 +825,7 @@ impl Route {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, _, _| {
-                            target.apply(&mut app.remote_hosts, Op::FocusPane { pane: pane_id })
+                            target.focus_pane(&mut app.remote_hosts, pane_id)
                         }),
                     )
                     .map(|body| match terminal {
@@ -677,6 +836,9 @@ impl Route {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod cuts;
 
 #[cfg(test)]
 mod tests {
@@ -914,7 +1076,7 @@ mod tests {
                 focus: Some(sid),
                 workspace: Some((view.revision, ws)),
                 terminals: HashMap::from([(sid, (session, terminal))]),
-                notice: false,
+                ..Page::default()
             }
         };
         let a = workspace("A");

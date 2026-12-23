@@ -92,10 +92,59 @@ const HOST_LINK_TEXT: &str = "host-link-text";
 
 impl TerminalView {
     pub(crate) fn suspend_remote(&mut self, cx: &mut Context<Self>) {
-        if self.terminal.remote && self.terminal.host_link.accepts_input() {
-            self.terminal.mark_host_link(HostLinkState::Reconnecting);
+        if self.terminal.remote && self.terminal.mark_control_cut(true) {
             cx.notify();
         }
+    }
+
+    pub(crate) fn resume_remote(&mut self, cx: &mut Context<Self>) {
+        if !self.terminal.remote {
+            return;
+        }
+        self.terminal.mark_control_cut(false);
+        match &self.terminal.host_link {
+            HostLinkState::Attaching
+            | HostLinkState::WaitingForAnotherPane
+            | HostLinkState::Unavailable(_) => self.attach_remote_again(cx),
+            HostLinkState::Ended(_) => self.attach_remote_again_if_it_runs(None, cx),
+            HostLinkState::Attached | HostLinkState::CatchingUp | HostLinkState::Reconnecting => {}
+        }
+        cx.notify();
+    }
+
+    fn attach_remote_again_if_it_runs(
+        &mut self,
+        after: Option<paneflow_config::schema::SessionGeneration>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(link) = self.remote_link.clone() else {
+            return;
+        };
+        let (epoch, session) = (self.attach_epoch, self.terminal.session_id.clone());
+        let asked = cx
+            .background_executor()
+            .spawn(async move { host_link::generation_running_at(link, &session) });
+        cx.spawn(async move |view, cx| {
+            if asked
+                .await
+                .is_some_and(|running| after.is_none_or(|shown| running > shown))
+            {
+                let _ = view.update(cx, |view, cx| {
+                    if view.attach_epoch == epoch {
+                        view.attach_remote_again(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn follow_remote_restart(&mut self, cx: &mut Context<Self>) {
+        self.attach_remote_again_if_it_runs(self.remote_generation, cx);
+    }
+
+    pub(super) fn remote_ended(&self) -> bool {
+        self.terminal.remote && matches!(self.terminal.host_link, HostLinkState::Ended(_))
     }
 
     pub(super) fn remote_missing(&self) -> bool {
@@ -207,6 +256,7 @@ impl TerminalView {
                 }
                 match outcome {
                     AttachOutcome::Attached(hosted) => {
+                        view.remote_generation = Some(hosted.attachment.generation);
                         view.terminal.promote_hosted(*hosted);
                         if let Some(size) = view.recorded_window_size() {
                             view.terminal.notify_window_size(size);
@@ -269,9 +319,12 @@ impl TerminalView {
     }
 
     fn retry_remote_attach(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.terminal.host_link, HostLinkState::Unavailable(_)) {
-            return;
+        if matches!(self.terminal.host_link, HostLinkState::Unavailable(_)) {
+            self.attach_remote_again(cx);
         }
+    }
+
+    fn attach_remote_again(&mut self, cx: &mut Context<Self>) {
         let (mut fresh, pending) = TerminalState::new_pending_with_shell_quoting(
             80,
             24,
@@ -279,6 +332,7 @@ impl TerminalView {
         );
         fresh.remote = true;
         fresh.session_id = self.terminal.session_id.clone();
+        fresh.guard_typing_begun_in(&self.terminal);
         self.show_a_fresh_terminal(fresh, cx);
         self.begin_remote_attach(pending, cx);
         cx.notify();

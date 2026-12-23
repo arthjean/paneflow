@@ -82,6 +82,8 @@ pub(crate) struct LayoutSync {
     rereads: BTreeMap<u64, Reread>,
     list_reread: Option<Reread>,
     detached: detached::Watch,
+    settling_after_a_cut: bool,
+    views_until_the_focus: BTreeMap<u64, u8>,
 }
 
 fn ids_the_server_settles(op: &Op) -> Vec<u64> {
@@ -114,6 +116,8 @@ impl Default for LayoutSync {
             rereads: BTreeMap::new(),
             list_reread: None,
             detached: detached::Watch::default(),
+            settling_after_a_cut: false,
+            views_until_the_focus: BTreeMap::new(),
         }
     }
 }
@@ -154,14 +158,44 @@ impl LayoutSync {
         self.sent.iter().filter_map(Request::change).collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_settled(&self) -> bool {
+    fn focus_is_answered(&self, workspace: u64) -> bool {
+        !self.views_until_the_focus.contains_key(&workspace)
+            && !self
+                .pending
+                .values()
+                .any(|request| request.kind == "focus_pane" && request.workspace == Some(workspace))
+    }
+
+    fn expect_the_view_of_a_focus(&mut self, request: &Pending) {
+        if request.kind == "focus_pane"
+            && let Some(workspace) = request.workspace
+        {
+            let views = 1 + u8::from(self.reading.contains(&workspace));
+            self.views_until_the_focus.insert(workspace, views);
+        }
+    }
+
+    fn count_a_view_of(&mut self, workspace: u64) {
+        if let Some(views) = self.views_until_the_focus.get_mut(&workspace) {
+            *views -= 1;
+            if *views == 0 {
+                self.views_until_the_focus.remove(&workspace);
+            }
+        }
+    }
+
+    fn holds_every_view(&self) -> bool {
         self.phase == Phase::Live
             && self.pending.is_empty()
             && self.wanted.is_empty()
             && self.reading.is_empty()
             && !self.list_wanted
             && !self.list_reading
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.holds_every_view()
             && !self.unsaved.in_flight
             && self.unsaved.sent == self.unsaved.wanted
     }
@@ -364,6 +398,7 @@ impl LayoutSync {
     fn absorb_view(&mut self, view: WorkspaceView) -> bool {
         let workspace = view.workspace_id;
         self.reading.remove(&workspace);
+        self.count_a_view_of(workspace);
         self.settle_reread(workspace);
         if self
             .held_revision(workspace)
@@ -395,6 +430,7 @@ impl LayoutSync {
     }
 
     fn forget_view(&mut self, workspace: u64) {
+        self.views_until_the_focus.remove(&workspace);
         self.reading.remove(&workspace);
         self.settle_reread(workspace);
         if let Some(gone) = self.views.remove(&workspace)
@@ -641,6 +677,19 @@ impl PaneFlowApp {
             self.layout.sync.render_due = false;
             self.render_layout_views(cx);
         }
+        if self.layout.sync.holds_every_view() {
+            self.layout.sync.settling_after_a_cut = false;
+        }
+    }
+
+    fn keep_the_focus_after_a_cut(&mut self) {
+        self.layout.sync.settling_after_a_cut = self.layout.sync.phase == Phase::Away;
+        self.layout.focus_sent = None;
+    }
+
+    pub(in crate::app::layout_bridge) fn focus_the_shown_layout_pane(&mut self) {
+        self.pending_pane_focus =
+            model_focus(self.layout.model.state()).and_then(|(_, pane)| self.layout.pane(pane));
     }
 
     pub(crate) fn handle_layout_incoming(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
@@ -666,6 +715,7 @@ impl PaneFlowApp {
                 cx.notify();
             }
             Incoming::Resumed => {
+                self.keep_the_focus_after_a_cut();
                 self.layout.sync.reset_detached();
                 self.layout.sync.push(Request::Hosts);
                 self.layout.sync.phase = Phase::Live;
@@ -771,6 +821,7 @@ impl PaneFlowApp {
     }
 
     fn layout_connected(&mut self, connected: Connected, cx: &mut Context<Self>) {
+        self.keep_the_focus_after_a_cut();
         let sync = &mut self.layout.sync;
         sync.reset_detached();
         sync.phase = Phase::Live;
@@ -929,7 +980,7 @@ impl PaneFlowApp {
         self.project_layout(cx);
         self.layout.prune();
         let focused_after = model_focus(self.layout.model.state());
-        if focused_after != focused_before {
+        if focused_after != focused_before && !self.layout.sync.settling_after_a_cut {
             self.pending_pane_focus = focused_after.and_then(|(_, pane)| self.layout.pane(pane));
         }
         cx.notify();

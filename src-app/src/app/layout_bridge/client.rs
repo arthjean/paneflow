@@ -11,6 +11,7 @@ use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::workspace::{
     Bootstrap, DetachedInventory, WorkspaceList, WorkspaceRow, WorkspaceView,
 };
+use paneflow_config::schema::HostInstanceToken;
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
 
@@ -71,6 +72,7 @@ impl Request {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Connected {
+    pub(crate) server: Option<HostInstanceToken>,
     pub(crate) rows: Vec<WorkspaceRow>,
     pub(crate) views: Vec<WorkspaceView>,
 }
@@ -230,6 +232,7 @@ impl LayoutLink {
         connection: Arc<Mutex<()>>,
         generation: u64,
         delay: Duration,
+        shown: Option<u64>,
         wake: AppWake,
         connect: impl FnOnce(
             &mut dyn FnMut(paneflow_wire::Endpoint) -> Result<Link, String>,
@@ -333,6 +336,11 @@ impl LayoutLink {
                 }
                 let id = link.client_id();
                 let ready = bootstrap(&link, None, &serving)
+                    .inspect(|_| attach_the_shown_workspace(&link, shown))
+                    .map(|connected| Connected {
+                        server: crate::terminal::host_link::server_at(&link),
+                        ..connected
+                    })
                     .and_then(|connected| Ok((connected, read_keymap(&link)?)));
                 match ready {
                     Ok((connected, keymap)) => {
@@ -388,6 +396,16 @@ fn call(link: &Link, method: &str, params: Value) -> Result<Value, LinkError> {
     link.call(method, params, CALL_DEADLINE)
 }
 
+fn attach_the_shown_workspace(link: &Link, shown: Option<u64>) {
+    let Some(workspace) = shown else {
+        return;
+    };
+    match call(link, "workspace.attach", json!({"workspace_id": workspace})) {
+        Ok(_) => crate::terminal::note_ownership_scope_change(),
+        Err(error) => log::debug!("paneflow: the shown workspace was not attached: {error:?}"),
+    }
+}
+
 fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Connected, LinkError> {
     let check_open = || {
         if shared.closed() {
@@ -425,7 +443,11 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
         }
     }
     let rows = bootstrap.workspaces;
-    Ok(Connected { rows, views })
+    Ok(Connected {
+        server: None,
+        rows,
+        views,
+    })
 }
 
 fn read_keymap(link: &Link) -> Result<ClientKeymap, LinkError> {

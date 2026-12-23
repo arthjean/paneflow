@@ -168,6 +168,10 @@ impl FocusReturn {
         }
     }
 
+    pub(crate) fn still_holds(&self, window: &Window, cx: &App) -> bool {
+        self.0 == window.focused(cx).map(|handle| handle.downgrade())
+    }
+
     pub(crate) fn restore(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(handle) = self.0.as_ref().and_then(gpui::WeakFocusHandle::upgrade) else {
             return false;

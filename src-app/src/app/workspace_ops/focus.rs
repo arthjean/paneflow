@@ -11,7 +11,8 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn pane_grid_mounted(&self) -> bool {
-        self.settings_section.is_none()
+        !self.remote_hosts.active()
+            && self.settings_section.is_none()
             && self.diff_dock.maximized.is_none()
             && self
                 .active_workspace()

@@ -14,6 +14,7 @@ use crate::terminal::host_link::{HostStream, STREAM_OPEN_DEADLINE};
 const FOLLOW_READ_SLICE: Duration = Duration::from_millis(250);
 const EXIT_SETTLE_BUDGET: Duration = Duration::from_secs(10);
 const FOLLOW_RECONNECT_SLICE: Duration = Duration::from_millis(50);
+const ACCESS_QUESTION_INTERVAL: Duration = Duration::from_secs(5);
 const CONTROL_REQUEST_SLOTS: usize = 64;
 const TYPED_KEY_SLOTS: usize = 512;
 const KEPT_FREE_SLOTS: usize = 64;
@@ -999,7 +1000,16 @@ impl HostControl {
         self
     }
 
+    fn follow_the_successor_of_a_cut_link(&mut self) {
+        if let Some(next) = self.known_link.as_ref().and_then(Link::successor) {
+            self.known_link = Some(next);
+            self.client = None;
+            self.last_failure = None;
+        }
+    }
+
     fn client(&mut self, link: &HostLinkShared) -> Option<&mut HostClient> {
+        self.follow_the_successor_of_a_cut_link();
         if self.gone || !link.attached.load(Ordering::Acquire) {
             return None;
         }
@@ -1081,7 +1091,7 @@ impl HostControl {
             if self.gone || link.stopped() || !link.attached.load(Ordering::Acquire) {
                 return None;
             }
-            if self.stalled {
+            if self.stalled || (self.client.is_none() && self.attachment.route.is_cut()) {
                 return None;
             }
             if Instant::now() >= until {
@@ -1207,6 +1217,7 @@ impl HostControl {
     }
 
     fn send_the_owed_size(&mut self, link: &HostLinkShared, inner: &SessionInner) {
+        self.follow_the_successor_of_a_cut_link();
         if self.owes_the_size(link) && !self.server_is_out_of_reach() {
             let asked = self.until.replace(Instant::now() + self.budget);
             self.resize(link, inner, ResizeCause::Pane);
@@ -1755,6 +1766,7 @@ impl HostControl {
         inner: &SessionInner,
         request: ControlRequest,
     ) -> bool {
+        self.follow_the_successor_of_a_cut_link();
         let request = match request {
             ControlRequest::WindowResize(at, queued) => {
                 drop(queued);
@@ -2634,17 +2646,29 @@ fn forward_stream_bytes(
 }
 
 fn settled_end(attachment: &HostAttachment, link: &HostLinkShared) -> Option<HostLinkEnd> {
-    let deadline = Instant::now() + EXIT_SETTLE_BUDGET;
+    let mut deadline = Instant::now() + EXIT_SETTLE_BUDGET;
+    let mut ask_for_access_at = Instant::now();
     loop {
         if link.stopped() {
             return None;
         }
-        if let Ok(mut client) = attachment.route.client(&attachment.hello) {
+        if attachment.route.is_cut() {
+            if Instant::now() >= ask_for_access_at {
+                if attachment.route.access_was_removed() {
+                    return Some(HostLinkEnd::access_removed());
+                }
+                ask_for_access_at = Instant::now() + ACCESS_QUESTION_INTERVAL;
+            }
+            deadline = Instant::now() + EXIT_SETTLE_BUDGET;
+        } else if let Ok(mut client) = attachment.route.client(&attachment.hello) {
             let still_live = client.inspect(&attachment.session).is_ok_and(|summary| {
                 summary.live && summary.manifest.generation == attachment.generation
             });
             if !still_live || Instant::now() >= deadline {
-                return end_from_host(&mut client, attachment);
+                let end = end_from_host(&mut client, attachment);
+                if end.is_some() || !attachment.route.is_cut() {
+                    return end;
+                }
             }
         } else if Instant::now() >= deadline {
             return None;

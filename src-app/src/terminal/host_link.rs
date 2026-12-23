@@ -573,14 +573,21 @@ impl HostRoute {
     pub(super) fn link(&self) -> Result<Link, HostClientError> {
         match self {
             Self::Local(path) => crate::control_link::link(path),
-            Self::Remote(link) => Ok(link.clone()),
+            Self::Remote(link) => Ok(link.latest()),
         }
     }
 
     pub(super) fn endpoint(&self) -> paneflow_wire::Endpoint {
         match self {
             Self::Local(path) => path.as_path().into(),
-            Self::Remote(link) => link.endpoint().clone(),
+            Self::Remote(link) => link.latest().endpoint().clone(),
+        }
+    }
+
+    pub(super) fn is_cut(&self) -> bool {
+        match self {
+            Self::Local(_) => false,
+            Self::Remote(link) => link.latest().is_closed(),
         }
     }
 
@@ -588,6 +595,7 @@ impl HostRoute {
         match self {
             Self::Local(_) => false,
             Self::Remote(link) => {
+                let link = link.latest();
                 !link.is_connected()
                     && paneflow_wire::client::device_is_unpaired(
                         link.endpoint(),
@@ -611,7 +619,7 @@ impl HostRoute {
     ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
         match self {
             Self::Local(path) => open_host_stream(path, session, behind),
-            Self::Remote(link) => open_stream_on(link, session, behind),
+            Self::Remote(link) => open_stream_on(&link.latest(), session, behind),
         }
     }
 }
@@ -935,6 +943,21 @@ fn resolve_at(
         &mut client,
         live,
     )
+}
+
+pub(crate) fn server_at(link: &Link) -> Option<HostInstanceToken> {
+    HostClient::over_control(link.clone(), &hello())
+        .ok()
+        .map(|client| client.identity().host_instance.clone())
+}
+
+pub(super) fn generation_running_at(link: Link, session: &SessionId) -> Option<SessionGeneration> {
+    HostRoute::Remote(link)
+        .client(&hello())
+        .ok()
+        .and_then(|mut client| inspect_optional(&mut client, session).ok().flatten())
+        .filter(|summary| summary.live && summary.owned)
+        .map(|summary| summary.manifest.generation)
 }
 
 pub(super) fn resolve_remote(
