@@ -269,6 +269,7 @@ impl Bench {
             Ok(ResolveOutcome::Attached(hosted, _)) => *hosted,
             Ok(ResolveOutcome::Ended(end, _)) => panic!("the restart ended: {:?}", end.kind),
             Ok(ResolveOutcome::Starting) => panic!("the restart is still starting"),
+            Ok(ResolveOutcome::ShowsAnother(shown)) => panic!("the pane shows {shown}"),
             Err(error) => panic!("the restart failed: {error}"),
         }
     }

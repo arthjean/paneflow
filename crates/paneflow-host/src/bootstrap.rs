@@ -2163,7 +2163,7 @@ mod tests {
         let started = || std::fs::read_to_string(&log).is_ok_and(|text| text == "ready\n");
         let deadline = Instant::now() + STARTUP_WAIT;
         while !started() && Instant::now() < deadline {
-            std::thread::sleep(STARTUP_POLL);
+            std::thread::sleep(Duration::from_millis(10));
         }
         let ready = started();
         let inherited: Vec<PathBuf> = std::fs::read_dir(format!("/proc/{}/fd", child.0.id()))

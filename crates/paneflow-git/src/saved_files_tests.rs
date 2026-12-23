@@ -883,6 +883,7 @@ fn a_filter_or_a_hook_that_prints_a_line_does_not_stop_a_removal() {
     assert_eq!(read(&restored, "a.txt"), "edited\n");
 }
 
+#[cfg(windows)]
 fn command_shown_in(message: &str) -> &str {
     let (_, command) = message.split_once("with: ").unwrap();
     command.split_once(", then try again").unwrap().0

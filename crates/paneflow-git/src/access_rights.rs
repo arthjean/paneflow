@@ -1,4 +1,4 @@
-use std::io::{Error, Result};
+use std::io::Result;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
@@ -124,14 +124,14 @@ fn give_to(opened: &std::fs::File, rights: &str) -> Result<()> {
             std::ptr::null_mut(),
         );
         if read == 0 {
-            return Err(Error::last_os_error());
+            return Err(std::io::Error::last_os_error());
         }
         let given = SetKernelObjectSecurity(
             opened.as_raw_handle(),
             DACL_SECURITY_INFORMATION,
             descriptor,
         );
-        let error = Error::last_os_error();
+        let error = std::io::Error::last_os_error();
         LocalFree(descriptor);
         if given == 0 { Err(error) } else { Ok(()) }
     }
@@ -156,7 +156,7 @@ pub(crate) fn rights_of(path: &Path) -> Result<Vec<u8>> {
         )
     };
     if read == 0 {
-        return Err(Error::last_os_error());
+        return Err(std::io::Error::last_os_error());
     }
     rights.truncate(length as usize);
     Ok(rights)
