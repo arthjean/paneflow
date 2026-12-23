@@ -411,8 +411,9 @@ impl Shared {
         pid: u32,
         session: Option<&paneflow_config::schema::SessionId>,
         generation: SessionGeneration,
+        sandboxed: bool,
     ) {
-        let containment = crate::peer::PaneContainment::of(pid, session, generation);
+        let containment = crate::peer::PaneContainment::of(pid, session, generation, sandboxed);
         *self
             .containment
             .lock()
@@ -1297,7 +1298,7 @@ fn start(
                 plan.session,
                 plan.describe()
             );
-            claim = Some(plan.keep_git_actions_out_of(&wrapped.folder)?);
+            claim = Some(plan.keep_git_actions_out_of(&wrapped)?);
             observer(RuntimeNotice::SandboxFolderOpened(wrapped.folder.clone()));
             let cwd = if cfg!(unix) {
                 wrapped.folder
@@ -1350,7 +1351,12 @@ fn start(
         .spawn_command(command)
         .map_err(|e| format!("failed to spawn {program} in the PTY: {e}"))?;
     let child_pid = child.process_id().unwrap_or(0);
-    shared.contain(child_pid, spec.session.as_ref(), generation);
+    shared.contain(
+        child_pid,
+        spec.session.as_ref(),
+        generation,
+        spec.sandbox.is_some(),
+    );
     #[cfg(unix)]
     shared.watch_foreground_of(pair.master.as_ref());
     if let (Some(session), Some(started_at)) =
@@ -2230,8 +2236,23 @@ impl Session {
         };
         self.shared.set_unverified(None);
         self.exit_published = true;
-        self.sandbox_claim = None;
+        self.leave_the_sandbox();
         (self.observer)(RuntimeNotice::Exited(outcome));
+    }
+
+    fn leave_the_sandbox(&mut self) {
+        let was_sandboxed = self.sandbox_claim.take().is_some();
+        #[cfg(not(windows))]
+        let _ = was_sandboxed;
+        #[cfg(windows)]
+        if was_sandboxed
+            && let Some(job) = self.shared.pane_job()
+            && let Err(error) = job.let_programs_outlive_this_process()
+        {
+            log::warn!(
+                "paneflow-host: the programs a sandboxed pane leaves running end with this server: {error}"
+            );
+        }
     }
 
     fn record_exit(&mut self, outcome: ExitOutcome) {

@@ -4,9 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::{FolderPlace, create_private_dir_all, read_regular_capped};
+use crate::left_behind::{Trace, programs_left_by, this_boot};
+use crate::{FolderPlace, LeftBehind, create_private_dir_all, read_regular_capped};
 
 const CLAIMS_DIR_NAME: &str = "work-tree-claims";
+
+const PANE: &str = "pane";
+
+const GIT_ACTION: &str = "action";
 
 const REGISTRY_FILE_NAME: &str = "registry";
 
@@ -16,28 +21,50 @@ const MAX_RECORD_BYTES: u64 = 256 * 1024;
 
 const SEPARATOR: char = '\0';
 
+const SESSION_MARK: &str = "session:";
+
+const FOLDER_SID_MARK: &str = "folder-sid:";
+
+const BOOT_MARK: &str = "boot:";
+
 const REGISTRY_PATIENCE: Duration = Duration::from_secs(5);
 
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Claimant {
-    SandboxedPane,
+pub enum Claimant<'a> {
+    SandboxedPane {
+        session: &'a str,
+        folder_sid: Option<&'a str>,
+    },
     GitAction,
 }
 
-impl Claimant {
+impl Claimant<'_> {
     fn kind(self) -> &'static str {
         match self {
-            Self::SandboxedPane => "pane",
-            Self::GitAction => "action",
+            Self::SandboxedPane { .. } => PANE,
+            Self::GitAction => GIT_ACTION,
         }
     }
 
-    fn excluded(self) -> Self {
+    fn trace(self) -> Option<Trace> {
         match self {
-            Self::SandboxedPane => Self::GitAction,
-            Self::GitAction => Self::SandboxedPane,
+            Self::SandboxedPane {
+                session,
+                folder_sid,
+            } => Some(Trace {
+                session: session.into(),
+                folder_sid: folder_sid.map(str::to_owned),
+            }),
+            Self::GitAction => None,
+        }
+    }
+
+    fn excluded(self) -> &'static str {
+        match self {
+            Self::SandboxedPane { .. } => GIT_ACTION,
+            Self::GitAction => PANE,
         }
     }
 }
@@ -45,6 +72,7 @@ impl Claimant {
 #[derive(Debug)]
 pub enum ClaimError {
     Held(PathBuf),
+    LeftBehind(LeftBehind),
     Io(io::Error),
 }
 
@@ -59,14 +87,28 @@ pub struct FolderClaim {
     lock: Option<File>,
     record: PathBuf,
     lock_path: PathBuf,
+    home: PathBuf,
+    trace: Option<Trace>,
+}
+
+impl FolderClaim {
+    fn may_leave_a_program(&self) -> bool {
+        self.trace.as_ref().is_some_and(|trace| {
+            programs_left_by(&self.home, &[trace])
+                .map_or(true, |left| left.iter().any(Option::is_some))
+        })
+    }
 }
 
 impl Drop for FolderClaim {
     fn drop(&mut self) {
+        let kept = self.may_leave_a_program();
         if let Some(lock) = self.lock.take() {
             let _ = lock.unlock();
         }
-        forget(&self.record, &self.lock_path);
+        if !kept {
+            forget(&self.record, &self.lock_path);
+        }
     }
 }
 
@@ -77,7 +119,7 @@ fn forget(record: &Path, lock_path: &Path) {
 
 pub fn claim_folders(
     home: &Path,
-    claimant: Claimant,
+    claimant: Claimant<'_>,
     folders: &[PathBuf],
     patience: Duration,
 ) -> Result<FolderClaim, ClaimError> {
@@ -85,8 +127,8 @@ pub fn claim_folders(
     create_private_dir_all(&dir)?;
     let deadline = Instant::now() + patience;
     loop {
-        match claim_now(&dir, claimant, folders) {
-            Err(ClaimError::Held(_)) if Instant::now() < deadline => {
+        match claim_now(home, &dir, claimant, folders) {
+            Err(ClaimError::Held(_) | ClaimError::LeftBehind(_)) if Instant::now() < deadline => {
                 std::thread::sleep(RETRY_DELAY);
             }
             claimed => return claimed,
@@ -95,8 +137,9 @@ pub fn claim_folders(
 }
 
 fn claim_now(
+    home: &Path,
     dir: &Path,
-    claimant: Claimant,
+    claimant: Claimant<'_>,
     folders: &[PathBuf],
 ) -> Result<FolderClaim, ClaimError> {
     let _registry = locked_registry(dir)?;
@@ -104,18 +147,58 @@ fn claim_now(
         .iter()
         .map(|folder| FolderPlace::of(folder))
         .collect();
+    let overlaps = |held: &PathBuf| {
+        let held = FolderPlace::of(held);
+        places
+            .iter()
+            .any(|place| held.holds(place) || place.holds(&held))
+    };
+    let mut abandoned = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let record = entry?.path();
-        if record.extension() == Some(claimant.excluded().kind().as_ref())
-            && let Some(held) = folders_held_by(&record)?
-            && let Some(folder) = held.into_iter().find(|held| {
-                let held = FolderPlace::of(held);
-                places
-                    .iter()
-                    .any(|place| held.holds(place) || place.holds(&held))
-            })
-        {
-            return Err(ClaimError::Held(folder));
+        if record.extension() != Some(claimant.excluded().as_ref()) {
+            continue;
+        }
+        let Some((held, is_abandoned)) = read_record(&record)? else {
+            continue;
+        };
+        let folder = held.folders.iter().find(|held| overlaps(held)).cloned();
+        match (is_abandoned, folder) {
+            (false, Some(folder)) => return Err(ClaimError::Held(folder)),
+            (false, None) => {}
+            (true, folder) => match held.into_trace_of_this_boot() {
+                Some(trace) => abandoned.push((record, trace, folder)),
+                None => forget(&record, &lock_path_of(&record)),
+            },
+        }
+    }
+    let traces: Vec<_> = abandoned.iter().map(|(_, trace, _)| trace).collect();
+    match programs_left_by(home, &traces) {
+        Ok(programs) => {
+            let mut left_behind = None;
+            for ((record, _, folder), program) in abandoned.into_iter().zip(programs) {
+                match (program, folder) {
+                    (None, _) => forget(&record, &lock_path_of(&record)),
+                    (Some(program), Some(folder)) => {
+                        left_behind = Some(LeftBehind { folder, program });
+                    }
+                    (Some(_), None) => {}
+                }
+            }
+            if let Some(left_behind) = left_behind {
+                return Err(ClaimError::LeftBehind(left_behind));
+            }
+        }
+        Err(error) => {
+            if let Some(folder) = abandoned.into_iter().find_map(|(_, _, folder)| folder) {
+                return Err(ClaimError::Io(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Paneflow cannot tell whether a program of a sandboxed pane that is no longer open still runs in {}: {error}. Try again, or restart the computer",
+                        folder.display()
+                    ),
+                )));
+            }
         }
     }
     let record = dir.join(format!("{}.{}", new_name(), claimant.kind()));
@@ -129,11 +212,13 @@ fn claim_now(
         lock: Some(lock),
         record,
         lock_path,
+        home: home.to_path_buf(),
+        trace: claimant.trace(),
     };
     if let Some(lock) = &claim.lock {
         lock.try_lock().map_err(io::Error::from)?;
     }
-    std::fs::write(&claim.record, rendered(folders)?)?;
+    std::fs::write(&claim.record, rendered(claimant, folders)?)?;
     Ok(claim)
 }
 
@@ -163,9 +248,46 @@ fn lock_path_of(record: &Path) -> PathBuf {
     path.into()
 }
 
-fn folders_held_by(record: &Path) -> io::Result<Option<Vec<PathBuf>>> {
-    let lock_path = lock_path_of(record);
-    let abandoned = match File::open(&lock_path) {
+#[derive(Default)]
+struct Held {
+    folders: Vec<PathBuf>,
+    session: Option<String>,
+    folder_sid: Option<String>,
+    boot: Option<String>,
+}
+
+impl Held {
+    fn parse(text: &str) -> Self {
+        let mut held = Self::default();
+        for entry in text.split(SEPARATOR).filter(|entry| !entry.is_empty()) {
+            if let Some(session) = entry.strip_prefix(SESSION_MARK) {
+                held.session = Some(session.into());
+            } else if let Some(sid) = entry.strip_prefix(FOLDER_SID_MARK) {
+                held.folder_sid = Some(sid.into());
+            } else if let Some(boot) = entry.strip_prefix(BOOT_MARK) {
+                held.boot = Some(boot.into());
+            } else {
+                held.folders.push(entry.into());
+            }
+        }
+        held
+    }
+
+    fn into_trace_of_this_boot(self) -> Option<Trace> {
+        let started_before_this_boot =
+            matches!((&self.boot, this_boot()), (Some(then), Some(now)) if *then != now);
+        if started_before_this_boot {
+            return None;
+        }
+        Some(Trace {
+            session: self.session?,
+            folder_sid: self.folder_sid,
+        })
+    }
+}
+
+fn read_record(record: &Path) -> io::Result<Option<(Held, bool)>> {
+    let abandoned = match File::open(lock_path_of(record)) {
         Ok(lock) => match lock.try_lock() {
             Ok(()) => true,
             Err(TryLockError::WouldBlock) => false,
@@ -174,24 +296,39 @@ fn folders_held_by(record: &Path) -> io::Result<Option<Vec<PathBuf>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) => return Err(error),
     };
-    if abandoned {
-        forget(record, &lock_path);
-        return Ok(None);
-    }
     match read_regular_capped(record, MAX_RECORD_BYTES) {
+        Ok(bytes) if abandoned => {
+            let text = String::from_utf8_lossy(&bytes);
+            Ok(Some((Held::parse(&text), abandoned)))
+        }
         Ok(bytes) => String::from_utf8(bytes)
-            .map(|text| {
-                let folders = text.split(SEPARATOR).filter(|folder| !folder.is_empty());
-                Some(folders.map(PathBuf::from).collect())
-            })
+            .map(|text| Some((Held::parse(&text), abandoned)))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-fn rendered(folders: &[PathBuf]) -> io::Result<String> {
+fn rendered(claimant: Claimant<'_>, folders: &[PathBuf]) -> io::Result<String> {
     let mut text = String::new();
+    if let Some(Trace {
+        session,
+        folder_sid,
+    }) = claimant.trace()
+    {
+        let marks = [
+            (SESSION_MARK, Some(session)),
+            (FOLDER_SID_MARK, folder_sid),
+            (BOOT_MARK, this_boot()),
+        ];
+        for (mark, value) in marks {
+            if let Some(value) = value {
+                text.push_str(mark);
+                text.push_str(&value);
+                text.push(SEPARATOR);
+            }
+        }
+    }
     for folder in folders {
         text.push_str(folder.to_str().ok_or_else(|| {
             io::Error::new(
@@ -220,7 +357,7 @@ fn new_name() -> String {
 mod tests {
     use super::*;
 
-    fn claim(home: &Path, claimant: Claimant, folder: &str) -> Result<FolderClaim, ClaimError> {
+    fn claim(home: &Path, claimant: Claimant<'_>, folder: &str) -> Result<FolderClaim, ClaimError> {
         claim_folders(home, claimant, &[home.join(folder)], Duration::ZERO)
     }
 
@@ -230,10 +367,13 @@ mod tests {
 
     #[test]
     fn a_pane_and_a_git_action_never_hold_the_same_folder() {
-        use Claimant::{GitAction, SandboxedPane};
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: Some("S-1-9-1347-2-1"),
+        };
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        for (first, second) in [(SandboxedPane, GitAction), (GitAction, SandboxedPane)] {
+        for (first, second) in [(pane, Claimant::GitAction), (Claimant::GitAction, pane)] {
             let held = claim(home, first, "repo").unwrap();
             assert!(is_held(&claim(home, second, "repo")));
             assert!(is_held(&claim(home, second, "repo/inside")));
@@ -250,17 +390,45 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(CLAIMS_DIR_NAME);
         std::fs::create_dir(&dir).unwrap();
-        let record = dir.join("1-1-1.pane");
-        let folder = home.path().join("repo");
-        std::fs::write(&record, folder.to_str().unwrap()).unwrap();
-        std::fs::write(lock_path_of(&record), "").unwrap();
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: Some("S-1-9-1347-2-1"),
+        };
+        for (name, claimant) in [("1-1-1.pane", pane), ("1-1-2.action", Claimant::GitAction)] {
+            let record = dir.join(name);
+            let held = rendered(claimant, &[home.path().join("repo")]).unwrap();
+            std::fs::write(&record, held).unwrap();
+            std::fs::write(lock_path_of(&record), "").unwrap();
+        }
+        let damaged = dir.join("1-1-3.pane");
+        std::fs::write(&damaged, b"C:\\\xff").unwrap();
+        std::fs::write(lock_path_of(&damaged), "").unwrap();
 
         drop(claim(home.path(), Claimant::GitAction, "repo").unwrap());
+        drop(claim(home.path(), pane, "repo").unwrap());
 
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, [REGISTRY_FILE_NAME]);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_record_of_an_earlier_start_of_the_computer_names_no_program() {
+        let pane = Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: Some("S-1-9-1347-2-1"),
+        };
+        let recorded = rendered(pane, &[PathBuf::from("repo")]).unwrap();
+        let now = this_boot().unwrap();
+        let earlier = recorded.replace(&format!("{BOOT_MARK}{now}"), "boot:earlier");
+
+        assert_eq!(
+            Held::parse(&recorded).into_trace_of_this_boot(),
+            pane.trace()
+        );
+        assert_eq!(Held::parse(&earlier).into_trace_of_this_boot(), None);
     }
 }

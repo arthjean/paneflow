@@ -340,6 +340,15 @@ pub(crate) const FINISHED_RECORD_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
 const INTERRUPTED_RECORD_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+const ENDING_PROGRAMS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn sandboxed_pane_is_open_in(folder: &Path) -> String {
+    format!(
+        "a sandboxed pane is open in {}; close it first",
+        folder.display()
+    )
+}
+
 fn record_max_age_ms(lifecycle: &SessionLifecycle) -> Option<u64> {
     match lifecycle {
         SessionLifecycle::Starting
@@ -901,7 +910,30 @@ impl SessionHost {
     }
 
     pub fn trust_folder(&self, folder: &Path) -> Result<(), HostError> {
+        Self::refuse_while_a_sandboxed_pane_is_open_in(folder, &self.lock_sessions())?;
+        let _no_pane_starts_there = paneflow_home::claim_folders(
+            &self.home,
+            paneflow_home::Claimant::GitAction,
+            &[folder.to_path_buf()],
+            ENDING_PROGRAMS_PATIENCE,
+        )
+        .map_err(|error| {
+            HostError::InvalidRequest(match error {
+                paneflow_home::ClaimError::Held(opened) => sandboxed_pane_is_open_in(&opened),
+                paneflow_home::ClaimError::LeftBehind(left) => left.to_string(),
+                paneflow_home::ClaimError::Io(error) => error.to_string(),
+            })
+        })?;
         let sessions = self.lock_sessions();
+        Self::refuse_while_a_sandboxed_pane_is_open_in(folder, &sessions)?;
+        paneflow_home::trust_sandboxed_folder(&self.home, folder)
+            .map_err(|error| HostError::InvalidRequest(error.to_string()))
+    }
+
+    fn refuse_while_a_sandboxed_pane_is_open_in(
+        folder: &Path,
+        sessions: &BTreeMap<SessionId, SessionRecord>,
+    ) -> Result<(), HostError> {
         for record in sessions.values().filter(|record| record.owns_process()) {
             let launch = record
                 .manifest
@@ -921,14 +953,10 @@ impl SessionHost {
                 .sandbox_folder
                 .is_some_and(|opened| !paneflow_home::folders_overlap(folder, &opened));
             if !elsewhere {
-                return Err(HostError::InvalidRequest(format!(
-                    "a sandboxed pane is open in {}; close it first",
-                    folder.display()
-                )));
+                return Err(HostError::InvalidRequest(sandboxed_pane_is_open_in(folder)));
             }
         }
-        paneflow_home::trust_sandboxed_folder(&self.home, folder)
-            .map_err(|error| HostError::InvalidRequest(error.to_string()))
+        Ok(())
     }
 
     fn adopt_previous_records(&self) {

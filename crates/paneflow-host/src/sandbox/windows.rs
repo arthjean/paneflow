@@ -23,7 +23,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+use windows_sys::Win32::System::JobObjects::{
+    IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+    QueryInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
@@ -230,6 +233,7 @@ pub(super) fn wrap(
             .map(|key| (key.to_string(), temp.display().to_string()))
             .collect(),
         folder: without_verbatim_prefix(workdir.path()),
+        folder_sid: Some(workdir.sid().to_string()),
     })
 }
 
@@ -279,15 +283,34 @@ unsafe extern "system" fn leave_console_events_to_the_shell(_event: u32) -> BOOL
     1
 }
 
+fn is_alone_in_its_innermost_job() -> Result<bool, String> {
+    let mut contained: BOOL = 0;
+    if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut contained) } == 0 {
+        return Err(last_error("cannot read the pane job"));
+    }
+    if contained == 0 {
+        return Ok(false);
+    }
+    let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectBasicAccountingInformation,
+            (&raw mut accounting).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(last_error("cannot read the pane job"));
+    }
+    Ok(accounting.TotalProcesses == 1)
+}
+
 fn wait_until_contained() -> Result<(), String> {
     let started = Instant::now();
     loop {
-        let mut contained: BOOL = 0;
-        if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut contained) } == 0
-        {
-            return Err(last_error("cannot read the pane job"));
-        }
-        if contained != 0 {
+        if is_alone_in_its_innermost_job()? {
             return Ok(());
         }
         if started.elapsed() >= JOB_WAIT {

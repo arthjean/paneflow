@@ -1017,7 +1017,10 @@ fn an_open_sandboxed_pane_stops_every_action_on_the_files_it_can_reach() {
     let checkout = give_a_checkout_to_a_sandbox(&bench, &repo);
     bench.give_to_a_sandbox(&repo);
     let open_a_pane_in = |folder: &Path| {
-        let claimant = paneflow_home::Claimant::SandboxedPane;
+        let claimant = paneflow_home::Claimant::SandboxedPane {
+            session: "s-1",
+            folder_sid: None,
+        };
         let folder = folder.canonicalize().unwrap();
         paneflow_home::claim_folders(&bench.home(), claimant, &[folder], Duration::ZERO).unwrap()
     };
@@ -1634,7 +1637,10 @@ fn assert_a_link_is_seen_in(bench: &Bench, pane: &Path, spelled: &Path) {
     let _root = scoped_root(spelled.join("plain"));
     let open = paneflow_home::claim_folders(
         &bench.home(),
-        SandboxedPane,
+        SandboxedPane {
+            session: "s-1",
+            folder_sid: None,
+        },
         &[pane.canonicalize().unwrap()],
         Duration::ZERO,
     )

@@ -20,8 +20,16 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 path = "junit.xml"
 
 [[profile.default.overrides]]
+filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane)"
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
 filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(a_window_that_starts_after_the_pane_opens_its_endpoint_from_the_host_list) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(fish_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"
 success-output = "immediate"
+
+[[profile.ci.overrides]]
+filter = "test(a_hidden_process_of_a_sandboxed_pane) | test(a_hidden_token_of_a_sandboxed_pane)"
+threads-required = "num-test-threads"
 
 [[profile.ci.overrides]]
 filter = "test(a_symlink_out_of_the_worktree_is_resolved_before_confining) | test(a_fullscreen_window_drops_the_blur_and_gets_it_back_on_leaving) | test(a_window_that_starts_after_the_pane_opens_its_endpoint_from_the_host_list) | test(rasterizes) | test(flag_of_japan_is_a_red_disc_on_white) | test(a_root_owned_xdg_runtime_dir_keeps_ipc_reachable_from_an_external_terminal) | test(a_real_wsl_pane_keeps_its_token_out_of_linux) | test(fish_delivers_the_same_exact_argv) | test(symlink) | test(an_include_that_cannot_be_copied_is_reported_by_the_created_checkout) | test(zsh_runs_the_launcher_once) | test(without_a_handoff_the_first_prompt_runs_nothing_new) | test(a_pre_base_vowel_sign_after_latin_letters_is_shaped_as_it_is_alone) | test(the_windows_french_layout_sends_what_the_azerty_keyboard_of_the_tests_sends)"

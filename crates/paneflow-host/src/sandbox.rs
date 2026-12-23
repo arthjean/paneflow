@@ -35,6 +35,7 @@ pub struct Wrapped {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub folder: PathBuf,
+    pub folder_sid: Option<String>,
 }
 
 impl SandboxPlan {
@@ -120,12 +121,15 @@ impl SandboxPlan {
 
     pub(crate) fn keep_git_actions_out_of(
         &self,
-        folder: &Path,
+        wrapped: &Wrapped,
     ) -> Result<paneflow_home::FolderClaim, String> {
         paneflow_home::claim_folders(
             &self.home,
-            paneflow_home::Claimant::SandboxedPane,
-            &[self.writable_from(folder)],
+            paneflow_home::Claimant::SandboxedPane {
+                session: &self.session,
+                folder_sid: wrapped.folder_sid.as_deref(),
+            },
+            &[self.writable_from(&wrapped.folder)],
             GIT_ACTION_PATIENCE,
         )
         .map_err(|error| match error {
@@ -133,6 +137,9 @@ impl SandboxPlan {
                 "a sandboxed pane cannot start while Paneflow changes files in {}. Try again when it is done",
                 changed.display()
             ),
+            paneflow_home::ClaimError::LeftBehind(left) => {
+                format!("a sandboxed pane cannot start: {left}")
+            }
             paneflow_home::ClaimError::Io(error) => {
                 format!("a sandboxed pane cannot start: {error}")
             }

@@ -139,6 +139,7 @@ fn wrap_with(
         args: wrapped,
         env: Vec::new(),
         folder: plan.cwd.clone(),
+        folder_sid: None,
     })
 }
 

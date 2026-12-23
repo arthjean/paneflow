@@ -653,7 +653,7 @@ pub struct TrustFolderParams {
 method! {
     SandboxTrustFolder {
         name: "sandbox.trust_folder",
-        summary: "Let Paneflow run the Git hooks, filters, and agent settings of a folder a sandboxed pane could write. Refused while a sandboxed pane is open there.",
+        summary: "Let Paneflow run the Git hooks, filters, and agent settings of a folder a sandboxed pane could write. Refused while a sandboxed pane is open there, or while a program it left behind still runs.",
         owner: HOST,
         fallback: NO_FALLBACK,
         gate: Gate::Open,

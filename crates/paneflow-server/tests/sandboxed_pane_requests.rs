@@ -26,6 +26,13 @@ const SWITCHED: &str = "switched to the branch";
 const PROBED: &str = "folders-claude-was-started-for";
 const OUTSIDE_ITS_FOLDER: &str = "the folder this pane has to stay in";
 const TEAM: &str = "sandboxed-team";
+const BEATING_DIR: &str = "PANEFLOW_TEST_BEATING_DIR";
+#[cfg(windows)]
+const HIDDEN: &str = "cannot tell whether a program";
+const LEFT_RUNNING: &str = "that is no longer open still runs";
+const BEAT: &str = "beat";
+const END_THE_BEAT: &str = "end-the-beat";
+const LONGEST_BEATING: Duration = Duration::from_secs(300);
 
 fn shell() -> &'static str {
     if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }
@@ -218,6 +225,178 @@ fn switch_a_branch_as_the_window() {
     }
 }
 
+fn helper_command(helper: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", helper, "--ignored", "--nocapture"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn beat_until_told_to_end() {
+    let Some(dir) = std::env::var_os(BEATING_DIR).map(PathBuf::from) else {
+        return;
+    };
+    let end = Instant::now() + LONGEST_BEATING;
+    for beat in 0_u64.. {
+        if Instant::now() >= end || dir.join(END_THE_BEAT).exists() || !dir.is_dir() {
+            return;
+        }
+        let _ = std::fs::write(dir.join(BEAT), beat.to_string());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+mod disguise {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl, InitializeSecurityDescriptor,
+        SECURITY_DESCRIPTOR, SetKernelObjectSecurity, SetSecurityDescriptorDacl, TOKEN_ALL_ACCESS,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn own_token() -> OwnedHandle {
+        let mut token: HANDLE = null_mut();
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut token) };
+        assert_ne!(opened, 0, "{}", std::io::Error::last_os_error());
+        unsafe { OwnedHandle::from_raw_handle(token) }
+    }
+
+    fn let_nobody_open(object: HANDLE) {
+        let mut acl = [0_u64; 8];
+        let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&acl) as u32;
+        let acl = acl.as_mut_ptr().cast::<ACL>();
+        let descriptor = (&raw mut descriptor).cast();
+        let hidden = unsafe {
+            InitializeAcl(acl, size, ACL_REVISION) != 0
+                && InitializeSecurityDescriptor(descriptor, 1) != 0
+                && SetSecurityDescriptorDacl(descriptor, 1, acl, 0) != 0
+                && SetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, descriptor) != 0
+        };
+        assert!(hidden, "{}", std::io::Error::last_os_error());
+    }
+
+    pub(super) fn hide_this_process() {
+        let_nobody_open(unsafe { GetCurrentProcess() });
+    }
+
+    pub(super) fn hide_the_token_of_this_process() {
+        let_nobody_open(own_token().as_raw_handle());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "helper subprocess"]
+fn beat_from_a_hidden_process() {
+    if std::env::var_os(BEATING_DIR).is_some() {
+        disguise::hide_this_process();
+        beat_until_told_to_end();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "helper subprocess"]
+fn beat_with_a_hidden_token() {
+    if std::env::var_os(BEATING_DIR).is_some() {
+        disguise::hide_the_token_of_this_process();
+        beat_until_told_to_end();
+    }
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn detach_a_beating_program() {
+    if std::env::var_os(BEATING_DIR).is_none() {
+        return;
+    }
+    let mut beating = helper_command(child::name(beat_until_told_to_end));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+        beating.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        beating.process_group(0);
+    }
+    beating.spawn().unwrap().wait().unwrap();
+}
+
+#[test]
+#[ignore = "helper subprocess"]
+fn stay_open() {
+    if std::env::var_os(BEATING_DIR).is_some() {
+        std::thread::sleep(LONGEST_BEATING);
+    }
+}
+
+struct BeatingProgram {
+    dir: tempfile::TempDir,
+}
+
+impl BeatingProgram {
+    fn beat(&self) -> Option<u64> {
+        let beat = std::fs::read_to_string(self.dir.path().join(BEAT)).ok()?;
+        beat.parse().ok()
+    }
+
+    fn still_runs(&self) -> bool {
+        let seen = self.beat();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if self.beat().is_some_and(|beat| Some(beat) != seen) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    fn end(&self) {
+        std::fs::write(self.dir.path().join(END_THE_BEAT), "").unwrap();
+    }
+}
+
+impl Drop for BeatingProgram {
+    fn drop(&mut self) {
+        self.end();
+        while self.still_runs() {}
+    }
+}
+
+#[cfg(windows)]
+struct EscapedProgram {
+    program: BeatingProgram,
+    session: String,
+    launcher: Child,
+    _job: paneflow_peer::PaneJob,
+}
+
+#[cfg(windows)]
+impl EscapedProgram {
+    fn folder(&self) -> &Path {
+        self.program.dir.path()
+    }
+
+    fn end(&mut self) {
+        self.program.end();
+        self.launcher.wait().unwrap();
+    }
+}
+
 struct Bench {
     home: tempfile::TempDir,
     pane_dir: tempfile::TempDir,
@@ -225,9 +404,19 @@ struct Bench {
     _tools: tempfile::TempDir,
     _user: tempfile::TempDir,
     address: String,
+    server: Command,
     child: Child,
     window: Option<Link>,
     round: std::cell::Cell<usize>,
+}
+
+fn started(server: &mut Command, home: &Path) -> (Child, Link) {
+    let child = server.spawn().unwrap();
+    let endpoint = paneflow_home::host_endpoint_path(home);
+    let window = wait_for("the server's answer", || {
+        Link::open_with_channel(&endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
+    });
+    (child, window.0)
 }
 
 impl Bench {
@@ -269,7 +458,8 @@ impl Bench {
         )
         .unwrap();
         let log = outside.path().join("server.log");
-        let child = Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
+        let mut server = Command::new(env!("CARGO_BIN_EXE_paneflow-server"));
+        server
             .arg("--home")
             .arg(home.path())
             .arg("serve")
@@ -279,14 +469,8 @@ impl Bench {
             .env("RUST_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap();
-        let endpoint = paneflow_home::host_endpoint_path(home.path());
-        let window = wait_for("the server's answer", || {
-            Link::open_with_channel(&endpoint, LinkHello::new("app", "sandbox-requests", "0")).ok()
-        })
-        .0;
+            .stderr(std::fs::File::create(&log).unwrap());
+        let (child, window) = started(&mut server, home.path());
         let address = wait_for("the listener's address", || logged_address(&log));
         let bench = Self {
             home,
@@ -295,6 +479,7 @@ impl Bench {
             _tools: tools,
             _user: user,
             address,
+            server,
             child,
             window: Some(window),
             round: std::cell::Cell::new(0),
@@ -305,6 +490,76 @@ impl Bench {
         });
         assert_eq!(status["problems"], json!([]), "{status}");
         bench
+    }
+
+    fn kill_the_server_and_start_it_again(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        self.window.take().unwrap().close();
+        let (child, window) = started(&mut self.server, self.home.path());
+        self.child = child;
+        self.window = Some(window);
+    }
+
+    fn trust(&self, folder: &Path) -> Result<Value, String> {
+        self.try_as_window("sandbox.trust_folder", json!({"folder": real(folder)}))
+    }
+
+    fn open_a_pane_running(&self, helper: &str, sandbox: bool) -> (BeatingProgram, String) {
+        let program = BeatingProgram { dir: temp("pfb") };
+        let created = self.as_window(
+            "session.create",
+            json!({
+                "shell": std::env::current_exe().unwrap(),
+                "args": ["--exact", helper, "--ignored", "--nocapture"],
+                "cwd": program.dir.path(),
+                "env": {BEATING_DIR: text_of(program.dir.path())},
+                "sandbox": sandbox,
+            }),
+        );
+        (program, created["session"].as_str().unwrap().to_string())
+    }
+
+    fn detach_a_program_from_a_pane(&self, sandbox: bool) -> BeatingProgram {
+        let helper = child::name(detach_a_beating_program);
+        let (program, _) = self.open_a_pane_running(helper, sandbox);
+        wait_for("the first beat", || program.beat());
+        program
+    }
+
+    #[cfg(windows)]
+    fn run_a_program_of_a_sandboxed_pane_outside_its_job(
+        &self,
+        helper: &str,
+        keeps_the_pane_sid: bool,
+    ) -> EscapedProgram {
+        let (program, session) = self.open_a_pane_running(child::name(stay_open), true);
+        let inspected = self.as_window("session.inspect", json!({"session": session}));
+        let leader = inspected["process"]["pid"].as_u64().unwrap();
+        let launched = paneflow_host::process::process_argv(leader as u32).unwrap();
+        let mut elsewhere = Command::new(&launched[0]);
+        elsewhere
+            .args(launched[1..].iter().map(|argument| {
+                if argument == child::name(stay_open) {
+                    helper
+                } else if *argument == session && !keeps_the_pane_sid {
+                    "another-session"
+                } else {
+                    argument
+                }
+            }))
+            .env(BEATING_DIR, program.dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        let launcher = elsewhere.spawn().unwrap();
+        let job = paneflow_peer::PaneJob::contain(launcher.id(), None).unwrap();
+        wait_for("the first beat", || program.beat());
+        EscapedProgram {
+            program,
+            session,
+            launcher,
+            _job: job,
+        }
     }
 
     fn try_as_window(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -607,6 +862,118 @@ fn only_the_window_trusts_a_folder_and_only_once_no_sandboxed_pane_is_open_there
     });
     assert_eq!(answer["trusted"], true);
     assert!(!bench.folders_opened_to_sandboxes().contains(&folder));
+}
+
+#[test]
+fn a_folder_is_trusted_after_a_crash_only_once_the_programs_of_its_sandboxed_pane_ended() {
+    let mut bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let sandboxed = bench.detach_a_program_from_a_pane(true);
+    let ordinary = bench.detach_a_program_from_a_pane(false);
+
+    bench.kill_the_server_and_start_it_again();
+
+    if cfg!(target_os = "macos") {
+        let answer = bench.trust(sandboxed.dir.path());
+        assert!(sandboxed.still_runs(), "{answer:?}");
+        let refused = answer.unwrap_err();
+        assert!(refused.contains(LEFT_RUNNING), "{refused}");
+        sandboxed.end();
+    }
+    wait_for("the trust of the folder", || {
+        bench.trust(sandboxed.dir.path()).ok()
+    });
+    assert!(
+        !sandboxed.still_runs(),
+        "the folder is trusted while a program of its sandboxed pane still runs there"
+    );
+    assert!(
+        ordinary.still_runs(),
+        "a program detached from an ordinary pane outlives the server, as before"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_a_crash_cannot_end_keeps_the_folder_of_its_sandboxed_pane_closed_until_it_ends() {
+    let mut bench = Bench::open();
+    let beat = child::name(beat_until_told_to_end);
+    let mut escaped = bench.run_a_program_of_a_sandboxed_pane_outside_its_job(beat, true);
+    let folder = &escaped.folder().to_path_buf();
+    git(folder, &["init", "-q", "-b", "main"]);
+    git(folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(folder, &["branch", "other"]);
+
+    bench.kill_the_server_and_start_it_again();
+
+    let trusted = bench.trust(folder);
+    let switched = bench.switch_to_the_other_branch(folder);
+    assert!(escaped.program.still_runs(), "{trusted:?} {switched}");
+    let refused = trusted.unwrap_err();
+    for refused in [&refused, &switched] {
+        assert!(refused.contains(LEFT_RUNNING), "{refused}");
+    }
+
+    escaped.end();
+    wait_for("the trust of the folder", || bench.trust(folder).ok());
+    let switched = bench.switch_to_the_other_branch(folder);
+    assert!(switched.contains(SWITCHED), "{switched}");
+}
+
+#[cfg(windows)]
+fn the_folder_stays_closed_after_the_normal_end_of_the_pane(
+    helper: &str,
+    keeps_the_pane_sid: bool,
+    reason: &str,
+) {
+    let bench = Bench::open();
+    let mut escaped =
+        bench.run_a_program_of_a_sandboxed_pane_outside_its_job(helper, keeps_the_pane_sid);
+
+    bench.end(&escaped.session);
+
+    let trusted = bench.trust(escaped.folder());
+    assert!(escaped.program.still_runs(), "{helper}: {trusted:?}");
+    let refused = trusted.expect_err(helper);
+    assert!(refused.contains(reason), "{helper}: {refused}");
+    let program = std::env::current_exe().unwrap();
+    let program = program.file_name().unwrap().to_str().unwrap();
+    assert!(refused.contains(program), "{helper}: {refused}");
+
+    escaped.end();
+    wait_for("the trust of the folder", || {
+        bench.trust(escaped.folder()).ok()
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_outlives_the_normal_end_of_its_sandboxed_pane_keeps_the_folder_closed() {
+    let helper = child::name(beat_until_told_to_end);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, LEFT_RUNNING);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_carries_only_the_sid_of_the_folder_keeps_it_closed() {
+    let helper = child::name(beat_until_told_to_end);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, false, LEFT_RUNNING);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hidden_process_of_a_sandboxed_pane_keeps_the_folder_closed() {
+    let helper = child::name(beat_from_a_hidden_process);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hidden_token_of_a_sandboxed_pane_keeps_the_folder_closed() {
+    let helper = child::name(beat_with_a_hidden_token);
+    the_folder_stays_closed_after_the_normal_end_of_the_pane(helper, true, HIDDEN);
 }
 
 #[test]

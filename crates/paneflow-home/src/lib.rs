@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 
 mod claims;
 mod endpoint;
+mod left_behind;
 mod pane;
 mod places;
 mod read;
@@ -18,6 +19,7 @@ pub use endpoint::{
     server_endpoint_from_url, server_url,
 };
 
+pub use left_behind::{LeftBehind, Program};
 pub use pane::{
     PANE_CONTEXT_ENV, PANE_HOST_ENDPOINT_ENV, PANES_DIR_NAME, SANDBOX_SID_PREFIX,
     folder_sandbox_sid, is_pane_session_name, pane_dir_in, pane_endpoint_for_current_home,

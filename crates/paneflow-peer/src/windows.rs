@@ -16,10 +16,11 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
-    QueryInformationJobObject, SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
+    SetInformationJobObject,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
@@ -257,6 +258,23 @@ fn wide_nul(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = flags;
+    let limited = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if limited == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct PaneJob {
     job: OwnedHandle,
@@ -265,6 +283,18 @@ pub struct PaneJob {
 
 impl PaneJob {
     pub fn contain(pid: u32, name: Option<&str>) -> io::Result<Self> {
+        Self::limited(pid, name, 0)
+    }
+
+    pub fn contain_until_this_process_ends(pid: u32) -> io::Result<Self> {
+        Self::limited(pid, None, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    pub fn let_programs_outlive_this_process(&self) -> io::Result<()> {
+        limit(&self.job, 0)
+    }
+
+    fn limited(pid: u32, name: Option<&str>, limits: JOB_OBJECT_LIMIT) -> io::Result<Self> {
         let name = name.map(wide_nul);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr());
         let job = unsafe { CreateJobObjectW(std::ptr::null(), name_ptr) };
@@ -272,18 +302,7 @@ impl PaneJob {
             return Err(io::Error::last_os_error());
         }
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
-        let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        let limited = unsafe {
-            SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        };
-        if limited == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        limit(&job, limits)?;
         let changes = JobChanges::of_empty_job(job.as_handle()).map_err(|error| error.to_string());
         let process = open_process(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
@@ -812,6 +831,28 @@ mod tests {
             counts = job.process_counts().unwrap();
         }
         assert_eq!(counts, (1, 0), "the job releases its exited process");
+    }
+
+    #[test]
+    fn a_job_ends_its_programs_with_its_last_handle_only_until_it_lets_them_go() {
+        let mut ended = sleeper();
+        drop(PaneJob::contain_until_this_process_ends(ended.0.id()).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while ended.0.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the program goes on");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let mut freed = sleeper();
+        let job = PaneJob::contain_until_this_process_ends(freed.0.id()).unwrap();
+        job.let_programs_outlive_this_process().unwrap();
+        drop(job);
+        let mut ordinary = sleeper();
+        drop(PaneJob::contain(ordinary.0.id(), None).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for kept in [&mut freed, &mut ordinary] {
+            assert!(kept.0.try_wait().unwrap().is_none());
+        }
     }
 
     #[test]

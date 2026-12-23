@@ -364,6 +364,7 @@ fn not_claimed(error: ClaimError) -> String {
             "a sandboxed pane is open in {}, and it could make Git change files elsewhere. Close that pane, then try again",
             shown(&folder)
         ),
+        ClaimError::LeftBehind(left) => format!("{SANDBOX_REACHES_IT}, and {left}"),
         ClaimError::Io(error) => format!(
             "{SANDBOX_REACHES_IT}, and Paneflow cannot tell whether one is open there: {error}"
         ),

@@ -41,13 +41,14 @@ impl PaneContainment {
         pid: u32,
         session: Option<&paneflow_config::schema::SessionId>,
         generation: paneflow_config::schema::SessionGeneration,
+        sandboxed: bool,
     ) -> Self {
         if pid == 0 {
             return Self::default();
         }
         #[cfg(unix)]
         {
-            let _ = (session, generation);
+            let _ = (session, generation, sandboxed);
             Self {
                 process_session: paneflow_peer::process_session(pid),
             }
@@ -56,7 +57,12 @@ impl PaneContainment {
         {
             let name = session
                 .map(|session| paneflow_peer::pane_job_name(session.as_str(), generation.get()));
-            let job = match paneflow_peer::PaneJob::contain(pid, name.as_deref()) {
+            let contained = if sandboxed {
+                paneflow_peer::PaneJob::contain_until_this_process_ends(pid)
+            } else {
+                paneflow_peer::PaneJob::contain(pid, name.as_deref())
+            };
+            let job = match contained {
                 Ok(job) => Some(std::sync::Arc::new(job)),
                 Err(error) => {
                     if !JOB_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -74,7 +80,7 @@ impl PaneContainment {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = (session, generation);
+            let _ = (session, generation, sandboxed);
             Self::default()
         }
     }
@@ -740,7 +746,8 @@ mod tests {
             PaneContainment::of(
                 u32::MAX - 3,
                 None,
-                paneflow_config::schema::SessionGeneration::FIRST
+                paneflow_config::schema::SessionGeneration::FIRST,
+                false
             )
             .job
             .is_none()
@@ -750,7 +757,8 @@ mod tests {
             PaneContainment::of(
                 u32::MAX - 3,
                 None,
-                paneflow_config::schema::SessionGeneration::FIRST
+                paneflow_config::schema::SessionGeneration::FIRST,
+                false
             )
             .job
             .is_none()

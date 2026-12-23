@@ -725,3 +725,27 @@ fn a_sandboxed_windows_pane_whose_token_cannot_be_made_fails_its_launch_with_the
         .count();
     assert_eq!(live, 0, "no shell runs without the restricted token");
 }
+
+#[test]
+fn the_sandbox_helper_starts_nothing_in_a_job_it_shares_with_another_program() {
+    let folder = paneflow_home::folder_sandbox_sid(b"folder");
+    let mut server = Command::new("cmd.exe")
+        .args(["/d", "/c", "set", "/p", "go=", "&"])
+        .args([env!("CARGO_BIN_EXE_paneflow-server"), "sandbox-exec"])
+        .args(["--session", "s-1", "--folder-sid", &folder, "--"])
+        .args(["cmd.exe", "/d", "/c", "echo", "started"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _shared = paneflow_peer::PaneJob::contain(server.id(), None).unwrap();
+    std::io::Write::write_all(&mut server.stdin.take().unwrap(), b"\r\n").unwrap();
+
+    let refused = server.wait_with_output().unwrap();
+
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("never contained"), "{refused:?}");
+    assert_eq!(refused.status.code(), Some(126), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+}
