@@ -4828,6 +4828,8 @@ fn test_sandbox_sid(_user: &BTreeMap<String, String>) -> Option<&String> {
 }
 
 #[cfg(test)]
+mod detached_tests;
+#[cfg(test)]
 mod launch_caller_tests;
 #[cfg(all(test, unix))]
 mod resume_launch_tests;

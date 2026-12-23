@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::io;
 #[cfg(windows)]
 use std::time::Duration;
+use std::time::Instant;
+
+const DISCOVERY_PASSES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessIdentity {
@@ -148,9 +151,34 @@ pub(crate) fn list_system_processes() -> io::Result<SystemEntries> {
     windows_process_entries_named()
 }
 
+#[derive(Default)]
+struct Quiet {
+    since: Option<Instant>,
+    proven: bool,
+}
+
+impl Quiet {
+    fn observe(&mut self, running: usize) {
+        if running == 0 {
+            self.since.get_or_insert_with(Instant::now);
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    fn listed(&mut self, taken_at: Instant, found_more: bool) {
+        if found_more {
+            *self = Self::default();
+        } else {
+            self.proven = self.since.is_some_and(|since| since <= taken_at);
+        }
+    }
+}
+
 #[cfg(unix)]
 pub(crate) struct UnixProcessTreeOwner {
     root: ProcessIdentity,
+    quiet: Quiet,
     group: Option<i32>,
     descendants: Vec<ProcessIdentity>,
     snapshot_failed: bool,
@@ -255,6 +283,7 @@ impl UnixProcessTreeOwner {
     pub(crate) fn new(root: ProcessIdentity) -> Self {
         Self {
             root,
+            quiet: Quiet::default(),
             group: verified_process_group(root.pid),
             descendants: Vec::new(),
             snapshot_failed: false,
@@ -272,14 +301,18 @@ impl UnixProcessTreeOwner {
     }
 
     pub(crate) fn discover(&mut self) {
-        if !self.root_is_identified() {
-            self.snapshot_failed = true;
-            return;
+        for _ in 0..DISCOVERY_PASSES {
+            self.unresolved();
+            let taken_at = Instant::now();
+            self.discover_from(taken_at, &unix_process_entries());
+            if self.unresolved() > 0 || self.settled() {
+                return;
+            }
         }
-        self.discover_from(&unix_process_entries());
     }
 
-    pub(crate) fn discover_from(&mut self, listing: &io::Result<SystemEntries>) {
+    pub(crate) fn discover_from(&mut self, taken_at: Instant, listing: &io::Result<SystemEntries>) {
+        self.quiet.proven = false;
         if !self.root_is_identified() {
             self.snapshot_failed = true;
             return;
@@ -292,6 +325,7 @@ impl UnixProcessTreeOwner {
             }
         };
         self.snapshot_failed = false;
+        let known = self.descendants.len();
         let root_retained = self.root.started_at.is_some()
             && process_start_time(self.root.pid) == self.root.started_at;
         let group_retained = root_retained
@@ -330,15 +364,17 @@ impl UnixProcessTreeOwner {
         {
             self.group = None;
         }
+        self.quiet.listed(taken_at, self.descendants.len() > known);
     }
 
-    pub(crate) fn snapshot_failed(&self) -> bool {
-        self.snapshot_failed
+    pub(crate) fn settled(&self) -> bool {
+        self.quiet.proven
     }
 
     pub(crate) fn unresolved(&mut self) -> usize {
         self.descendants
             .retain(|identity| identity.verify() != ProcessVerdict::Gone);
+        self.quiet.observe(self.descendants.len());
         self.descendants.len() + usize::from(self.snapshot_failed)
     }
 
@@ -600,6 +636,7 @@ fn windows_wait_timeout_ms(remaining: Duration) -> Option<u32> {
 struct WindowsTerminationHandle {
     identity: ProcessIdentity,
     handle: std::os::windows::io::OwnedHandle,
+    seen_ended_at: Option<Instant>,
 }
 
 #[cfg(windows)]
@@ -620,7 +657,11 @@ impl WindowsTerminationHandle {
             return Err(io::Error::last_os_error());
         }
         let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) };
-        let process = Self { identity, handle };
+        let process = Self {
+            identity,
+            handle,
+            seen_ended_at: None,
+        };
         if process.started_at() != identity.started_at || identity.started_at.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -673,6 +714,7 @@ impl WindowsTerminationHandle {
 #[cfg(windows)]
 pub(crate) struct WindowsProcessTreeOwner {
     root: ProcessIdentity,
+    quiet: Quiet,
     handles: Vec<WindowsTerminationHandle>,
     unresolved: Vec<ProcessIdentity>,
     snapshot_failed: bool,
@@ -686,6 +728,7 @@ impl WindowsProcessTreeOwner {
     pub(crate) fn new(root: ProcessIdentity) -> Self {
         let mut owner = Self {
             root,
+            quiet: Quiet::default(),
             handles: Vec::new(),
             unresolved: Vec::new(),
             snapshot_failed: false,
@@ -729,9 +772,13 @@ impl WindowsProcessTreeOwner {
     }
 
     pub(crate) fn discover(&mut self) {
-        match windows_process_entries() {
-            Ok(entries) => self.discover_in(&entries),
-            Err(_) => self.snapshot_failed = true,
+        for _ in 0..DISCOVERY_PASSES {
+            self.unresolved();
+            let taken_at = Instant::now();
+            self.discover_from(taken_at, &list_system_processes());
+            if self.unresolved() > 0 || self.settled() {
+                return;
+            }
         }
     }
 
@@ -743,17 +790,34 @@ impl WindowsProcessTreeOwner {
             .count()
     }
 
-    pub(crate) fn discover_from(&mut self, listing: &io::Result<SystemEntries>) {
+    pub(crate) fn discover_from(&mut self, taken_at: Instant, listing: &io::Result<SystemEntries>) {
+        self.quiet.proven = false;
         match listing {
             Ok(entries) => {
                 let links: Vec<(u32, u32)> = entries
                     .iter()
                     .map(|entry| (entry.pid, entry.parent_pid))
                     .collect();
+                let known = self.handles.len() + self.unresolved.len();
                 self.discover_in(&links);
+                if self.snapshot_failed {
+                    return;
+                }
+                let found_more = self.handles.len() + self.unresolved.len() > known;
+                self.quiet.listed(taken_at, found_more);
+                let root = self.root;
+                self.handles.retain(|process| {
+                    process.identity == root
+                        || process.seen_ended_at.is_none_or(|ended| ended > taken_at)
+                        || links.iter().any(|(pid, _)| *pid == process.identity.pid)
+                });
             }
             Err(_) => self.snapshot_failed = true,
         }
+    }
+
+    pub(crate) fn settled(&self) -> bool {
+        self.quiet.proven
     }
 
     fn discover_in(&mut self, entries: &[(u32, u32)]) {
@@ -821,19 +885,22 @@ impl WindowsProcessTreeOwner {
         }
     }
 
-    pub(crate) fn snapshot_failed(&self) -> bool {
-        self.snapshot_failed
-    }
-
     pub(crate) fn unresolved(&mut self) -> usize {
         self.unresolved
             .retain(|identity| identity.verify() != ProcessVerdict::Gone);
-        self.handles
-            .iter()
-            .filter(|process| process.identity != self.root && !process.exited())
-            .count()
-            + self.unresolved.len()
-            + usize::from(self.snapshot_failed)
+        let mut running = self.unresolved.len();
+        for process in &mut self.handles {
+            if process.identity == self.root || process.seen_ended_at.is_some() {
+                continue;
+            }
+            if process.exited() {
+                process.seen_ended_at = Some(Instant::now());
+            } else {
+                running += 1;
+            }
+        }
+        self.quiet.observe(running);
+        running + usize::from(self.snapshot_failed)
     }
 
     pub(crate) fn terminate(
@@ -1302,16 +1369,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_listing_taken_before_the_last_known_program_ended_does_not_prove_the_session_empty() {
+        #[cfg(unix)]
+        type Owner = UnixProcessTreeOwner;
+        #[cfg(windows)]
+        type Owner = WindowsProcessTreeOwner;
+        let mut owner = Owner::new(ProcessIdentity::capture(std::process::id()));
+        let earlier = Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(owner.unresolved(), 0);
+        owner.discover_from(earlier, &Ok(SystemEntries::new()));
+        assert!(
+            !owner.settled(),
+            "a program could have started after this listing"
+        );
+        owner.discover_from(Instant::now(), &Ok(SystemEntries::new()));
+        assert!(owner.settled());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_whose_parent_pid_was_reused_after_the_launcher_ended_is_not_counted() {
+        let root = ProcessIdentity::capture(std::process::id());
+        let mut launcher = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "exit"])
+            .spawn()
+            .unwrap();
+        let mut owner = WindowsProcessTreeOwner::new(root);
+        owner.retain(ProcessIdentity::capture(launcher.id()));
+        launcher.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut foreign = std::process::Command::new("cmd.exe")
+            .args(["/D", "/Q", "/C", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        owner.unresolved();
+        owner.discover_from(
+            Instant::now(),
+            &Ok(vec![WindowsProcessEntry {
+                pid: foreign.id(),
+                parent_pid: launcher.id(),
+                name: "cmd.exe".into(),
+            }]),
+        );
+        let counted = owner.unresolved();
+        foreign.kill().unwrap();
+        foreign.wait().unwrap();
+        assert_eq!(counted, 0);
+        assert!(owner.settled());
+        assert_eq!(owner.tracked(), 0, "an ended launcher is not kept forever");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_failed_shared_listing_marks_the_snapshot_failed_until_a_good_one_arrives() {
         let mut owner = UnixProcessTreeOwner::new(ProcessIdentity::capture(std::process::id()));
-        owner.discover_from(&Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "/proc is unreadable",
-        )));
+        owner.discover_from(
+            Instant::now(),
+            &Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "/proc is unreadable",
+            )),
+        );
         assert_eq!(owner.unresolved(), 1, "a failed listing stays unresolved");
-        owner.discover_from(&list_system_processes());
+        owner.discover_from(Instant::now(), &list_system_processes());
         let unresolved = owner.unresolved();
         assert_eq!(
             unresolved,
@@ -1353,7 +1477,7 @@ mod tests {
             started_at: newcomer_identity.started_at.map(|time| time - 1),
         };
         let mut owner = UnixProcessTreeOwner::new(root_identity);
-        owner.discover_from(&Ok(vec![(departed, root.id(), 0)]));
+        owner.discover_from(Instant::now(), &Ok(vec![(departed, root.id(), 0)]));
         assert_eq!(
             owner.tracked(),
             1,

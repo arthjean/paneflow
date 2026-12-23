@@ -1012,11 +1012,75 @@ fn a_refused_restart_leaves_the_layout_as_it_was() {
 }
 
 #[cfg(windows)]
+struct LeftRunning(paneflow_host::process::ProcessIdentity);
+
+#[cfg(windows)]
+impl LeftRunning {
+    fn named_in(file: &Path) -> Self {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let named = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            if let Some(pid) = named {
+                return Self(paneflow_host::process::ProcessIdentity::capture(pid));
+            }
+            assert!(Instant::now() < deadline, "{} never came", file.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_until_gone(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.0.is_provably_live() {
+            assert!(Instant::now() < deadline, "{:?} still runs", self.0);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LeftRunning {
+    fn drop(&mut self) {
+        if self.0.is_provably_live() {
+            let _ = paneflow_host::process::terminate_windows_process_tree(
+                self.0.pid,
+                Instant::now() + PATIENCE,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn a_surface_keeps_a_session_whose_processes_may_still_run() {
     let stage = Stage::open();
     let session = SessionId::new();
     let worker = stage.worker();
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::write(
+        at("launcher.ps1"),
+        "function Name-Process($id, $file) {\r\n\
+             Set-Content \"$PSScriptRoot\\$file.part\" $id\r\n\
+             Move-Item \"$PSScriptRoot\\$file.part\" \"$PSScriptRoot\\$file\"\r\n\
+         }\r\n\
+         Name-Process $PID 'launcher'\r\n\
+         $tries = 0\r\n\
+         while (-not (Test-Path \"$PSScriptRoot\\go\")) {\r\n\
+             if (++$tries -gt 2400) { exit }\r\n\
+             Start-Sleep -Milliseconds 50\r\n\
+         }\r\n\
+         $program = Start-Process ping -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru\r\n\
+         Name-Process $program.Id 'program'\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        at("shell.ps1"),
+        "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList \
+         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', \"`\"$PSScriptRoot\\launcher.ps1`\"\"\r\n",
+    )
+    .unwrap();
     worker
         .layout
         .start_in_surface(
@@ -1024,9 +1088,12 @@ fn a_surface_keeps_a_session_whose_processes_may_still_run() {
             &session,
             &mut || {
                 worker.core.host().create(CreateSession {
-                    args: ["/D", "/C", "start /b ping -n 300 127.0.0.1 >nul"]
+                    shell: Some("powershell.exe".into()),
+                    args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
                         .map(str::to_string)
-                        .to_vec(),
+                        .into_iter()
+                        .chain([at("shell.ps1").display().to_string()])
+                        .collect(),
                     ..shell_in(&stage, &session)
                 })
             },
@@ -1034,6 +1101,7 @@ fn a_surface_keeps_a_session_whose_processes_may_still_run() {
         )
         .unwrap();
     let mut host = stage.host();
+    let launcher = LeftRunning::named_in(&at("launcher"));
     let deadline = Instant::now() + PATIENCE;
     loop {
         let known = host.inspect(&session).unwrap();
@@ -1043,6 +1111,19 @@ fn a_surface_keeps_a_session_whose_processes_may_still_run() {
         assert!(Instant::now() < deadline, "the shell left no process");
         std::thread::sleep(Duration::from_millis(50));
     }
+    std::fs::write(at("go"), "").unwrap();
+    let program = LeftRunning::named_in(&at("program"));
+    launcher.wait_until_gone();
+    let watched_until = Instant::now() + TIME_TO_OVERTAKE * 8;
+    while Instant::now() < watched_until {
+        let known = host.inspect(&session).unwrap();
+        assert!(program.0.is_provably_live());
+        assert!(
+            known.descendants_unresolved > 0,
+            "the program the survivor started still runs: {known:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let refused = replace(&stage, &SessionId::new(), || {});
     assert!(
         matches!(&refused, Err(HostError::SurfaceTaken { session: shown, .. }) if *shown == session),
@@ -1050,5 +1131,10 @@ fn a_surface_keeps_a_session_whose_processes_may_still_run() {
     );
     let shown = layout(&mut stage.client());
     assert_eq!(session_of(&shown, SURFACE), session.to_string());
-    assert!(host.inspect(&session).unwrap().descendants_unresolved > 0);
+    assert!(program.0.is_provably_live());
+    host.stop(&session, None).unwrap();
+    assert!(
+        !program.0.is_provably_live(),
+        "the program ends with its session"
+    );
 }

@@ -2471,12 +2471,20 @@ fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
         HostTimings::default(),
     )
     .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("shell.ps1"),
+        "$program = Start-Process ping -ArgumentList '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru\r\n\
+         Set-Content \"$PSScriptRoot\\program\" $program.Id\r\n",
+    )
+    .unwrap();
     let mut request = shell_request(80, 24);
-    request.args = vec![
-        "/D".to_string(),
-        "/C".to_string(),
-        "start /b ping -n 30 127.0.0.1 >nul".to_string(),
-    ];
+    request.shell = Some("powershell.exe".to_string());
+    request.args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+        .map(str::to_string)
+        .into_iter()
+        .chain([folder.path().join("shell.ps1").display().to_string()])
+        .collect();
     let session = host.create(request).unwrap().manifest.session;
     let orphaned = wait_until(Duration::from_secs(10), || {
         host.inspect(&session).is_ok_and(|summary| {
@@ -2492,14 +2500,29 @@ fn a_descendant_left_running_by_an_exited_shell_is_stopped_at_quit() {
         "the shell exited and left its descendant running: {:?}",
         host.inspect(&session)
     );
-    let stopped = host.stop(&session, None);
+    let program = crate::process::ProcessIdentity::capture(
+        std::fs::read_to_string(folder.path().join("program"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+    );
+    let lived = program.is_provably_live();
     let shutdown = host.request_shutdown(true);
+    let ended = !program.is_provably_live();
+    if !ended {
+        crate::process::terminate_windows_process_tree(
+            program.pid,
+            Instant::now() + Duration::from_secs(10),
+        );
+    }
+    assert!(lived, "the program outlives the shell");
     assert!(
-        stopped
-            .as_ref()
-            .is_ok_and(|summary| !summary.owns_process())
-            && shutdown.is_ok(),
-        "the quit stops the descendant: stop {stopped:?}, shutdown {shutdown:?}"
+        ended
+            && shutdown
+                .as_ref()
+                .is_ok_and(|report| report.unresolved.is_empty()),
+        "the quit stops the descendant: shutdown {shutdown:?}"
     );
 }
 

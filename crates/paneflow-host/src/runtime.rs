@@ -2156,11 +2156,16 @@ impl Session {
         };
         self.listing_check_at = None;
         if self.exit.is_none() {
-            self.process_tree.discover_from(&listing.entries);
+            self.process_tree
+                .discover_from(listing.taken_at, &listing.entries);
             #[cfg(test)]
             self.shared
                 .tracked_descendants
                 .store(self.process_tree.tracked(), Ordering::Release);
+        } else if self.descendants_unresolved > 0 || !self.exit_published {
+            self.process_tree
+                .discover_from(listing.taken_at, &listing.entries);
+            self.settle_descendants();
         }
     }
 
@@ -2197,10 +2202,16 @@ impl Session {
         if self.exit.is_none() {
             return;
         }
-        let before = self.descendants_unresolved;
-        if self.process_tree.snapshot_failed() {
+        if self.process_tree.unresolved() > 0 {
+            self.request_listing(Instant::now() + LISTING_INTERVAL / 2);
+        } else {
             self.process_tree.discover();
+            self.settle_descendants();
         }
+    }
+
+    fn settle_descendants(&mut self) {
+        let before = self.descendants_unresolved;
         self.refresh_descendants();
         if self.descendants_unresolved == 0 {
             if before > 0 || !self.exit_published {
@@ -2212,7 +2223,11 @@ impl Session {
     }
 
     fn refresh_descendants(&mut self) {
-        self.descendants_unresolved = self.process_tree.unresolved();
+        let running = self.process_tree.unresolved();
+        let may_hide_a_late_program = running == 0
+            && !self.process_tree.settled()
+            && (self.exit.is_some() || self.process_tree.root_is_gone());
+        self.descendants_unresolved = running + usize::from(may_hide_a_late_program);
         self.shared
             .descendants_unresolved
             .store(self.descendants_unresolved, Ordering::Release);
@@ -2398,6 +2413,15 @@ impl Session {
         if self.exit.is_none() && self.waiter_failed {
             self.reconcile_unobserved_exit();
         }
+        if (self.exit.is_some() || self.unobserved_exit)
+            && self.process_tree.unresolved() == 0
+            && !self.process_tree.settled()
+        {
+            self.process_tree.discover();
+            if self.process_tree.unresolved() > 0 {
+                self.signal_tree(false, deadline);
+            }
+        }
         self.refresh_descendants();
         let confirmed = self.exit.is_some() && self.descendants_unresolved == 0;
         if confirmed {
@@ -2422,6 +2446,9 @@ impl Session {
 
     fn reconcile_unobserved_exit(&mut self) {
         if self.shared.unverified().is_some() && self.process_tree.root_is_gone() {
+            if !self.unobserved_exit {
+                self.process_tree.discover();
+            }
             self.unobserved_exit = true;
             self.mark_unverified(format!("{EXIT_UNOBSERVED}; the process is gone"));
         }
@@ -3249,6 +3276,54 @@ mod tests {
         let report = runtime.stop().expect("stop answers");
         assert_eq!(report.descendants_unresolved, 0, "{report:?}");
         assert!(report.unverified.is_none(), "{report:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_program_a_survivor_starts_after_the_shell_ended_is_counted_until_the_stop_ends_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path().display();
+        let mut spec = echo_shell_spec(80, 24);
+        spec.args = vec![
+            "-c".into(),
+            format!(
+                "trap '' HUP; set -m; \
+                 (n=0; while [ ! -e '{at}/go' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; \
+                 sleep 60 & echo $! > '{at}/program.part'; mv '{at}/program.part' '{at}/program'; sleep 4) & \
+                 exit 0"
+            ),
+        ];
+        let runtime = SessionRuntime::spawn(spec, SessionGeneration::FIRST, Arc::new(|_| {}))
+            .expect("shell spawns");
+        assert!(wait_until(Duration::from_secs(10), || runtime
+            .exit()
+            .is_some()));
+        assert!(
+            runtime.descendants_unresolved() > 0,
+            "the launcher is counted"
+        );
+        std::fs::write(folder.path().join("go"), "").unwrap();
+        let named = folder.path().join("program");
+        assert!(wait_until(Duration::from_secs(10), || named.exists()));
+        let pid = std::fs::read_to_string(&named)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let program = ProcessIdentity::capture(pid);
+        let forgotten = wait_until(Duration::from_secs(8), || {
+            runtime.descendants_unresolved() == 0
+        });
+        let lived = program.is_provably_live();
+        let report = runtime.stop().expect("stop answers");
+        let ended = !program.is_provably_live();
+        if !ended {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        assert!(lived, "the program outlives its launcher");
+        assert!(!forgotten, "the program still runs and stays counted");
+        assert!(ended, "the program ends with its session: {report:?}");
+        assert_eq!(report.descendants_unresolved, 0, "{report:?}");
     }
 
     #[cfg(unix)]
