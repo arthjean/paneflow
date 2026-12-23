@@ -715,3 +715,105 @@ fn a_script_the_window_runs_is_refused_holding_unsaved_tabs_because_it_has_no_co
     );
     worker.stop();
 }
+
+fn rule_names(home: &Path) -> Vec<String> {
+    paneflow_host::resume_rules::ResumeConfig::load(home)
+        .rules
+        .rules
+        .into_iter()
+        .map(|rule| rule.name)
+        .filter(|name| name.starts_with("lua-"))
+        .collect()
+}
+
+#[test]
+fn resume_rules_set_in_init_lua_apply_under_paneflow_json_until_the_file_goes_away() {
+    let home = tempfile::tempdir().unwrap();
+    write_init(
+        home.path(),
+        "local rules = 'terminal.program_resume.rules.'\n\
+         paneflow.set(rules .. 'lua-tail', { detect = true, command = { 'tail', '-f', paneflow.match.any } })\n\
+         paneflow.set(rules .. 'lua-top', { command = { 'top' } })",
+    );
+    std::fs::write(
+        home.path().join("paneflow.json"),
+        json!({"terminal": {"program_resume": {"rules": {"lua-top": false}}}}).to_string(),
+    )
+    .unwrap();
+    let worker = open_settling(home.path());
+    let status = loaded(home.path());
+    assert_eq!(status["problems"], json!([]), "{status}");
+    assert_eq!(rule_names(home.path()), ["lua-tail"]);
+
+    write_init(home.path(), "paneflow.set(");
+    status_until(home.path(), |status| status["ok"] == false);
+    assert_eq!(
+        rule_names(home.path()),
+        ["lua-tail"],
+        "a broken edit keeps the previous rules"
+    );
+
+    write_init(
+        home.path(),
+        "paneflow.set('terminal.program_resume.rules', {\n\
+           ['lua-bad'] = { command = 'not a list' } })",
+    );
+    let status = status_until(home.path(), |status| {
+        status["ok"] == true && status["problems"] != json!([])
+    });
+    let problem = &status["problems"][0];
+    assert_eq!(problem["severity"], "warning", "{status}");
+    assert_eq!(problem["file"], "init.lua", "{status}");
+    assert_eq!(problem["line"], 1, "{status}");
+    assert!(
+        problem["message"].as_str().unwrap().contains("lua-bad"),
+        "{status}"
+    );
+    assert!(rule_names(home.path()).is_empty());
+
+    std::fs::remove_file(paneflow_home::init_lua_path_in(home.path())).unwrap();
+    status_until(home.path(), |status| status["found"] == false);
+    assert!(!home.path().join("init-settings.json").exists());
+    worker.stop();
+}
+
+#[test]
+fn an_action_runs_a_program_in_a_hidden_session_of_the_server() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cwd_lua = cwd.path().display().to_string().replace('\\', "\\\\");
+    let program = if cfg!(windows) {
+        "'cmd', '/D', '/C', 'echo %LUA_MARK%& cd& exit 3'"
+    } else {
+        "'/bin/sh', '-c', 'echo $LUA_MARK; pwd; exit 3'"
+    };
+    write_init(
+        home.path(),
+        &format!(
+            "paneflow.action{{ name = 'probe', title = 'Probe', run = function()\n\
+               local listed, message = paneflow.call('session.list')\n\
+               assert(listed == nil and message:find('Method not found', 1, true))\n\
+               return assert(paneflow.exec.session({{ {program} }}, {{ cwd = '{cwd_lua}', env = {{ LUA_MARK = 'marked' }}, timeout = 60 }}))\n\
+             end }}"
+        ),
+    );
+    let worker = common::open_starting_terminals(home.path());
+    let status = loaded(home.path());
+    assert_eq!(status["ok"], true, "{status}");
+    let invoked = call(
+        home.path(),
+        "action.invoke",
+        json!({"name": "probe", "ctx": {"origin": "cli"}}),
+    )
+    .unwrap();
+    let result = &invoked["result"];
+    assert_eq!(result["code"], 3, "{invoked}");
+    assert_eq!(result["timed_out"], false, "{invoked}");
+    let output = result["output"].as_str().unwrap();
+    assert!(output.contains("marked"), "{invoked}");
+    let folder = cwd.path().file_name().unwrap().to_string_lossy();
+    assert!(output.contains(folder.as_ref()), "{invoked}");
+    let sessions = call(home.path(), "session.list", json!({})).unwrap();
+    assert_eq!(sessions["sessions"], json!([]), "{sessions}");
+    worker.stop();
+}

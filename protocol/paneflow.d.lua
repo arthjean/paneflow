@@ -67,7 +67,11 @@ function handle:running() end
 ---@class paneflow.event
 ---@field type string
 ---@field seq integer
+---@field source "session"|"server" Whether it is about a terminal or a workspace, or about the server
 ---@field session string?
+---@field surface_id integer? The terminal it is about
+---@field workspace_id integer? The workspace it is about
+---@field payload table<string, any> Every field of the event's data; each one is also a field of the event
 ---@field [string] any
 
 ---@class paneflow.layout.node
@@ -78,16 +82,17 @@ paneflow.json = {}
 
 ---Encode a value; a table with keys 1 to n becomes an array, any other table an object.
 ---@param value any
----@param pretty boolean?
+---@param layout paneflow.json.encode.options|boolean? true for two spaces per level
 ---@return string? json
 ---@return string? message
-function paneflow.json.encode(value, pretty) end
+function paneflow.json.encode(value, layout) end
 
 ---Decode JSON; null becomes nil and integers stay integers.
 ---@param text string
+---@param opts paneflow.json.decode.options?
 ---@return any value
 ---@return string? message
-function paneflow.json.decode(text) end
+function paneflow.json.decode(text, opts) end
 
 ---@class paneflow.layout
 paneflow.layout = {}
@@ -264,6 +269,511 @@ function paneflow.ui.input(spec) end
 ---@return string? reason
 ---@return string? detail
 function paneflow.ui.pick(spec) end
+
+---A JSON null; encode writes it, and decode returns it with keep_null.
+---@type lightuserdata
+paneflow.json.null = nil
+
+---Mark a table as an array, so an empty one encodes as [] and not {}.
+---@generic T
+---@param items T[]?
+---@return T[]
+function paneflow.json.array(items) end
+
+---@class paneflow.json.encode.options
+---@field indent integer|string|boolean? Spaces per level from 0 to 16, or a string of spaces or tabs
+
+---@class paneflow.json.decode.options
+---@field keep_null boolean? Return paneflow.json.null for a null instead of nil, false by default
+---@field mark_arrays boolean? Mark arrays so an empty one stays an array when encoded, true by default
+
+---@class paneflow.fs.stat
+---@field kind "file"|"directory"|"link"|"other" "link" only with follow = false
+---@field size integer
+---@field mtime number? Last change, in seconds since 1970
+---@field executable boolean On Windows, whether PATHEXT holds the extension
+
+---@class paneflow.fs.entry
+---@field name string
+---@field kind "file"|"directory"|"link"|"other" What a link leads to; "link" when it leads nowhere
+---@field link boolean
+
+---@class paneflow.fs.stat.options
+---@field follow boolean? Describe what a link leads to, true by default
+
+---@class paneflow.fs.mkdir.options
+---@field exclusive boolean? Fail when the directory already exists, false by default
+
+---Files and directories. A path is absolute in init.lua and the files it loads; timers, handlers and keys keep running during an operation.
+---@class paneflow.fs
+paneflow.fs = {}
+
+---@param path string
+---@return boolean? found
+---@return string? message
+function paneflow.fs.exists(path) end
+
+---@param path string
+---@param opts paneflow.fs.stat.options?
+---@return paneflow.fs.stat?
+---@return string? message
+function paneflow.fs.stat(path, opts) end
+
+---The entries of a directory, sorted by name.
+---@param path string
+---@return paneflow.fs.entry[]?
+---@return string? message
+function paneflow.fs.list(path) end
+
+---The absolute path with every link resolved.
+---@param path string
+---@return string?
+---@return string? message
+function paneflow.fs.realpath(path) end
+
+---The bytes of a file of at most 64 MiB.
+---@param path string
+---@return string? contents
+---@return string? message
+function paneflow.fs.read(path) end
+
+---Replace a file in one step, or create it; its directory must exist.
+---@param path string
+---@param contents string
+---@return boolean? ok
+---@return string? message
+function paneflow.fs.write(path, contents) end
+
+---Create a directory and the missing ones above it.
+---@param path string
+---@param opts paneflow.fs.mkdir.options?
+---@return boolean? ok
+---@return string? message
+function paneflow.fs.mkdir(path, opts) end
+
+---Create a link at path that leads to target. On Windows, a link to a directory becomes a junction when the user may not create symbolic links.
+---@param target string
+---@param path string
+---@return boolean? ok
+---@return string? message
+function paneflow.fs.symlink(target, path) end
+
+---Remove a file, a link or an empty directory; false when nothing was there.
+---@param path string
+---@return boolean? removed
+---@return string? message
+function paneflow.fs.remove(path) end
+
+---The directory of the file that calls it.
+---@return string?
+---@return string? message
+function paneflow.fs.script_dir() end
+
+---@return string?
+---@return string? message
+function paneflow.fs.home_dir() end
+
+---@class paneflow.time
+paneflow.time = {}
+
+---Seconds since 1970.
+---@return number
+function paneflow.time.now() end
+
+---Seconds on a clock that never goes back, to measure a duration.
+---@return number
+function paneflow.time.monotonic() end
+
+---Seconds since 1970 as an RFC 3339 time in UTC.
+---@param seconds number
+---@return string
+function paneflow.time.format(seconds) end
+
+---Seconds since 1970 from an RFC 3339 time.
+---@param text string
+---@return number? seconds
+---@return string? message
+function paneflow.time.parse(text) end
+
+---Text measured in terminal cells, where a wide character takes two.
+---@class paneflow.text
+paneflow.text = {}
+
+---@param text string
+---@return integer
+function paneflow.text.width(text) end
+
+---Split text into lines of at most width cells, at spaces when it can.
+---@param text string
+---@param width integer
+---@return string[]
+function paneflow.text.wrap(text, width) end
+
+---Add spaces up to width cells.
+---@param text string
+---@param width integer
+---@return string
+function paneflow.text.pad(text, width) end
+
+---Keep the start of text and end it with an ellipsis when it is wider than width.
+---@param text string
+---@param width integer
+---@return string
+function paneflow.text.truncate(text, width) end
+
+---Keep the end of text and start it with an ellipsis when it is wider than width.
+---@param text string
+---@param width integer
+---@return string
+function paneflow.text.truncate_left(text, width) end
+
+---@class paneflow.lock
+---@field abandoned boolean True when the last holder ended without releasing the lock
+local lock = {}
+
+---Give the lock back; false when it was already given back.
+---@return boolean
+function lock:release() end
+
+---Take a named lock that every action, handler and timer of the server shares; nil and "busy" when it is held. It ends with the action, handler or timer that took it.
+---@param name string
+---@return paneflow.lock?
+---@return "busy"? reason
+function paneflow.lock(name) end
+
+---Seconds before the running action is stopped; nil when nothing limits it.
+---@return number?
+function paneflow.time_left() end
+
+---@class paneflow.profile.options
+---@field interval number? Seconds between two samples, 0.001 by default
+
+---@class paneflow.profile.line
+---@field source string
+---@field line integer
+---@field self number Seconds spent on the line itself
+---@field total number Seconds spent on the line and what it called
+
+---@class paneflow.profile.function: paneflow.profile.line
+---@field name string?
+---@field line integer Where the function starts
+
+---@class paneflow.profile.report
+---@field duration number Seconds from start to stop
+---@field interval number
+---@field samples integer
+---@field dropped integer Samples that came due while a single step was still running
+---@field functions paneflow.profile.function[] Slowest first
+---@field lines paneflow.profile.line[] Slowest first
+
+---@class paneflow.profile.callback
+---@field callback string The action, or the event or timer with the line of its function
+---@field calls integer
+---@field errors integer
+---@field timeouts integer Runs stopped by a time limit
+---@field max number Longest run in seconds, without the time spent waiting
+---@field total number
+
+---Find what makes a script slow.
+---@class paneflow.profile
+paneflow.profile = {}
+
+---Start sampling the Lua code of every action, handler and timer.
+---@param opts paneflow.profile.options?
+---@return boolean
+function paneflow.profile.start(opts) end
+
+---Stop sampling; tostring of the report is a table of the slowest lines.
+---@return paneflow.profile.report?
+---@return string? message
+function paneflow.profile.stop() end
+
+---What each action, handler and timer cost since the script started, slowest first.
+---@return paneflow.profile.callback[]
+function paneflow.profile.callbacks() end
+
+---@class paneflow.exec.session.options
+---@field surface_id integer? The terminal whose directory to run in, the current one by default
+---@field cwd string? Directory to run in instead
+---@field env table<string, string>? Variables to set
+---@field interactive boolean? Start the login shell as an interactive one too, on Unix; false by default
+---@field max_bytes integer? Most output to return, 1048576 by default
+---@field timeout number? Seconds before the program is stopped, 10 by default
+
+---@class paneflow.exec.session.result
+---@field code integer? The exit code, nil when a signal or the timeout ended the program
+---@field ok boolean
+---@field output string What the program left on its terminal
+---@field timed_out boolean
+---@field truncated boolean True when some output is missing
+
+---Run a program in a terminal of its own that no window shows, with the environment of a new terminal; on Unix the login shell starts it.
+---@param argv string[]
+---@param opts paneflow.exec.session.options?
+---@return paneflow.exec.session.result?
+---@return string? message
+function paneflow.exec.session(argv, opts) end
+
+---The PATH a new terminal gets, to pass as env.PATH to paneflow.exec.
+---@return string?
+---@return string? message
+function paneflow.exec.login_path() end
+
+---Change a setting while init.lua loads; the same setting in paneflow.json wins. Only terminal.program_resume.rules and the items under it can change. Set an item to false to remove it.
+---@param name string A name such as "terminal.program_resume.rules.ssh"
+---@param value table|string|number|boolean
+---@return boolean?
+function paneflow.set(name, value) end
+
+---@class paneflow.matcher
+---@field match "any"|"id"|"name"|"uuid"|"under"
+---@field prefix string?
+---@field dir string?
+
+---@class paneflow.matcher.options
+---@field prefix string? Text the word must start with
+
+---The words a resume rule accepts at one place of a command.
+---@class paneflow.match
+paneflow.match = {}
+
+---Any word.
+---@type paneflow.matcher|fun(opts: paneflow.matcher.options?): paneflow.matcher
+paneflow.match.any = { match = "any" }
+
+---A session id.
+---@type paneflow.matcher|fun(opts: paneflow.matcher.options?): paneflow.matcher
+paneflow.match.id = { match = "id" }
+
+---A plain name.
+---@type paneflow.matcher|fun(opts: paneflow.matcher.options?): paneflow.matcher
+paneflow.match.name = { match = "name" }
+
+---@type paneflow.matcher|fun(opts: paneflow.matcher.options?): paneflow.matcher
+paneflow.match.uuid = { match = "uuid" }
+
+---A path under a directory.
+---@param dir string
+---@return paneflow.matcher
+function paneflow.match.under(dir) end
+
+---Print values separated by tabs; in init.lua they go to the server's log.
+---@param ... any
+function print(...) end
+
+---Load a Lua file by name, from the script's directory or the lua directory of the Paneflow home, once.
+---@param name string
+---@return any
+function require(name) end
+
+---End the script with an exit status, as paneflow.stop does.
+---@param status integer|boolean?
+function os.exit(status) end
+
+---The utf8 library of Lua 5.4.
+---@type utf8lib
+utf8 = {}
+
+---Operations on 32-bit integers.
+---@class bit
+bit = {}
+
+---@param value number
+---@return integer
+function bit.tobit(value) end
+
+---@param value number
+---@param digits integer? 8 by default; negative for uppercase
+---@return string
+function bit.tohex(value, digits) end
+
+---@param value number
+---@return integer
+function bit.bnot(value) end
+
+---@param value number
+---@param ... number
+---@return integer
+function bit.band(value, ...) end
+
+---@param value number
+---@param ... number
+---@return integer
+function bit.bor(value, ...) end
+
+---@param value number
+---@param ... number
+---@return integer
+function bit.bxor(value, ...) end
+
+---@param value number
+---@param count integer
+---@return integer
+function bit.lshift(value, count) end
+
+---@param value number
+---@param count integer
+---@return integer
+function bit.rshift(value, count) end
+
+---@param value number
+---@param count integer
+---@return integer
+function bit.arshift(value, count) end
+
+---@param value number
+---@param count integer
+---@return integer
+function bit.rol(value, count) end
+
+---@param value number
+---@param count integer
+---@return integer
+function bit.ror(value, count) end
+
+---@param value number
+---@return integer
+function bit.bswap(value) end
+
+---A block of bytes of a fixed size that can be changed in place; a script holds at most 64 MiB of them.
+---@class buffer
+buffer = {}
+
+---@param size integer
+---@return buffer
+function buffer.create(size) end
+
+---@param text string
+---@return buffer
+function buffer.fromstring(text) end
+
+---@param b buffer
+---@return string
+function buffer.tostring(b) end
+
+---@param b buffer
+---@return integer
+function buffer.len(b) end
+
+---@param b buffer
+---@param offset integer From 0
+---@return integer
+function buffer.readi8(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return integer
+function buffer.readu8(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return integer
+function buffer.readi16(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return integer
+function buffer.readu16(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return integer
+function buffer.readi32(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return integer
+function buffer.readu32(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return number
+function buffer.readf32(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@return number
+function buffer.readf64(b, offset) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writei8(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writeu8(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writei16(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writeu16(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writei32(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+function buffer.writeu32(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value number
+function buffer.writef32(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param value number
+function buffer.writef64(b, offset, value) end
+
+---@param b buffer
+---@param offset integer
+---@param count integer
+---@return string
+function buffer.readstring(b, offset, count) end
+
+---@param b buffer
+---@param offset integer
+---@param text string
+---@param count integer?
+function buffer.writestring(b, offset, text, count) end
+
+---@param target buffer
+---@param target_offset integer
+---@param source buffer
+---@param source_offset integer?
+---@param count integer?
+function buffer.copy(target, target_offset, source, source_offset, count) end
+
+---@param b buffer
+---@param offset integer
+---@param value integer
+---@param count integer?
+function buffer.fill(b, offset, value, count) end
+
+---Write values in a string.pack format and return the offset after them.
+---@param b buffer
+---@param offset integer
+---@param format string
+---@param ... any
+---@return integer next
+function buffer.pack(b, offset, format, ...) end
+
+---Read values in a string.pack format, followed by the offset after them.
+---@param b buffer
+---@param offset integer
+---@param format string
+---@return any ...
+function buffer.unpack(b, offset, format) end
 
 ---@class paneflow.action.invoke.params
 ---@field args? table The action's arguments, checked against its declared schema

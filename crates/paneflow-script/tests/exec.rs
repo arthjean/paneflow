@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paneflow_script::{Options, SystemClock};
+use serde_json::json;
 use support::{CaptureSink, FakeBackend, Harness, harness_with, returned};
 
 fn real_time() -> Harness {
@@ -35,21 +36,172 @@ fn a_program_that_does_not_exist_returns_nil_and_a_message() {
     );
 }
 
+#[test]
+fn a_killed_command_says_how_it_ended() {
+    let sleeper = if cfg!(windows) {
+        "'ping', '-n', '60', '127.0.0.1'"
+    } else {
+        "'sleep', '60'"
+    };
+    let value = returned(real_time().run(&format!(
+        "local h = paneflow.exec.start({{ {sleeper} }}) \
+         local early, reason = h:wait(0) \
+         local running, pid, killed = h:running(), math.type(h.pid), h:kill() \
+         local r = h:wait(60) \
+         return {{ early = early == nil and reason, running = running, pid = pid, killed = killed, \
+                   after = h:running(), again = h:kill(), result = r }}"
+    )));
+    for (field, expected) in [
+        ("early", json!("timeout")),
+        ("running", json!(true)),
+        ("pid", json!("integer")),
+        ("killed", json!(true)),
+        ("after", json!(false)),
+        ("again", json!(false)),
+    ] {
+        assert_eq!(value[field], expected, "{field}: {value}");
+    }
+    let result = &value["result"];
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["timed_out"], false);
+    if cfg!(windows) {
+        assert!(result["signal"].is_null(), "{result}");
+        assert!(result["code"].is_i64(), "{result}");
+    } else {
+        assert_eq!(result["signal"], 15);
+        assert!(result["code"].is_null(), "{result}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_non_zero_exit_is_a_result_on_windows() {
-    let value = returned(real_time().run(
-        "local r = paneflow.exec({ 'cmd', '/C', 'echo out & exit 3' }) return { code = r.code, ok = r.ok, out = r.stdout }",
-    ));
-    assert_eq!(value["code"], 3);
-    assert_eq!(value["ok"], false);
+    let value = returned(
+        real_time().run("return paneflow.exec({ 'cmd', '/C', 'echo out& echo err>&2& exit 3' })"),
+    );
+    assert_eq!(
+        value,
+        json!({"code": 3, "stdout": "out\n", "stderr": "err\n", "timed_out": false, "ok": false})
+    );
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    #[test]
+    fn every_option_is_honored() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = real_time();
+        let globals = harness.runtime.lua().globals();
+        globals
+            .set("dir", dir.path().to_string_lossy().into_owned())
+            .unwrap();
+        let value = returned(harness.run(
+            "local cmd = os.getenv('ComSpec') \
+             local function sh(line, opts) return assert(paneflow.exec({ cmd, '/C', line }, opts)) end \
+             return { cwd = sh('cd', { cwd = dir }).stdout, \
+                      env = sh('echo %PANEFLOW_SCRIPT_A%-%USERPROFILE%', { env = { PANEFLOW_SCRIPT_A = 'set', USERPROFILE = false } }).stdout, \
+                      cleared = sh('set', { clear_env = true, env = { ONLY = '1' } }).stdout, \
+                      fed = paneflow.exec({ 'findstr', 'from' }, { stdin = 'from stdin' }).stdout, \
+                      quiet = sh('echo hidden& echo shown>&2', { stdout = false }), \
+                      loud = sh('echo shown& echo hidden>&2', { stderr = false }), \
+                      raw = sh('echo a', { text = false }).stdout }",
+        ));
+        let cwd = value["cwd"].as_str().unwrap().trim();
+        assert_eq!(
+            std::fs::canonicalize(cwd).unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
+        assert_eq!(value["env"], "set-%USERPROFILE%\n");
+        let cleared = value["cleared"].as_str().unwrap();
+        assert!(cleared.contains("ONLY=1\n"), "{cleared}");
+        assert!(!cleared.contains("USERPROFILE="), "{cleared}");
+        assert_eq!(value["fed"].as_str().unwrap().trim_end(), "from stdin");
+        assert!(value["quiet"]["stdout"].is_null());
+        assert_eq!(value["quiet"]["stderr"], "shown\n");
+        assert!(value["loud"]["stderr"].is_null());
+        assert_eq!(value["loud"]["stdout"], "shown\n");
+        assert_eq!(value["raw"], "a\r\n");
+    }
+
+    #[test]
+    fn a_timeout_ends_the_program_and_keeps_its_output() {
+        let value = returned(real_time().run(
+            "return paneflow.exec({ 'cmd', '/C', 'echo first& ping -n 60 127.0.0.1 >NUL' }, { timeout = 1 })",
+        ));
+        assert_eq!(value["timed_out"], true);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["stdout"], "first\n");
+    }
+
+    #[test]
+    fn a_started_command_is_written_to_and_streams_its_output() {
+        let harness = real_time();
+        let recorded = harness.recorder();
+        let value = returned(harness.run(
+            "local h = paneflow.exec.start({ 'findstr', 'n' }, { stdout = record, stderr = record }) \
+             assert(h:write('one\\nskip\\n')) assert(h:write('nine\\n')) \
+             local closed, twice = h:close_stdin(), h:close_stdin() \
+             local late, reason = h:write('more') \
+             local r = h:wait(60) \
+             return { closed = closed, twice = twice, late = late == nil and reason, code = r.code, collected = r.stdout == nil }",
+        ));
+        assert_eq!(
+            value,
+            json!({"closed": true, "twice": false, "late": "stdin is closed", "code": 0, "collected": true})
+        );
+        let text: String = recorded
+            .borrow()
+            .iter()
+            .map(|chunk| chunk.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(text, "one\nnine\n");
+    }
+
+    #[test]
+    fn only_a_detached_command_outlives_its_script() {
+        let harness = real_time();
+        let recorded = harness.recorder();
+        returned(harness.run(
+            "local kept = paneflow.exec.start({ 'ping', '-n', '90', '127.0.0.1' }) \
+             local detached = paneflow.exec.start({ 'ping', '-n', '90', '127.0.0.1' }, { detach = true }) \
+             record(kept.pid) record(detached.pid) return true",
+        ));
+        let pid = |index: usize| recorded.borrow()[index].as_u64().unwrap();
+        let alive = |pid: u64| {
+            let listed = std::process::Command::new("tasklist")
+                .args([
+                    "/NH",
+                    "/FI",
+                    &format!("PID eq {pid}"),
+                    "/FI",
+                    "IMAGENAME eq PING.EXE",
+                ])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&listed.stdout).contains(&pid.to_string())
+        };
+        let detached_alive = alive(pid(1));
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid(1).to_string()])
+            .output();
+        assert!(detached_alive, "the detached command was stopped");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while alive(pid(0)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command outlived its script"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 #[cfg(unix)]
 mod unix {
     use super::*;
     use paneflow_script::Level;
-    use serde_json::json;
 
     fn pid_alive(pid: u64) -> bool {
         std::process::Command::new("kill")

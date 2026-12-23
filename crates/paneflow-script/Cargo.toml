@@ -12,14 +12,22 @@ path = "tests/main.rs"
 
 [dependencies]
 mlua = { version = "=0.12.2", default-features = false, features = ["lua54", "vendored", "async", "serialize"] }
+jiff.workspace = true
 paneflow-api.workspace = true
+paneflow-config.workspace = true
 paneflow-home.workspace = true
 paneflow-process.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 which.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemServices"] }
+
 [dev-dependencies]
-paneflow-config.workspace = true
+interprocess.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -12,8 +12,13 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod login_path;
 #[cfg(windows)]
 mod without_shares;
+
+#[cfg(unix)]
+pub use login_path::is_posix_capture_shell;
+pub use login_path::login_path;
 
 const STDERR_CAP: u64 = 64 * 1024;
 const TAP_CHUNK: usize = 4 * 1024;

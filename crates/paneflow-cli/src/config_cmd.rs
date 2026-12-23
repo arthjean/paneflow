@@ -123,7 +123,7 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
         || path.display().to_string(),
         |name| name.to_string_lossy().to_string(),
     );
-    let report = match runtime.compile(&source, &format!("@{name}")) {
+    let mut report = match runtime.compile(&source, &format!("@{name}")) {
         Ok(chunk) => {
             runtime.attach().map_err(CliError::runtime)?;
             let interrupter = runtime.interrupter();
@@ -140,6 +140,7 @@ fn check(path: Option<PathBuf>) -> Result<i32, CliError> {
             ..Default::default()
         },
     };
+    paneflow_serve::config_runtime::check_settings(&mut report);
     for problem in &report.problems {
         println!("{}", problem_line(problem));
     }

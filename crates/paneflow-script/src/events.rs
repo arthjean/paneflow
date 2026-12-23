@@ -108,6 +108,11 @@ impl Delivered {
             "tab_id" => self.ids.tab_id.map_or(Value::Null, Value::from),
             "workspace_id" => self.ids.workspace_id.map_or(Value::Null, Value::from),
             "session" => self.session.clone().map_or(Value::Null, Value::String),
+            "source" if !self.data.contains_key(key) => Value::from(if self.is_global() {
+                "server"
+            } else {
+                "session"
+            }),
             other => self.data.get(other).cloned().unwrap_or(Value::Null),
         }
     }
@@ -117,16 +122,20 @@ impl Delivered {
         for (key, value) in &self.data {
             table.set(key.as_str(), to_lua(lua, value)?)?;
         }
-        if table.get::<LuaValue>("type")?.is_nil() {
-            table.set("type", self.kind.as_str())?;
+        for key in [
+            "type",
+            "seq",
+            "session",
+            "source",
+            "surface_id",
+            "workspace_id",
+        ] {
+            if !self.data.contains_key(key) {
+                table.set(key, to_lua(lua, &self.field(key))?)?;
+            }
         }
-        if table.get::<LuaValue>("seq")?.is_nil() {
-            table.set("seq", self.seq)?;
-        }
-        if let Some(session) = &self.session
-            && table.get::<LuaValue>("session")?.is_nil()
-        {
-            table.set("session", session.as_str())?;
+        if !self.data.contains_key("payload") {
+            table.set("payload", to_lua(lua, &Value::Object(self.data.clone()))?)?;
         }
         Ok(table)
     }
@@ -459,7 +468,16 @@ async fn run_handlers(lua: &Lua, shared: &Rc<Shared>, event: &Delivered) {
         let kind = event.kind.clone();
         let task = shared.executor.spawn(TaskKind::Handler, async move {
             let result = match tables {
-                Ok((ev, ctx)) => function.call_async::<()>((ctx, ev)).await,
+                Ok((ev, ctx)) => {
+                    let place = crate::profile::place_of(&function);
+                    let callback = format!("event {kind} {place}");
+                    let called = crate::profile::placed(
+                        &task_shared,
+                        place,
+                        function.call_async::<()>((ctx, ev)),
+                    );
+                    crate::profile::measured(&task_shared, callback, called).await
+                }
                 Err(error) => Err(error),
             };
             if let Err(error) = result {

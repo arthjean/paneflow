@@ -15,6 +15,7 @@ use paneflow_api::methods::config::{
 };
 use paneflow_api::methods::events::EventIds;
 use paneflow_script::config::problem_from_message;
+use paneflow_script::settings::{declared_at, resume_rules};
 use paneflow_script::{
     ActionFailure, Interrupter, Level, LoadReport, Mailbox, Options, Runtime, Sink, Stats,
 };
@@ -107,6 +108,21 @@ fn failed_report(message: String) -> LoadReport {
         problems: vec![problem_from_message(Severity::Error, &message)],
         error: Some(message),
         ..LoadReport::default()
+    }
+}
+
+pub fn check_settings(report: &mut LoadReport) {
+    let Some(rules) = resume_rules(&report.settings) else {
+        return;
+    };
+    for problem in paneflow_host::resume_rules::problems_in(&rules) {
+        let Some(setting) = declared_at(&report.settings, &problem.path) else {
+            continue;
+        };
+        report.problems.push(problem_from_message(
+            Severity::Warning,
+            &format!("{}: paneflow.set {problem}", setting.source),
+        ));
     }
 }
 
@@ -400,6 +416,7 @@ impl ConfigRuntime {
                 active.rebuild(worker, settings);
                 active.required.clear();
                 active.loaded = false;
+                self.keep_settings(&LoadReport::default());
                 active.status = ConfigStatus {
                     path: self.path.display().to_string(),
                     found: false,
@@ -414,11 +431,15 @@ impl ConfigRuntime {
             }
             return self.status();
         }
-        let (generation, report) = self.start(worker);
+        let (generation, mut report) = self.start(worker);
+        check_settings(&mut report);
         {
             let mut active = self.lock();
             match generation {
                 Some(generation) => {
+                    if let Some(problem) = self.keep_settings(&report) {
+                        report.problems.push(problem);
+                    }
                     if let Some(mut previous) = active.generation.replace(generation) {
                         previous.mailbox.retire();
                         if let Some(thread) = previous.thread.take() {
@@ -470,6 +491,18 @@ impl ConfigRuntime {
         self.signal(Signal::Rescan);
         self.announce(worker);
         self.status()
+    }
+
+    fn keep_settings(&self, report: &LoadReport) -> Option<ConfigProblem> {
+        let rules = resume_rules(&report.settings);
+        let error =
+            paneflow_config::declared::save_resume_rules(&self.home, rules.as_ref()).err()?;
+        let message = format!(
+            "the settings of paneflow.set could not be saved to {}: {error}",
+            paneflow_config::declared::path_in(&self.home).display()
+        );
+        log::warn!("paneflow-serve: {message}");
+        Some(problem_from_message(Severity::Error, &message))
     }
 
     fn announce(&self, worker: &Worker) {

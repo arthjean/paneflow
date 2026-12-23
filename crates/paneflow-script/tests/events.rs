@@ -421,3 +421,38 @@ fn for_ends_a_loop_that_never_waits_with_status_zero() {
     assert_eq!(outcome, Outcome::Returned(None));
     assert_eq!(outcome.status(), 0);
 }
+
+#[test]
+fn an_event_says_what_it_is_about_and_carries_its_whole_payload() {
+    let (backend, feed) = FakeBackend::new().with_feed();
+    feed.send(support::event(
+        1,
+        "terminal.exited",
+        json!({"surface_id": 5, "pane_id": 6, "tab_id": 7, "workspace_id": 2}),
+        json!({"code": 3, "nested": {"list": [1]}}),
+    ))
+    .unwrap();
+    feed.send(support::event(
+        2,
+        "config.reloaded",
+        json!({}),
+        json!({"ok": true}),
+    ))
+    .unwrap();
+    let harness = harness_with(backend, |options| options.all_workspaces = true);
+    let value = returned(harness.run(
+        "local ev, ctx = paneflow.wait('terminal.exited', { source = 'session' }, 30) \
+         local other = paneflow.wait('config.reloaded', nil, 30) \
+         return { type = ev.type, source = ev.source, surface = ev.surface_id, workspace = ev.workspace_id, \
+                  payload = ev.payload, code = ev.code, ctx = { ctx.surface_id, ctx.workspace_id }, \
+                  server = other.source, none = other.surface_id == nil, ok = other.payload.ok }",
+    ));
+    assert_eq!(
+        value,
+        json!({
+            "type": "terminal.exited", "source": "session", "surface": 5, "workspace": 2,
+            "payload": {"code": 3, "nested": {"list": [1]}}, "code": 3, "ctx": [5, 2],
+            "server": "server", "none": true, "ok": true
+        })
+    );
+}

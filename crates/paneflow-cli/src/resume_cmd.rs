@@ -24,8 +24,8 @@ pub enum ResumeCommand {
         session: Option<String>,
     },
     #[command(
-        about = "List the resume rules in force, built-in and from paneflow.json, without a running host; exits 1 when a rule of yours is invalid",
-        long_about = "List the resume rules in force: the built-in rules of each agent and the rules of terminal.program_resume.rules in paneflow.json, marking the ones your config adds or changes, then the rules your config turned off. Runs without a host. An invalid rule is named by its JSON path and the command exits 1.\n\nExamples:\n  paneflow resume rules\n  paneflow resume rules --json"
+        about = "List the resume rules in force, built-in, from init.lua and from paneflow.json, without a running host; exits 1 when a rule of yours is invalid",
+        long_about = "List the resume rules in force: the built-in rules of each agent and the rules of terminal.program_resume.rules in init.lua and paneflow.json, marking the ones your config adds or changes, then the rules your config turned off. Runs without a host. An invalid rule is named by its JSON path and the command exits 1.\n\nExamples:\n  paneflow resume rules\n  paneflow resume rules --json"
     )]
     Rules {
         #[arg(long, help = "Print the rules as JSON")]
@@ -194,8 +194,9 @@ fn rules_report(home: &Path) -> Result<Value, CliError> {
     let config = ResumeConfig::load(home);
     if config.incomplete {
         return Err(CliError::runtime(format!(
-            "{} does not load, so no resume rule is in force",
-            home.join("paneflow.json").display()
+            "{} or {} does not load, so no resume rule is in force",
+            home.join("paneflow.json").display(),
+            paneflow_config::declared::path_in(home).display()
         )));
     }
     let builtins: Vec<String> = builtin_rules().into_iter().map(|rule| rule.name).collect();

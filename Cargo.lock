@@ -4859,6 +4859,7 @@ dependencies = [
 name = "paneflow-process"
 version = "0.20.0"
 dependencies = [
+ "libc",
  "log",
  "win32job",
  "windows-sys 0.59.0",
@@ -4899,14 +4900,20 @@ version = "0.20.0"
 name = "paneflow-script"
 version = "0.1.0"
 dependencies = [
+ "interprocess",
+ "jiff",
  "mlua",
  "paneflow-api",
  "paneflow-config",
  "paneflow-home",
  "paneflow-process",
+ "serde",
  "serde_json",
  "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
  "which",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

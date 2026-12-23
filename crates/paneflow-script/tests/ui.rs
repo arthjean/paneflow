@@ -387,3 +387,30 @@ fn an_empty_items_table_is_sent_as_an_empty_list() {
     assert_eq!(returned(outcome), json!({"reason": "cancelled"}));
     assert_eq!(requests(&harness)[0]["items"], json!([]));
 }
+
+#[test]
+fn every_field_written_in_lua_reaches_the_request() {
+    let harness = fresh(answering(json!("web")));
+    let outcome = harness.run(
+        "return paneflow.ui.pick{ title = 'Project', placeholder = 'Filter', value = 'w', confirm = 'Open', timeout = 12,\n\
+           items = { 'api', { id = 'web', title = 'Web app', subtitle = 'Site', icon = 'globe', detail = 'main', selected = true } },\n\
+           multiple = true }",
+    );
+    assert_eq!(returned(outcome), json!("web"));
+    let sent = &requests(&harness)[0];
+    for (field, expected) in [
+        ("placeholder", json!("Filter")),
+        ("value", json!("w")),
+        ("confirm", json!("Open")),
+        ("timeout", json!(12)),
+        (
+            "items",
+            json!(["api", {
+                "id": "web", "title": "Web app", "subtitle": "Site", "icon": "globe",
+                "detail": "main", "selected": true
+            }]),
+        ),
+    ] {
+        assert_eq!(sent[field], expected, "{field}: {sent}");
+    }
+}

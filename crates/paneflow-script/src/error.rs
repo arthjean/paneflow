@@ -72,24 +72,54 @@ pub fn located(lua: &Lua, message: impl fmt::Display) -> mlua::Error {
 }
 
 pub fn location(lua: &Lua) -> String {
+    caller(lua, |source, line| {
+        source
+            .short_src
+            .as_deref()
+            .map(|shown| format!("{shown}:{line}: "))
+    })
+    .unwrap_or_else(|| running_place(lua))
+}
+
+fn running_place(lua: &Lua) -> String {
+    let place = crate::runtime::shared(lua)
+        .map(|shared| shared.running_place.borrow().clone())
+        .unwrap_or_default();
+    if place.is_empty() {
+        place
+    } else {
+        format!("{place}: ")
+    }
+}
+
+pub fn caller_source(lua: &Lua) -> Option<String> {
+    caller(lua, |source, _| {
+        source.source.as_deref().map(ToString::to_string)
+    })
+}
+
+fn caller<T>(
+    lua: &Lua,
+    read: impl Fn(&mlua::debug::DebugSource<'_>, usize) -> Option<T>,
+) -> Option<T> {
     for level in 1..8 {
         let found = lua.inspect_stack(level, |debug| {
             let source = debug.source();
             let line = debug.current_line();
             match (source.what, source.short_src.as_deref(), line) {
-                ("Lua" | "main", Some(source), Some(line))
-                    if !source.starts_with(INTERNAL_CHUNK) && !source.starts_with(MLUA_CHUNK) =>
+                ("Lua" | "main", Some(shown), Some(line))
+                    if !shown.starts_with(INTERNAL_CHUNK) && !shown.starts_with(MLUA_CHUNK) =>
                 {
-                    Some(format!("{source}:{line}: "))
+                    read(&source, line)
                 }
                 _ => None,
             }
         });
         match found {
-            Some(Some(location)) => return location,
+            Some(Some(found)) => return Some(found),
             Some(None) => continue,
             None => break,
         }
     }
-    String::new()
+    None
 }

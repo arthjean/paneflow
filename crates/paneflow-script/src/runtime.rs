@@ -228,6 +228,12 @@ pub(crate) struct Shared {
     pub script_name: Option<String>,
     pub required: RefCell<Vec<PathBuf>>,
     pub mailbox: crate::serve::Mailbox,
+    pub runtime_id: u64,
+    pub running_place: RefCell<String>,
+    pub config_root: Option<PathBuf>,
+    pub file_operations: Arc<std::sync::atomic::AtomicUsize>,
+    pub profile: crate::profile::Profile,
+    pub settings: crate::settings::Settings,
 }
 
 impl Shared {
@@ -289,6 +295,23 @@ pub struct Runtime {
 
 pub struct Chunk {
     pub(crate) function: Function,
+    pub(crate) place: String,
+}
+
+fn main_place(name: &str, source: &[u8]) -> String {
+    let shown = name.trim_start_matches(['@', '=']);
+    let returns = |line: &[u8]| {
+        line.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+            .any(|word| word == b"return")
+    };
+    let mut lines = source
+        .split(|byte| *byte == b'\n')
+        .enumerate()
+        .filter(|(_, line)| returns(line));
+    match (lines.next(), lines.next()) {
+        (Some((index, _)), None) => format!("{shown}:{}", index + 1),
+        _ => shown.to_string(),
+    }
 }
 
 fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
@@ -311,6 +334,7 @@ fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
             shared.halt_with(Halt::Expired);
             return Err(error::halt(Halt::Expired));
         }
+        crate::profile::on_instructions(lua, &shared);
         if let Some(limit) = crate::config::expired_limit(&shared) {
             return Err(crate::config::deadline_error_after(lua, limit));
         }
@@ -366,6 +390,12 @@ impl Runtime {
             }),
             required: RefCell::new(Vec::new()),
             mailbox: crate::serve::new_mailbox(wake),
+            runtime_id: crate::lock::next_runtime(),
+            running_place: RefCell::default(),
+            config_root: options.config_root.clone(),
+            file_operations: Arc::default(),
+            profile: crate::profile::Profile::default(),
+            settings: crate::settings::Settings::default(),
         });
         lua.set_app_data(shared.clone());
         let setup = || -> mlua::Result<()> {
@@ -381,7 +411,14 @@ impl Runtime {
             let paneflow = lua.create_table()?;
             let (guard, plain) = crate::guard::install(&lua)?;
             lua.set_named_registry_value(crate::guard::PLAIN_KEY, plain)?;
+            crate::library::install(&lua)?;
             crate::json::install(&lua, &paneflow)?;
+            crate::text::install(&lua, &paneflow)?;
+            crate::time::install(&lua, &paneflow)?;
+            crate::fs::install(&lua, &paneflow, &guard)?;
+            crate::lock::install(&lua, &paneflow)?;
+            crate::profile::install(&lua, &paneflow)?;
+            crate::settings::install(&lua, &paneflow)?;
             crate::layout::install(&lua, &paneflow)?;
             install_log(&lua, &paneflow)?;
             install_stop(&lua, &paneflow)?;
@@ -401,6 +438,7 @@ impl Runtime {
             }
             lua.set_named_registry_value(crate::guard::REGISTRY_KEY, guard)?;
             crate::guard::plain_tree(&lua, &paneflow)?;
+            crate::fs::install_script_dir(&lua, &paneflow)?;
             lua.globals().set("paneflow", paneflow)?;
             Ok(())
         };
@@ -409,6 +447,7 @@ impl Runtime {
         shared.executor.on_task_end(move |task| {
             if let Some(shared) = processes_shared.upgrade() {
                 shared.processes.end_scope(&shared, task);
+                crate::lock::end_task(&shared, task);
                 shared.inherited.borrow_mut().remove(&task);
             }
         });
@@ -441,7 +480,10 @@ impl Runtime {
             .load(source)
             .set_name(name)
             .into_function()
-            .map(|function| Chunk { function })
+            .map(|function| Chunk {
+                function,
+                place: main_place(name, source),
+            })
             .map_err(|error| error::describe(&error))
     }
 
@@ -482,9 +524,10 @@ impl Runtime {
         let returned: Rc<RefCell<Option<mlua::Result<MultiValue>>>> = Rc::new(RefCell::new(None));
         let slot = returned.clone();
         let shared = self.shared.clone();
-        let function = chunk.function;
+        let Chunk { function, place } = chunk;
         self.shared.executor.spawn(TaskKind::TopLevel, async move {
-            let result = function.call_async::<MultiValue>(()).await;
+            let result =
+                crate::profile::placed(&shared, place, function.call_async::<MultiValue>(())).await;
             let failed = result.as_ref().err().cloned();
             *slot.borrow_mut() = Some(result);
             match failed {
@@ -634,14 +677,15 @@ fn install_log(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
 fn install_stop(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
     paneflow.set(
         "stop",
-        lua.create_function(|lua, code: Option<i64>| -> mlua::Result<()> {
-            let code = code.unwrap_or(0);
-            let code = i32::try_from(code).map_err(|_| {
-                error::located(lua, format!("paneflow.stop: {code} is not an exit status"))
-            })?;
-            let halt = Halt::Stop(code);
-            shared(lua)?.halt_with(halt.clone());
-            Err(error::halt(halt))
+        lua.create_function(|lua, code: LuaValue| -> mlua::Result<()> {
+            let code = crate::library::exit_status(lua, "paneflow.stop", &code)?;
+            stop_script(lua, code)
         })?,
     )
+}
+
+pub(crate) fn stop_script(lua: &Lua, code: i32) -> mlua::Result<()> {
+    let halt = Halt::Stop(code);
+    shared(lua)?.halt_with(halt.clone());
+    Err(error::halt(halt))
 }

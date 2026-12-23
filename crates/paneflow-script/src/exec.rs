@@ -1,3 +1,5 @@
+mod session;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -15,7 +17,7 @@ use paneflow_process::ProcessTreeHandle;
 
 use crate::error::located;
 use crate::executor::{ExternalGuard, TaskId, TaskKind};
-use crate::runtime::{Level, Shared, shared};
+use crate::runtime::{Shared, shared};
 
 pub const TERM_GRACE: Duration = Duration::from_secs(2);
 pub const READ_CHUNK: usize = 8 * 1024;
@@ -283,13 +285,7 @@ fn capture(lua: &Lua, name: &str, value: LuaValue) -> mlua::Result<Capture> {
     }
 }
 
-fn spec(
-    lua: &Lua,
-    what: &str,
-    argv: LuaValue,
-    options: Option<Table>,
-    starting: bool,
-) -> mlua::Result<Spec> {
+fn argument_list(lua: &Lua, what: &str, argv: LuaValue) -> mlua::Result<Vec<String>> {
     let argv: Vec<String> = match argv {
         LuaValue::Table(table) => table
             .sequence_values::<String>()
@@ -309,6 +305,17 @@ fn spec(
     if argv.is_empty() {
         return Err(located(lua, format!("{what}: argv names no program")));
     }
+    Ok(argv)
+}
+
+fn spec(
+    lua: &Lua,
+    what: &str,
+    argv: LuaValue,
+    options: Option<Table>,
+    starting: bool,
+) -> mlua::Result<Spec> {
+    let argv = argument_list(lua, what, argv)?;
     let mut spec = Spec {
         argv,
         cwd: None,
@@ -324,30 +331,7 @@ fn spec(
     let Some(options) = options else {
         return Ok(spec);
     };
-    let mut unknown = Vec::new();
-    for pair in options.pairs::<LuaValue, LuaValue>() {
-        let (key, _) = pair?;
-        let key = match key {
-            LuaValue::String(key) => key.to_string_lossy(),
-            other => other.to_string()?,
-        };
-        if !OPTIONS.contains(&key.as_str()) {
-            unknown.push(key);
-        }
-    }
-    if !unknown.is_empty() {
-        unknown.sort();
-        shared(lua)?.sink.log(
-            Level::Warn,
-            &format!(
-                "{}{what}: ignoring unknown option{} {}; it takes {}",
-                crate::error::location(lua),
-                if unknown.len() == 1 { "" } else { "s" },
-                unknown.join(", "),
-                OPTIONS.join(", ")
-            ),
-        );
-    }
+    crate::options::warn_unknown(lua, what, &options, OPTIONS)?;
     spec.cwd = options.get::<Option<String>>("cwd")?.map(PathBuf::from);
     if let Some(env) = options.get::<Option<Table>>("env")? {
         for pair in env.pairs::<String, LuaValue>() {
@@ -884,6 +868,7 @@ pub fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Result<()
             }
         })?,
     )?;
+    session::install(lua, &exec_table, guard)?;
     let run = lua.create_async_function(exec)?;
     let guarded = crate::guard::guarded(guard, "paneflow.exec", run)?;
     let callable: Table = lua

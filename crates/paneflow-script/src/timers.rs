@@ -164,7 +164,16 @@ fn schedule(
                 let lua = tick_lua.upgrade();
                 let context = context_table(&lua, &tick_shared.context.borrow(), "timer");
                 let result = match context {
-                    Ok(context) => tick_function.call_async::<()>(context).await,
+                    Ok(context) => {
+                        let place = crate::profile::place_of(&tick_function);
+                        let callback = format!("timer {place}");
+                        let called = crate::profile::placed(
+                            &tick_shared,
+                            place,
+                            tick_function.call_async::<()>(context),
+                        );
+                        crate::profile::measured(&tick_shared, callback, called).await
+                    }
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {

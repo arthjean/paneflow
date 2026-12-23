@@ -70,6 +70,8 @@ log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 notify = "8.2.2"
 tempfile = "3"
 tracing = { version = "0.1", features = ["log"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
 ureq = { version = "3", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 which = "8"

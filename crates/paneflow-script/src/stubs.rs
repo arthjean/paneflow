@@ -1,3 +1,5 @@
+mod library;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -261,7 +263,11 @@ function handle:running() end
 ---@class paneflow.event
 ---@field type string
 ---@field seq integer
+---@field source "session"|"server" Whether it is about a terminal or a workspace, or about the server
 ---@field session string?
+---@field surface_id integer? The terminal it is about
+---@field workspace_id integer? The workspace it is about
+---@field payload table<string, any> Every field of the event's data; each one is also a field of the event
 ---@field [string] any
 
 ---@class paneflow.layout.node
@@ -272,16 +278,17 @@ paneflow.json = {}
 
 ---Encode a value; a table with keys 1 to n becomes an array, any other table an object.
 ---@param value any
----@param pretty boolean?
+---@param layout paneflow.json.encode.options|boolean? true for two spaces per level
 ---@return string? json
 ---@return string? message
-function paneflow.json.encode(value, pretty) end
+function paneflow.json.encode(value, layout) end
 
 ---Decode JSON; null becomes nil and integers stay integers.
 ---@param text string
+---@param opts paneflow.json.decode.options?
 ---@return any value
 ---@return string? message
-function paneflow.json.decode(text) end
+function paneflow.json.decode(text, opts) end
 
 ---@class paneflow.layout
 paneflow.layout = {}
@@ -469,9 +476,11 @@ pub fn lua_stubs(descriptions: &[Value]) -> String {
     out.push_str("---@meta paneflow\n\n");
     out.push_str("---@class paneflow\npaneflow = {}\n\n");
     out.push_str(RUNTIME_STUBS);
+    out.push_str(library::STUBS);
     let methods = method_names(descriptions);
     let mut declared: Vec<String> = RUNTIME_NAMESPACES
         .iter()
+        .chain(library::NAMESPACES)
         .map(|name| format!("paneflow.{name}"))
         .collect();
     for (name, description) in methods {

@@ -110,7 +110,10 @@ pub fn has_location(message: &str) -> bool {
 fn clean(lua: &Lua, value: LuaValue) -> mlua::Result<(LuaValue, bool)> {
     match value {
         LuaValue::Error(error) if crate::error::halt_of(&error).is_none() => {
-            let message = crate::error::describe(&error);
+            let mut message = crate::error::describe(&error);
+            if !has_location(&message) {
+                message.insert_str(0, &crate::error::location(lua));
+            }
             let located = has_location(&message);
             Ok((LuaValue::String(lua.create_string(message)?), located))
         }

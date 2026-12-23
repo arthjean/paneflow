@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use paneflow_config::schema::{PROGRAM_RESUME_RULES_KEY, PaneFlowConfig, ProgramResumeMode};
 use paneflow_program_resume::rules::{
     self, BuiltinRule, CombineOptions, DEFAULT_PATHEXT, EvaluationContext, FileView, PathStyle,
-    RuleSet, UntrustedReason, Verdict,
+    RuleError, RuleSet, UntrustedReason, Verdict,
 };
 use paneflow_program_resume::{Record, RecordSource};
+use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct ResumeConfig {
@@ -48,7 +49,16 @@ impl ResumeConfig {
     pub fn load(home: &Path) -> Self {
         let path = home.join("paneflow.json");
         match paneflow_config::loader::read_config_string(&path) {
-            Ok(text) => Self::from_text(text.as_deref()),
+            Ok(text) => match paneflow_config::declared::load_resume_rules(home) {
+                Ok(declared) => Self::layered(text.as_deref(), declared),
+                Err(error) => {
+                    log::warn!(
+                        "paneflow-host: {}: {error}; no resume rule is in force",
+                        paneflow_config::declared::path_in(home).display()
+                    );
+                    Self::incomplete()
+                }
+            },
             Err(error) => {
                 log::warn!("paneflow-host: {error}; no resume rule is in force");
                 Self::incomplete()
@@ -57,11 +67,15 @@ impl ResumeConfig {
     }
 
     pub fn from_text(text: Option<&str>) -> Self {
+        Self::layered(text, None)
+    }
+
+    fn layered(text: Option<&str>, declared: Option<Value>) -> Self {
         let Some(text) = text else {
-            return Self::from_config(PaneFlowConfig::default());
+            return Self::from_layers(PaneFlowConfig::default(), declared);
         };
         match paneflow_config::loader::try_parse_and_validate(text) {
-            Ok(config) => Self::from_config(config),
+            Ok(config) => Self::from_layers(config, declared),
             Err(error) => {
                 log::warn!("paneflow-host: invalid config: {error}; no resume rule is in force");
                 Self::incomplete()
@@ -70,7 +84,17 @@ impl ResumeConfig {
     }
 
     pub fn from_config(config: PaneFlowConfig) -> Self {
-        let settings = config.program_resume_settings();
+        Self::from_layers(config, None)
+    }
+
+    fn from_layers(config: PaneFlowConfig, declared: Option<Value>) -> Self {
+        let mut settings = config.program_resume_settings();
+        if let Some(mut rules) = declared {
+            if let Some(written) = settings.rules.take() {
+                paneflow_config::declared::merge(&mut rules, written);
+            }
+            settings.rules = Some(rules);
+        }
         let agent_builtins = config
             .agents
             .clone()
@@ -137,6 +161,20 @@ impl ResumeConfig {
             })
             .unwrap_or_default()
     }
+}
+
+pub fn problems_in(rules: &Value) -> Vec<RuleError> {
+    rules::combine(
+        &builtin_rules(),
+        Some(rules),
+        PROGRAM_RESUME_RULES_KEY,
+        CombineOptions {
+            defaults: true,
+            agent_builtins: true,
+            style: PathStyle::host(),
+        },
+    )
+    .warnings
 }
 
 pub fn builtin_rules() -> Vec<BuiltinRule> {

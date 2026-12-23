@@ -3,6 +3,9 @@ use std::collections::HashSet;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Map, Number, Value};
 
+use crate::error::located;
+use crate::options::{nil_and, one};
+
 pub const MAX_DEPTH: usize = 128;
 
 pub fn to_json(lua: &Lua, value: &LuaValue) -> Result<Value, String> {
@@ -109,8 +112,28 @@ fn convert_table(
     Ok(Value::Object(object))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Decoding {
+    pub keep_null: bool,
+    pub mark_arrays: bool,
+}
+
+impl Default for Decoding {
+    fn default() -> Self {
+        Self {
+            keep_null: false,
+            mark_arrays: true,
+        }
+    }
+}
+
 pub fn to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
+    to_lua_as(lua, value, Decoding::default())
+}
+
+fn to_lua_as(lua: &Lua, value: &Value, decoding: Decoding) -> mlua::Result<LuaValue> {
     Ok(match value {
+        Value::Null if decoding.keep_null => null(),
         Value::Null => LuaValue::Nil,
         Value::Bool(flag) => LuaValue::Boolean(*flag),
         Value::Number(number) => match number.as_i64() {
@@ -121,48 +144,141 @@ pub fn to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
         Value::Array(items) => {
             let table = lua.create_table_with_capacity(items.len(), 0)?;
             for (index, item) in items.iter().enumerate() {
-                table.raw_set(index + 1, to_lua(lua, item)?)?;
+                table.raw_set(index + 1, to_lua_as(lua, item, decoding)?)?;
             }
-            table.set_metatable(Some(lua.array_metatable()))?;
+            if decoding.mark_arrays {
+                table.set_metatable(Some(lua.array_metatable()))?;
+            }
             LuaValue::Table(table)
         }
         Value::Object(fields) => {
             let table = lua.create_table_with_capacity(0, fields.len())?;
             for (key, item) in fields {
-                table.raw_set(key.as_str(), to_lua(lua, item)?)?;
+                table.raw_set(key.as_str(), to_lua_as(lua, item, decoding)?)?;
             }
             LuaValue::Table(table)
         }
     })
 }
 
+fn null() -> LuaValue {
+    LuaValue::LightUserData(mlua::LightUserData(std::ptr::null_mut()))
+}
+
+const MAX_INDENT: i64 = 16;
+
+fn indent(lua: &Lua, layout: LuaValue) -> mlua::Result<Option<String>> {
+    const WHAT: &str = "paneflow.json.encode";
+    match layout {
+        LuaValue::Boolean(pretty) => return Ok(pretty.then(|| "  ".to_string())),
+        LuaValue::Nil | LuaValue::Table(_) => {}
+        other => {
+            return Err(located(
+                lua,
+                format!(
+                    "{WHAT}: the second argument must be true or a table such as {{ indent = 2 }}, not a {}",
+                    other.type_name()
+                ),
+            ));
+        }
+    }
+    let Some(options) = crate::options::table(lua, WHAT, layout, &["indent"])? else {
+        return Ok(None);
+    };
+    match options.get::<LuaValue>("indent")? {
+        LuaValue::Nil | LuaValue::Boolean(false) => Ok(None),
+        LuaValue::Boolean(true) => Ok(Some("  ".to_string())),
+        LuaValue::Integer(0) => Ok(None),
+        LuaValue::Integer(count) if (1..=MAX_INDENT).contains(&count) => {
+            Ok(Some(" ".repeat(usize::try_from(count).unwrap_or_default())))
+        }
+        LuaValue::String(text)
+            if text
+                .as_bytes()
+                .iter()
+                .all(|byte| matches!(byte, b' ' | b'\t'))
+                && text.as_bytes().len() <= MAX_INDENT as usize =>
+        {
+            Ok(Some(text.to_string_lossy()).filter(|text| !text.is_empty()))
+        }
+        _ => Err(located(
+            lua,
+            format!(
+                "{WHAT}: indent must be a number of spaces from 0 to {MAX_INDENT}, or a string of spaces or tabs"
+            ),
+        )),
+    }
+}
+
+fn encode(value: &Value, indent: Option<&str>) -> Result<Vec<u8>, String> {
+    let Some(indent) = indent else {
+        return serde_json::to_vec(value).map_err(|error| error.to_string());
+    };
+    let mut text = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    let mut serializer = serde_json::Serializer::with_formatter(&mut text, formatter);
+    serde::Serialize::serialize(value, &mut serializer).map_err(|error| error.to_string())?;
+    Ok(text)
+}
+
+fn array(lua: &Lua, items: LuaValue) -> mlua::Result<Table> {
+    let table = match items {
+        LuaValue::Nil => lua.create_table()?,
+        LuaValue::Table(table) => table,
+        other => {
+            return Err(located(
+                lua,
+                format!(
+                    "paneflow.json.array takes a table, not a {}",
+                    other.type_name()
+                ),
+            ));
+        }
+    };
+    if table.metatable().is_some() && !is_marked_array(lua, &table) {
+        return Err(located(
+            lua,
+            "paneflow.json.array: the table already has a metatable",
+        ));
+    }
+    table.set_metatable(Some(lua.array_metatable()))?;
+    Ok(table)
+}
+
 pub fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
+    const DECODE: &str = "paneflow.json.decode";
     let json = lua.create_table()?;
+    json.set("null", null())?;
+    json.set("array", lua.create_function(array)?)?;
     json.set(
         "encode",
-        lua.create_function(|lua, (value, pretty): (LuaValue, Option<bool>)| {
-            match to_json(lua, &value) {
-                Ok(json) => {
-                    let text = if pretty.unwrap_or(false) {
-                        serde_json::to_string_pretty(&json)
-                    } else {
-                        serde_json::to_string(&json)
-                    };
-                    match text {
-                        Ok(text) => Ok((LuaValue::String(lua.create_string(text)?), None)),
-                        Err(error) => Ok((LuaValue::Nil, Some(error.to_string()))),
-                    }
-                }
-                Err(message) => Ok((LuaValue::Nil, Some(message))),
+        lua.create_function(|lua, (value, layout): (LuaValue, LuaValue)| {
+            let indent = indent(lua, layout)?;
+            let text = to_json(lua, &value).and_then(|json| encode(&json, indent.as_deref()));
+            match text {
+                Ok(text) => Ok(one(LuaValue::String(lua.create_string(text)?))),
+                Err(message) => nil_and(lua, message),
             }
         })?,
     )?;
     json.set(
         "decode",
-        lua.create_function(|lua, text: mlua::LuaString| {
+        lua.create_function(|lua, (text, options): (mlua::LuaString, LuaValue)| {
+            let options =
+                crate::options::table(lua, DECODE, options, &["keep_null", "mark_arrays"])?;
+            let mut decoding = Decoding {
+                keep_null: crate::options::flag(lua, DECODE, options.as_ref(), "keep_null")?,
+                ..Decoding::default()
+            };
+            if let Some(options) = &options
+                && !options.get::<LuaValue>("mark_arrays")?.is_nil()
+            {
+                decoding.mark_arrays =
+                    crate::options::flag(lua, DECODE, Some(options), "mark_arrays")?;
+            }
             match serde_json::from_slice::<Value>(&text.as_bytes()) {
-                Ok(value) => Ok((to_lua(lua, &value)?, None)),
-                Err(error) => Ok((LuaValue::Nil, Some(format!("invalid JSON: {error}")))),
+                Ok(value) => Ok(one(to_lua_as(lua, &value, decoding)?)),
+                Err(error) => nil_and(lua, format!("invalid JSON: {error}")),
             }
         })?,
     )?;

@@ -99,7 +99,7 @@ impl Config {
         self.keymap.borrow().clone()
     }
 
-    fn report(&self, severity: Severity, location: &str, message: impl Into<String>) {
+    pub fn report(&self, severity: Severity, location: &str, message: impl Into<String>) {
         let (file, line) = split_location(location);
         self.problems.borrow_mut().push(ConfigProblem {
             file,
@@ -278,6 +278,11 @@ pub(crate) fn expired_limit(shared: &Shared) -> Option<Duration> {
     (shared.executor.now() >= scope.deadline?).then_some(action_limit(scope.key))
 }
 
+pub(crate) fn current_deadline(shared: &Shared) -> Option<Duration> {
+    let task = current_task(shared)?;
+    shared.tasks.borrow().get(&task)?.deadline
+}
+
 fn action_limit(key: bool) -> Duration {
     if key {
         KEY_TIME_LIMIT
@@ -290,7 +295,7 @@ pub(crate) fn at_load(shared: &Shared) -> bool {
     matches!(shared.executor.current(), Some((_, TaskKind::TopLevel)))
 }
 
-fn loaded_error(lua: &Lua, what: &str) -> mlua::Error {
+pub(crate) fn loaded_error(lua: &Lua, what: &str) -> mlua::Error {
     located(
         lua,
         format!(
@@ -299,7 +304,7 @@ fn loaded_error(lua: &Lua, what: &str) -> mlua::Error {
     )
 }
 
-fn source_of(lua: &Lua) -> String {
+pub(crate) fn source_of(lua: &Lua) -> String {
     error::location(lua)
         .trim_end()
         .trim_end_matches(':')
@@ -742,9 +747,13 @@ pub(crate) async fn call_action(
         .unwrap_or_default();
     let ctx = scope_table(lua, &scope).map_err(|error| error::describe(&error))?;
     let args = to_lua(lua, &args).map_err(|error| error::describe(&error))?;
-    let returned = action
-        .run
-        .call_async::<MultiValue>((ctx, args))
+    let called = crate::profile::placed(
+        shared,
+        crate::profile::place_of(&action.run),
+        action.run.call_async::<MultiValue>((ctx, args)),
+    );
+    let callback = format!("action {}", action.summary.name);
+    let returned = crate::profile::measured(shared, callback, called)
         .await
         .map_err(|error| match error::halt_of(&error) {
             Some(halt) => halt.to_string(),
@@ -1161,6 +1170,7 @@ pub struct LoadReport {
     pub handlers: usize,
     pub timers: usize,
     pub required: Vec<PathBuf>,
+    pub settings: Vec<crate::settings::DeclaredSetting>,
 }
 
 impl LoadReport {
@@ -1186,6 +1196,7 @@ pub(crate) fn report(shared: &Shared, error: Option<String>) -> LoadReport {
         handlers: shared.events.handler_count(),
         timers: shared.timers.active(),
         required: shared.required.borrow().clone(),
+        settings: shared.settings.declared(),
     }
 }
 

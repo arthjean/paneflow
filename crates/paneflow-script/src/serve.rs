@@ -135,11 +135,12 @@ impl Runtime {
 
     pub fn serve(&self, chunk: Chunk, loaded: impl FnOnce(LoadReport) + 'static) {
         let shared = self.shared.clone();
-        let function = chunk.function;
+        let Chunk { function, place } = chunk;
         let load_shared = shared.clone();
         let lua = self.lua.weak();
         self.shared.executor.spawn(TaskKind::TopLevel, async move {
-            let result = function.call_async::<MultiValue>(()).await;
+            let called = function.call_async::<MultiValue>(());
+            let result = crate::profile::placed(&load_shared, place, called).await;
             let error = result.err().map(|error| match error::halt_of(&error) {
                 Some(halt) => halt.to_string(),
                 None => error::describe(&error),
@@ -206,9 +207,10 @@ impl Runtime {
         let slot: Rc<std::cell::RefCell<Option<LoadReport>>> = Rc::default();
         let filled = slot.clone();
         let shared = self.shared.clone();
-        let function = chunk.function;
+        let Chunk { function, place } = chunk;
         self.shared.executor.spawn(TaskKind::TopLevel, async move {
-            let result = function.call_async::<MultiValue>(()).await;
+            let called = function.call_async::<MultiValue>(());
+            let result = crate::profile::placed(&shared, place, called).await;
             let error = result.err().map(|error| match error::halt_of(&error) {
                 Some(halt) => halt.to_string(),
                 None => error::describe(&error),

@@ -17,6 +17,7 @@ use crate::server::Worker;
 pub struct WorkerBackend {
     worker: Weak<Worker>,
     catalog: Option<Catalog>,
+    callable: Option<Catalog>,
     sessions: Mutex<HashMap<String, SessionIds>>,
 }
 
@@ -25,6 +26,7 @@ impl WorkerBackend {
         Self {
             worker: Arc::downgrade(worker),
             catalog: paneflow_api::catalog().ok(),
+            callable: paneflow_api::host_catalog().ok(),
             sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -180,7 +182,7 @@ impl Backend for WorkerBackend {
         grant: Option<&str>,
     ) -> Result<Value, CallError> {
         let Some(descriptor) = self
-            .catalog
+            .callable
             .as_ref()
             .and_then(|catalog| catalog.get(method))
         else {
