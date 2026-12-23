@@ -579,14 +579,10 @@ pub fn markdown_reference(descriptions: &[Value]) -> String {
         }
         let _ = writeln!(
             out,
-            "Owner: {}. Gate: {}. Reply: {}.",
+            "Owner: {}. Reply: {}.",
             description["owner"].as_str().unwrap_or("-"),
-            description["gate"].as_str().unwrap_or("-"),
             description["reply"].as_str().unwrap_or("-"),
         );
-        if let Some(note) = description["gate_note"].as_str() {
-            let _ = writeln!(out, "\n{}", one_line(note));
-        }
         out.push_str("\n### Parameters\n\n");
         let params = fields(&description["params"]);
         if params.is_empty() {

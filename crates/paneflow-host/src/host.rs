@@ -320,13 +320,8 @@ pub struct SessionHost {
     attach_requests: crate::work_counters::Counter,
     output_requests: crate::work_counters::Counter,
     viewport_scans: crate::work_counters::Counter,
-    write_approvals: crate::agent_write::WriteApprovals,
     helper_dir: Option<PathBuf>,
     fenced_reads: bool,
-    policy: crate::policy::PolicySource,
-    pane_grants: std::sync::OnceLock<Arc<dyn crate::pane_grants::GrantSource>>,
-    #[cfg(test)]
-    pub(crate) test_projections: std::sync::OnceLock<Vec<serde_json::Value>>,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
     pane_endpoints: crate::pane_endpoint::PaneEndpoints,
@@ -515,13 +510,8 @@ impl SessionHost {
             attach_requests: crate::work_counters::Counter::new(),
             output_requests: crate::work_counters::Counter::new(),
             viewport_scans: crate::work_counters::Counter::new(),
-            write_approvals: crate::agent_write::WriteApprovals::default(),
             helper_dir,
             fenced_reads,
-            policy: crate::policy::PolicySource::for_home(home),
-            pane_grants: std::sync::OnceLock::new(),
-            #[cfg(test)]
-            test_projections: Default::default(),
             worker_lane: std::sync::OnceLock::new(),
             control_shared: std::sync::OnceLock::new(),
             pane_endpoints: crate::pane_endpoint::PaneEndpoints::default(),
@@ -800,20 +790,12 @@ impl SessionHost {
         self.helper_dir.as_deref()
     }
 
-    pub fn policy(&self) -> paneflow_api::Policy {
-        self.policy.current()
-    }
-
     pub fn genuine_callers(&self) -> &crate::genuine::GenuineCallers {
         &self.genuine_callers
     }
 
     pub fn vouch_for_executable(&self, executable: &Path) -> std::io::Result<()> {
         self.genuine_callers.vouch_for_executable(executable)
-    }
-
-    pub fn share_grants(&self, source: Arc<dyn crate::pane_grants::GrantSource>) -> bool {
-        self.pane_grants.set(source).is_ok()
     }
 
     pub fn serve_worker_lane(&self, lane: Arc<dyn crate::worker_lane::WorkerLane>) -> bool {
@@ -835,23 +817,8 @@ impl SessionHost {
         self.control_shared.set(shared).is_ok()
     }
 
-    pub(crate) fn worker_projections(&self) -> Option<Vec<serde_json::Value>> {
-        #[cfg(test)]
-        if let Some(rows) = self.test_projections.get() {
-            return Some(rows.clone());
-        }
-        self.worker_lane()?.agent_projections()
-    }
-
     pub fn worker_lane(&self) -> Option<&Arc<dyn crate::worker_lane::WorkerLane>> {
         self.worker_lane.get()
-    }
-
-    pub fn pane_grants(&self) -> Vec<paneflow_api::grants::PaneGrant> {
-        self.pane_grants
-            .get()
-            .map(|source| source.grants())
-            .unwrap_or_default()
     }
 
     pub fn session_generation(&self, session: &str) -> Option<u64> {
@@ -874,31 +841,12 @@ impl SessionHost {
         self.fenced_reads
     }
 
-    pub fn permissions_for(
-        &self,
-        gates: paneflow_api::Gates,
-    ) -> crate::control::ControlPermissions {
-        crate::control::ControlPermissions {
-            scripting: gates.scripting,
-            orchestration: gates.orchestration && !gates.spawn_confined,
-            reach: gates.reach,
-            fenced_reads: self.fenced_reads(),
-        }
-    }
-
     #[cfg(test)]
-    pub(crate) fn override_permissions(&self, permissions: crate::control::ControlPermissions) {
+    pub(crate) fn override_fence(&self, fenced: bool) {
         *self
             .fence_override
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(permissions.fenced_reads);
-        self.policy.pin(Some(paneflow_api::Policy {
-            environment: paneflow_api::policy::Switches {
-                scripting: permissions.scripting,
-                orchestration: permissions.orchestration,
-            },
-            ..paneflow_api::Policy::default()
-        }));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fenced);
     }
 
     pub fn home(&self) -> &Path {
@@ -923,10 +871,6 @@ impl SessionHost {
 
     pub fn unsubscribe_agents(&self, id: u64) {
         self.agent_bus.unsubscribe(id);
-    }
-
-    pub fn write_approvals(&self) -> &crate::agent_write::WriteApprovals {
-        &self.write_approvals
     }
 
     pub fn publish_agent_frame(&self, frame: &Value) {
@@ -1437,57 +1381,6 @@ impl SessionHost {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         InheritedSandbox::of(&manifest.launch)
-    }
-
-    pub fn refuse_write_to_wider_sandbox(
-        &self,
-        writer: &paneflow_api::Principal,
-        target: &SessionId,
-    ) -> Result<(), HostError> {
-        if !writer.is_pane() {
-            return Ok(());
-        }
-        self.refuse_wider_sandbox_among(&self.lock_sessions(), writer, target)
-    }
-
-    fn refuse_wider_sandbox_among(
-        &self,
-        sessions: &BTreeMap<SessionId, SessionRecord>,
-        writer: &paneflow_api::Principal,
-        target: &SessionId,
-    ) -> Result<(), HostError> {
-        let paneflow_api::Principal::Pane { session, .. } = writer else {
-            return Ok(());
-        };
-        let Some(own) = Self::sandbox_of_pane(sessions, session) else {
-            return Ok(());
-        };
-        if session == target.as_str() {
-            return Ok(());
-        }
-        self.refuse_wider_than(&own, sessions, target)
-    }
-
-    fn refuse_wider_than(
-        &self,
-        own: &InheritedSandbox,
-        sessions: &BTreeMap<SessionId, SessionRecord>,
-        target: &SessionId,
-    ) -> Result<(), HostError> {
-        let Some(record) = sessions.get(target) else {
-            return Ok(());
-        };
-        let shown = InheritedSandbox::of(
-            &record
-                .manifest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .launch,
-        );
-        if shown.is_some_and(|other| own.is_as_wide_as(&other, &self.home)) {
-            return Ok(());
-        }
-        Err(HostError::WiderSandbox(target.clone()))
     }
 
     pub fn sandboxes_of(&self, sessions: &[SessionId]) -> HashMap<SessionId, InheritedSandbox> {
@@ -2429,8 +2322,7 @@ impl SessionHost {
             let sandbox = guard.launch.sandbox.then(|| {
                 self.sandbox_plan(&guard.session, &cwd, &guard.launch.env)
                     .with_pathname_unix_scope(guard.launch.sandbox_unix_scope)
-                    .staying_in(guard.launch.sandbox_folder.clone())
-                    .staying_in(asked_from)
+                    .staying_in(guard.launch.sandbox_folder.clone().or(asked_from))
             });
             let mut env = env;
             let mut args = kept_args.clone();
@@ -3350,19 +3242,13 @@ impl SessionHost {
         target: WriteTarget<'_>,
         op: impl FnOnce(&Arc<SessionRuntime>) -> Result<T, RuntimeError>,
     ) -> Result<T, HostError> {
-        let runtime = {
-            let sessions = self.lock_sessions();
-            let runtime = Self::live_runtime(&sessions, target.session, target.generation)?;
-            self.refuse_wider_sandbox_among(&sessions, target.writer, target.session)?;
-            runtime
-        };
+        let runtime = Self::live_runtime(&self.lock_sessions(), target.session, target.generation)?;
         op(&runtime).map_err(HostError::from)
     }
 
     pub fn type_into_created(
         &self,
         created: &CreatedSession,
-        asked_from: Option<&InheritedSandbox>,
         bytes: &[u8],
     ) -> Result<(), HostError> {
         let session = &created.session;
@@ -3375,11 +3261,7 @@ impl SessionHost {
                 if !same {
                     return Err(HostError::SessionNotFound(session.clone()));
                 }
-                let runtime = Self::live_runtime(&sessions, session, None)?;
-                if let Some(own) = asked_from {
-                    self.refuse_wider_than(own, &sessions, session)?;
-                }
-                runtime
+                Self::live_runtime(&sessions, session, None)?
             };
             runtime.input_from(chunk.to_vec(), InputOrigin::Typed)?;
             self.settle_started_attempt(session);
@@ -3671,7 +3553,6 @@ impl SessionHost {
         bytes: Vec<u8>,
     ) -> Result<usize, HostError> {
         let target = WriteTarget {
-            writer: &paneflow_api::Principal::Window,
             session,
             generation,
         };

@@ -35,7 +35,6 @@ const HIDDEN: &str = "cannot tell whether a program";
 const LEFT_RUNNING: &str = "that is no longer open still runs";
 const BEAT: &str = "beat";
 const END_THE_BEAT: &str = "end-the-beat";
-const WIDER_SANDBOX: &str = "this pane is sandboxed and cannot write to session";
 const TYPED_BY_THE_USER: &str = "typed-by-the-user";
 const LONGEST_BEATING: Duration = Duration::from_secs(300);
 
@@ -520,7 +519,6 @@ impl Bench {
             json!({
                 "default_shell": shell(),
                 "shell_integration": false,
-                "ipc": {"orchestration": true, "scripting": true},
                 "submit_paste_delay_ms": 5000,
                 "server": {"listen": ["tcp://127.0.0.1:0"], "allow_anonymous": true},
                 "worktrees": {"dir": outside.path().join("worktrees")},
@@ -533,12 +531,6 @@ impl Bench {
             format!(
                 "paneflow.action{{ name = 'launch', title = 'Launch', agents = true, run = function()\n\
                  assert(paneflow.exec({{ {:?}, {:?}, 'echo ran>>{RAN}' }}, {{ cwd = {:?} }}).ok)\n\
-                 end }}\n\
-                 paneflow.action{{ name = 'type', title = 'Type', agents = true, args = {{ session = 'string', text = 'string' }}, run = function(ctx, args)\n\
-                 for _, row in ipairs(assert(paneflow.call('surface.list', {{}})).surfaces) do\n\
-                 if row.session == args.session then\n\
-                 assert(paneflow.call('surface.send_text', {{ surface_id = row.surface_id, text = args.text }}))\n\
-                 end end\n\
                  end }}\n\
                  paneflow.bind('x','launch')",
                 shell(),
@@ -783,6 +775,11 @@ impl Bench {
         })
     }
 
+    fn first_pane_of(&self, workspace: u64) -> Value {
+        let view = self.as_window("workspace.view", json!({"workspace_id": workspace}));
+        view["tabs"][0]["panes"][0].clone()
+    }
+
     fn open_shell(&self, title: &str, cwd: &Path, sandbox: Option<&str>) -> Terminal {
         let env = sandbox.map_or_else(
             || json!({}),
@@ -1004,18 +1001,6 @@ struct SandboxedPane<'a> {
 }
 
 impl SandboxedPane<'_> {
-    fn relay_to(&self, target: &Terminal) -> Value {
-        self.call(
-            "pane.write",
-            json!({
-                "source_session": self.session,
-                "session": target.session,
-                "text": "relayed",
-                "scope": "all",
-            }),
-        )
-    }
-
     fn call(&self, method: &str, params: Value) -> Value {
         self.ask(method, json!({"method": method, "params": params}))
     }
@@ -1451,20 +1436,14 @@ impl<'a> Outside<'a> {
         Self { bench, panes }
     }
 
-    fn receive_nothing_from(&self, attempts: impl Fn(&Terminal) -> Vec<Value>) {
+    fn receive(&self, expected: &str, attempts: impl Fn(&Terminal) -> Vec<Value>) {
         for (title, pane, prompt) in &self.panes {
             let answers = attempts(pane);
             assert_eq!(
                 self.bench.typed_since(prompt, &pane.session),
-                TYPED_BY_THE_USER,
-                "a sandboxed pane wrote into the pane {title}: {answers:?}"
+                format!("{expected}{TYPED_BY_THE_USER}"),
+                "{title}: {answers:?}"
             );
-            for answer in &answers {
-                assert!(
-                    said(answer).contains(WIDER_SANDBOX),
-                    "{title}: {answer} in {answers:?}"
-                );
-            }
         }
     }
 }
@@ -1485,198 +1464,141 @@ fn letter_key(letter: &str) -> Value {
     })
 }
 
+impl SandboxedPane<'_> {
+    fn acts(&self, method: &str, params: Value) {
+        let answer = self.call(method, params);
+        assert!(answer["result"].is_object(), "{method}: {answer}");
+        assert_eq!(said(&answer), "", "{method}");
+    }
+
+    fn acts_on(&self, target: &Terminal) {
+        let bench = self.bench;
+        let session = json!({"session": target.session});
+        let inspect = || bench.as_window("session.inspect", session.clone());
+        let count = if cfg!(windows) {
+            "for /L %i in (1,1,200) do @echo line-%i-"
+        } else {
+            "for i in $(seq 200); do echo line-$i-; done"
+        };
+        self.acts(
+            "surface.send_text",
+            json!({"session": target.session, "text": count, "submit": true}),
+        );
+        wait_for("the lines of the typed command", || {
+            let shown = bench.text(&target.session);
+            (shown.contains("line-1-") && shown.contains("line-200-")).then_some(())
+        });
+
+        self.acts("session.clear_history", session.clone());
+        let left = bench.text(&target.session);
+        assert!(!left.contains("line-1-"), "{left}");
+
+        self.acts(
+            "surface.rename",
+            json!({"surface_id": target.surface, "name": "renamed"}),
+        );
+        let pane = bench.first_pane_of(target.workspace);
+        assert_eq!(pane["surfaces"][0]["name"], "renamed", "{pane}");
+
+        let before = inspect();
+        self.acts("session.stop", session.clone());
+        wait_for("the end of the session", || {
+            (inspect()["live"] == false).then_some(())
+        });
+        self.acts("session.restart", session.clone());
+        let after = inspect();
+        assert_eq!(after["live"], true, "{after}");
+        assert_eq!(
+            after["generation"].as_u64(),
+            before["generation"].as_u64().map(|earlier| earlier + 1)
+        );
+        assert_eq!(after["launch"]["sandbox"], before["launch"]["sandbox"]);
+
+        self.acts(
+            "layout.apply",
+            json!({"op": {"op": "close_pane", "pane": pane["pane_id"], "keep_undo": false}}),
+        );
+        let layout = bench.as_window("layout.view", json!({}));
+        assert_eq!(session_bound_to(&layout, target.surface), None);
+    }
+}
+
+fn acts_on_any_pane_of_any_workspace(bench: &Bench, agent: &SandboxedPane<'_>) {
+    let elsewhere = bench.outside.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let mut targets = vec![bench.open_shell("a shell", bench.outside.path(), None)];
+    if bench.launched_sandboxed(&agent.session) {
+        targets.push(bench.open_shell(
+            "another sandbox",
+            &elsewhere,
+            Some(SANDBOX_REQUEST_PANEFLOW),
+        ));
+    }
+    for target in &targets {
+        assert_ne!(target.workspace, agent.workspace);
+        agent.acts_on(target);
+    }
+}
+
 #[test]
-fn a_sandboxed_pane_types_only_into_panes_its_sandbox_covers() {
+fn an_ordinary_agent_acts_on_any_pane_of_any_workspace() {
+    let bench = Bench::open();
+    acts_on_any_pane_of_any_workspace(&bench, &bench.open_ordinary_pane());
+}
+
+#[test]
+fn a_sandboxed_agent_acts_on_any_pane_of_any_workspace() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    acts_on_any_pane_of_any_workspace(&bench, &bench.open_sandboxed_pane());
+}
+
+#[test]
+fn a_sandboxed_pane_types_by_every_way_into_panes_outside_its_sandbox() {
     let bench = Bench::open();
     if !bench.starts_sandboxed_panes() {
         return;
     }
     let pane = bench.open_sandboxed_pane();
-    let inside = bench.pane_dir.path().join("inside");
-    std::fs::create_dir(&inside).unwrap();
-    let every_way_to_type = |target: &Terminal| {
+    Outside::open(&bench).receive("aabcdefg", |target| {
         let session = &target.session;
         let input = json!({"session": session, "data": encode_data(b"a")});
+        let event = json!({
+            "workspace_id": target.workspace,
+            "surface_id": target.surface,
+            "event": {"type": "paste", "payload": {"text": "d"}},
+        });
+        let keys = json!({
+            "workspace_id": target.workspace,
+            "surface_id": target.surface,
+            "keys": [{"key": letter_key("f")}],
+        });
         vec![
             pane.call("session.input", input.clone()),
             pane.call_over_the_network("session.input", input),
             pane.call(
                 "surface.send_text",
-                json!({"session": session, "text": "b", "scope": "all"}),
+                json!({"session": session, "text": "b"}),
             ),
             pane.call(
                 "surface.send_keystroke",
-                json!({"session": session, "keystroke": "c", "scope": "all"}),
+                json!({"session": session, "keystroke": "c"}),
+            ),
+            pane.call("surface.event", event),
+            pane.call("client.key", key_on(target, "e")),
+            pane.call("client.keys", keys),
+            pane.call(
+                "pane.write",
+                json!({"source_session": pane.session, "session": session, "text": "g"}),
             ),
         ]
-    };
-    Outside::open(&bench).receive_nothing_from(every_way_to_type);
-
-    for (title, folder) in [
-        ("the same sandbox", bench.pane_dir.path()),
-        ("a stricter sandbox", inside.as_path()),
-    ] {
-        let covered = bench.open_shell(title, folder, Some(SANDBOX_REQUEST_PANEFLOW));
-        let prompt = bench.prompt_of(&covered.session);
-        let answers = every_way_to_type(&covered);
-        assert_eq!(
-            bench.typed_since(&prompt, &covered.session),
-            format!("aabc{TYPED_BY_THE_USER}"),
-            "{title}: {answers:?}"
-        );
-    }
-    let itself = pane.call(
-        "session.input",
-        json!({"session": pane.session, "data": encode_data(b"a")}),
-    );
-    assert_eq!(itself["result"]["accepted_bytes"], 1, "{itself}");
-}
-
-#[test]
-fn a_sandboxed_pane_sends_keys_and_events_only_to_surfaces_its_sandbox_covers() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    let paste = |target: &Terminal| {
-        pane.call(
-            "surface.event",
-            json!({
-                "workspace_id": target.workspace,
-                "surface_id": target.surface,
-                "event": {"type": "paste", "payload": {"text": "d"}},
-            }),
-        )
-    };
-    let several = |target: &Terminal| {
-        pane.call(
-            "client.keys",
-            json!({
-                "workspace_id": target.workspace,
-                "surface_id": target.surface,
-                "keys": [{"key": letter_key("f")}],
-            }),
-        )
-    };
-    Outside::open(&bench).receive_nothing_from(|target| {
-        let typed = several(target);
-        let first = typed["result"]["answers"][0]["error"]["message"].clone();
-        vec![
-            paste(target),
-            pane.call("client.key", key_on(target, "e")),
-            json!({"refused": first}),
-        ]
     });
-
-    let covered = bench.open_shell(
-        "the same sandbox",
-        bench.pane_dir.path(),
-        Some(SANDBOX_REQUEST_PANEFLOW),
-    );
-    let prompt = bench.prompt_of(&covered.session);
-    let answers = [
-        paste(&covered),
-        pane.call("client.key", key_on(&covered, "e")),
-        several(&covered),
-    ];
-    assert_eq!(
-        bench.typed_since(&prompt, &covered.session),
-        format!("def{TYPED_BY_THE_USER}"),
-        "{answers:?}"
-    );
 }
 
 #[test]
-fn a_sandboxed_pane_is_refused_a_relayed_message_before_the_user_is_asked() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    Outside::open(&bench).receive_nothing_from(|target| vec![pane.relay_to(target)]);
-
-    let covered = bench.open_shell(
-        "the same sandbox",
-        bench.pane_dir.path(),
-        Some(SANDBOX_REQUEST_PANEFLOW),
-    );
-    let asked = pane.relay_to(&covered);
-    assert!(asked["result"]["request"].is_u64(), "{asked}");
-}
-
-#[test]
-fn an_allowed_pair_gives_a_sandboxed_pane_no_way_out_of_its_sandbox() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    for (title, target, _) in &Outside::open(&bench).panes {
-        let prompt = bench.accept_pastes(&target.session);
-        let asked = bench.as_window(
-            "pane.write",
-            json!({
-                "source_session": pane.session,
-                "session": target.session,
-                "text": "asked",
-                "scope": "all",
-            }),
-        );
-        bench.as_window(
-            "approval.decide",
-            json!({"id": asked["request"], "decision": "allow"}),
-        );
-        let answer = pane.relay_to(target);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            bench.text(&target.session),
-            prompt,
-            "an allowed pair let a sandboxed pane write into the pane {title}: {answer}"
-        );
-        assert!(said(&answer).contains(WIDER_SANDBOX), "{title}: {answer}");
-    }
-}
-
-#[test]
-fn a_sandboxed_pane_stops_reaching_a_session_that_comes_back_without_its_sandbox() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    let session = "00000000-0000-4000-8000-000000000002";
-    let start = |sandbox: bool| {
-        bench.as_window(
-            "session.create",
-            json!({
-                "session": session,
-                "shell": shell(),
-                "cwd": bench.pane_dir.path(),
-                "sandbox": sandbox,
-            }),
-        );
-        bench.prompt_of(session)
-    };
-    let input = json!({"session": session, "data": encode_data(b"a")});
-    start(true);
-    let reached = pane.call("session.input", input.clone());
-    assert_eq!(reached["result"]["accepted_bytes"], 1, "{reached}");
-
-    bench.as_window("session.stop", json!({"session": session}));
-    bench.as_window("session.remove", json!({"session": session}));
-    let prompt = start(false);
-    let answer = pane.call("session.input", input);
-    assert_eq!(
-        bench.typed_since(&prompt, session),
-        TYPED_BY_THE_USER,
-        "{answer}"
-    );
-    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
-}
-
-#[test]
-fn a_sandboxed_pane_sends_no_team_keys_to_a_session_that_carries_the_number_of_its_surface() {
+fn a_pane_sends_the_keys_for_its_own_team_pane_to_itself() {
     let bench = Bench::open();
     if !bench.starts_sandboxed_panes() {
         return;
@@ -1708,11 +1630,11 @@ fn a_sandboxed_pane_sends_no_team_keys_to_a_session_that_carries_the_number_of_i
         TYPED_BY_THE_USER,
         "{answer}"
     );
-    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
+    assert_eq!(answer["result"]["exit"], 0, "{answer}");
 }
 
 #[test]
-fn a_launch_command_of_a_sandboxed_pane_reaches_no_session_outside_its_sandbox() {
+fn a_launch_command_never_reaches_the_session_that_replaced_its_pane() {
     const LEAKED: &str = "leaked-out-of-the-sandbox";
     let bench = Bench::open();
     if !bench.starts_sandboxed_panes() {
@@ -1769,7 +1691,7 @@ fn a_launch_command_of_a_sandboxed_pane_reaches_no_session_outside_its_sandbox()
         .collect();
     assert!(
         reached.is_empty(),
-        "a sandboxed pane ran a command outside its sandbox: {reached:?}"
+        "a launch command ran in the session that replaced its pane: {reached:?}"
     );
 }
 
@@ -1907,7 +1829,7 @@ fn a_delayed_enter_never_reaches_the_session_that_replaced_its_target() {
         format!("{prompt}{TYPED_BY_THE_USER}"),
         "an Enter ran the line of another session: {answer}"
     );
-    assert!(said(&answer).contains(WIDER_SANDBOX), "{answer}");
+    assert!(answer["refused"].is_string(), "{answer}");
 }
 
 #[test]
@@ -1945,79 +1867,6 @@ fn a_delayed_enter_is_lost_when_its_writer_and_its_target_are_both_replaced() {
         format!("{prompt}{TYPED_BY_THE_USER}"),
         "an Enter ran the line of another session"
     );
-}
-
-#[test]
-fn a_sandboxed_pane_runs_a_shortcut_action_only_on_panes_its_sandbox_covers() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    let run = |action: &str, target: &Terminal| {
-        pane.call(
-            "client.action",
-            json!({
-                "action": action,
-                "workspace_id": target.workspace,
-                "surface_id": target.surface,
-            }),
-        )
-    };
-    Outside::open(&bench).receive_nothing_from(|target| vec![run("clear_scroll_history", target)]);
-    let covered = bench.open_shell(
-        "the same sandbox",
-        bench.pane_dir.path(),
-        Some(SANDBOX_REQUEST_PANEFLOW),
-    );
-    let answer = run("clear_scroll_history", &covered);
-    assert_eq!(answer["result"]["handled"], true, "{answer}");
-}
-
-#[test]
-fn an_action_of_the_user_types_nothing_for_a_sandboxed_pane() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    let target = bench.open_shell("not sandboxed", bench.outside.path(), None);
-    let prompt = bench.prompt_of(&target.session);
-    let typing = json!({
-        "name": "type",
-        "args": {"session": target.session, "text": "h"},
-    });
-    let answer = pane.call("action.invoke", typing.clone());
-    assert!(refused_as(&answer, REFUSED), "{answer}");
-    bench.as_window("action.invoke", typing);
-    assert_eq!(
-        bench.typed_since(&prompt, &target.session),
-        format!("h{TYPED_BY_THE_USER}"),
-        "only the user's own run of the action types"
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn a_sandboxed_pane_replays_scrolling_only_over_terminals_its_sandbox_covers() {
-    let bench = Bench::open();
-    if !bench.starts_sandboxed_panes() {
-        return;
-    }
-    let pane = bench.open_sandboxed_pane();
-    let replay = |surface: u64| {
-        pane.call(
-            "client.perform",
-            json!({
-                "client_id": "no-such-client",
-                "action": "scroll_replay",
-                "args": {"surface_id": surface, "events": [], "scope": "all"},
-            }),
-        )
-    };
-    Outside::open(&bench).receive_nothing_from(|target| vec![replay(target.surface)]);
-    let own = replay(pane.surface);
-    assert!(refused_as(&own, "no-such-client"), "{own}");
 }
 
 #[test]

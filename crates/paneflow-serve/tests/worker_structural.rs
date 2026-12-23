@@ -234,48 +234,6 @@ fn a_surface_name_of_a_restored_layout_names_the_pane_it_opens() {
 }
 
 #[test]
-fn a_structural_method_that_carries_a_command_needs_orchestration_with_no_window() {
-    let opened_by_the_environment = std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some();
-    let home = tempfile::tempdir().unwrap();
-    let worker = common::open_starting_terminals(home.path());
-    let mut cli = Client::connect(home.path());
-    for (method, params) in [
-        ("workspace.up", json!({"panes": [{"command": "make"}]})),
-        ("workspace.up", json!({"panes": [{"env": {"A": "1"}}]})),
-        (
-            "surface.split",
-            json!({"direction": "vertical", "prompt": "review"}),
-        ),
-        (
-            "workspace.create",
-            json!({"layout": {"type": "pane", "surfaces": [{"type": "terminal", "command": "make"}]}}),
-        ),
-    ] {
-        match cli.call(method, params) {
-            Err(refused) if refused["code"] == "method_not_found" => {
-                assert!(
-                    !opened_by_the_environment,
-                    "{method} was refused although the environment opens orchestration: {refused}"
-                );
-                assert!(
-                    refused["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("PANEFLOW_IPC_ORCHESTRATION=1"),
-                    "{refused}"
-                );
-            }
-            other => assert!(
-                opened_by_the_environment,
-                "{method} passed the orchestration gate with no switch set: {other:?}"
-            ),
-        }
-    }
-    worker.stop();
-}
-
-#[test]
 fn a_split_with_an_unknown_surface_or_a_missing_cwd_is_refused_like_the_window_does() {
     let home = tempfile::tempdir().unwrap();
     let worker = common::open_starting_terminals(home.path());
@@ -318,7 +276,7 @@ fn a_command_of_workspace_up_is_typed_into_its_terminal_once_the_shell_settles()
     let cwd = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("paneflow.json"),
-        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false, "ipc": {"orchestration": true}}))
+        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false}))
             .unwrap(),
     )
     .unwrap();
@@ -385,7 +343,7 @@ fn a_command_of_a_layout_is_typed_into_its_terminal_by_create_and_restore_layout
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("paneflow.json"),
-        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false, "ipc": {"orchestration": true}}))
+        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false}))
             .unwrap(),
     )
     .unwrap();

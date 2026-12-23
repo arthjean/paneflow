@@ -2865,7 +2865,6 @@ mod tests {
         .unwrap();
         let worker =
             paneflow_serve::open_with(&host, paneflow_serve::Launching::default()).unwrap();
-        host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         let server =
             paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone()).unwrap();

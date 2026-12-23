@@ -53,7 +53,6 @@ struct Claim {
     alias: Option<u64>,
     client: String,
     principal: Principal,
-    scope_session: Option<String>,
     source_generation: Option<u64>,
     take: bool,
     connected: bool,
@@ -66,36 +65,26 @@ struct Remembered {
 
 impl Claim {
     fn authorized(&self, host: &SessionHost, session: &SessionId) -> bool {
-        let source = match &self.principal {
-            Principal::Pane { session, .. } => Some(session.as_str()),
-            _ => self.scope_session.as_deref(),
-        };
-        let mut principal = self.principal.clone();
-        if let Some(source) = source {
+        if let Principal::Pane {
+            session: source, ..
+        } = &self.principal
+        {
             let Ok(source) = SessionId::parse(source) else {
                 return false;
             };
             let Ok(summary) = host.inspect(&source) else {
                 return false;
             };
-            if let Principal::Pane { workspace, .. } = &mut principal {
-                if !summary.live
-                    || Some(summary.manifest.generation.get()) != self.source_generation
-                {
-                    return false;
-                }
-                *workspace = summary
-                    .manifest
-                    .workspace
-                    .map(|workspace| workspace.to_string());
+            if !summary.live || Some(summary.manifest.generation.get()) != self.source_generation {
+                return false;
             }
         }
         authorize_request(
             host,
-            &principal,
+            &self.principal,
             &Value::Null,
             "surface.own",
-            &mut json!({"session": session, "scope_session": self.scope_session}),
+            &mut json!({"session": session}),
         )
         .is_ok()
     }
@@ -649,7 +638,7 @@ impl HostApi {
                 .cloned()
                 .map(Size::parse)
                 .transpose()?;
-            let claim = self.claim_of(call, &params, &session, mode == "take")?;
+            let claim = self.claim_of(call, &session, mode == "take")?;
             let surface = owners
                 .entry(session.clone())
                 .or_insert_with(|| Surface::new(generation, address));
@@ -700,7 +689,7 @@ impl HostApi {
                 "attach this terminal before resizing it",
             ));
         }
-        let claim = self.claim_of(call, &params, &session, false)?;
+        let claim = self.claim_of(call, &session, false)?;
         let applies = owner.is_none() || owns;
         if applies {
             if let Some(surface) = owners.get_mut(&session) {
@@ -725,7 +714,6 @@ impl HostApi {
     fn claim_of(
         &self,
         call: &Call<'_, Caller>,
-        params: &Value,
         session: &SessionId,
         take: bool,
     ) -> Result<Claim, ApiError> {
@@ -758,7 +746,6 @@ impl HostApi {
             alias,
             client: client.to_owned(),
             principal: call.principal.principal.clone(),
-            scope_session: params["scope_session"].as_str().map(str::to_owned),
             source_generation,
             take,
             connected: true,
@@ -766,7 +753,7 @@ impl HostApi {
         if !claim.authorized(&self.host, session) {
             return Err(ApiError::new(
                 ErrorCode::Refused,
-                "the terminal is outside the current ownership scope",
+                "the calling pane has ended, so it can no longer own a terminal",
             ));
         }
         Ok(claim)
@@ -782,7 +769,6 @@ mod tests {
             alias: None,
             client: client.to_owned(),
             principal: Principal::Window,
-            scope_session: None,
             source_generation: None,
             take,
             connected: true,

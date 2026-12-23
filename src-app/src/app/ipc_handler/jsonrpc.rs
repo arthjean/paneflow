@@ -9,7 +9,6 @@ pub(crate) const JSONRPC_ERROR_KEY: &str = "_jsonrpc_error";
 
 impl JsonRpcError {
     pub(crate) const INVALID_PARAMS: i32 = -32602;
-    pub(crate) const METHOD_NOT_ENABLED: i32 = -32601;
     pub(crate) const METHOD_NOT_FOUND: i32 = -32601;
     pub(crate) const BUSY: i32 = -32000;
     pub(crate) const REQUEST_TIMED_OUT: i32 = -32002;
@@ -27,14 +26,6 @@ impl JsonRpcError {
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self {
             code: Self::INTERNAL,
-            message: message.into(),
-            data: None,
-        }
-    }
-
-    pub(crate) fn method_not_enabled(message: impl Into<String>) -> Self {
-        Self {
-            code: Self::METHOD_NOT_ENABLED,
             message: message.into(),
             data: None,
         }

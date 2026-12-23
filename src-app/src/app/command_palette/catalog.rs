@@ -15,7 +15,6 @@ pub(crate) enum Needs {
     Terminal,
     TerminalSearch,
     ForkableConversation,
-    WriteRequest,
     Markdown,
     MarkdownSearch,
     Workspace,
@@ -120,10 +119,7 @@ impl Section {
 
 impl Needs {
     pub(crate) fn is_contextual(self) -> bool {
-        matches!(
-            self,
-            Needs::TerminalSearch | Needs::WriteRequest | Needs::MarkdownSearch
-        )
+        matches!(self, Needs::TerminalSearch | Needs::MarkdownSearch)
     }
 }
 
@@ -1104,22 +1100,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         kind: Kind::Action("fork_conversation"),
     },
     Command {
-        label: "Allow agent write for this session",
-        icon: Some("icons/palette/checkmark-circle-02.svg"),
-        keywords: "agent write request approve permit message orchestrate",
-        needs: Needs::WriteRequest,
-        section: Section::Agents,
-        kind: Kind::Action("accept_conversation_notice"),
-    },
-    Command {
-        label: "Deny agent write",
-        icon: Some("icons/palette/blocked.svg"),
-        keywords: "agent write request refuse reject block message",
-        needs: Needs::WriteRequest,
-        section: Section::Agents,
-        kind: Kind::Action("dismiss_conversation_notice"),
-    },
-    Command {
         label: "Find in this pane",
         icon: Some("icons/palette/search-01.svg"),
         keywords: "search terminal",
@@ -1584,17 +1564,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
-        label: "AI free access",
-        icon: Some("icons/palette/square-unlock-02.svg"),
-        keywords: "agent permissions unrestricted",
-        needs: Needs::Always,
-        section: Section::Agents,
-        kind: Kind::Toggle {
-            read: |app| app.cached_config.ai_unrestricted.unwrap_or(false),
-            write: |app, next, cx| app.persist_setting(false, "ai_unrestricted", json!(next), cx),
-        },
-    },
-    Command {
         label: "Injection fence",
         icon: Some("icons/palette/security-check.svg"),
         keywords: "agent security prompt",
@@ -1733,19 +1702,12 @@ mod tests {
                 "{label}"
             );
         }
-        for kept in ["Allow agent write for this session", "Deny agent write"] {
-            assert!(agents.contains(&kept), "{kept} is missing: {agents:?}");
-        }
         assert!(
-            !agents.contains(&"Dismiss conversation notice"),
-            "no conversation notice is left to dismiss: {agents:?}"
+            !agents
+                .iter()
+                .any(|label| label.contains("agent write") || label.contains("free access")),
+            "no command grants or refuses a write: {agents:?}"
         );
-        assert!(COMMANDS.iter().all(|command| {
-            !matches!(
-                command.kind,
-                Kind::Action("accept_conversation_notice" | "dismiss_conversation_notice")
-            ) || command.needs == Needs::WriteRequest
-        }));
     }
 
     #[test]

@@ -1,5 +1,4 @@
 use paneflow_ipc_client::IpcTransport;
-use paneflow_ipc_client::host_control::session_id_from;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,23 +9,13 @@ use super::worker_state::{agent_runtime, with_host_foreground};
 use super::{CliError, EXIT_OK, EXIT_RUNTIME};
 use paneflow_agent_config::delivery::{DeliveryRefusal, TurnStart};
 
-const CALLER_SESSION_ENV: &str = "PANEFLOW_SESSION_ID";
-const SEND_DISABLED: &str = "send is disabled on the running Paneflow instance";
-
-fn write_gate_closed(verb_disabled: &str, what: &str) -> CliError {
-    CliError::runtime(format!(
-        "{verb_disabled}: {} (or hold a write grant) to enable {what}",
-        paneflow_api::policy::OPEN_SCRIPTING
-    ))
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct SendOptions {
     pub broadcast: bool,
     pub submit: bool,
     pub paste: bool,
     pub force: bool,
-    pub scope_all: bool,
+    pub reach: Reach,
     pub submit_start_timeout: Duration,
     pub submit_start_poll: Duration,
 }
@@ -38,7 +27,7 @@ impl SendOptions {
             submit: false,
             paste: false,
             force: false,
-            scope_all: false,
+            reach: Reach::OwnWorkspaceFirst,
             submit_start_timeout: poll.submit_start_timeout,
             submit_start_poll: poll.submit_start_poll,
         }
@@ -65,7 +54,7 @@ pub fn send(
     if options.broadcast {
         return send_broadcast(client, target, &text, options);
     }
-    let surface_id = resolve_target_in(client, target, Reach::from_scope_all(options.scope_all))?;
+    let surface_id = resolve_target_in(client, target, options.reach)?;
     let mut result = send_to(client, surface_id, &text, options)?;
     if let Some(report) = report {
         result["report_file"] = json!(report.path);
@@ -128,19 +117,6 @@ fn prompt_with_report_contract(text: &str, report: &ReportContract) -> String {
     prompt
 }
 
-pub(super) fn caller_session() -> Option<String> {
-    session_id_from(std::env::var(CALLER_SESSION_ENV).ok().as_deref())
-}
-
-pub(super) fn add_write_scope(params: &mut Value, caller: Option<String>, scope_all: bool) {
-    if let Some(caller) = caller {
-        params["scope_session"] = json!(caller);
-    }
-    if scope_all {
-        params["scope"] = json!("all");
-    }
-}
-
 pub(super) fn delivery_refusal(surface_id: u64, status: &Value) -> Option<String> {
     match paneflow_agent_config::delivery::delivery_refusal(status)? {
         DeliveryRefusal::Blocked { reason } => Some(format!(
@@ -179,7 +155,6 @@ fn send_to(
     if options.force {
         params["force"] = json!(true);
     }
-    add_write_scope(&mut params, caller_session(), options.scope_all);
     match client.call("surface.send_text", params) {
         Ok(result) => {
             let mut result = super::reject_legacy_error(result)?;
@@ -194,9 +169,6 @@ fn send_to(
                 .annotate(&mut result);
             }
             Ok(result)
-        }
-        Err(e) if is_send_text_disabled_error(&e) => {
-            Err(write_gate_closed(SEND_DISABLED, "text injection"))
         }
         Err(e) => Err(CliError::runtime(e)),
     }
@@ -242,7 +214,7 @@ fn send_broadcast(
     text: &str,
     options: SendOptions,
 ) -> Result<i32, CliError> {
-    let ids = resolve_all(client, target, Reach::from_scope_all(options.scope_all))?;
+    let ids = resolve_all(client, target, options.reach)?;
     let mut sent: Vec<u64> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     for id in ids {
@@ -254,9 +226,6 @@ fn send_broadcast(
                 "error": result["reason"],
             })),
             Ok(_) => sent.push(id),
-            Err(e) if e.message.starts_with(SEND_DISABLED) && sent.is_empty() => {
-                return Err(e);
-            }
             Err(e) => failed.push(json!({ "surface_id": id, "error": e.message })),
         }
     }
@@ -269,37 +238,18 @@ pub fn key(
     client: &impl IpcTransport,
     target: &str,
     keystroke: &str,
-    scope_all: bool,
+    reach: Reach,
 ) -> Result<i32, CliError> {
-    let surface_id = resolve_target_in(client, target, Reach::from_scope_all(scope_all))?;
-    let mut params = json!({ "surface_id": surface_id, "keystroke": keystroke });
-    add_write_scope(&mut params, caller_session(), scope_all);
+    let surface_id = resolve_target_in(client, target, reach)?;
+    let params = json!({ "surface_id": surface_id, "keystroke": keystroke });
     match client.call("surface.send_keystroke", params) {
         Ok(result) => {
             let result = super::reject_legacy_error(result)?;
             super::print_json(&result)?;
             Ok(EXIT_OK)
         }
-        Err(e) if is_send_keystroke_disabled_error(&e) => Err(write_gate_closed(
-            "key is disabled on the running Paneflow instance",
-            "keystroke injection",
-        )),
         Err(e) => Err(CliError::runtime(e)),
     }
-}
-
-pub(super) fn is_send_text_disabled_error(error: &str) -> bool {
-    method_disabled_error(error, "surface.send_text")
-}
-
-fn is_send_keystroke_disabled_error(error: &str) -> bool {
-    method_disabled_error(error, "surface.send_keystroke")
-}
-
-fn method_disabled_error(error: &str, method: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains(&format!("{method} disabled"))
-        || (lower.contains("-32601") && lower.contains(method) && lower.contains("disabled"))
 }
 
 #[cfg(test)]
@@ -593,18 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn the_write_carries_the_calling_pane_and_the_widened_scope() {
-        let mut params = json!({});
-        add_write_scope(&mut params, Some("0a9e5266".to_string()), false);
-        assert_eq!(params["scope_session"], "0a9e5266");
-        assert!(params.get("scope").is_none());
-        let mut widened = json!({});
-        add_write_scope(&mut widened, None, true);
-        assert!(widened.get("scope_session").is_none());
-        assert_eq!(widened["scope"], "all");
-    }
-
-    #[test]
     fn send_multi_match_without_broadcast_is_target_error() {
         let fake = ScriptedTransport::new(vec![]);
         let err =
@@ -649,40 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn broadcast_gate_off_aborts_with_actionable_hint() {
-        let fake = ScriptedTransport::new(vec![Err(
-            "server error -32601: surface.send_text disabled".to_string(),
-        )]);
-        let err = send(&fake, "shard", "x", opts(true, false, false), None).expect_err("gate off");
-        assert_eq!(err.code, EXIT_RUNTIME);
-        assert!(
-            err.message.contains("ipc.scripting") && !err.message.contains("PANEFLOW_IPC_"),
-            "{}",
-            err.message
-        );
-        assert_eq!(fake.calls.borrow().len(), 1, "aborted after first reply");
-    }
-
-    #[test]
-    fn gate_hint_requires_the_specific_disabled_method() {
-        assert!(is_send_text_disabled_error(
-            "server error -32601: surface.send_text disabled"
-        ));
-        assert!(!is_send_text_disabled_error(
-            "server error -32601: Method not found"
-        ));
-        assert!(!is_send_text_disabled_error(
-            "server error -32601: surface.send_keystroke disabled"
-        ));
-        assert!(
-            is_send_text_disabled_error(
-                "paneflow error -32602: surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable"
-            ),
-            "the host answers its gate refusal with -32602"
-        );
-    }
-
-    #[test]
     fn report_file_adds_file_contract_to_sent_prompt() {
         let fake = ScriptedTransport::new(vec![Ok(json!({ "sent": true }))]);
         assert_eq!(
@@ -724,26 +628,15 @@ mod tests {
     }
 
     #[test]
-    fn key_translates_gate_off_and_passes_keystroke() {
-        let fake = ScriptedTransport::new(vec![Err(
-            "server error -32601: surface.send_keystroke disabled".to_string(),
-        )]);
-        let err = key(&fake, "shard-api", "escape", false).expect_err("gate off");
-        assert!(
-            err.message.contains("ipc.scripting") && !err.message.contains("PANEFLOW_IPC_"),
-            "{}",
-            err.message
-        );
-
+    fn key_passes_the_keystroke() {
         let fake = ScriptedTransport::new(vec![Ok(json!({ "sent": true }))]);
         assert_eq!(
-            key(&fake, "shard-api", "escape", true).expect("ok"),
+            key(&fake, "shard-api", "escape", Reach::All).expect("ok"),
             EXIT_OK
         );
         let calls = fake.calls.borrow();
         assert_eq!(calls[0].0, "surface.send_keystroke");
         assert_eq!(calls[0].1["keystroke"], "escape");
-        assert_eq!(calls[0].1["scope"], "all");
     }
 
     #[test]
@@ -751,7 +644,7 @@ mod tests {
         let fake = ScriptedTransport::new(vec![Ok(
             json!({ "error": "keystroke 'enter' would submit (CR/LF); use surface.send_text with submit=true (`paneflow send --submit`) instead" }),
         )]);
-        let err = key(&fake, "shard-api", "enter", false).expect_err("refused");
+        let err = key(&fake, "shard-api", "enter", Reach::OwnWorkspaceFirst).expect_err("refused");
         assert_eq!(err.code, EXIT_RUNTIME);
         assert!(err.message.contains("send --submit"), "hint present");
     }

@@ -329,11 +329,8 @@ fn slow_spawn_ms() -> String {
 
 #[test]
 fn h02_a_requester_that_disconnects_mid_create_leaves_the_host_owning_the_child() {
-    let host = DetachedHost::serve_with_environment(
-        "ownership-probe",
-        r#"{"ai_unrestricted": true}"#,
-        &short_response_budget(),
-    );
+    let host =
+        DetachedHost::serve_with_environment("ownership-probe", "{}", &short_response_budget());
     let session = paneflow_host::SessionId::new();
     let mut client = host.client();
     let requested = Instant::now();

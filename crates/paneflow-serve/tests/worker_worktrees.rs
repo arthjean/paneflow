@@ -192,31 +192,10 @@ fn a_failing_worktree_rolls_back_the_ones_created_before_it_and_changes_no_layou
 }
 
 #[test]
-fn a_worktree_setup_needs_orchestration_and_nothing_is_created_without_it() {
+fn a_split_takes_only_one_worktree_form() {
     let _serial = one_worker_plans_worktrees_at_a_time();
-    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-    {
-        return;
-    }
     let home = tempfile::tempdir().unwrap();
-    let repo = repo_with_a_local_file(home.path());
     let worker = common::open_starting_terminals(home.path());
-
-    let refused = call(
-        home.path(),
-        "workspace.up",
-        json!({"panes": [{"cwd": repo.repo, "worktree": {"branch": "feat/setup", "setup": "make"}}]}),
-    )
-    .expect_err("a setup runs a command");
-    assert!(
-        refused.contains("PANEFLOW_IPC_ORCHESTRATION=1"),
-        "{refused}"
-    );
-    assert!(
-        !branches(&repo.repo).contains("feat/setup"),
-        "no branch was created"
-    );
 
     let exclusive = call(
         home.path(),

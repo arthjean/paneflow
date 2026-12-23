@@ -35,33 +35,6 @@ fn read_text(read: &Result<Value, String>) -> &str {
         .unwrap_or_else(|error| panic!("the read is answered: {error}"))
 }
 
-fn refused_with_the_read_hint(read: &Result<Value, String>) {
-    let message = read
-        .as_ref()
-        .expect_err("a read outside the calling pane's workspace is refused");
-    assert!(
-        message.ends_with(&paneflow_api::policy::cross_workspace_read_hint()),
-        "{message}"
-    );
-    assert!(!message.contains("beta-needle"), "{message}");
-}
-
-fn not_own_surface(reply: &Result<Value, String>) {
-    let message = reply
-        .as_ref()
-        .expect_err("a workspace-less pane reaches only its own surface");
-    assert!(
-        message.contains("is not the calling pane's own surface"),
-        "{message}"
-    );
-}
-
-fn confined(rig: &mut Rig<'_>, args: Value) -> Value {
-    let mut args = scoped_to(rig, "a", args);
-    args[paneflow_api::authorize::SCOPE_SESSION_ONLY] = json!(true);
-    args
-}
-
 fn surface_name(rig: &mut Rig<'_>, surface: u64) -> String {
     rig.act(|app, _, cx| {
         app.collect_surface_meta(cx)
@@ -73,75 +46,31 @@ fn surface_name(rig: &mut Rig<'_>, surface: u64) -> String {
 }
 
 #[gpui::test]
-fn pin_a_read_performed_for_a_pane_stays_in_the_workspace_of_that_pane(cx: &mut TestAppContext) {
+fn pin_a_read_performed_for_a_pane_reaches_a_pane_of_another_workspace(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
-        pin_a_read_performed_for_a_pane_stays_in_the_workspace_of_that_pane,
+        pin_a_read_performed_for_a_pane_reaches_a_pane_of_another_workspace,
     ) {
         return;
     }
     let mut rig = Rig::mount(cx);
     let (_, b, c) = two_workspaces(&mut rig);
-
-    for args in [
-        json!({"surface_id": c}),
-        json!({"surface_id": c, "fenced": false}),
-    ] {
-        let args = scoped_to(&mut rig, "a", args);
-        refused_with_the_read_hint(&rig.perform("surface_read", args));
-    }
-
-    let args = scoped_to(&mut rig, "a", json!({"surface_id": b, "fenced": false}));
-    let neighbour = rig.perform("surface_read", args);
-    assert!(
-        read_text(&neighbour).contains("alpha-needle"),
-        "{neighbour:?}"
-    );
-
     let foreign_name = surface_name(&mut rig, c);
-    for name in [foreign_name.as_str(), "no-such-pane"] {
-        let args = scoped_to(&mut rig, "a", json!({"name": name}));
-        let missed = rig.perform("surface_read", args);
-        let message = missed.as_ref().expect_err("the name is out of reach");
-        assert!(message.contains("no surface named"), "{message}");
-        let available: Vec<&str> = message
-            .split_once("available: [")
-            .and_then(|(_, rest)| rest.strip_suffix(']'))
-            .unwrap_or_else(|| panic!("the miss names the reachable surfaces: {message}"))
-            .split(", ")
-            .collect();
-        assert!(!available.is_empty(), "{message}");
-        assert!(!available.contains(&foreign_name.as_str()), "{message}");
-        assert!(!message.contains("beta-needle"), "{message}");
-    }
-}
-
-#[gpui::test]
-fn pin_a_pane_with_no_server_workspace_reaches_only_its_own_surface_in_the_window(
-    cx: &mut TestAppContext,
-) {
-    if super::ran_in_its_own_home(
-        pin_a_pane_with_no_server_workspace_reaches_only_its_own_surface_in_the_window,
-    ) {
-        return;
-    }
-    let mut rig = Rig::mount(cx);
-    let (a, b, _) = two_workspaces(&mut rig);
-    let args = confined(&mut rig, json!({"surface_id": b, "fenced": false}));
-    not_own_surface(&rig.perform("surface_read", args));
-    let args = confined(&mut rig, json!({"surface_id": b, "events": []}));
-    let replay = rig.perform("scroll_replay", args);
-    if cfg!(debug_assertions) {
-        not_own_surface(&replay);
-    } else {
-        assert_eq!(
-            replay,
-            Err("this client runs no action named scroll_replay".to_string())
-        );
+    for (target, line) in [
+        (json!({"surface_id": b}), "alpha-needle"),
+        (json!({"surface_id": c}), "beta-needle"),
+        (json!({"name": foreign_name}), "beta-needle"),
+    ] {
+        let mut args = scoped_to(&mut rig, "a", target);
+        args["fenced"] = json!(false);
+        let read = rig.perform("surface_read", args);
+        assert!(read_text(&read).contains(line), "{read:?}");
     }
 
-    let args = confined(&mut rig, json!({"surface_id": a, "fenced": false}));
-    let mine = rig.perform("surface_read", args);
-    assert!(read_text(&mine).contains("alpha-needle"), "{mine:?}");
+    let args = scoped_to(&mut rig, "a", json!({"name": "no-such-pane"}));
+    let missed = rig.perform("surface_read", args);
+    let message = missed.as_ref().expect_err("no pane has that name");
+    assert!(message.contains(&foreign_name), "{message}");
+    assert!(!message.contains("beta-needle"), "{message}");
 }
 
 #[gpui::test]

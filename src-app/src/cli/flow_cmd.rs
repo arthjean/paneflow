@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::flow_spec::{self, FlowPlan, OnFailure, Unit, UnitAction};
 use super::poll_profile::PollProfile;
+use super::selector::Reach;
 use super::surface_read::{
     READ_WINDOW_LINES, ReadSnapshot, SurfaceRead, read_baseline, read_surface, text_after_baseline,
 };
@@ -60,7 +61,7 @@ pub fn run(
     file: &str,
     dry_run: bool,
     json_out: bool,
-    scope_all: bool,
+    reach: Reach,
     poll: PollProfile,
 ) -> Result<i32, CliError> {
     run_with_config(
@@ -68,7 +69,7 @@ pub fn run(
         file,
         dry_run,
         json_out,
-        scope_all,
+        reach,
         paneflow_config::loader::load_config(),
         poll,
     )
@@ -79,7 +80,7 @@ pub(crate) fn run_with_config(
     file: &str,
     dry_run: bool,
     json_out: bool,
-    scope_all: bool,
+    reach: Reach,
     config: paneflow_config::schema::PaneFlowConfig,
     poll: PollProfile,
 ) -> Result<i32, CliError> {
@@ -89,14 +90,6 @@ pub(crate) fn run_with_config(
 
     crate::workspace::worktree::set_worktrees_root(config.worktrees.dir_path());
     let runs = prepare_runs(&plan, &config, up_cmd::port_is_free)?;
-
-    if !dry_run {
-        check_orchestration_gate(client, dry_run)?;
-    }
-
-    if plan.requires_submit() {
-        check_scripting_gate(client, dry_run)?;
-    }
 
     if dry_run {
         super::print_json(&dry_run_plan(&plan, &runs))?;
@@ -114,57 +107,12 @@ pub(crate) fn run_with_config(
         json_out,
         split_count: 0,
         anchor: None,
-        caller: super::send_cmd::caller_session(),
-        scope_all,
+        reach,
         created: HashSet::new(),
         shown: HashSet::new(),
         poll,
     }
     .execute()
-}
-
-fn check_orchestration_gate(client: &impl IpcTransport, dry_run: bool) -> Result<(), CliError> {
-    match client.call("system.capabilities", json!({})) {
-        Ok(caps) => {
-            let orchestration = caps.get("orchestration").and_then(Value::as_bool);
-            let scripting = caps.get("scripting").and_then(Value::as_bool);
-            match (orchestration, scripting) {
-                (Some(true), _) | (_, Some(true)) | (None, _) => Ok(()),
-                (Some(false), _) => Err(CliError::runtime(format!(
-                    "this flow creates panes with commands/prompts: {}",
-                    paneflow_api::policy::OPEN_ORCHESTRATION
-                ))),
-            }
-        }
-        Err(e) if dry_run => {
-            eprintln!(
-                "paneflow: instance unreachable ({e}); cannot verify the orchestration gate \
-                 this flow requires"
-            );
-            Ok(())
-        }
-        Err(e) => Err(CliError::runtime(e)),
-    }
-}
-
-fn check_scripting_gate(client: &impl IpcTransport, dry_run: bool) -> Result<(), CliError> {
-    match client.call("system.capabilities", json!({})) {
-        Ok(caps) => match caps.get("scripting").and_then(Value::as_bool) {
-            Some(true) | None => Ok(()),
-            Some(false) => Err(CliError::runtime(format!(
-                "this flow submits prompts: {} (or drop the `submit = true` flags)",
-                paneflow_api::policy::OPEN_SCRIPTING
-            ))),
-        },
-        Err(e) if dry_run => {
-            eprintln!(
-                "paneflow: instance unreachable ({e}); cannot verify the scripting gate \
-                 this flow requires"
-            );
-            Ok(())
-        }
-        Err(e) => Err(CliError::runtime(e)),
-    }
 }
 
 fn dry_run_plan(plan: &FlowPlan, runs: &[UnitRun]) -> Value {
@@ -307,7 +255,6 @@ struct UnitRun {
     started: Option<Instant>,
     finished: Option<Instant>,
     error: Option<String>,
-    outside_flow: bool,
 }
 
 impl UnitRun {
@@ -321,7 +268,6 @@ impl UnitRun {
             started: None,
             finished: None,
             error: None,
-            outside_flow: false,
         }
     }
 }
@@ -337,8 +283,7 @@ struct Engine<'c, T: IpcTransport> {
     json_out: bool,
     split_count: usize,
     anchor: Option<u64>,
-    caller: Option<String>,
-    scope_all: bool,
+    reach: Reach,
     created: HashSet<u64>,
     shown: HashSet<u64>,
     poll: PollProfile,
@@ -663,10 +608,10 @@ impl<T: IpcTransport> Engine<'_, T> {
         } else {
             None
         };
-        match self
-            .client
-            .try_call("surface.send_text", self.feed_params(i, sid, &text, submit))
-        {
+        match self.client.try_call(
+            "surface.send_text",
+            json!({ "surface_id": sid, "text": text, "submit": submit }),
+        ) {
             Ok(result) => {
                 if let Some(msg) = result.get("error").and_then(Value::as_str) {
                     let msg = msg.to_string();
@@ -698,10 +643,6 @@ impl<T: IpcTransport> Engine<'_, T> {
                 self.transition(i, next);
                 Ok(())
             }
-            Err(e) if super::send_cmd::is_send_text_disabled_error(&e.to_string()) => Err(format!(
-                "text injection is disabled on the instance: {}",
-                paneflow_api::policy::OPEN_SCRIPTING
-            )),
             Err(e) => match request_refusal(e) {
                 Ok(refusal) => {
                     let reason = send_refusal_reason(sid, &text, &refusal);
@@ -828,14 +769,7 @@ impl<T: IpcTransport> Engine<'_, T> {
                 let target = target.clone();
                 let sid = match self.resolve_flow_target(&target) {
                     Some(result) => result,
-                    None => {
-                        self.runs[i].outside_flow = true;
-                        super::selector::resolve_target_in(
-                            self.client,
-                            &target,
-                            super::selector::Reach::from_scope_all(self.scope_all),
-                        )
-                    }
+                    None => super::selector::resolve_target_in(self.client, &target, self.reach),
                 };
                 match sid {
                     Ok(sid) => {
@@ -850,14 +784,6 @@ impl<T: IpcTransport> Engine<'_, T> {
             }
         }
         Ok(())
-    }
-
-    fn feed_params(&self, i: usize, sid: u64, text: &str, submit: bool) -> Value {
-        let mut params = json!({ "surface_id": sid, "text": text, "submit": submit });
-        if self.runs[i].outside_flow {
-            super::send_cmd::add_write_scope(&mut params, self.caller.clone(), self.scope_all);
-        }
-        params
     }
 
     fn resolve_flow_target(&self, target: &str) -> Option<Result<u64, CliError>> {
@@ -1179,8 +1105,8 @@ mod tests {
         };
         let mut run = UnitRun::new(spawn, Some("true".to_string()), None);
         run.surface_id = Some(42);
-        let fake = FakeInstance::new(true);
-        let mut engine = Engine {
+        let fake = FakeInstance::new();
+        let engine = Engine {
             client: &fake,
             on_failure: OnFailure::FailFast,
             name: "flow".to_string(),
@@ -1191,8 +1117,7 @@ mod tests {
             json_out: true,
             split_count: 0,
             anchor: Some(42),
-            caller: Some("0a9e5266".to_string()),
-            scope_all: false,
+            reach: Reach::OwnWorkspaceFirst,
             created: HashSet::new(),
             shown: HashSet::new(),
             poll: PollProfile::short(),
@@ -1218,18 +1143,6 @@ mod tests {
                 .expect("ok"),
             42
         );
-
-        let own = engine.feed_params(0, 42, "go", true);
-        assert!(
-            own.get("scope_session").is_none(),
-            "a pane the flow spawned is fed without the caller's workspace scope"
-        );
-        engine.runs[0].outside_flow = true;
-        let outside = engine.feed_params(0, 7, "go", true);
-        assert_eq!(outside["scope_session"], "0a9e5266");
-        assert!(outside.get("scope").is_none());
-        engine.scope_all = true;
-        assert_eq!(engine.feed_params(0, 7, "go", true)["scope"], "all");
     }
 
     struct FakeInstance {
@@ -1237,16 +1150,14 @@ mod tests {
         reads: RefCell<HashMap<u64, Vec<Option<String>>>>,
         refusals: RefCell<HashMap<&'static str, String>>,
         lost: RefCell<HashSet<&'static str>>,
-        scripting: bool,
     }
     impl FakeInstance {
-        fn new(scripting: bool) -> Self {
+        fn new() -> Self {
             Self {
                 calls: RefCell::new(Vec::new()),
                 reads: RefCell::new(HashMap::new()),
                 refusals: RefCell::new(HashMap::new()),
                 lost: RefCell::new(HashSet::new()),
-                scripting,
             }
         }
         fn refuse(&self, method: &'static str, error: &str) {
@@ -1285,10 +1196,6 @@ mod tests {
                 return Err(error.clone());
             }
             match method {
-                "system.capabilities" => Ok(json!({
-                    "scripting": self.scripting,
-                    "orchestration": self.scripting,
-                })),
                 "workspace.up" => {
                     let n = params["panes"].as_array().map_or(0, Vec::len);
                     let ids: Vec<u64> = (1..=n as u64).collect();
@@ -1316,66 +1223,6 @@ mod tests {
     }
 
     #[test]
-    fn submitting_flow_refused_when_gate_off() {
-        let dir = tempfile::tempdir().expect("tmp");
-        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
-        let file = dir.path().join("flow.toml");
-        std::fs::write(
-            &file,
-            "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"go\"\nneeds = [\"root\"]\nsend = { target = \"root\", text = \"x\", submit = true }\n",
-        )
-        .unwrap();
-        let fake = FakeInstance::new(false);
-        let err = run_with_config(
-            &fake,
-            file.to_str().unwrap(),
-            true,
-            false,
-            false,
-            scoped_config(),
-            PollProfile::short(),
-        )
-        .expect_err("refused");
-        assert!(
-            err.message.contains("ipc.scripting") && !err.message.contains("PANEFLOW_IPC_"),
-            "got: {}",
-            err.message
-        );
-        let calls = fake.calls.borrow();
-        assert!(calls.iter().all(|(m, _)| m == "system.capabilities"));
-    }
-
-    #[test]
-    fn flow_run_refused_when_orchestration_gate_off() {
-        let dir = tempfile::tempdir().expect("tmp");
-        let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
-        let file = dir.path().join("flow.toml");
-        std::fs::write(
-            &file,
-            "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n",
-        )
-        .unwrap();
-        let fake = FakeInstance::new(false);
-        let err = run_with_config(
-            &fake,
-            file.to_str().unwrap(),
-            false,
-            false,
-            false,
-            scoped_config(),
-            PollProfile::short(),
-        )
-        .expect_err("refused");
-        assert!(
-            err.message.contains("ipc.orchestration") && !err.message.contains("PANEFLOW_IPC_"),
-            "got: {}",
-            err.message
-        );
-        let calls = fake.calls.borrow();
-        assert!(calls.iter().all(|(m, _)| m == "system.capabilities"));
-    }
-
-    #[test]
     fn dry_run_makes_no_mutating_call() {
         let dir = tempfile::tempdir().expect("tmp");
         let _root = crate::workspace::worktree::test_support::scoped_root(dir.path().join("wt"));
@@ -1385,13 +1232,13 @@ mod tests {
             "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\nready = { pattern = \"ok\" }\n",
         )
         .unwrap();
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         let code = run_with_config(
             &fake,
             file.to_str().unwrap(),
             true,
             false,
-            false,
+            Reach::OwnWorkspaceFirst,
             scoped_config(),
             PollProfile::short(),
         )
@@ -1432,14 +1279,14 @@ mod tests {
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"tests passed\" }\ncapture = { var = \"sum\", lines = 1 }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"check: ${sum}\" }\n",
         )
         .unwrap();
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_reads(1, &["building...", "tests passed", "tests passed"]);
         let code = run_with_config(
             &fake,
             file.to_str().unwrap(),
             false,
             true,
-            false,
+            Reach::OwnWorkspaceFirst,
             scoped_config(),
             PollProfile::short(),
         )
@@ -1470,14 +1317,14 @@ mod tests {
             "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"never-matches\" }\n\n[[step]]\nid = \"after\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"x\" }\n",
         )
         .unwrap();
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_reads(1, &["nope"]);
         let code = run_with_config(
             &fake,
             file.to_str().unwrap(),
             false,
             true,
-            false,
+            Reach::OwnWorkspaceFirst,
             scoped_config(),
             PollProfile::short(),
         )
@@ -1504,7 +1351,7 @@ mod tests {
             file.to_str().unwrap(),
             false,
             true,
-            false,
+            Reach::OwnWorkspaceFirst,
             scoped_config(),
             PollProfile::short(),
         )
@@ -1519,7 +1366,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"fan\"\nneeds = [\"root\"]\nforeach = [\"alpha\"]\npane = { name = \"fan-${item}\" }\n\n[[step]]\nid = \"after\"\nneeds = [\"fan\"]\nsend = { target = \"root\", text = \"x\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.refuse(
             "surface.split",
             "the layout op split was refused: pane_limit (refused)",
@@ -1537,8 +1384,7 @@ mod tests {
             json_out: true,
             split_count: 0,
             anchor: None,
-            caller: None,
-            scope_all: false,
+            reach: Reach::OwnWorkspaceFirst,
             created: HashSet::new(),
             shown: HashSet::new(),
             poll: PollProfile::short(),
@@ -1575,7 +1421,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"tests passed\" }\ncapture = { var = \"sum\", lines = 3 }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"summary: ${sum}\", submit = true }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_reads(1, &["edited a\nedited b\ntests passed"]);
         fake.refuse(
             "surface.send_text",
@@ -1594,8 +1440,7 @@ mod tests {
             json_out: true,
             split_count: 0,
             anchor: None,
-            caller: None,
-            scope_all: false,
+            reach: Reach::OwnWorkspaceFirst,
             created: HashSet::new(),
             shown: HashSet::new(),
             poll: PollProfile::short(),
@@ -1636,14 +1481,14 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"fan\"\nneeds = [\"root\"]\npane = { name = \"fan\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.lose_connection_on("surface.split");
         let error = run_with_config(
             &fake,
             split_flow.to_str().unwrap(),
             false,
             true,
-            false,
+            Reach::OwnWorkspaceFirst,
             scoped_config(),
             PollProfile::short(),
         )
@@ -1658,7 +1503,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"done\" }\n\n[[step]]\nid = \"review\"\nneeds = [\"impl\"]\nsend = { target = \"impl\", text = \"next\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_reads(1, &["done"]);
         fake.lose_connection_on("surface.send_text");
         let plan = flow_spec::load(&std::fs::read_to_string(&send_flow).unwrap()).expect("valid");
@@ -1674,8 +1519,7 @@ mod tests {
             json_out: true,
             split_count: 0,
             anchor: None,
-            caller: None,
-            scope_all: false,
+            reach: Reach::OwnWorkspaceFirst,
             created: HashSet::new(),
             shown: HashSet::new(),
             poll: PollProfile::short(),
@@ -1703,7 +1547,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"tests passed\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_script(1, &[None, None, Some("tests passed")]);
         let code = run_flow(&fake, &file);
         assert_eq!(code, EXIT_OK, "a pane not shown yet is not a closed pane");
@@ -1717,7 +1561,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"root\"\npane = { command = \"true\" }\n\n[[step]]\nid = \"go\"\nneeds = [\"root\"]\nsend = { target = \"root\", text = \"x\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_script(1, &[None, None, Some("$ ")]);
         let code = run_flow(&fake, &file);
         assert_eq!(code, EXIT_OK, "the text is fed once the pane shows");
@@ -1738,7 +1582,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 30\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"never\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_script(1, &[Some("building"), None]);
         let code = run_flow(&fake, &file);
         assert_eq!(
@@ -1750,7 +1594,7 @@ mod tests {
             &dir,
             "[defaults]\ntimeout_secs = 1\n\n[[step]]\nid = \"impl\"\npane = { command = \"true\" }\nready = { pattern = \"never\" }\n",
         );
-        let fake = FakeInstance::new(true);
+        let fake = FakeInstance::new();
         fake.push_script(1, &[None]);
         let code = run_flow(&fake, &file);
         assert_eq!(

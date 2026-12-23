@@ -42,17 +42,6 @@ impl Core {
     }
 }
 
-pub struct WorkerGrants(pub std::sync::Weak<crate::server::Worker>);
-
-impl paneflow_host::pane_grants::GrantSource for WorkerGrants {
-    fn grants(&self) -> Vec<paneflow_api::grants::PaneGrant> {
-        self.0
-            .upgrade()
-            .map(|worker| worker.pane_grants.set().grants)
-            .unwrap_or_default()
-    }
-}
-
 fn wire_text(error: &HostClientError) -> String {
     match error {
         HostClientError::Rpc { code, message, .. } => format!("paneflow error {code}: {message}"),

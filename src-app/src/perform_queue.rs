@@ -12,7 +12,6 @@ pub struct IpcRequest {
     pub params: Value,
     pub response_tx: mpsc::Sender<Value>,
     pub state: Arc<RequestState>,
-    pub gates: paneflow_api::Gates,
 }
 
 const REQUEST_QUEUED: u8 = 0;
@@ -82,13 +81,7 @@ pub(crate) fn perform_on_window(method: &str, params: Value) -> Result<Value, St
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .ok_or_else(|| "this Paneflow process runs no window".to_string())?;
-    let envelope = dispatch_to_gpui(
-        &queue,
-        method.to_string(),
-        params,
-        json!(method),
-        window_gates(),
-    );
+    let envelope = dispatch_to_gpui(&queue, method.to_string(), params, json!(method));
     match envelope.get("error") {
         Some(error) if !error.is_null() => Err(error["message"]
             .as_str()
@@ -103,7 +96,6 @@ fn dispatch_to_gpui(
     method: String,
     params: Value,
     id: Value,
-    gates: paneflow_api::Gates,
 ) -> Value {
     let (resp_tx, resp_rx) = mpsc::channel();
     let state = Arc::new(RequestState::default());
@@ -113,7 +105,6 @@ fn dispatch_to_gpui(
         params,
         response_tx: resp_tx,
         state: Arc::clone(&state),
-        gates,
     };
 
     match request_tx.try_send(ipc_req) {
@@ -175,19 +166,6 @@ fn await_or_cancel(
     }
 }
 
-pub(crate) fn window_gates() -> paneflow_api::Gates {
-    window_policy()
-        .current()
-        .gates_for(&paneflow_api::Principal::Window)
-}
-
-fn window_policy() -> paneflow_host::policy::PolicySource {
-    paneflow_host::policy::PolicySource::new(
-        paneflow_home::config_path().unwrap_or_default(),
-        paneflow_api::policy::Switches::from_environment(),
-    )
-}
-
 #[cfg(test)]
 mod dispatch_tests {
     use super::{IpcRequest, RequestState, await_or_cancel, dispatch_to_gpui};
@@ -204,7 +182,6 @@ mod dispatch_tests {
             params: json!({}),
             response_tx,
             state: Arc::new(RequestState::default()),
-            gates: paneflow_api::Gates::CLOSED,
         }
     }
 
@@ -218,7 +195,6 @@ mod dispatch_tests {
             "surface.read".to_string(),
             json!({ "surface_id": 1 }),
             json!("req-overload"),
-            paneflow_api::Gates::CLOSED,
         );
 
         assert_eq!(resp["error"]["code"], -32000);
@@ -236,7 +212,6 @@ mod dispatch_tests {
             "surface.read".to_string(),
             json!({ "surface_id": 1 }),
             json!("req-closed"),
-            paneflow_api::Gates::CLOSED,
         );
 
         assert_eq!(resp["error"]["code"], -32000);

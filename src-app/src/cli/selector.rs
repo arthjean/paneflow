@@ -49,18 +49,23 @@ fn parse_selector(raw: &str) -> Result<Selector<'_>, CliError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
+    OwnWorkspaceFirst,
     Workspace,
     All,
 }
 
 impl Reach {
-    pub const fn from_scope_all(all: bool) -> Self {
-        if all { Self::All } else { Self::Workspace }
+    pub fn from_scope(scope: Option<&str>) -> Self {
+        match scope {
+            None => Self::OwnWorkspaceFirst,
+            Some("all") => Self::All,
+            Some(_) => Self::Workspace,
+        }
     }
 
     pub fn list_params(self) -> serde_json::Value {
         match self {
-            Self::Workspace => json!({}),
+            Self::OwnWorkspaceFirst | Self::Workspace => json!({}),
             Self::All => json!({"scope": "all"}),
         }
     }
@@ -94,18 +99,23 @@ pub fn fetch_surfaces(client: &impl IpcTransport, reach: Reach) -> Result<Listin
     })
 }
 
+fn surfaces_for(
+    client: &impl IpcTransport,
+    selector: &Selector<'_>,
+    reach: Reach,
+) -> Result<Listing, CliError> {
+    let listing = fetch_surfaces(client, reach)?;
+    if reach == Reach::OwnWorkspaceFirst
+        && listing.scoped
+        && matches_for(selector, &listing.surfaces).is_empty()
+    {
+        return fetch_surfaces(client, Reach::All);
+    }
+    Ok(listing)
+}
+
 pub fn resolve_target(client: &impl IpcTransport, target: &str) -> Result<u64, CliError> {
-    let selector = parse_selector(target)?;
-    let listing = fetch_surfaces(client, Reach::All)?;
-    let listing = if listing.scoped && matches_for(&selector, &listing.surfaces).is_empty() {
-        match layout_rows(client) {
-            Some(rows) if !matches_for(&selector, &rows).is_empty() => listing.widened_to(rows),
-            _ => listing,
-        }
-    } else {
-        listing
-    };
-    resolve(selector, &listing)
+    resolve_target_in(client, target, Reach::OwnWorkspaceFirst)
 }
 
 pub fn resolve_target_in(
@@ -113,8 +123,9 @@ pub fn resolve_target_in(
     target: &str,
     reach: Reach,
 ) -> Result<u64, CliError> {
-    let listing = fetch_surfaces(client, reach)?;
-    resolve(parse_selector(target)?, &listing)
+    let selector = parse_selector(target)?;
+    let listing = surfaces_for(client, &selector, reach)?;
+    resolve(selector, &listing)
 }
 
 pub fn resolve_all(
@@ -122,8 +133,9 @@ pub fn resolve_all(
     target: &str,
     reach: Reach,
 ) -> Result<Vec<u64>, CliError> {
-    let listing = fetch_surfaces(client, reach)?;
-    every_match(&parse_selector(target)?, &listing, target)
+    let selector = parse_selector(target)?;
+    let listing = surfaces_for(client, &selector, reach)?;
+    every_match(&selector, &listing, target)
 }
 
 pub fn resolve_target_once_drawn(
@@ -167,28 +179,15 @@ fn every_match(
     Ok(ids)
 }
 
-impl Listing {
-    fn widened_to(self, surfaces: Vec<Surface>) -> Self {
-        Self {
-            surfaces,
-            scoped: false,
-            reach: self.reach,
-        }
-    }
-}
-
 fn no_match(target: &str, listing: &Listing) -> CliError {
-    match (listing.scoped, listing.reach) {
-        (false, _) => CliError::target(format!("no pane matches target '{target}' (not_found)")),
-        (true, Reach::Workspace) => CliError::target(format!(
+    CliError::target(if listing.scoped && listing.reach == Reach::Workspace {
+        format!(
             "no pane of the calling pane's workspace matches target '{target}'; \
-             panes of other workspaces need --scope all with ipc.orchestration set to true in paneflow.json"
-        )),
-        (true, Reach::All) => CliError::target(format!(
-            "no pane of the calling pane's workspace matches target '{target}'; \
-             panes of other workspaces need ipc.orchestration set to true in paneflow.json"
-        )),
-    }
+             --scope all looks in every workspace"
+        )
+    } else {
+        format!("no pane matches target '{target}' (not_found)")
+    })
 }
 
 fn surfaces_once_drawn(
@@ -198,37 +197,17 @@ fn surfaces_once_drawn(
     poll: &PollProfile,
 ) -> Result<Option<Listing>, CliError> {
     loop {
-        let surfaces = fetch_surfaces(client, Reach::All)?;
-        if !matches_for(selector, &surfaces.surfaces).is_empty() {
+        let surfaces = surfaces_for(client, selector, Reach::OwnWorkspaceFirst)?;
+        let waits_to_be_drawn = matches_for(selector, &surfaces.surfaces).is_empty()
+            && layout_rows(client).is_some_and(|rows| !matches_for(selector, &rows).is_empty());
+        if !waits_to_be_drawn {
             return Ok(Some(surfaces));
-        }
-        let Some(rows) = layout_rows(client).filter(|rows| !matches_for(selector, rows).is_empty())
-        else {
-            return Ok(Some(surfaces));
-        };
-        if surfaces.scoped && drawn_outside_the_listing(client, selector, &rows) {
-            return Ok(Some(surfaces.widened_to(rows)));
         }
         if Instant::now() >= deadline {
             return Ok(None);
         }
         std::thread::sleep(poll.draw_poll);
     }
-}
-
-fn drawn_outside_the_listing(
-    client: &impl IpcTransport,
-    selector: &Selector<'_>,
-    rows: &[Surface],
-) -> bool {
-    matches_for(selector, rows).iter().all(|surface| {
-        client
-            .call(
-                "surface.status",
-                json!({ "surface_id": surface.surface_id }),
-            )
-            .is_ok_and(|status| status.get("error").is_none())
-    })
 }
 
 fn layout_rows(client: &impl IpcTransport) -> Option<Vec<Surface>> {
@@ -492,7 +471,6 @@ mod tests {
             err.message
         );
         assert!(err.message.contains("--scope all"), "{}", err.message);
-        assert!(err.message.contains("ipc.orchestration"), "{}", err.message);
         let err =
             every_match(&Selector::Name("nope"), &listing(fixtures(), true), "nope").unwrap_err();
         assert!(err.message.contains("--scope all"), "{}", err.message);
@@ -517,9 +495,7 @@ mod tests {
         );
     }
 
-    struct ScopedWindow {
-        drawn: Vec<u64>,
-    }
+    struct ScopedWindow;
 
     impl IpcTransport for ScopedWindow {
         fn call(
@@ -533,9 +509,21 @@ mod tests {
                 ]})
             };
             match method {
+                "surface.list" if params["scope"] == "all" => Ok(json!({
+                    "scope_workspace_id": null,
+                    "surfaces": [
+                        {"surface_id": 4, "name": "own"},
+                        {"surface_id": 5, "name": "shared"},
+                        {"surface_id": 8, "name": "shared"},
+                        {"surface_id": 9, "name": "foreign"},
+                    ],
+                })),
                 "surface.list" => Ok(json!({
                     "scope_workspace_id": 1,
-                    "surfaces": [{"surface_id": 4, "name": "own"}],
+                    "surfaces": [
+                        {"surface_id": 4, "name": "own"},
+                        {"surface_id": 5, "name": "shared"},
+                    ],
                 })),
                 "layout.view" => Ok(json!({"view": {"state": {
                     "active_workspace": 0,
@@ -549,35 +537,28 @@ mod tests {
                         ]},
                     ],
                 }}})),
-                "surface.status" => {
-                    let id = params["surface_id"].as_u64().unwrap_or_default();
-                    if self.drawn.contains(&id) {
-                        Ok(json!({"surface_id": id}))
-                    } else {
-                        Ok(json!({"error": "surface not found"}))
-                    }
-                }
                 other => Err(format!("unexpected {other}")),
             }
         }
     }
 
     #[test]
-    fn an_unscoped_verb_still_resolves_a_pane_of_another_workspace_by_id_or_name() {
-        let window = ScopedWindow { drawn: vec![4, 9] };
-        assert_eq!(resolve_target(&window, "4").unwrap(), 4);
-        assert_eq!(resolve_target(&window, "9").unwrap(), 9);
-        assert_eq!(resolve_target(&window, "foreign").unwrap(), 9);
-        let err = resolve_target(&window, "cwd:/elsewhere").unwrap_err();
-        assert!(err.message.contains("ipc.orchestration"), "{}", err.message);
+    fn a_target_is_looked_up_in_the_callers_workspace_then_in_every_other_one() {
+        assert_eq!(resolve_target(&ScopedWindow, "4").unwrap(), 4);
+        assert_eq!(resolve_target(&ScopedWindow, "9").unwrap(), 9);
+        assert_eq!(resolve_target(&ScopedWindow, "foreign").unwrap(), 9);
+        assert_eq!(resolve_target(&ScopedWindow, "shared").unwrap(), 5);
+        let err = resolve_target_in(&ScopedWindow, "shared", Reach::All).unwrap_err();
+        assert!(err.message.contains("ambiguous"), "{}", err.message);
+        let err = resolve_target(&ScopedWindow, "cwd:/elsewhere").unwrap_err();
         assert!(!err.message.contains("--scope all"), "{}", err.message);
-        let err = resolve_target_in(&window, "9", Reach::Workspace).unwrap_err();
+        let err = resolve_target_in(&ScopedWindow, "9", Reach::Workspace).unwrap_err();
         assert!(err.message.contains("--scope all"), "{}", err.message);
     }
 
     #[test]
     fn a_wait_on_a_drawn_pane_of_another_workspace_resolves_at_once_and_an_undrawn_one_waits() {
-        let window = ScopedWindow { drawn: vec![4, 9] };
+        let window = ScopedWindow;
         let soon = Instant::now() + Duration::from_secs(30);
         let poll = PollProfile::default();
         assert_eq!(

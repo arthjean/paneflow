@@ -59,10 +59,6 @@ pub const EVENTS: &[EventSpec] = &[
         summary: FOLLOWED_EVENT_NOTE,
     },
     EventSpec {
-        name: "approval.follow",
-        summary: FOLLOWED_EVENT_NOTE,
-    },
-    EventSpec {
         name: "prompt.follow",
         summary: FOLLOWED_EVENT_NOTE,
     },
@@ -77,8 +73,6 @@ pub fn method_entry(descriptor: &Descriptor, since: u32) -> Value {
         "ordered": spec.ordered,
         "stream": descriptor.is_stream(),
         "reply": spec.reply.label(),
-        "gate": spec.gate.label(),
-        "gate_note": spec.gate.note(),
         "audience": spec.audience.label(),
         "scope": spec.scope.label(),
         "scope_note": spec.scope.note(),
@@ -230,17 +224,12 @@ pub fn llms_txt(help: &Value) -> String {
         if method["stream"] == true {
             traits.push("stream: follow it with client.follow".to_string());
         }
-        if method["gate"] != "none" {
-            traits.push(format!("gate {}", text(&method["gate"])));
-        }
         if method["scope"] != "none" {
             traits.push(format!("scope {}", text(&method["scope"])));
         }
         out.push_str(&format!("{}\n\n", traits.join(", ")));
-        for note in ["gate_note", "scope_note"] {
-            if let Some(note) = method[note].as_str() {
-                out.push_str(&format!("{note}\n\n"));
-            }
+        if let Some(note) = method["scope_note"].as_str() {
+            out.push_str(&format!("{note}\n\n"));
         }
         out.push_str("Arguments:\n");
         field_lines(&method["params"], &mut out);

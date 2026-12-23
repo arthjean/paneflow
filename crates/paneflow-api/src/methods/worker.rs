@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{NO_FALLBACK, NoParams};
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 const WORKER: Owner = Owner::Worker;
 
@@ -88,7 +88,6 @@ method! {
         summary: "Open a worker connection and read the worker's identity and capabilities.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -114,7 +113,6 @@ method! {
         summary: "Read the worker's pid, version, session count and counters.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -139,7 +137,6 @@ method! {
         summary: "Ask the worker to stop; terminals keep running in the host.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -154,7 +151,6 @@ method! {
         summary: "Read every session's reduced agent row and the usage frame.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -180,7 +176,6 @@ method! {
         summary: "Stream the session projection: a snapshot header, then one frame per reduced transition.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Stream,
         params: NoParams,
@@ -207,7 +202,6 @@ method! {
         summary: "Read the most recent agent activity entries.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ActivityLogParams,
@@ -222,7 +216,6 @@ method! {
         summary: "Read the usage ledger snapshot.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -237,7 +230,6 @@ method! {
         summary: "Read fresh usage for the running agents and the listed accounts.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: UsageParams,
@@ -252,7 +244,6 @@ method! {
         summary: "Start importing past activity from the agents' local logs.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: UsageParams,

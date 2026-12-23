@@ -112,7 +112,6 @@ impl Running {
             },
         )
         .expect("the worker part of the server");
-        host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         let server = paneflow_host::ServerHandle::spawn(Arc::clone(&host), endpoint.clone())
             .expect("the server endpoint");
@@ -1190,11 +1189,6 @@ fn pin_the_window_types_no_command_another_client_gives_to_layout_apply(cx: &mut
         return;
     }
     let (home, mut rig) = mount(cx);
-    std::fs::write(
-        paneflow_home::config_path_in(&home),
-        json!({"ipc": {"orchestration": true}}).to_string(),
-    )
-    .expect("the config opens the orchestration right");
     let server = open_alpha(&home);
     attach(&mut rig);
     let target = model_pane(&mut rig, "a");

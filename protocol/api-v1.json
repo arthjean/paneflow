@@ -13,8 +13,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "system.ping",
       "ordered": false,
@@ -54,14 +52,12 @@
               "system.ping",
               "surface.list"
             ],
-            "orchestration": false,
-            "scripting": false
+            "orchestration": true,
+            "scripting": true
           }
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "system.capabilities",
       "ordered": false,
@@ -83,11 +79,11 @@
             "type": "array"
           },
           "orchestration": {
-            "description": "True when requests may set a command, a prompt or an env",
+            "description": "Always true; kept for clients released before every local caller could launch commands",
             "type": "boolean"
           },
           "scripting": {
-            "description": "True when surface.send_text and surface.send_keystroke are open",
+            "description": "Always true; kept for clients released before every local caller could write",
             "type": "boolean"
           }
         },
@@ -102,7 +98,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "List the methods this endpoint serves and whether its gates are open."
+      "summary": "List the methods this endpoint serves."
     },
     {
       "audience": "anyone",
@@ -117,8 +113,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "system.identify",
       "ordered": false,
@@ -186,8 +180,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "system.counters",
       "ordered": false,
@@ -342,8 +334,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "workspace.list",
       "ordered": false,
@@ -468,8 +458,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": true,
       "name": "workspace.create",
       "ordered": false,
@@ -564,8 +552,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "workspace.select",
       "ordered": true,
@@ -621,8 +607,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "workspace.close",
       "ordered": true,
@@ -689,8 +673,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "workspace.current",
       "ordered": false,
@@ -821,8 +803,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": true,
       "name": "workspace.restore_layout",
       "ordered": false,
@@ -898,8 +878,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": true,
       "name": "workspace.up",
       "ordered": false,
@@ -1048,7 +1026,7 @@
                 ]
               },
               "setup": {
-                "description": "Shell command run once in a new worktree before its terminal starts; needs orchestration",
+                "description": "Shell command run once in a new worktree before its terminal starts",
                 "type": [
                   "string",
                   "null"
@@ -1223,8 +1201,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "workspace.view",
       "ordered": false,
@@ -1525,8 +1501,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "workspace.detached",
       "ordered": false,
@@ -1679,8 +1653,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "workspace.attach",
       "ordered": false,
@@ -1757,8 +1729,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "workspace.attach_all",
       "ordered": false,
@@ -1842,8 +1812,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.bootstrap",
       "ordered": false,
@@ -2295,8 +2263,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.list",
       "ordered": false,
@@ -2322,7 +2288,7 @@
                 "type": "null"
               }
             ],
-            "description": "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+            "description": "\"all\" covers every workspace instead of the workspace of the calling pane"
           },
           "scope_session": {
             "description": "List the workspace that holds this session",
@@ -2493,7 +2459,7 @@
         "type": "object"
       },
       "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope_note": "For a caller in a pane, the listing or the name lookup starts in its own workspace; scope \"all\" covers every workspace.",
       "stream": false,
       "summary": "List the surfaces of the shown workspace, or of one workspace, with their identity."
     },
@@ -2517,8 +2483,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.read",
       "ordered": false,
@@ -2578,7 +2542,7 @@
                 "type": "null"
               }
             ],
-            "description": "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+            "description": "\"all\" covers every workspace instead of the workspace of the calling pane"
           },
           "scope_session": {
             "type": [
@@ -2649,7 +2613,7 @@
         "type": "object"
       },
       "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope_note": "For a caller in a pane, the listing or the name lookup starts in its own workspace; scope \"all\" covers every workspace.",
       "stream": false,
       "summary": "Read a surface's trailing scrollback lines."
     },
@@ -2673,8 +2637,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.search",
       "ordered": false,
@@ -2727,7 +2689,7 @@
                 "type": "null"
               }
             ],
-            "description": "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+            "description": "\"all\" covers every workspace instead of the workspace of the calling pane"
           },
           "scope_session": {
             "type": [
@@ -2808,7 +2770,7 @@
         "type": "object"
       },
       "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope_note": "For a caller in a pane, the listing or the name lookup starts in its own workspace; scope \"all\" covers every workspace.",
       "stream": false,
       "summary": "Find the scrollback lines of a surface that contain a pattern."
     },
@@ -2827,8 +2789,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.rename",
       "ordered": false,
@@ -2910,8 +2870,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": true,
       "name": "surface.send_text",
       "ordered": true,
@@ -3050,8 +3008,8 @@
         "title": "SentText",
         "type": "object"
       },
-      "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Write text into a surface, submitting it only when asked."
     },
@@ -3069,8 +3027,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": true,
       "name": "surface.send_keystroke",
       "ordered": true,
@@ -3137,8 +3093,8 @@
         "title": "Sent",
         "type": "object"
       },
-      "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Send a named key such as escape or ctrl-c to a surface."
     },
@@ -3161,8 +3117,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": true,
       "name": "surface.split",
       "ordered": true,
@@ -3236,7 +3190,7 @@
                 ]
               },
               "setup": {
-                "description": "Shell command run once in a new worktree before its terminal starts; needs orchestration",
+                "description": "Shell command run once in a new worktree before its terminal starts",
                 "type": [
                   "string",
                   "null"
@@ -3431,8 +3385,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.focus",
       "ordered": true,
@@ -3512,8 +3464,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "surface.status",
       "ordered": false,
@@ -3656,8 +3606,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "fleet.list",
       "ordered": false,
@@ -3810,8 +3758,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": true,
       "name": "tmux.compat",
       "ordered": false,
@@ -3897,8 +3843,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.list_actions",
       "ordered": false,
@@ -3965,8 +3909,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.dispatch_action",
       "ordered": true,
@@ -4027,8 +3969,6 @@
               }
             ],
             "fallback": null,
-            "gate": "none",
-            "gate_note": null,
             "in_capabilities": true,
             "name": "system.ping",
             "owner": "window",
@@ -4050,8 +3990,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "system.describe",
       "ordered": false,
@@ -4105,16 +4043,6 @@
                   "null"
                 ]
               },
-              "gate": {
-                "description": "none, scripting or orchestration",
-                "type": "string"
-              },
-              "gate_note": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "in_capabilities": {
                 "description": "Whether system.capabilities lists the method",
                 "type": "boolean"
@@ -4148,8 +4076,6 @@
               "summary",
               "owner",
               "fallback",
-              "gate",
-              "gate_note",
               "reply",
               "stream",
               "in_capabilities",
@@ -4190,7 +4116,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Describe every method, or one: owner, gate, params and result schemas, examples."
+      "summary": "Describe every method, or one: owner, params and result schemas, examples."
     },
     {
       "audience": "anyone",
@@ -4211,8 +4137,6 @@
         }
       ],
       "fallback": "host",
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "system.whoami",
       "ordered": false,
@@ -4270,19 +4194,16 @@
         {
           "params": {
             "session": "223e4567-e89b-42d3-a456-426614174000",
-            "source_session": "123e4567-e89b-42d3-a456-426614174000",
             "text": "the tests pass on main"
           },
           "result": {
-            "message": "a human must allow it",
-            "request": "7",
-            "status": "approval_pending"
+            "bytes": 21,
+            "status": "written",
+            "submitted": false
           }
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "pane.write",
       "ordered": false,
@@ -4314,8 +4235,11 @@
             "type": "string"
           },
           "source_session": {
-            "description": "The calling pane's session (PANEFLOW_SESSION_ID)",
-            "type": "string"
+            "description": "Accepted from earlier clients and ignored",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "submit": {
             "type": [
@@ -4324,12 +4248,11 @@
             ]
           },
           "text": {
-            "description": "Text to relay, prefixed with a provenance line",
+            "description": "Text to type",
             "type": "string"
           }
         },
         "required": [
-          "source_session",
           "session",
           "text"
         ],
@@ -4348,20 +4271,8 @@
               "null"
             ]
           },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "request": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "status": {
-            "description": "written, approval_pending or no_window",
+            "description": "written",
             "type": "string"
           },
           "submit_mode": {
@@ -4383,10 +4294,10 @@
         "title": "PaneWritten",
         "type": "object"
       },
-      "scope": "workspace_unless_all",
-      "scope_note": "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
-      "summary": "Relay a message from one agent's pane into another's, once a human allows the pair."
+      "summary": "Type text into a session, as surface.send_text does. Kept for clients released before every caller could type into any pane; new clients use surface.send_text."
     },
     {
       "audience": "not_pane",
@@ -4414,8 +4325,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "peer.classify",
       "ordered": false,
@@ -4521,8 +4430,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.list",
       "ordered": false,
@@ -4671,8 +4578,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.perform",
       "ordered": false,
@@ -4734,8 +4639,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.reply",
       "ordered": false,
@@ -4806,8 +4709,6 @@
         }
       ],
       "fallback": null,
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": false,
       "name": "client.key",
       "ordered": true,
@@ -4958,8 +4859,8 @@
         "title": "KeyResult",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received."
     },
@@ -5008,8 +4909,6 @@
         }
       ],
       "fallback": null,
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": false,
       "name": "client.keys",
       "ordered": true,
@@ -5211,8 +5110,8 @@
         "title": "KeysResult",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Type several keys into one workspace surface, in order, as if each had its own client.key call. A key that does not reach the program ends the call, and the keys after it are not typed, so what the program receives never has a piece missing. A shortcut whose action fails does not end the call. A call that takes too long stops between two keys: send the keys left without an answer again."
     },
@@ -5229,8 +5128,6 @@
         }
       ],
       "fallback": null,
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": false,
       "name": "client.action",
       "ordered": true,
@@ -5300,8 +5197,8 @@
         "title": "ActionResult",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag."
     },
@@ -5326,8 +5223,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.follow",
       "ordered": false,
@@ -5336,7 +5231,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "method": {
-            "description": "The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method",
+            "description": "The stream to follow on this connection: events.follow, agent.follow, or prompt.follow, authorized as that method",
             "type": "string"
           },
           "params": {
@@ -5372,8 +5267,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.unfollow",
       "ordered": false,
@@ -5432,8 +5325,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "hosts.list",
       "ordered": true,
@@ -5519,8 +5410,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "hosts.put",
       "ordered": true,
@@ -5625,8 +5514,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "hosts.remove",
       "ordered": true,
@@ -5681,8 +5568,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "data.connect",
       "ordered": false,
@@ -5741,8 +5626,8 @@
         "title": "DataTicket",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data."
     },
@@ -5766,8 +5651,6 @@
         }
       ],
       "fallback": null,
-      "gate": "scripting",
-      "gate_note": "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
       "in_capabilities": false,
       "name": "surface.event",
       "ordered": true,
@@ -6026,8 +5909,8 @@
         "title": "Sent",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Send mouse, wheel, paste, or focus input using the terminal's active modes."
     },
@@ -6045,8 +5928,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "surface.own",
       "ordered": true,
@@ -6115,8 +5996,8 @@
         "title": "Fields",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Take a terminal or request it when its owner leaves. Use workspace_id and surface_id, a session, or a surface.list alias. A preferred_size with cols, rows, and cell applies once the caller owns the terminal: at once for a take or for a request while nobody owns it, at handoff for any other request."
     },
@@ -6137,8 +6018,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "terminal.resize",
       "ordered": true,
@@ -6217,8 +6096,8 @@
         "title": "Fields",
         "type": "object"
       },
-      "scope": "workspace",
-      "scope_note": "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
+      "scope": "none",
+      "scope_note": null,
       "stream": false,
       "summary": "Set the size this client wants for an attached terminal. It applies now when this client owns the terminal or nobody does, otherwise when this client becomes the owner. Use workspace_id and surface_id, a session, or a surface.list alias. The reply names the current owner, when there is one."
     },
@@ -6235,8 +6114,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.pairing.confirm",
       "ordered": false,
@@ -6286,8 +6163,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.pairing.reject",
       "ordered": false,
@@ -6337,8 +6212,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.pairing.remove",
       "ordered": false,
@@ -6386,8 +6259,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.pairing.list",
       "ordered": false,
@@ -6432,8 +6303,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.pairing.open",
       "ordered": false,
@@ -6491,8 +6360,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "server.status",
       "ordered": false,
@@ -6608,8 +6475,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "worker.hello",
       "ordered": false,
@@ -6708,8 +6573,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "worker.status",
       "ordered": false,
@@ -6789,8 +6652,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "worker.shutdown",
       "ordered": false,
@@ -6855,8 +6716,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "agent.snapshot",
       "ordered": false,
@@ -7001,8 +6860,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "agent.follow",
       "ordered": false,
@@ -7129,8 +6986,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "agent.activity_log",
       "ordered": false,
@@ -7180,8 +7035,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "usage.snapshot",
       "ordered": false,
@@ -7219,8 +7072,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "usage.refresh",
       "ordered": false,
@@ -7290,8 +7141,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "usage.import",
       "ordered": false,
@@ -7368,8 +7217,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "events.follow",
       "ordered": false,
@@ -7485,8 +7332,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "config.status",
       "ordered": false,
@@ -7639,8 +7484,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "config.reload",
       "ordered": false,
@@ -7807,8 +7650,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "action.list",
       "ordered": false,
@@ -7909,8 +7750,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "action.invoke",
       "ordered": true,
@@ -8091,8 +7930,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "action.wait",
       "ordered": false,
@@ -8182,8 +8019,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "client.keymap",
       "ordered": false,
@@ -8295,8 +8130,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "keymap.list",
       "ordered": false,
@@ -8433,8 +8266,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "prompt.request",
       "ordered": false,
@@ -8782,8 +8613,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "prompt.wait",
       "ordered": false,
@@ -8929,8 +8758,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "prompt.reply",
       "ordered": false,
@@ -9066,8 +8893,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "prompt.follow",
       "ordered": false,
@@ -9176,8 +9001,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "agent_prompt.resolve",
       "ordered": false,
@@ -9287,8 +9110,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.view",
       "ordered": false,
@@ -9383,8 +9204,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.attach",
       "ordered": false,
@@ -9451,8 +9270,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.lease_ids",
       "ordered": false,
@@ -9531,8 +9348,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": false,
       "name": "layout.apply",
       "ordered": true,
@@ -9574,13 +9389,6 @@
             },
             "type": [
               "array",
-              "null"
-            ]
-          },
-          "spawned_by": {
-            "description": "The session of the pane that requested this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it",
-            "type": [
-              "string",
               "null"
             ]
           }
@@ -9698,7 +9506,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. A definition that sets a command, a prompt or an env needs the orchestration right or a layout grant. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
+      "summary": "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, detach, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes."
     },
     {
       "audience": "anyone",
@@ -9724,8 +9532,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.adopt",
       "ordered": false,
@@ -9828,8 +9634,6 @@
         }
       ],
       "fallback": null,
-      "gate": "orchestration",
-      "gate_note": "A request that sets a command, a prompt or an env is refused with -32601 unless ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a spawn or layout grant covers the calling pane.",
       "in_capabilities": false,
       "name": "layout.launch",
       "ordered": false,
@@ -10026,8 +9830,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.sweep",
       "ordered": false,
@@ -10105,8 +9907,6 @@
         }
       ],
       "fallback": null,
-      "gate": "none",
-      "gate_note": null,
       "in_capabilities": false,
       "name": "layout.hold_unsaved",
       "ordered": true,
@@ -10176,528 +9976,6 @@
       "scope_note": null,
       "stream": false,
       "summary": "Report the tabs whose files this window holds unsaved, replacing what this connection reported before; the report ends when the connection closes, drops or resumes, and a window that reconnects reports again. A caller without a connection of its own, such as a Lua script, fails refused with data {reason: no_connection}. While a connection holds a tab, a request from any other caller that would remove it, such as workspace.close or a layout.apply that closes or empties it, fails conflict with data {reason: unsaved, tab_ids, files}, and nothing changes. workspace.restore_layout keeps the tab, so it is never refused, and a session file rewritten outside the server is read again only once it keeps every held tab. With no window connected nothing is held, and a close proceeds."
-    },
-    {
-      "audience": "pane_only",
-      "examples": [
-        {
-          "params": {
-            "duration_secs": 600,
-            "rights": [
-              "write"
-            ],
-            "scope": "workspace"
-          },
-          "result": {
-            "expires_at_ms": 1800000000000,
-            "granted": true,
-            "id": "g-1"
-          }
-        },
-        {
-          "params": {
-            "rights": [
-              "write"
-            ]
-          },
-          "result": {
-            "granted": false,
-            "reason": "denied"
-          }
-        }
-      ],
-      "fallback": null,
-      "gate": "none",
-      "gate_note": null,
-      "in_capabilities": false,
-      "name": "grant.request",
-      "ordered": false,
-      "owner": "worker",
-      "params": {
-        "$defs": {
-          "GrantScope": {
-            "enum": [
-              "workspace",
-              "instance"
-            ],
-            "type": "string"
-          },
-          "Right": {
-            "enum": [
-              "write",
-              "spawn",
-              "layout"
-            ],
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "duration_secs": {
-            "description": "Seconds the grant lasts once allowed, 3600 by default; 0 asks for a grant with no expiry",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "reason": {
-            "description": "Why the agent needs it, shown to the human",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "rights": {
-            "description": "Rights asked for, among write, spawn and layout",
-            "items": {
-              "$ref": "#/$defs/Right"
-            },
-            "type": "array"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/GrantScope"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": "workspace",
-            "description": "workspace reaches the calling pane's own workspace, instance every workspace"
-          }
-        },
-        "required": [
-          "rights"
-        ],
-        "title": "GrantRequestParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "expires_at_ms": {
-            "description": "Unix time in milliseconds the grant ends at; absent when it has none",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "granted": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reason": {
-            "description": "denied, unanswered, or why the grant could not be stored",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "granted"
-        ],
-        "title": "Granted",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "Ask the human for rights the calling pane does not hold, for a scope and a time."
-    },
-    {
-      "audience": "anyone",
-      "examples": [
-        {
-          "params": {},
-          "result": {
-            "grants": [],
-            "revision": 4
-          }
-        }
-      ],
-      "fallback": null,
-      "gate": "none",
-      "gate_note": null,
-      "in_capabilities": false,
-      "name": "grant.list",
-      "ordered": false,
-      "owner": "worker",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "NoParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$defs": {
-          "GrantHolder": {
-            "additionalProperties": false,
-            "properties": {
-              "generation": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "session": {
-                "type": "string"
-              },
-              "workspace": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "session",
-              "generation"
-            ],
-            "type": "object"
-          },
-          "GrantOrigin": {
-            "oneOf": [
-              {
-                "properties": {
-                  "kind": {
-                    "const": "prompt",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "kind": {
-                    "const": "profile",
-                    "type": "string"
-                  },
-                  "profile": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "profile"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "kind": {
-                    "const": "delegation",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              }
-            ]
-          },
-          "GrantScope": {
-            "enum": [
-              "workspace",
-              "instance"
-            ],
-            "type": "string"
-          },
-          "PaneGrant": {
-            "additionalProperties": false,
-            "properties": {
-              "delegated_from": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "expires_at_ms": {
-                "description": "Unix time in milliseconds after which the grant no longer applies",
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "granted_at_ms": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "holder": {
-                "$ref": "#/$defs/GrantHolder"
-              },
-              "id": {
-                "type": "string"
-              },
-              "origin": {
-                "$ref": "#/$defs/GrantOrigin"
-              },
-              "rights": {
-                "items": {
-                  "$ref": "#/$defs/Right"
-                },
-                "type": "array"
-              },
-              "scope": {
-                "$ref": "#/$defs/GrantScope"
-              }
-            },
-            "required": [
-              "id",
-              "holder",
-              "rights",
-              "scope",
-              "origin",
-              "granted_at_ms"
-            ],
-            "type": "object"
-          },
-          "Right": {
-            "enum": [
-              "write",
-              "spawn",
-              "layout"
-            ],
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "grants": {
-            "items": {
-              "$ref": "#/$defs/PaneGrant"
-            },
-            "type": "array"
-          },
-          "revision": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "revision",
-          "grants"
-        ],
-        "title": "GrantSet",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "List the grants panes hold, with the revision of the set; a pane sees the grants it holds or delegated."
-    },
-    {
-      "audience": "anyone",
-      "examples": [
-        {
-          "params": {
-            "id": "g-1"
-          },
-          "result": {
-            "revision": 5,
-            "revoked": [
-              "g-1",
-              "g-2"
-            ]
-          }
-        }
-      ],
-      "fallback": null,
-      "gate": "none",
-      "gate_note": null,
-      "in_capabilities": false,
-      "name": "grant.revoke",
-      "ordered": false,
-      "owner": "worker",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "description": "The grant to revoke; every grant delegated from it is revoked too",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "title": "RevokeParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "revision": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "revoked": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "revoked",
-          "revision"
-        ],
-        "title": "Revoked",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "Revoke a grant and every grant delegated from it."
-    },
-    {
-      "audience": "pane_only",
-      "examples": [
-        {
-          "params": {
-            "rights": [
-              "write"
-            ],
-            "session": "223e4567-e89b-42d3-a456-426614174000"
-          },
-          "result": {
-            "expires_at_ms": 1800000000000,
-            "granted": true,
-            "id": "g-2"
-          }
-        }
-      ],
-      "fallback": null,
-      "gate": "none",
-      "gate_note": null,
-      "in_capabilities": false,
-      "name": "grant.delegate",
-      "ordered": false,
-      "owner": "worker",
-      "params": {
-        "$defs": {
-          "GrantScope": {
-            "enum": [
-              "workspace",
-              "instance"
-            ],
-            "type": "string"
-          },
-          "Right": {
-            "enum": [
-              "write",
-              "spawn",
-              "layout"
-            ],
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "duration_secs": {
-            "description": "Seconds the delegated grant lasts, until the delegator's grant ends by default",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "rights": {
-            "items": {
-              "$ref": "#/$defs/Right"
-            },
-            "type": "array"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/GrantScope"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": "workspace"
-          },
-          "session": {
-            "description": "The session of a pane the caller spawned with surface.split",
-            "type": "string"
-          }
-        },
-        "required": [
-          "session",
-          "rights"
-        ],
-        "title": "DelegateParams",
-        "type": "object"
-      },
-      "reply": "ready",
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "expires_at_ms": {
-            "description": "Unix time in milliseconds the grant ends at; absent when it has none",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "granted": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reason": {
-            "description": "denied, unanswered, or why the grant could not be stored",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "granted"
-        ],
-        "title": "Granted",
-        "type": "object"
-      },
-      "scope": "none",
-      "scope_note": null,
-      "stream": false,
-      "summary": "Give a pane the caller spawned a grant no wider than one the caller holds."
     }
   ]
 }

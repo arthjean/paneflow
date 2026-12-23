@@ -10,7 +10,6 @@ use paneflow_layout::{
 };
 use serde_json::{Value, json};
 
-use crate::layout_authority::orchestration_refused;
 use crate::registry::{Call, ServeError};
 use crate::server::Worker;
 use crate::typing::Typed;
@@ -25,27 +24,6 @@ fn load_config(worker: &Worker) -> paneflow_config::schema::PaneFlowConfig {
 
 fn invalid(message: impl Into<String>) -> ServeError {
     ServeError::invalid_params(message)
-}
-
-fn non_empty(value: Option<&String>) -> bool {
-    value.is_some_and(|text| !text.is_empty())
-}
-
-fn env_has_strings(env: Option<&paneflow_api::methods::EnvMap>) -> bool {
-    env.is_some_and(|env| !env.is_empty())
-}
-
-fn definition_needs_orchestration(definition: &SurfaceDefinition) -> bool {
-    crate::launcher::surface_needs_orchestration(definition)
-        || definition.session.is_some()
-        || non_empty(definition.scrollback.as_ref())
-}
-
-fn layout_needs_orchestration(node: &LayoutNode) -> bool {
-    match node {
-        LayoutNode::Pane { surfaces } => surfaces.iter().any(definition_needs_orchestration),
-        LayoutNode::Split { children, .. } => children.iter().any(layout_needs_orchestration),
-    }
 }
 
 fn strip_invisible(text: &str) -> String {
@@ -343,12 +321,8 @@ fn index_out_of_bounds(index: usize, len: usize) -> ServeError {
 fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     let value = serde_json::to_value(&op)
         .map_err(|error| ServeError::internal(format!("the op does not encode: {error}")))?;
-    let outcome = worker.apply_layout_op(
-        crate::layout_authority::ConnectionId::INTERNAL,
-        value,
-        None,
-        true,
-    )?;
+    let outcome =
+        worker.apply_layout_op(crate::layout_authority::ConnectionId::INTERNAL, value, None)?;
     Ok(Built {
         state: worker.layout.current_state(),
         created: outcome.created.into_iter().collect(),
@@ -356,13 +330,8 @@ fn apply(worker: &Arc<Worker>, op: Op) -> Result<Built, ServeError> {
     })
 }
 
-fn session_of(state: &State, surface: SurfaceId) -> Option<SessionId> {
-    state.surface(surface)?.definition.session.clone()
-}
-
 fn type_into(
     worker: &Arc<Worker>,
-    asked_from: Option<&InheritedSandbox>,
     created: &HashMap<SurfaceId, CreatedSession>,
     surface: SurfaceId,
     command: Option<String>,
@@ -372,12 +341,7 @@ fn type_into(
         return;
     };
     if let Some(typed) = Typed::new(command, prompt) {
-        crate::typing::type_when_settled(
-            worker.core.clone(),
-            created.clone(),
-            asked_from.cloned(),
-            typed,
-        );
+        crate::typing::type_when_settled(worker.core.clone(), created.clone(), typed);
     }
 }
 
@@ -409,27 +373,6 @@ fn anchor_pane(
             .map(|pane| pane.id)
     });
     Ok((index, tab.id, pane))
-}
-
-fn caller_workspace(state: &State, principal: &paneflow_api::Principal) -> Option<u64> {
-    let paneflow_api::Principal::Pane { session, .. } = principal else {
-        return None;
-    };
-    crate::agent_asks::surface_of_session(state, session).map(|(_, workspace)| workspace)
-}
-
-fn spawn_outside_workspace(method: &str, authority: &crate::authority::Authority) -> ServeError {
-    ServeError {
-        code: crate::protocol::ERR_INVALID_PARAMS,
-        message: format!(
-            "{method} refused: the calling pane's spawn grant covers its own workspace; \
-             launching a command, a prompt or an env in another workspace needs an instance grant"
-        ),
-        data: Some(paneflow_api::authorize::refusal_data(
-            &authority.principal,
-            paneflow_api::Refusal::ScopeRefused,
-        )),
-    }
 }
 
 fn workspace_pane_count(state: &State, index: usize) -> usize {
@@ -468,12 +411,6 @@ fn split(
         surface::SplitDirection::Horizontal => (Direction::Horizontal, "horizontal"),
         surface::SplitDirection::Vertical => (Direction::Vertical, "vertical"),
     };
-    let spawning = non_empty(params.command.as_ref())
-        || non_empty(params.prompt.as_ref())
-        || env_has_strings(params.env.as_ref());
-    if spawning && !authority.may_spawn() {
-        return Err(orchestration_refused("surface.split"));
-    }
     if params.worktree.is_some() && params.managed_worktree.is_some() {
         return Err(invalid("worktree and managed_worktree are exclusive"));
     }
@@ -483,11 +420,6 @@ fn split(
     let state = worker.layout.current_state();
     let (ws_index, anchor_tab, anchor) = anchor_pane(&state, params.surface_id)?;
     let ws = &state.workspaces[ws_index];
-    let outside_own_workspace = authority.spawns_in_own_workspace_only()
-        && caller_workspace(&state, &authority.principal) != Some(ws.id.get());
-    if spawning && outside_own_workspace {
-        return Err(spawn_outside_workspace("surface.split", authority));
-    }
     let request = params.worktree.clone().map(|request| {
         let anchor_worktree = ws
             .tabs
@@ -504,8 +436,6 @@ fn split(
         &state,
         ws.space.as_ref(),
         vec![request],
-        "surface.split",
-        authority.may_spawn() && !outside_own_workspace,
     )?;
     let created = match prepared.plans.first().and_then(Option::as_ref) {
         Some(plan) => Some((created_worktree(plan)?, created_worktree_cwd(plan)?)),
@@ -594,19 +524,9 @@ fn split(
     if let Some(worktree) = &worktree {
         record_unlisted_worktree(worker, workspace_id, &worktree.record);
     }
-    if let (
-        paneflow_api::Principal::Pane {
-            session: parent, ..
-        },
-        Some(child),
-    ) = (&authority.principal, session_of(&built.state, surface))
-    {
-        worker.pane_grants.record_spawn(parent, child.as_str());
-    }
     let launch_error = built.launch_error.take();
     type_into(
         worker,
-        authority.sandbox.as_ref(),
         &built.created,
         surface,
         params.command,
@@ -628,39 +548,6 @@ fn split(
         done["notices"] = json!(std::mem::take(&mut prepared.notices));
     }
     answer(launch_error, done)
-}
-
-pub(crate) fn window_spawner(
-    spawned_by: Option<String>,
-    principal: &paneflow_api::Principal,
-) -> Result<Option<String>, ServeError> {
-    let Some(parent) = spawned_by else {
-        return Ok(None);
-    };
-    if *principal != paneflow_api::Principal::Window {
-        return Err(invalid(
-            "spawned_by is accepted only from the attached Paneflow window",
-        ));
-    }
-    parent
-        .parse::<SessionId>()
-        .map(|session| Some(session.to_string()))
-        .map_err(|_| invalid("spawned_by is not a session id"))
-}
-
-pub(crate) fn created_ids(op: &Value) -> Vec<u64> {
-    serde_json::from_value::<Op>(op.clone())
-        .map(|op| op.new_ids())
-        .unwrap_or_default()
-}
-
-pub(crate) fn record_window_spawns(worker: &Worker, parent: &str, created: &[u64]) {
-    let state = worker.layout.current_state();
-    for id in created {
-        if let Some(child) = session_of(&state, SurfaceId(*id)) {
-            worker.pane_grants.record_spawn(parent, child.as_str());
-        }
-    }
 }
 
 fn surface_or_focused(state: &State, surface: Option<u64>) -> Result<SurfaceId, ServeError> {
@@ -710,8 +597,6 @@ pub(crate) fn team_split(
 ) -> Result<Value, ServeError> {
     let authority = crate::authority::Authority {
         principal: leader.clone(),
-        gates: paneflow_api::Gates::OPEN,
-        switches: paneflow_api::Gates::OPEN,
         sandbox: leader_sandbox,
     };
     let raw = Value::Null;
@@ -1079,12 +964,11 @@ fn plant_into(
 
 fn type_planted(
     worker: &Arc<Worker>,
-    asked_from: Option<&InheritedSandbox>,
     created: &HashMap<SurfaceId, CreatedSession>,
     terminals: Vec<(SurfaceId, Option<String>, Option<String>)>,
 ) {
     for (surface, command, prompt) in terminals {
-        type_into(worker, asked_from, created, surface, command, prompt);
+        type_into(worker, created, surface, command, prompt);
     }
 }
 
@@ -1095,9 +979,6 @@ pub(crate) fn workspace_create(
     let params = call.params;
     let name = params.name.unwrap_or_else(|| "Terminal".to_string());
     let layout = layout_param(params.layout)?;
-    if layout.as_ref().is_some_and(layout_needs_orchestration) && !call.authority.may_spawn() {
-        return Err(orchestration_refused("workspace.create"));
-    }
     let layout =
         layout.map(|layout| inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout));
     let cwd = cwd_or_sandbox_folder(call.authority.sandbox.as_ref(), params.cwd)
@@ -1171,12 +1052,7 @@ pub(crate) fn workspace_create(
         1
     };
     let launch_error = built.launch_error.take();
-    type_planted(
-        worker,
-        call.authority.sandbox.as_ref(),
-        &built.created,
-        planted.terminals,
-    );
+    type_planted(worker, &built.created, planted.terminals);
     answer(
         launch_error,
         json!({"index": index, "title": name, "panes": panes}),
@@ -1190,9 +1066,6 @@ pub(crate) fn workspace_restore_layout(
     let Some(layout) = layout_param(call.params.layout)? else {
         return Err(invalid("missing 'layout' parameter"));
     };
-    if layout_needs_orchestration(&layout) && !call.authority.may_spawn() {
-        return Err(orchestration_refused("workspace.restore_layout"));
-    }
     let mut layout = inherit_sandbox_in_layout(call.authority.sandbox.as_ref(), layout);
     layout.adopt_surface_names();
     let needed = layout.leaf_count();
@@ -1220,12 +1093,7 @@ pub(crate) fn workspace_restore_layout(
         },
     )?;
     let launch_error = built.launch_error.take();
-    type_planted(
-        worker,
-        call.authority.sandbox.as_ref(),
-        &built.created,
-        planted.terminals,
-    );
+    type_planted(worker, &built.created, planted.terminals);
     answer(
         launch_error,
         json!({"restored": true, "panes": workspace_pane_count(&built.state, index)}),
@@ -1284,14 +1152,6 @@ pub(crate) fn workspace_up(
             paneflow_layout::MAX_PANES
         )));
     }
-    let spawning = params.panes.iter().any(|pane| {
-        non_empty(pane.command.as_ref())
-            || non_empty(pane.prompt.as_ref())
-            || env_has_strings(pane.env.as_ref())
-    });
-    if spawning && !call.authority.may_spawn() {
-        return Err(orchestration_refused("workspace.up"));
-    }
     let mut taken = HashSet::new();
     let mut planned = Vec::with_capacity(params.panes.len());
     let mut requests = Vec::with_capacity(params.panes.len());
@@ -1339,14 +1199,7 @@ pub(crate) fn workspace_up(
         state.active_space.as_ref(),
         params.space.as_deref(),
     )?;
-    let mut prepared = crate::worktrees::prepare(
-        &config,
-        &state,
-        space.as_ref(),
-        requests,
-        "workspace.up",
-        call.authority.may_spawn(),
-    )?;
+    let mut prepared = crate::worktrees::prepare(&config, &state, space.as_ref(), requests)?;
     for (i, plan) in prepared.plans.iter().enumerate() {
         let Some(plan) = plan else {
             continue;
@@ -1500,14 +1353,7 @@ pub(crate) fn workspace_up(
         .workspace_index(workspace_id)
         .ok_or_else(|| ServeError::internal("the new workspace is missing from the model"))?;
     for (i, pane) in planned.into_iter().enumerate() {
-        type_into(
-            worker,
-            call.authority.sandbox.as_ref(),
-            &created,
-            surfaces[i],
-            pane.command,
-            pane.prompt,
-        );
+        type_into(worker, &created, surfaces[i], pane.command, pane.prompt);
     }
     let mut opened = json!({
         "index": index,

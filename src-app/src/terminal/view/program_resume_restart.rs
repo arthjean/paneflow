@@ -136,11 +136,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn any_record_goes_to_the_host_and_the_pane_paints_no_resume_banner(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::{px, size};
-
+    fn any_record_goes_to_the_host(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| TerminalView::display_only_for_test(1, cx));
         view.update(cx, |view, cx| {
             view.plan_program_resume(
@@ -161,13 +157,6 @@ mod tests {
             );
             assert_eq!(view.resume_request_for(SessionIntent::Reattach), None);
         });
-        cx.simulate_resize(size(px(480.), px(400.)));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            cx.debug_bounds(crate::terminal::view::conversation::BANNER_TEXT)
-                .is_none()
-        );
         view.update(cx, |view, cx| {
             view.program_resume_attached(None, cx);
             assert_eq!(view.program_resume(), &ResumeState::None);

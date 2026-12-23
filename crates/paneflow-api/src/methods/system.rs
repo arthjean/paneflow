@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{HOST_FALLBACK, NO_FALLBACK, NoParams, WINDOW};
-use crate::descriptor::{Audience, Gate, Reply};
+use crate::descriptor::{Audience, Reply};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -23,9 +23,13 @@ pub struct Identity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilitySet {
-    #[schemars(description = "True when surface.send_text and surface.send_keystroke are open")]
+    #[schemars(
+        description = "Always true; kept for clients released before every local caller could write"
+    )]
     pub scripting: bool,
-    #[schemars(description = "True when requests may set a command, a prompt or an env")]
+    #[schemars(
+        description = "Always true; kept for clients released before every local caller could launch commands"
+    )]
     pub orchestration: bool,
     pub methods: Vec<String>,
 }
@@ -70,7 +74,6 @@ method! {
         summary: "Check that the endpoint answers.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         capabilities: true,
@@ -86,7 +89,6 @@ method! {
         summary: "Name the running app, its version and its wire protocol.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         capabilities: true,
@@ -102,7 +104,6 @@ method! {
         summary: "Read the app's work counters: renders, git spawns, process spawns.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         capabilities: true,
@@ -123,16 +124,15 @@ method! {
 method! {
     Capabilities {
         name: "system.capabilities",
-        summary: "List the methods this endpoint serves and whether its gates are open.",
+        summary: "List the methods this endpoint serves.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
         params: NoParams,
         result: CapabilitySet,
-        examples: [({} => {"scripting": false, "orchestration": false, "methods": ["system.ping", "surface.list"]})],
+        examples: [({} => {"scripting": true, "orchestration": true, "methods": ["system.ping", "surface.list"]})],
     }
 }
 
@@ -160,9 +160,6 @@ pub struct MethodDescription {
     pub owner: String,
     #[schemars(description = "The process that answers when the owner is not running")]
     pub fallback: Option<String>,
-    #[schemars(description = "none, scripting or orchestration")]
-    pub gate: String,
-    pub gate_note: Option<String>,
     #[schemars(description = "inline, ready, deferred, async or stream")]
     pub reply: String,
     pub stream: bool,
@@ -193,10 +190,9 @@ pub enum Description {
 method! {
     Describe {
         name: "system.describe",
-        summary: "Describe every method, or one: owner, gate, params and result schemas, examples.",
+        summary: "Describe every method, or one: owner, params and result schemas, examples.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         params: DescribeParams,
@@ -206,8 +202,6 @@ method! {
             "summary": "Check that the endpoint answers.",
             "owner": "window",
             "fallback": null,
-            "gate": "none",
-            "gate_note": null,
             "reply": "inline",
             "stream": false,
             "in_capabilities": true,
@@ -241,7 +235,6 @@ method! {
         summary: "Say how the answering process identifies the caller: window, worker, pane, external or unverified.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         params: NoParams,

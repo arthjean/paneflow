@@ -96,7 +96,6 @@ impl Stage {
             serde_json::to_vec(&json!({
                 "default_shell": shell,
                 "shell_integration": false,
-                "ipc": {"orchestration": true, "scripting": true},
             }))
             .unwrap(),
         )
@@ -643,7 +642,6 @@ fn a_batch_announces_its_terminals_before_the_reports_held_for_them() {
                 split(placeholder(0), placeholder(10), "second"),
             ],
             0,
-            true,
             &|events| log_once_the_worker_tried_to_publish_its_reports(&worker, events),
         )
         .unwrap();
@@ -676,7 +674,6 @@ fn a_single_op_announces_its_terminals_before_the_reports_held_for_them() {
                     "surfaces": [terminal(first, "first"), terminal(second, "second")]}}),
             None,
             0,
-            true,
             &|events| log_once_the_worker_tried_to_publish_its_reports(&worker, events),
         )
         .unwrap();

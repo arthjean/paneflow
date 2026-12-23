@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use paneflow_config::schema::{SessionId, SurfaceDefinition};
 use paneflow_host::HostClient;
-use paneflow_host::host::{CreatedSession, InheritedSandbox};
+use paneflow_host::host::CreatedSession;
 use paneflow_host::protocol::ClientHello;
 
 const LAUNCH_FLOOR: Duration = Duration::from_millis(700);
@@ -39,16 +39,11 @@ pub fn prompt_input(prompt: &str) -> String {
     }
 }
 
-pub fn type_when_settled(
-    core: crate::core::Core,
-    created: CreatedSession,
-    asked_from: Option<InheritedSandbox>,
-    typed: Typed,
-) {
+pub fn type_when_settled(core: crate::core::Core, created: CreatedSession, typed: Typed) {
     let spawned = std::thread::Builder::new()
         .name("paneflow-serve-typing".into())
         .spawn(move || {
-            if let Err(error) = type_now(&core, &created, asked_from.as_ref(), &typed) {
+            if let Err(error) = type_now(&core, &created, &typed) {
                 log::warn!(
                     "paneflow-serve: the launch input for session {} was not typed: {error}",
                     created.session()
@@ -63,12 +58,11 @@ pub fn type_when_settled(
 fn type_now(
     core: &crate::core::Core,
     created: &CreatedSession,
-    asked_from: Option<&InheritedSandbox>,
     typed: &Typed,
 ) -> Result<(), String> {
     let write = |bytes: &[u8]| {
         core.host()
-            .type_into_created(created, asked_from, bytes)
+            .type_into_created(created, bytes)
             .map_err(|error| error.to_string())
     };
     let mut client = core

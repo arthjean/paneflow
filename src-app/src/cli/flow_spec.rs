@@ -115,12 +115,6 @@ pub struct FlowPlan {
     pub units: Vec<Unit>,
 }
 
-impl FlowPlan {
-    pub fn requires_submit(&self) -> bool {
-        self.units.iter().any(|u| u.submit)
-    }
-}
-
 pub fn load(src: &str) -> Result<FlowPlan, String> {
     let spec: FlowSpec = toml::from_str(src).map_err(|e| e.to_string())?;
     validate(&spec)?;
@@ -634,7 +628,7 @@ mod tests {
         let plan = load(&minimal("")).expect("valid");
         assert_eq!(plan.units.len(), 1);
         assert_eq!(plan.on_failure, OnFailure::FailFast);
-        assert!(!plan.requires_submit());
+        assert!(!plan.units.iter().any(|unit| unit.submit));
     }
 
     #[test]
@@ -814,11 +808,11 @@ mod tests {
     }
 
     #[test]
-    fn submit_flags_propagate_to_requires_submit() {
+    fn submit_flags_reach_the_planned_unit() {
         let plan = load(&minimal(
             "[[step]]\nid = \"s\"\nneeds = [\"root\"]\nsend = { target = \"root\", text = \"go\", submit = true }\n",
         ))
         .expect("valid");
-        assert!(plan.requires_submit());
+        assert!(plan.units.iter().any(|unit| unit.submit));
     }
 }

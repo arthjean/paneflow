@@ -243,13 +243,9 @@ fn render_description(description: &Value) -> String {
         .or_else(|| description["summary"].as_str())
         .unwrap_or_default();
     let mut out = format!(
-        "{name}\n  {summary}\n\n  gate: {}   reply: {}\n",
-        description["gate"].as_str().unwrap_or_default(),
+        "{name}\n  {summary}\n\n  reply: {}\n",
         description["reply"].as_str().unwrap_or_default(),
     );
-    if let Some(note) = description["gate_note"].as_str() {
-        out.push_str(&format!("  {note}\n"));
-    }
     let params = &description["params"];
     let (fields, required) = properties(params);
     out.push_str("\nParameters:\n");

@@ -2382,16 +2382,6 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &crate::JumpNextPrompt, _window, cx| {
                 this.jump_to_prompt(false, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::AcceptConversationNotice, _window, cx| {
-                    this.accept_conversation_banner(cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::DismissConversationNotice, _window, cx| {
-                    this.dismiss_conversation_banner(cx);
-                }),
-            )
             .on_action(cx.listener(|this, _: &crate::ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);
             }))
@@ -2449,10 +2439,6 @@ impl Render for TerminalView {
 
         if let Some(bar) = self.render_host_link_bar(crate::theme::active_palette(), cx) {
             el = el.child(bar);
-        }
-
-        if let Some(banner) = self.render_conversation_banner(crate::theme::active_palette(), cx) {
-            el = el.child(banner);
         }
 
         let tree_drop = self.accepts_prefill().then(|| {

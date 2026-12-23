@@ -23,9 +23,7 @@ fn command(home: &Path, args: &[&str]) -> Command {
     command
         .args(args)
         .env(paneflow_home::HOME_ENV, home)
-        .env_remove("PANEFLOW_SOCKET_PATH")
-        .env_remove("PANEFLOW_IPC_ORCHESTRATION")
-        .env_remove("PANEFLOW_IPC_SCRIPTING");
+        .env_remove("PANEFLOW_SOCKET_PATH");
     for key in paneflow_host::env::PANE_CONTEXT_ENV {
         command.env_remove(key);
     }
@@ -106,7 +104,7 @@ fn printed_line(home: &Path, target: &str, wanted: &str) {
 
 #[test]
 fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
-    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let home = configured_home(json!({}));
     let work = tempfile::tempdir().unwrap();
     let server = ServerProcess::start(home.path());
     let spec = home.path().join("dev.toml");
@@ -247,8 +245,6 @@ fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
 
     let reloaded = ok_text(home.path(), &["config", "reload"]);
     assert!(reloaded.contains("init.lua"), "{reloaded}");
-    let grants = ok_text(home.path(), &["grants", "ls"]);
-    assert!(grants.contains("no grant"), "{grants}");
     ok_text(home.path(), &["resume", "records"]);
 
     let (code, _, stderr) = paneflow(home.path(), &["read", "999"]);
@@ -278,7 +274,7 @@ fn printed_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 
 #[test]
 fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() {
-    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "rows"]);
     let listed = ok(home.path(), &["ls", "--raw"]);
@@ -344,7 +340,7 @@ const PRINT_LONG_ROWS: &str = "i=1; while [ $i -le 5000 ]; do echo row $i ------
 
 #[test]
 fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
-    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "long"]);
     let listed = ok(home.path(), &["ls", "--raw"]);
@@ -393,12 +389,7 @@ fn a_read_verb_prints_the_same_output_with_a_window_attached() {
     let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "solo"]);
-    let verbs: [&[&str]; 4] = [
-        &["ls", "--raw"],
-        &["ps", "--json"],
-        &["grants", "ls"],
-        &["actions"],
-    ];
+    let verbs: [&[&str]; 3] = [&["ls", "--raw"], &["ps", "--json"], &["actions"]];
     let alone: Vec<String> = verbs
         .iter()
         .map(|args| ok_text(home.path(), args))
@@ -455,27 +446,8 @@ fn a_read_verb_prints_the_same_output_with_a_window_attached() {
 }
 
 #[test]
-fn a_layout_verb_that_carries_a_command_is_refused_with_no_window_as_with_one() {
-    let home = configured_home(json!({}));
-    let server = ServerProcess::start(home.path());
-    let spec = home.path().join("agent.toml");
-    std::fs::write(
-        &spec,
-        "name = \"agent\"\n\n[[panes]]\ncommand = \"make test\"\n",
-    )
-    .unwrap();
-    let (code, _, stderr) = paneflow(home.path(), &["up", spec.to_str().unwrap()]);
-    assert_ne!(code, 0);
-    assert!(
-        stderr.contains("orchestration"),
-        "the existing refusal names orchestration: {stderr}"
-    );
-    server.stop();
-}
-
-#[test]
 fn api_call_runs_the_command_of_a_layout_split_once_with_no_window() {
-    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let home = configured_home(json!({}));
     let server = ServerProcess::start(home.path());
     ok(home.path(), &["new", "--name", "notes"]);
     let view = ok(home.path(), &["api", "call", "layout.view"]);
@@ -643,7 +615,7 @@ fn start_remote_server(home: &Path) -> ServerProcess {
 
 #[test]
 fn unreadable_hosts_never_redirect_an_inherited_write_to_the_local_server() {
-    let home = configured_home(json!({"ipc":{"scripting":true,"orchestration":true}}));
+    let home = configured_home(json!({}));
     let _server = start_remote_server(home.path());
     let hosts = paneflow_home::hosts_path_in(home.path());
     let params = json!({"shell": SHELL, "cwd": home.path()}).to_string();
@@ -674,11 +646,7 @@ fn paired_labels_keep_control_and_terminal_data_on_the_confirmed_server() {
 
     let local = configured_home(json!({}));
     let client = start_remote_server(local.path());
-    let remote = || {
-        configured_home(
-            json!({"ipc":{"scripting":true,"orchestration":true},"server":{"pairing":{"listen":["127.0.0.1:0"]}}}),
-        )
-    };
+    let remote = || configured_home(json!({"server":{"pairing":{"listen":["127.0.0.1:0"]}}}));
     let studio = remote();
     let office = remote();
     let _studio = start_remote_server(studio.path());
@@ -805,7 +773,7 @@ fn saved_loopback_uses_the_selected_control_endpoint_for_terminal_data() {
         .local_addr()
         .unwrap();
     let home = configured_home(
-        json!({"ipc":{"scripting":true,"orchestration":true},"server":{"allow_anonymous":true,"listen":[format!("tcp://{addr}")]}}),
+        json!({"server":{"allow_anonymous":true,"listen":[format!("tcp://{addr}")]}}),
     );
     let _server = start_remote_server(home.path());
     let host = paneflow_api::methods::hosts::Host {
@@ -845,7 +813,7 @@ fn ssh_reaches_the_remote_control_and_data_lanes() {
         return;
     }
     let home = configured_home(json!({}));
-    let remote = configured_home(json!({"ipc":{"scripting":true,"orchestration":true}}));
+    let remote = configured_home(json!({}));
     let path = ssh_fixture(home.path());
     let _server = ServerProcess::adopt(remote.path());
     let run = |target| {
@@ -999,7 +967,7 @@ fn saved_hosts_and_explicit_targets_keep_writes_on_the_selected_server() {
 
 #[test]
 fn paneflow_server_names_the_server_the_cli_and_do_talk_to() {
-    let served = configured_home(json!({"ipc": {"scripting": true}}));
+    let served = configured_home(json!({}));
     let work = tempfile::tempdir().unwrap();
     let created = ok(
         served.path(),

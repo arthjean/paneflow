@@ -472,7 +472,6 @@ pub fn context_for(action: &str) -> Option<Option<&'static str>> {
         | "fork_conversation"
         | "check_for_updates"
         | "clone_repository" => Some(None),
-        "accept_conversation_notice" | "dismiss_conversation_notice" => Some(Some("Terminal")),
         _ => DEFAULTS
             .iter()
             .chain(MACOS_PLATFORM_DEFAULTS)

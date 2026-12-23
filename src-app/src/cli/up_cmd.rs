@@ -91,10 +91,6 @@ pub(crate) fn up_with_config(
         return Ok(EXIT_OK);
     }
 
-    if panes_need_orchestration(&spec.panes) {
-        ensure_orchestration_gate(client)?;
-    }
-
     let result = client
         .call("workspace.up", params)
         .map_err(CliError::runtime)?;
@@ -134,39 +130,6 @@ fn check_space(config: &PaneFlowConfig, space: Option<&str>) -> Result<(), CliEr
             Err(CliError::runtime(format!("unknown space: {value}")))
         }
         _ => Ok(()),
-    }
-}
-
-fn panes_need_orchestration(panes: &[PaneSpec]) -> bool {
-    panes.iter().any(pane_needs_orchestration)
-}
-
-fn pane_needs_orchestration(pane: &PaneSpec) -> bool {
-    pane.agent.is_some()
-        || (pane.worktree.is_some() && pane.setup.as_deref().is_some_and(|value| !value.is_empty()))
-        || pane
-            .command
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-        || pane
-            .prompt
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-        || pane.env.as_ref().is_some_and(|env| !env.is_empty())
-}
-
-fn ensure_orchestration_gate(client: &impl IpcTransport) -> Result<(), CliError> {
-    let caps = client
-        .call("system.capabilities", json!({}))
-        .map_err(CliError::runtime)?;
-    let orchestration = caps.get("orchestration").and_then(Value::as_bool);
-    let scripting = caps.get("scripting").and_then(Value::as_bool);
-    match (orchestration, scripting) {
-        (Some(true), _) | (_, Some(true)) | (None, _) => Ok(()),
-        (Some(false), _) => Err(CliError::runtime(format!(
-            "workspace up requires pane orchestration: {}",
-            paneflow_api::policy::OPEN_ORCHESTRATION
-        ))),
     }
 }
 
@@ -464,19 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn navigation_only_panes_do_not_need_orchestration_gate() {
-        let mut navigation = pane(None, None);
-        navigation.cwd = Some("/tmp".to_string());
-        navigation.focus = Some(true);
-        assert!(!panes_need_orchestration(&[navigation]));
-        assert!(panes_need_orchestration(&[pane(None, Some("true"))]));
-
-        let mut with_prompt = pane(None, None);
-        with_prompt.prompt = Some("prefill".to_string());
-        assert!(panes_need_orchestration(&[with_prompt]));
-    }
-
-    #[test]
     fn allocate_port_offsets_skips_busy_strides() {
         let refs = vec![true, false, true];
         let offsets = allocate_port_offsets(&refs, 3000, |p| p != 3010).expect("offsets");
@@ -589,23 +539,6 @@ mod tests {
         let (method, params) = calls.last().expect("workspace.up was called");
         assert_eq!(method, "workspace.up");
         assert_eq!(params["space"], "default");
-    }
-
-    struct ClosedGates;
-    impl IpcTransport for ClosedGates {
-        fn call(&self, _: &str, _: Value) -> Result<Value, String> {
-            Ok(json!({ "scripting": false, "orchestration": false }))
-        }
-    }
-
-    #[test]
-    fn a_closed_orchestration_gate_points_at_paneflow_json() {
-        let err = ensure_orchestration_gate(&ClosedGates).expect_err("gate closed");
-        assert!(
-            err.message.contains("ipc.orchestration") && !err.message.contains("PANEFLOW_IPC_"),
-            "{}",
-            err.message
-        );
     }
 
     #[test]

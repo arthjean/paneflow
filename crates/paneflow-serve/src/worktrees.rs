@@ -5,7 +5,6 @@ use paneflow_config::schema::{PaneFlowConfig, SpaceId};
 use paneflow_git::worktree_plan::{self, Plan, Request};
 use paneflow_layout::State;
 
-use crate::layout_authority::orchestration_refused;
 use crate::registry::ServeError;
 
 pub(crate) fn request_of(spec: WorktreeRequestSpec, cwd: Option<String>) -> Request {
@@ -54,8 +53,6 @@ pub(crate) fn prepare(
     state: &State,
     space: Option<&SpaceId>,
     requests: Vec<Option<Request>>,
-    method: &str,
-    may_spawn: bool,
 ) -> Result<Prepared, ServeError> {
     let mut prepared = Prepared {
         plans: requests.iter().map(|_| None).collect(),
@@ -78,9 +75,6 @@ pub(crate) fn prepare(
         );
     }
     worktree_plan::resolve_conflicts(&mut plans).map_err(ServeError::invalid_params)?;
-    if plans.iter().flatten().any(Plan::runs_setup) && !may_spawn {
-        return Err(orchestration_refused(method));
-    }
     publish_git_env(config, state, &plans, space);
     let done = worktree_plan::execute_all(plans.iter().flatten()).map_err(ServeError::internal)?;
     for notice in &done.notices {

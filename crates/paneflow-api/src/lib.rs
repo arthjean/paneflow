@@ -4,20 +4,17 @@ pub mod authorize;
 pub mod client_key;
 pub mod default_bindings;
 pub mod descriptor;
-pub mod grants;
 pub mod help;
 pub mod history;
 #[macro_use]
 pub mod methods;
 pub mod params;
-pub mod policy;
 pub mod principal;
 pub mod schema;
 
-pub use authorize::{Decision, Refusal, Scope, authorize, authorize_with};
-pub use descriptor::{Audience, Descriptor, Example, Gate, Method, Owner, Reply, ScopeRule, Spec};
+pub use authorize::{Decision, Refusal, Scope, authorize};
+pub use descriptor::{Audience, Descriptor, Example, Method, Owner, Reply, ScopeRule, Spec};
 pub use methods::{Catalog, DuplicateMethod, catalog, declarations, host_catalog};
-pub use policy::{Gates, Policy};
 pub use principal::Principal;
 
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -130,11 +127,10 @@ mod audience_tests {
     }
 
     #[test]
-    fn describe_lists_the_audience_gate_and_scope_of_every_host_protocol_method() {
+    fn describe_lists_the_audience_and_scope_of_every_host_protocol_method() {
         for descriptor in super::methods::host_protocol_declarations() {
             let described = descriptor.describe();
             assert!(described["audience"].is_string(), "{}", descriptor.name());
-            assert!(described["gate"].is_string(), "{}", descriptor.name());
             assert!(described["scope"].is_string(), "{}", descriptor.name());
         }
     }

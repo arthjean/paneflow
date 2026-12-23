@@ -187,11 +187,6 @@ impl PaneFlowApp {
                 telemetry::id::telemetry_id_with_first_run,
             );
         let telemetry = std::sync::Arc::new(telemetry_client);
-        if telemetry_config_snapshot.ai_unrestricted_enabled() {
-            tracing::debug!(
-                "ai.unrestricted is ON; same-UID callers may auto-submit prompts to agent panes without PANEFLOW_IPC_SCRIPTING (toggle in Settings -> Agents)"
-            );
-        }
         let (pending_update, check_trigger) = if startup.runs_desktop_services() {
             let checker =
                 update::checker::spawn_check(std::sync::Arc::clone(&telemetry), app_wake.clone());
@@ -378,7 +373,6 @@ impl PaneFlowApp {
             session_restore_failed,
             session_exit_pending: false,
             cached_config,
-            ipc_gates: paneflow_api::Gates::CLOSED,
             app_wake,
             tmux_teams: crate::tmux_compat::teams::TmuxTeams::default(),
             title_bar,
@@ -542,7 +536,6 @@ impl PaneFlowApp {
             prompts: Default::default(),
             prompt_input,
             usage: crate::app::usage::UsagePanel::new(cx),
-            write_approvals: Default::default(),
             about_dialog: None,
             system_info_dialog: None,
             quit_dialog: None,
@@ -670,7 +663,6 @@ impl PaneFlowApp {
             app.start_layout_client(cx);
             app.refresh_usage_inventory(false, cx);
             app.start_usage_auto_refresh(cx);
-            app.start_write_approval_stream();
 
             app.emit_app_started(is_first_run_for_telemetry);
             if let Some(info) = session_corruption {
@@ -793,7 +785,6 @@ impl PaneFlowApp {
                             app.process_host_agent_frames(cx);
                             app.process_lua_config_frames(cx);
                             app.process_prompt_frames(cx);
-                            app.process_write_approval_frames(cx);
                             app.process_layout_client(cx);
                             app.process_config_changes(cx);
                             app.process_update_check(cx);

@@ -122,7 +122,7 @@ impl PaneFlowApp {
             if !req.state.try_start() {
                 continue;
             }
-            let result = match registry().serve(self, &req.method, &req.params, req.gates, cx) {
+            let result = match registry().serve(self, &req.method, &req.params, cx) {
                 IpcReply::Ready(result) => result,
                 IpcReply::Deferred(job) => {
                     answer_off_thread(job, req.response_tx).detach();
@@ -219,7 +219,6 @@ mod tests {
                 }
                 state
             },
-            gates: paneflow_api::Gates::CLOSED,
         }
     }
 

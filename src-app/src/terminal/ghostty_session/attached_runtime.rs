@@ -3350,8 +3350,7 @@ mod tests {
                 home.path().join("paneflow.json"),
                 json!({
                     "default_shell": shell,
-                    "shell_integration": false,
-                    "ipc": {"orchestration": true, "scripting": true}
+                    "shell_integration": false
                 })
                 .to_string(),
             )

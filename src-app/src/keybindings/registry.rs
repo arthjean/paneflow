@@ -439,18 +439,6 @@ pub(super) const ACTIONS: &[ActionMeta] = &[
         group: ShortcutGroup::Terminal,
     },
     ActionMeta {
-        name: "accept_conversation_notice",
-        factory: || Box::new(crate::AcceptConversationNotice),
-        description: "Run the action of the pane's conversation notice",
-        group: ShortcutGroup::Terminal,
-    },
-    ActionMeta {
-        name: "dismiss_conversation_notice",
-        factory: || Box::new(crate::DismissConversationNotice),
-        description: "Dismiss the pane's conversation notice",
-        group: ShortcutGroup::Terminal,
-    },
-    ActionMeta {
         name: "clear_scroll_history",
         factory: || Box::new(ClearScrollHistory),
         description: "Clear scroll history",
@@ -604,8 +592,6 @@ pub(super) fn context_for_action(name: &str) -> Option<&'static str> {
         | "jump_next_prompt"
         | "toggle_search"
         | "insert_path"
-        | "accept_conversation_notice"
-        | "dismiss_conversation_notice"
         | "clear_scroll_history"
         | "reset_terminal" => Some("Terminal"),
         "toggle_fleet_search"

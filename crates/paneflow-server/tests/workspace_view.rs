@@ -76,7 +76,6 @@ fn configured_home() -> tempfile::TempDir {
         serde_json::to_vec(&json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"orchestration": true, "scripting": true},
         }))
         .unwrap(),
     )

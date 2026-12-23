@@ -9,7 +9,6 @@
 )]
 
 pub mod agent;
-pub mod agent_write;
 pub mod bootstrap;
 pub mod client;
 pub mod client_key;
@@ -29,10 +28,8 @@ pub mod owner_watch;
 pub mod pairing;
 pub mod pane_endpoint;
 pub mod pane_facts;
-pub mod pane_grants;
 pub mod peer;
 pub mod persistence;
-pub mod policy;
 pub mod process;
 mod process_listing;
 pub mod program_resume;

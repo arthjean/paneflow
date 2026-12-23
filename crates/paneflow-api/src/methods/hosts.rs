@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{NO_FALLBACK, NoParams};
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 pub const PAIRED_PREFIX: &str = "paired:";
 pub const LABEL_MAX_CHARS: usize = 64;
@@ -155,7 +155,6 @@ method! {
         summary: "List saved servers and their endpoints in connection order.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         ordered: true,
@@ -171,7 +170,6 @@ method! {
         summary: "Save a remote server or replace it by ID. Labels must be unique ignoring case, with 1 to 64 characters and no surrounding whitespace. Labels cannot contain ://. Supply at least one SSH or WebSocket address. IDs starting with paired: require local control and the exact TLS addresses saved during pairing.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Inline,
         ordered: true,
@@ -187,7 +185,6 @@ method! {
         summary: "Remove a saved server by ID. Paired servers require local control.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Inline,
         ordered: true,

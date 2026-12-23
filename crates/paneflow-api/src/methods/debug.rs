@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{NO_FALLBACK, WINDOW, WriteScope};
-use crate::descriptor::{Audience, Gate, Reply, ScopeRule};
+use crate::descriptor::{Audience, Reply};
 
 pub const SCROLL_REPLAY_MAX_EVENTS: usize = 10_000;
 pub const SCROLL_REPLAY_MAX_DURATION_US: u64 = 20_000_000;
@@ -148,11 +148,7 @@ method! {
         summary: "Debug builds only: dispatch an input trace of scroll events at the center of a terminal surface, or of another scrolling view in its window, at the trace's times.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "debug.scroll_replay disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Async,
         params: ScrollReplayParams,
         result: ScrollReplayed,

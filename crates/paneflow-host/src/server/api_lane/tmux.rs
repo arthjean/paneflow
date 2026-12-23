@@ -21,7 +21,6 @@ struct TmuxRequest {
     team: String,
     surface_id: u64,
     argv: Vec<String>,
-    scope_session: Option<String>,
 }
 
 fn invalid(message: &str) -> ApiError {
@@ -50,15 +49,10 @@ fn request_of(params: &Value) -> Result<TmuxRequest, ApiError> {
         })
         .filter(|argv| argv.iter().map(String::len).sum::<usize>() <= MAX_ARGV_BYTES)
         .ok_or_else(|| invalid("'argv' must be a bounded string array"))?;
-    let scope_session = params
-        .get("scope_session")
-        .and_then(Value::as_str)
-        .map(str::to_string);
     Ok(TmuxRequest {
         team,
         surface_id,
         argv,
-        scope_session,
     })
 }
 
@@ -313,18 +307,16 @@ impl HostApi {
                 Ok(success(String::new()))
             }
             Step::Keys { surface, steps } => {
-                let Some(target) = panes.iter().find(|pane| pane.surface == surface) else {
+                let own = (surface == calling.surface).then_some(calling);
+                let Some(target) =
+                    own.or_else(|| panes.iter().find(|pane| pane.surface == surface))
+                else {
                     return Ok(failure(format!(
                         "paneflow tmux-compat: surface {surface} is not running"
                     )));
                 };
                 for step in steps {
-                    let delivered = self.deliver_key(
-                        (client_id, caller),
-                        &target.session,
-                        &request.scope_session,
-                        step,
-                    );
+                    let delivered = self.deliver_key((client_id, caller), &target.session, step);
                     if let Err(error) = delivered {
                         return Ok(failure(error.message));
                     }
@@ -407,7 +399,6 @@ impl HostApi {
         &self,
         (client_id, caller): (&str, &Caller),
         session: &str,
-        scope_session: &Option<String>,
         step: KeyStep,
     ) -> Result<Value, ApiError> {
         let (method, mut params) = match step {
@@ -420,13 +411,9 @@ impl HostApi {
                 json!({"session": session, "keystroke": chord}),
             ),
         };
-        if let Some(scope) = scope_session {
-            params["scope_session"] = Value::String(scope.clone());
-        }
         let id = Value::Null;
-        let permissions =
-            authorize_request(&self.host, &caller.principal, &id, method, &mut params)
-                .map_err(|envelope| api_error(&envelope))?;
-        self.answer_control(client_id, caller, permissions, (method, &params))
+        authorize_request(&self.host, &caller.principal, &id, method, &mut params)
+            .map_err(|envelope| api_error(&envelope))?;
+        self.answer_control(client_id, caller, (method, &params))
     }
 }

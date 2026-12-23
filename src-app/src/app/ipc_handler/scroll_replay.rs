@@ -178,9 +178,6 @@ impl PaneFlowApp {
                 "surface {surface_id} not found; surface.list names the terminal surfaces"
             )));
         };
-        if let Err(error) = self.authorize_surface_write(call.raw, surface_id, cx) {
-            return ready(error);
-        }
         let Some(window) = cx
             .windows()
             .into_iter()

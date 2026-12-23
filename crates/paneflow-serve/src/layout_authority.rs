@@ -20,9 +20,7 @@ use paneflow_layout::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::launcher::{
-    HeldLayout, LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter,
-};
+use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
 use crate::registry::ServeError;
 use crate::typing::Typed;
 use paneflow_host::host::CreatedSession;
@@ -355,7 +353,6 @@ fn try_batch(
     ops: &[BatchOp],
     assigned: &BTreeMap<u64, u64>,
     now_ms: u64,
-    may_spawn: bool,
 ) -> Result<BatchTrial, ServeError> {
     let mut trial = core.model.clone();
     for id in assigned.values() {
@@ -389,9 +386,6 @@ fn try_batch(
         keeps_unsaved(core, connection, core.model.state(), trial.state())?;
         spawns.extend(spawned_surfaces(&applied.effects));
         applied_ops.push(applied);
-    }
-    if !may_spawn && held_layout(&trial).changes_what_launches_from(held_layout(&core.model)) {
-        return Err(orchestration_refused("layout.apply"));
     }
     let mut launches = launches_of(trial.state(), &spawns, &detached_worktrees);
     launches.retain(|launch| launch.named.is_none());
@@ -472,13 +466,6 @@ fn keeps_unsaved(
     })
 }
 
-fn held_layout(model: &Model) -> HeldLayout<'_> {
-    HeldLayout {
-        state: model.state(),
-        undo: model.undo_history(),
-    }
-}
-
 fn drops_held_tab(core: &Core, model: &Model) -> bool {
     keeps_unsaved(
         core,
@@ -523,17 +510,6 @@ fn launch_refused(error: &LaunchError) -> ServeError {
             LAUNCH_FAILED,
             format!("the terminal host refused the session: {message}"),
         ),
-    }
-}
-
-pub(crate) fn orchestration_refused(method: &str) -> ServeError {
-    ServeError {
-        code: crate::protocol::ERR_METHOD_NOT_FOUND,
-        message: format!(
-            "{method} orchestration disabled; set PANEFLOW_IPC_ORCHESTRATION=1 \
-             or PANEFLOW_IPC_SCRIPTING=1 to enable command, prompt, or env"
-        ),
-        data: None,
     }
 }
 
@@ -978,14 +954,6 @@ impl LayoutAuthority {
             .map(|(surface, workspace)| (workspace, surface))
     }
 
-    pub fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool> {
-        let core = self.lock();
-        let state = core.model.state();
-        let (_, source_workspace) = crate::agent_asks::surface_of_session(state, source)?;
-        let (_, target_workspace) = crate::agent_asks::surface_of_session(state, target)?;
-        Some(source_workspace == target_workspace)
-    }
-
     pub fn surface_session(&self, workspace: u64, surface: SurfaceId) -> Option<SessionId> {
         let core = self.lock();
         let state = core.model.state();
@@ -1022,7 +990,6 @@ impl LayoutAuthority {
         op: Value,
         ids_from: Option<u64>,
         now_ms: u64,
-        may_spawn: bool,
         log_events: LogEvents<'_>,
     ) -> Result<ApplyOutcome, ServeError> {
         let kind = op_kind(&op);
@@ -1053,11 +1020,6 @@ impl LayoutAuthority {
             if let Err(error) = keeps_unsaved(&core, connection, core.model.state(), trial.state())
             {
                 break Err(error);
-            }
-            if !may_spawn
-                && held_layout(&trial).changes_what_launches_from(held_layout(&core.model))
-            {
-                break Err(orchestration_refused("layout.apply"));
             }
             let launches = launches_of(trial.state(), &spawns, &HashMap::new());
             let unattempted = ahead.unattempted(&launches);
@@ -1460,17 +1422,12 @@ impl LayoutAuthority {
         &self,
         connection: ConnectionId,
         params: LaunchParams,
-        may_spawn: bool,
     ) -> Result<Launched, ServeError> {
         if connection == ConnectionId::INTERNAL || !self.is_attached(connection) {
             return Err(refused(
                 NOT_ATTACHED,
                 "layout.launch needs a connection attached with layout.attach",
             ));
-        }
-        let carries_env = params.env.as_ref().is_some_and(|env| !env.is_empty());
-        if carries_env && !may_spawn {
-            return Err(orchestration_refused("layout.launch"));
         }
         let session: SessionId = params
             .session
@@ -1659,7 +1616,6 @@ impl LayoutAuthority {
         connection: ConnectionId,
         view: LayoutSnapshot,
         acknowledged: u64,
-        may_spawn: bool,
     ) -> Result<(Adopted, Vec<PublishedEvent>), ServeError> {
         self.adopt_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1683,13 +1639,6 @@ impl LayoutAuthority {
             ));
         }
         keeps_unsaved(&core, connection, core.model.state(), &snapshot.state)?;
-        let adopted = HeldLayout {
-            state: &snapshot.state,
-            undo: &snapshot.undo,
-        };
-        if !may_spawn && adopted.changes_what_launches_from(held_layout(&core.model)) {
-            return Err(orchestration_refused("layout.adopt"));
-        }
         core.reload_before_next = false;
         let before = core.model.state().clone();
         let previous = session_sessions(&core.model);
@@ -1838,7 +1787,6 @@ impl LayoutAuthority {
         connection: ConnectionId,
         ops: Vec<Value>,
         now_ms: u64,
-        may_spawn: bool,
         log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
         if ops.is_empty() {
@@ -1848,8 +1796,7 @@ impl LayoutAuthority {
             self.forget_ended_holds();
         }
         let mut ahead = LaunchesAhead::default();
-        let committed =
-            self.commit_batch(connection, ops, now_ms, may_spawn, &mut ahead, log_events);
+        let committed = self.commit_batch(connection, ops, now_ms, &mut ahead, log_events);
         if committed.is_err() {
             Self::discard_ahead(&mut self.lock(), &mut ahead);
         }
@@ -1863,7 +1810,6 @@ impl LayoutAuthority {
         connection: ConnectionId,
         ops: Vec<Value>,
         now_ms: u64,
-        may_spawn: bool,
         ahead: &mut LaunchesAhead,
         log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
@@ -1872,7 +1818,7 @@ impl LayoutAuthority {
         let source = core.model.ids();
         let (ops, assigned) = resolve_batch(ops, || source.allocate())?;
         let trial = loop {
-            let trial = try_batch(&core, connection, &ops, &assigned, now_ms, may_spawn)?;
+            let trial = try_batch(&core, connection, &ops, &assigned, now_ms)?;
             let unattempted = ahead.unattempted(&trial.launches);
             if unattempted.is_empty() {
                 break trial;
@@ -2287,7 +2233,6 @@ mod tests {
                     "surfaces": [terminal(first), terminal(second)]}}]}}),
             None,
             0,
-            true,
             &|_| {},
         );
         assert!(outcome.is_ok_and(|outcome| outcome.launch_error.is_none()));

@@ -1037,7 +1037,6 @@ mod tests {
         let config = json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"scripting": true, "orchestration": true},
             "shortcuts": {"x": "close_pane", "y": "close_tab", "z": "toggle_detached_pane"}
         });
         std::fs::write(home.path().join("paneflow.json"), config.to_string()).unwrap();

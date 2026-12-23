@@ -51,10 +51,7 @@ pub struct Worker {
     pub(crate) connection_clients: Mutex<std::collections::HashMap<ConnectionId, String>>,
     pub agent_callers:
         Mutex<std::collections::HashMap<ConnectionId, crate::agent_caller::CallerVerdict>>,
-    pub policy: paneflow_host::policy::PolicySource,
     pub(crate) acting: crate::authority::ActingRuns,
-    pub pane_grants: crate::pane_grants::PaneGrantStore,
-    pub grant_profiles: crate::grant_methods::ProfileSource,
     pub follow_keepalive: Duration,
     pub usage_import: crate::usage::backfill::ImportLimits,
     pub core_retry: crate::core_link::CoreRetry,
@@ -460,14 +457,12 @@ impl Worker {
         connection: ConnectionId,
         op: Value,
         ids_from: Option<u64>,
-        may_spawn: bool,
     ) -> Result<crate::layout_authority::ApplyOutcome, ServeError> {
         let outcome = self.layout.apply(
             connection,
             op,
             ids_from,
             crate::state::now_ms(),
-            may_spawn,
             &|events| self.log_layout_events(events),
         );
         self.report(Vec::new());
@@ -493,15 +488,12 @@ impl Worker {
         &self,
         connection: ConnectionId,
         ops: Vec<Value>,
-        may_spawn: bool,
     ) -> Result<crate::layout_authority::BatchOutcome, ServeError> {
-        let outcome = self.layout.apply_batch(
-            connection,
-            ops,
-            crate::state::now_ms(),
-            may_spawn,
-            &|events| self.log_layout_events(events),
-        );
+        let outcome = self
+            .layout
+            .apply_batch(connection, ops, crate::state::now_ms(), &|events| {
+                self.log_layout_events(events)
+            });
         self.report(Vec::new());
         outcome
     }
@@ -630,7 +622,7 @@ pub(crate) fn next_connection() -> crate::layout_authority::ConnectionId {
 
 pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
     use paneflow_api::methods::{
-        config, events, grant, layout, prompt, surface, system, worker, workspace,
+        config, events, layout, prompt, surface, system, worker, workspace,
     };
 
     builder
@@ -685,24 +677,6 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         })
         .ready::<config::GetClientKeymap>(|worker, _| to_value(worker.config.client_keymap()))
         .ready::<config::ListKeymap>(|worker, _| to_value(worker.config.keymap()))
-        .ready::<grant::Request>(|worker, call| {
-            worker
-                .request_grant(call.params, &call.authority.principal, call.connection)
-                .and_then(to_value)
-        })
-        .ready::<grant::List>(|worker, call| {
-            to_value(worker.list_grants(&call.authority.principal))
-        })
-        .ready::<grant::Revoke>(|worker, call| {
-            worker
-                .revoke_grant(call.params, &call.authority.principal)
-                .and_then(to_value)
-        })
-        .ready::<grant::Delegate>(|worker, call| {
-            worker
-                .delegate_grant(call.params, &call.authority.principal)
-                .and_then(to_value)
-        })
         .ready::<prompt::Request>(|worker, call| {
             worker
                 .request_prompt(call.params, &call.authority.principal, call.connection)
@@ -741,20 +715,16 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                         "ops is exclusive with op and ids_from",
                     ));
                 }
-                let outcome = worker.apply_layout_batch(
-                    call.connection,
-                    ops.into_iter()
-                        .map(|op| serde_json::Value::Object(op.0))
-                        .collect(),
-                    call.authority.may_spawn(),
-                )?;
+                let ops: Vec<Value> = ops
+                    .into_iter()
+                    .map(|op| serde_json::Value::Object(op.0))
+                    .collect();
+                for op in &ops {
+                    call.authority.refuse_launching_op(op)?;
+                }
+                let outcome = worker.apply_layout_batch(call.connection, ops)?;
                 for (created, typed) in outcome.to_type {
-                    crate::typing::type_when_settled(
-                        worker.core.clone(),
-                        created,
-                        call.authority.sandbox.clone(),
-                        typed,
-                    );
+                    crate::typing::type_when_settled(worker.core.clone(), created, typed);
                 }
                 if let Some(error) = outcome.launch_error {
                     return Err(error);
@@ -766,29 +736,12 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     ids: Some(outcome.ids),
                 });
             }
-            let spawner = crate::structural::window_spawner(
-                call.params.spawned_by,
-                &call.authority.principal,
-            )?;
             let Some(op) = call.params.op else {
                 return Err(ServeError::invalid_params("layout.apply needs op or ops"));
             };
             let op = serde_json::Value::Object(op.0);
-            let created = match spawner {
-                Some(_) => crate::structural::created_ids(&op),
-                None => Vec::new(),
-            };
-            let outcome = worker.apply_layout_op(
-                call.connection,
-                op,
-                call.params.ids_from,
-                call.authority.may_spawn(),
-            )?;
-            if let Some(parent) = spawner.as_deref()
-                && outcome.launch_error.is_none()
-            {
-                crate::structural::record_window_spawns(worker, parent, &created);
-            }
+            call.authority.refuse_launching_op(&op)?;
+            let outcome = worker.apply_layout_op(call.connection, op, call.params.ids_from)?;
             match outcome.launch_error {
                 Some(error) => Err(error),
                 None => to_value(outcome.applied),
@@ -813,11 +766,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<workspace::Close>(crate::structural::workspace_close)
         .ready::<workspace::RestoreLayout>(crate::structural::workspace_restore_layout)
         .ready::<layout::Launch>(|worker, call| {
-            let launched = worker.layout.launch(
-                call.connection,
-                call.params,
-                call.authority.switch_open_for_variables(),
-            )?;
+            let launched = worker.layout.launch(call.connection, call.params)?;
             worker.append_layout_events(launched.events.clone());
             to_value(launched)
         })
@@ -833,12 +782,10 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
             )
         })
         .ready::<layout::Adopt>(|worker, call| {
-            let (adopted, events) = worker.layout.adopt(
-                call.connection,
-                call.params.view,
-                call.params.acknowledged,
-                call.authority.may_spawn(),
-            )?;
+            let (adopted, events) =
+                worker
+                    .layout
+                    .adopt(call.connection, call.params.view, call.params.acknowledged)?;
             worker.append_layout_events(events);
             to_value(adopted)
         })

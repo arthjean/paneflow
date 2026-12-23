@@ -451,10 +451,7 @@ fn pane_client() {
 }
 
 fn case_pane_refused_on_an_agent_prompt() -> &'static str {
-    let instance = pane::Instance::start(
-        &json!({"shell_integration": false, "ipc": {"scripting": false, "orchestration": false}}),
-        None,
-    );
+    let instance = pane::Instance::start(&json!({"shell_integration": false}), None);
     let endpoint = paneflow_home::host_endpoint_path(instance.home());
     let mut window = Follower::open(&endpoint, &["input"]);
     let asker = ask_later(&endpoint, agent_prompt("a1", 25_000));

@@ -225,41 +225,19 @@ mod tests {
             .as_str()
             .unwrap_or_else(|| panic!("{created}"));
         let target = json!({"session":session});
-        let denied = first
-            .call(
-                "pane.write",
-                json!({"source_session":session,"session":session,"text":"blocked"}),
-            )
-            .unwrap();
-        assert!(
-            denied["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("its own pane"),
-            "{denied}"
-        );
         let foreign = first
             .call(
                 "session.create",
                 shell_in(&paneflow_config::schema::WorkspaceId::new()),
             )
             .unwrap();
-        let outside = first.call("pane.write",json!({"source_session":session,"session":foreign["payload"]["session"],"text":"blocked"})).unwrap();
-        assert!(
-            outside["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("ipc.orchestration"),
-            "{outside}"
-        );
-        let other = first.call("session.create", shell_in(&workspace)).unwrap();
-        let write = json!({"source_session":session,"session":other["payload"]["session"],"text":"blocked"});
-        let approval = first.call("pane.write", write).unwrap();
-        assert_eq!(approval["payload"]["status"], "no_window", "{approval}");
-        assert_eq!(
-            host.write_approvals().snapshot(Instant::now())["pending"][0]["source_session"],
-            session
-        );
+        let sent = first
+            .call(
+                "surface.send_text",
+                json!({"session":foreign["payload"]["session"],"text":"echo admitted"}),
+            )
+            .unwrap();
+        assert_eq!(sent["payload"]["sent"], true, "{sent}");
         let issue = |client: &mut Control| {
             let answer = client.call("data.connect", target.clone()).unwrap();
             Ticket::decode(answer["payload"]["ticket"].as_str().unwrap()).unwrap()

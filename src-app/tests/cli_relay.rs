@@ -52,7 +52,6 @@ impl Instance {
         let worker = with_worker.then(|| {
             let worker =
                 paneflow_serve::open_with(&core, paneflow_serve::Launching::default()).unwrap();
-            core.share_grants(worker.grant_source());
             core.serve_worker_lane(worker.control_lane());
             worker
         });
@@ -144,17 +143,6 @@ impl Instance {
         }
     }
 
-    fn release(&self, name: &str) {
-        std::fs::write(self.scripts.path().join(name), b"").unwrap();
-    }
-
-    fn released(&self, name: &str) -> String {
-        format!(
-            "while [ ! -f '{}' ]; do sleep 0.1; done",
-            self.scripts.path().join(name).display()
-        )
-    }
-
     fn window(&self) -> Receiver<Value> {
         let frames = follow(
             &paneflow_home::host_endpoint_path(self.home()),
@@ -230,11 +218,6 @@ fn outside(home: &Path, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn skipped_by_environment() -> bool {
-    std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-        || std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-}
-
 fn follow(owner_endpoint: &Path, method: &'static str, params: Value) -> Receiver<Value> {
     let (frames, received) = channel();
     use paneflow_wire::link::{Link, LinkEvent, LinkHello};
@@ -266,160 +249,8 @@ fn follow(owner_endpoint: &Path, method: &'static str, params: Value) -> Receive
     received
 }
 
-fn pending_request(frames: &Receiver<Value>, source: &SessionId) -> Value {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let frame = frames.recv_timeout(left).expect("an approval request");
-        if let Some(request) = frame["pending"].as_array().and_then(|list| {
-            list.iter()
-                .find(|request| request["source_session"] == source.to_string())
-        }) {
-            return request.clone();
-        }
-    }
-}
-
-#[test]
-fn write_outside_a_pane_exits_1_before_any_request() {
-    let home = tempfile::tempdir().unwrap();
-    let output = outside(home.path(), &["write", "reviewer", "hello"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "paneflow: paneflow write needs the session of the calling pane; run it from a Paneflow pane\n"
-    );
-    assert!(output.stdout.is_empty());
-}
-
-#[test]
-fn write_relays_through_the_pair_approval_and_reports_every_refusal() {
-    if skipped_by_environment() {
-        return;
-    }
-    let mut instance = Instance::open(false);
-    let own = WorkspaceId::new();
-    let theirs = WorkspaceId::new();
-    let target = instance.pane(
-        "target-pane",
-        &own,
-        "printf '\\033[?2004h'\necho target-ready",
-    );
-    instance.until(&target, "target-ready");
-    let foreign = instance.pane("foreign-pane", &theirs, "echo foreign-ready");
-    instance.until(&foreign, "foreign-ready");
-
-    let lonely = instance.pane(
-        "lonely-pane",
-        &own,
-        "paneflow write target-pane hello\necho \"rc_lonely=$?\"",
-    );
-    let text = instance.until(&lonely, "rc_lonely=");
-    assert!(text.contains("no_window"), "{text}");
-    assert_eq!(code(&text, "rc_lonely"), Some(1), "{text}");
-
-    let frames = follow(
-        &paneflow_home::host_endpoint_path(instance.home()),
-        paneflow_host::agent_write::METHOD_APPROVAL_FOLLOW,
-        json!({}),
-    );
-    let body = format!(
-        "paneflow write target-pane 'hello from the writer'\necho \"rc_pending=$?\"\n\
-         {wait}\n\
-         paneflow write target-pane 'hello from the writer' --submit --json\necho \"rc_written=$?\"\n\
-         paneflow write target-pane 'plain line'\necho \"rc_plain=$?\"\n\
-         paneflow write target-pane \"$(head -c 17000 /dev/zero | tr '\\0' a)\"\necho \"rc_big=$?\"\n\
-         paneflow write writer-pane self\necho \"rc_self=$?\"\n\
-         paneflow write foreign-pane over\necho \"rc_foreign=$?\"\n\
-         paneflow write foreign-pane over --scope all\necho \"rc_foreign_all=$?\"\n\
-         echo writer-done",
-        wait = instance.released("allowed"),
-    );
-    let writer = instance.pane("writer-pane", &own, &body);
-    let text = instance.until(&writer, "rc_pending=");
-    let request = pending_request(&frames, &writer);
-    assert!(
-        text.contains(&format!("approval_pending {}", request["id"])),
-        "{text}"
-    );
-    assert_eq!(code(&text, "rc_pending"), Some(0), "{text}");
-    assert_eq!(request["source_session"], writer.to_string());
-    assert_eq!(request["target_session"], target.to_string());
-    assert_eq!(request["source"], "writer-pane");
-    assert_eq!(request["target"], "target-pane");
-    assert!(
-        !instance.text(&target).contains("hello from the writer"),
-        "nothing is written before the human allows the pair"
-    );
-
-    let mut decider = HostClient::connect(
-        &paneflow_home::host_endpoint_path(instance.home()),
-        &ClientHello::local("cli-relay-decider"),
-    )
-    .unwrap();
-    decider
-        .decide_approval(request["id"].as_u64().unwrap(), true)
-        .unwrap();
-    instance.release("allowed");
-    let text = instance.until(&writer, "writer-done");
-
-    let written = after(&text, "rc_pending=");
-    let reply_start = written
-        .find('{')
-        .unwrap_or_else(|| panic!("a JSON reply:\n{text}"));
-    let reply_end = written.find("rc_written=").expect("the written exit code");
-    let reply: Value = serde_json::from_str(&written[reply_start..reply_end]).unwrap();
-    assert_eq!(reply["status"], "written", "{text}");
-    assert_eq!(reply["submitted"], true, "{text}");
-    assert_eq!(code(&text, "rc_written"), Some(0), "{text}");
-    assert!(
-        after(&text, "rc_written=").lines().nth(1) == Some("written"),
-        "{text}"
-    );
-    assert_eq!(code(&text, "rc_plain"), Some(0), "{text}");
-
-    let target_text = instance.until(&target, "plain line");
-    let joined = unwrapped(&target_text);
-    assert!(
-        joined.contains("[Paneflow: message from writer-pane, surface "),
-        "{target_text}"
-    );
-    assert!(joined.contains("hello from the writer"), "{target_text}");
-
-    assert_eq!(code(&text, "rc_big"), Some(1), "{text}");
-    assert!(
-        unwrapped(after(&text, "rc_plain=")).contains("pane.write relays at most 16384 bytes"),
-        "{text}"
-    );
-    assert_eq!(code(&text, "rc_self"), Some(1), "{text}");
-    assert!(
-        after(&text, "rc_big=").contains("cannot write into its own pane"),
-        "{text}"
-    );
-    assert_eq!(code(&text, "rc_foreign"), Some(1), "{text}");
-    assert!(
-        unwrapped(after(&text, "rc_self=")).contains("ipc.orchestration"),
-        "{text}"
-    );
-    assert_eq!(code(&text, "rc_foreign_all"), Some(1), "{text}");
-    assert!(
-        unwrapped(after(&text, "rc_foreign=")).contains("ipc.orchestration"),
-        "{text}"
-    );
-    assert!(
-        !instance.text(&foreign).contains("over"),
-        "{}",
-        instance.text(&foreign)
-    );
-
-    instance.stop();
-}
-
 #[test]
 fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
-    if skipped_by_environment() {
-        return;
-    }
     let mut instance = Instance::open(true);
     let window = instance.window();
     let workspace = WorkspaceId::new();
@@ -515,9 +346,6 @@ fn ask_shows_the_question_from_the_agent_and_prints_the_answer() {
 
 #[test]
 fn ask_with_no_window_or_a_bad_flag_exits_1() {
-    if skipped_by_environment() {
-        return;
-    }
     let home = tempfile::tempdir().unwrap();
     let output = outside(home.path(), &["ask", "Which?", "--multiple"]);
     assert_eq!(output.status.code(), Some(1));
@@ -544,9 +372,6 @@ fn ask_with_no_window_or_a_bad_flag_exits_1() {
 
 #[test]
 fn do_wait_hands_back_a_run_id_and_resume_prints_the_result() {
-    if skipped_by_environment() {
-        return;
-    }
     let mut instance = Instance::open(true);
     let body = "for _ in $(seq 1 200); do paneflow actions 2>/dev/null | grep -q quick && break; sleep 0.1; done\n\
                 paneflow do quick --wait 10s\necho \"rc_quick=$?\"\n\

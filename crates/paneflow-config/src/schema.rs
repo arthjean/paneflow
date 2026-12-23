@@ -1,9 +1,7 @@
-mod agent_grants;
 mod agent_panel;
 mod agent_sandbox;
 mod config;
 mod identity;
-mod ipc;
 mod language_servers;
 mod layout;
 mod program_resume;
@@ -11,12 +9,10 @@ mod session;
 mod space;
 mod terminal;
 
-pub use agent_grants::*;
 pub use agent_panel::*;
 pub use agent_sandbox::*;
 pub use config::*;
 pub use identity::*;
-pub use ipc::*;
 pub use language_servers::*;
 pub use layout::*;
 pub use program_resume::*;
@@ -119,9 +115,7 @@ mod tests {
             submit_paste_delay_ms: Some(70),
             external_editor: Some("auto".to_string()),
             claude_code_bypass_permissions: Some(false),
-            ai_unrestricted: Some(true),
             ai_injection_fence: Some(false),
-            ipc: Some(serde_json::json!({"scripting": true, "orchestration": false})),
             on_quit: Some(OnQuit::Stop),
             agent_prompts: Some(AgentPrompts::Paneflow),
             agent_button_visibility: [
@@ -404,29 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn the_public_schema_describes_every_ipc_switch_the_config_reads() {
-        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../schemas/paneflow.schema.json");
-        let schema: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
-        let ipc = &schema["properties"][IPC_KEY];
-        assert!(ipc.is_object(), "the public schema has no `ipc` section");
-        assert_eq!(object_keys(&ipc["properties"]), key_set(&IPC_SWITCH_KEYS));
-        for name in IPC_SWITCH_KEYS {
-            assert_eq!(
-                ipc["properties"][name]["type"],
-                serde_json::json!(["boolean", "null"]),
-                "ipc.{name} is a nullable boolean"
-            );
-        }
-        assert_eq!(
-            ipc["additionalProperties"],
-            serde_json::json!(true),
-            "an unknown ipc key is ignored, not refused"
-        );
-    }
-
-    #[test]
     fn terminal_scrollback_profiles_resolve_defaults_and_caps() {
         let cfg = TerminalConfig::default();
         assert_eq!(
@@ -528,25 +499,15 @@ mod tests {
     }
 
     #[test]
-    fn ai_access_toggles_default_safe_and_tolerate_garbage() {
+    fn the_injection_fence_defaults_on_and_tolerates_garbage() {
         let cfg = PaneFlowConfig::default();
-        assert!(!cfg.ai_unrestricted_enabled(), "unrestricted defaults OFF");
         assert!(cfg.ai_injection_fence_enabled(), "fence defaults ON");
 
-        let cfg: PaneFlowConfig =
-            serde_json::from_str(r#"{"ai_unrestricted": true, "ai_injection_fence": false}"#)
-                .unwrap();
-        assert!(cfg.ai_unrestricted_enabled());
+        let cfg: PaneFlowConfig = serde_json::from_str(r#"{"ai_injection_fence": false}"#).unwrap();
         assert!(!cfg.ai_injection_fence_enabled());
 
-        let cfg: PaneFlowConfig = serde_json::from_str(
-            r#"{"theme": "One Dark", "ai_unrestricted": "yes", "ai_injection_fence": 0}"#,
-        )
-        .unwrap();
-        assert!(
-            !cfg.ai_unrestricted_enabled(),
-            "a garbage value must never open the mode"
-        );
+        let cfg: PaneFlowConfig =
+            serde_json::from_str(r#"{"theme": "One Dark", "ai_injection_fence": 0}"#).unwrap();
         assert!(
             cfg.ai_injection_fence_enabled(),
             "a garbage value must never drop the fence"
@@ -554,7 +515,7 @@ mod tests {
         assert_eq!(
             cfg.theme.as_deref(),
             Some("One Dark"),
-            "siblings survive a malformed AI-access toggle"
+            "siblings survive a malformed fence toggle"
         );
     }
 

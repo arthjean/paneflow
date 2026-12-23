@@ -5,13 +5,13 @@ mod child;
 #[path = "support/server.rs"]
 mod support;
 
+mod agents_act_on_any_pane;
 mod caller_identity;
 mod cli_api;
 mod cli_controller;
 mod cli_delivery;
 mod cli_do;
 mod cli_events;
-mod cli_grants;
 mod cli_headless;
 mod cli_integrations_skill;
 mod cli_mcp_tombstone;

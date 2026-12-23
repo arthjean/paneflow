@@ -46,10 +46,6 @@ impl RunningWorker {
         Arc::new(crate::control_lane::ControlLane::new(&self.worker))
     }
 
-    pub fn grant_source(&self) -> Arc<dyn paneflow_host::pane_grants::GrantSource> {
-        Arc::new(crate::core::WorkerGrants(Arc::downgrade(&self.worker)))
-    }
-
     pub fn spawn_core_pump(&mut self) {
         if self.pump.is_some() {
             return;
@@ -221,12 +217,7 @@ pub(crate) fn assemble(
         principals: Mutex::new(Default::default()),
         connection_clients: Mutex::new(Default::default()),
         agent_callers: Mutex::new(Default::default()),
-        policy: paneflow_host::policy::PolicySource::for_home(home),
         acting: Default::default(),
-        pane_grants: crate::pane_grants::PaneGrantStore::new(now_ms()),
-        grant_profiles: crate::grant_methods::ProfileSource::new(paneflow_home::config_path_in(
-            home,
-        )),
         follow_keepalive: crate::server::follow_keepalive(launching.follow_keepalive),
         usage_import: launching.usage_import,
         core_retry: launching.core_retry,
@@ -489,7 +480,6 @@ fn sweep(worker: &Arc<Worker>) {
     worker.broadcast_snapshot_if_changed(sessions);
     worker.absorb_turn_signals();
     worker.sweep_usage();
-    worker.reconcile_pane_grants();
 }
 
 fn core_poll_interval(following: bool) -> Duration {
@@ -523,7 +513,6 @@ pub(crate) fn apply(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> 
     let following = apply_frame(worker, frame, following);
     worker.absorb_state_events();
     worker.absorb_turn_signals();
-    worker.reconcile_pane_grants();
     following
 }
 

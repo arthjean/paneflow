@@ -9,7 +9,6 @@ mod do_cmd;
 mod events_cmd;
 mod flow_cmd;
 mod flow_spec;
-mod grants_cmd;
 mod headless;
 mod host_cmd;
 mod hosts_cmd;
@@ -29,7 +28,6 @@ mod wait_cmd;
 mod watch_cmd;
 mod worker_state;
 mod workspace_spec;
-mod write_cmd;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_RUNTIME: i32 = 1;
@@ -41,7 +39,6 @@ const VERBS: &[&str] = &[
     "do",
     "actions",
     "config",
-    "grants",
     "ls",
     "read",
     "search",
@@ -51,7 +48,6 @@ const VERBS: &[&str] = &[
     "select",
     "split",
     "send",
-    "write",
     "ask",
     "up",
     "wait",
@@ -253,11 +249,6 @@ enum Commands {
     )]
     Config(config_cmd::ConfigCommand),
     #[command(
-        subcommand,
-        about = "List or revoke the grants agents in panes hold over Paneflow"
-    )]
-    Grants(grants_cmd::GrantsCommand),
-    #[command(
         alias = "list_panes",
         about = "List the panes of the active workspace, framed as untrusted output when printed to a program (--raw for plain output)"
     )]
@@ -279,7 +270,7 @@ enum Commands {
             long,
             value_parser = ["workspace", "all"],
             default_value = "workspace",
-            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "From inside a Paneflow pane, the listing covers that pane's workspace. `all` lists every workspace"
         )]
         scope: String,
     },
@@ -307,10 +298,9 @@ enum Commands {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
-            default_value = "workspace",
-            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
-        scope: String,
+        scope: Option<String>,
     },
     #[command(
         alias = "search_pane",
@@ -342,10 +332,9 @@ enum Commands {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
-            default_value = "workspace",
-            help = "From inside a Paneflow pane, reads stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
-        scope: String,
+        scope: Option<String>,
     },
     #[command(about = "List running agents across the fleet (pid, tool, state, pane)")]
     Ps {
@@ -394,7 +383,7 @@ enum Commands {
     },
     #[command(
         about = "Inject text into a pane WITHOUT submitting it (human-in-loop)",
-        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nRequires `ipc.scripting` set to true in paneflow.json (or a write grant); the text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
+        long_about = "Inject text into a pane WITHOUT submitting it (human-in-loop).\n\nThe text is written verbatim with no trailing newline so the user/agent reviews and presses Enter themselves - unless `--submit` is passed explicitly."
     )]
     Send {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -408,7 +397,7 @@ enum Commands {
         broadcast: bool,
         #[arg(
             long,
-            help = "Submit the text (append a carriage return). Explicit opt-in: this is the ONLY way the CLI ever submits on the user's behalf, and it still requires the instance-side scripting gate"
+            help = "Submit the text (append a carriage return). Explicit opt-in: this is the ONLY way the CLI ever submits on the user's behalf"
         )]
         submit: bool,
         #[arg(
@@ -430,16 +419,10 @@ enum Commands {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
-            default_value = "workspace",
-            help = "From inside a Paneflow pane, writes stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
-        scope: String,
+        scope: Option<String>,
     },
-    #[command(
-        about = "Relay a message into another agent's pane once a human allows the pair of panes",
-        long_about = "Relay a message into another agent's pane once a human allows the pair of panes.\n\nRun it from a Paneflow pane. Paneflow prefixes the message with a line naming the calling pane. The first write between two panes asks the human in the Paneflow window: it prints `approval_pending <request>` and exits 0 without writing anything; run the same command again once the human allows the pair. It prints `written` when the message is delivered, and `no_window` with exit 1 when no window can ask the human.\n\nExamples:\n  paneflow write reviewer \"the tests pass on main\"\n  paneflow write 12 \"rebase on main\" --submit"
-    )]
-    Write(write_cmd::WriteArgs),
     #[command(
         about = "Ask the user a question in the Paneflow window and print the answer",
         long_about = "Ask the user a question in the Paneflow window and print the answer.\n\nWithout --option the user types a line; with options the user picks one, or several with --multiple, each printed on its own line. It waits 20s by default; past --timeout it prints `pending <id>` and exits 4, and `paneflow ask --resume <id>` keeps waiting. A pane can resume only a question it asked itself.\n\nExamples:\n  paneflow ask \"Deploy now?\" --option yes --option no\n  paneflow ask \"Branch name?\" --timeout 2m\n  paneflow ask --resume 7"
@@ -452,7 +435,7 @@ enum Commands {
     },
     #[command(
         about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane",
-        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nRequires `ipc.scripting` set to true in paneflow.json (or a write grant). Keystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
+        long_about = "Send a named keystroke (e.g. `escape`, `ctrl-c`, `tab`) to a pane.\n\nKeystrokes that would submit a line (`enter`, `ctrl-m`, `ctrl-j`) are refused - submission is exclusive to `send --submit`."
     )]
     Key {
         #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
@@ -462,10 +445,9 @@ enum Commands {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
-            default_value = "workspace",
-            help = "From inside a Paneflow pane, keystrokes stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "Where the target is looked up. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
-        scope: String,
+        scope: Option<String>,
     },
     #[command(
         subcommand,
@@ -605,7 +587,7 @@ enum Commands {
 #[derive(Subcommand, Debug)]
 enum FlowCommand {
     #[command(
-        about = "Execute (or validate with --dry-run) a flow file against the running instance. Spawns panes, waits on `ready` barriers, feeds steps - submission only with explicit `submit = true` + the scripting gate"
+        about = "Execute (or validate with --dry-run) a flow file against the running instance. Spawns panes, waits on `ready` barriers, feeds steps - submission only with explicit `submit = true`"
     )]
     Run {
         #[arg(help = "Path to a `flow.toml`")]
@@ -623,10 +605,9 @@ enum FlowCommand {
         #[arg(
             long,
             value_parser = ["workspace", "all"],
-            default_value = "workspace",
-            help = "From inside a Paneflow pane, `send` steps that target a pane the flow did not spawn stay in that pane's workspace. `all` reaches every workspace and needs `ipc.orchestration` set to true in paneflow.json"
+            help = "Where a `send` step looks up a pane the flow did not spawn. By default the calling pane's workspace, then every other one. `workspace` stops at the calling pane's workspace; `all` weighs every workspace equally"
         )]
-        scope: String,
+        scope: Option<String>,
     },
 }
 
@@ -728,16 +709,6 @@ pub fn run() -> i32 {
         return do_cmd::run(args);
     }
 
-    if let Commands::Write(args) = command {
-        return match write_cmd::run(&args) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("paneflow: {}", e.message);
-                e.code
-            }
-        };
-    }
-
     if let Commands::Ask(args) = command {
         return match ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()) {
             Ok(code) => code,
@@ -760,16 +731,6 @@ pub fn run() -> i32 {
 
     if let Commands::Config(command) = command {
         return match config_cmd::run(command) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("paneflow: {}", e.message);
-                e.code
-            }
-        };
-    }
-
-    if let Commands::Grants(command) = command {
-        return match grants_cmd::run(command) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -870,7 +831,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 } else {
                     read_cmds::ListFormat::Json
                 },
-                reach: selector::Reach::from_scope_all(scope == "all"),
+                reach: selector::Reach::from_scope(Some(&scope)),
                 raw,
             },
         ),
@@ -889,7 +850,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 offset,
                 json,
                 raw,
-                reach: selector::Reach::from_scope_all(scope == "all"),
+                reach: selector::Reach::from_scope(scope.as_deref()),
             },
         ),
         Commands::Search {
@@ -914,7 +875,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                     read_cmds::SearchFormat::Default
                 },
                 raw,
-                reach: selector::Reach::from_scope_all(scope == "all"),
+                reach: selector::Reach::from_scope(scope.as_deref()),
             },
         ),
         Commands::Ps { json } => read_cmds::ps(client, json),
@@ -944,7 +905,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
                 submit,
                 paste,
                 force,
-                scope_all: scope == "all",
+                reach: selector::Reach::from_scope(scope.as_deref()),
                 ..send_cmd::SendOptions::polled_by(&poll_profile::PollProfile::for_this_build())
             },
             report_file.as_deref(),
@@ -954,7 +915,12 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             target,
             keystroke,
             scope,
-        } => send_cmd::key(client, &target, &keystroke, scope == "all"),
+        } => send_cmd::key(
+            client,
+            &target,
+            &keystroke,
+            selector::Reach::from_scope(scope.as_deref()),
+        ),
         Commands::Flow(FlowCommand::Run {
             file,
             dry_run,
@@ -965,7 +931,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             &file,
             dry_run,
             json,
-            scope == "all",
+            selector::Reach::from_scope(scope.as_deref()),
             poll_profile::PollProfile::for_this_build(),
         ),
         Commands::Up { file, dry_run } => up_cmd::up(client, &file, dry_run),
@@ -1011,12 +977,10 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             events_only,
         } => watch_cmd::watch(client, surface.as_deref(), &types, events_only),
         Commands::Api(command) => api_cmd::run(command),
-        Commands::Write(args) => write_cmd::run(&args),
         Commands::Ask(args) => ask_cmd::run(&args, &poll_profile::PollProfile::for_this_build()),
         Commands::Do(args) => Ok(do_cmd::run(args)),
         Commands::Actions { json } => config_cmd::actions(json),
         Commands::Config(command) => config_cmd::run(command),
-        Commands::Grants(command) => grants_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
         Commands::Hosts(command) => hosts_cmd::run(command, client),
         Commands::Resume(command) => resume_cmd::run(command),
@@ -1095,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn help_points_at_the_paneflow_json_gates_and_the_framed_read() {
+    fn help_names_no_permission_setting_and_points_at_the_framed_read() {
         use clap::CommandFactory;
 
         let mut cli = Cli::command();
@@ -1109,8 +1073,7 @@ mod tests {
         }
         rendered.push_str(&global_help("0.0.0", cfg!(target_os = "macos")));
         assert!(!rendered.contains("PANEFLOW_IPC_"), "{rendered}");
-        assert!(rendered.contains("ipc.scripting"), "{rendered}");
-        assert!(rendered.contains("ipc.orchestration"), "{rendered}");
+        assert!(!rendered.contains("ipc."), "{rendered}");
         assert!(!rendered.contains("raw text by default"), "{rendered}");
     }
 

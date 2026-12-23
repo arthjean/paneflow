@@ -82,11 +82,7 @@ pub struct PaneFlowConfig {
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub claude_code_bypass_permissions: Option<bool>,
     #[serde(default, deserialize_with = "lenient_opt_bool")]
-    pub ai_unrestricted: Option<bool>,
-    #[serde(default, deserialize_with = "lenient_opt_bool")]
     pub ai_injection_fence: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ipc: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
     pub on_quit: Option<OnQuit>,
     #[serde(default, deserialize_with = "lenient_value_or_default")]
@@ -438,10 +434,6 @@ impl PaneFlowConfig {
             );
         }
         1.0 - clamped
-    }
-
-    pub fn ai_unrestricted_enabled(&self) -> bool {
-        self.ai_unrestricted.unwrap_or(false)
     }
 
     pub fn ai_injection_fence_enabled(&self) -> bool {

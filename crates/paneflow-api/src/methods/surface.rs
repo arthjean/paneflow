@@ -5,7 +5,7 @@ use super::{
     EnvMap, HOST_FALLBACK, ManagedWorktreeSpec, NO_FALLBACK, NoParams, SpaceRef, SurfaceProfile,
     WINDOW, WorktreeRequestSpec, WriteScope,
 };
-use crate::descriptor::{Audience, Gate, Reply, ScopeRule};
+use crate::descriptor::{Audience, Reply, ScopeRule};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListParams {
@@ -14,7 +14,7 @@ pub struct ListParams {
     #[schemars(description = "List the workspace that holds this session")]
     pub scope_session: Option<String>,
     #[schemars(
-        description = "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+        description = "\"all\" covers every workspace instead of the workspace of the calling pane"
     )]
     pub scope: Option<WriteScope>,
 }
@@ -74,7 +74,7 @@ pub struct ReadParams {
     pub workspace_id: Option<u64>,
     pub scope_session: Option<String>,
     #[schemars(
-        description = "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+        description = "\"all\" covers every workspace instead of the workspace of the calling pane"
     )]
     pub scope: Option<WriteScope>,
 }
@@ -105,7 +105,7 @@ pub struct SearchParams {
     pub workspace_id: Option<u64>,
     pub scope_session: Option<String>,
     #[schemars(
-        description = "\"all\" reads beyond the calling pane's workspace when orchestration is open for it"
+        description = "\"all\" covers every workspace instead of the workspace of the calling pane"
     )]
     pub scope: Option<WriteScope>,
 }
@@ -331,7 +331,6 @@ method! {
         summary: "List the surfaces of the shown workspace, or of one workspace, with their identity.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
@@ -366,7 +365,6 @@ method! {
         summary: "Read a surface's trailing scrollback lines.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Deferred,
@@ -390,7 +388,6 @@ method! {
         summary: "Find the scrollback lines of a surface that contain a pattern.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Deferred,
@@ -410,7 +407,6 @@ method! {
         summary: "Read a surface's agent state, hook status and output generation.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
@@ -439,7 +435,6 @@ method! {
         summary: "List the agents running in every workspace.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
@@ -469,7 +464,6 @@ method! {
         summary: "Give a surface a custom name, or clear it.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
@@ -485,7 +479,6 @@ method! {
         summary: "Reveal a surface and give it the keyboard focus.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         capabilities: true,
@@ -502,11 +495,7 @@ method! {
         summary: "Write text into a surface, submitting it only when asked.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
         capabilities: true,
         ordered: true,
@@ -606,11 +595,7 @@ method! {
         summary: "Send mouse, wheel, paste, or focus input using the terminal's active modes.",
         owner: crate::descriptor::Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "surface.event disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::Workspace,
         reply: Reply::Ready,
         ordered: true,
         params: EventParams,
@@ -625,11 +610,7 @@ method! {
         summary: "Send a named key such as escape or ctrl-c to a surface.",
         owner: WINDOW,
         fallback: HOST_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "surface.send_keystroke disabled; set PANEFLOW_IPC_SCRIPTING=1 or enable ai_unrestricted to use",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
         capabilities: true,
         ordered: true,
@@ -645,7 +626,6 @@ method! {
         summary: "Split the pane holding a surface and start a terminal in the new pane.",
         owner: crate::descriptor::Owner::Worker,
         fallback: NO_FALLBACK,
-        gate: Gate::OrchestrationWhenSpawning,
         audience: Audience::Anyone,
         reply: Reply::Async,
         capabilities: true,

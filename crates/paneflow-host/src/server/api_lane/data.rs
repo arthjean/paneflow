@@ -22,16 +22,8 @@ use super::Origin;
 
 const STREAM_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
-fn permitted(
-    host: &SessionHost,
-    caller: &Principal,
-    session: &SessionId,
-    scope: Option<&str>,
-) -> bool {
+fn permitted(host: &SessionHost, caller: &Principal, session: &SessionId) -> bool {
     let mut params = serde_json::json!({"session":session.as_str()});
-    if let Some(scope) = scope {
-        params["scope_session"] = scope.into();
-    }
     super::authorize_request(
         host,
         caller,
@@ -57,7 +49,6 @@ struct Issued {
     generation: SessionGeneration,
     subprotocol: Option<String>,
     origin: Origin,
-    scope: Option<String>,
     issued: Instant,
 }
 
@@ -92,7 +83,6 @@ struct StreamRecord {
     runtime_id: Option<u64>,
     nonce: u64,
     origin: Origin,
-    scope: Option<String>,
     subprotocol: String,
     stream: Option<StreamFollower>,
     catch_up: Option<CatchUp>,
@@ -103,7 +93,7 @@ impl StreamRecord {
     fn allowed(&self, host: &SessionHost) -> bool {
         self.opened.elapsed() < STREAM_LIFETIME
             && self.origin.active()
-            && permitted(host, &self.caller, &self.session, self.scope.as_deref())
+            && permitted(host, &self.caller, &self.session)
     }
 
     fn state(&self) -> MutexGuard<'_, RecordState> {
@@ -153,7 +143,6 @@ impl DataBook {
         generation: SessionGeneration,
         subprotocol: Option<String>,
         origin: &Origin,
-        scope: Option<&str>,
         (caller, client, process): (&Principal, &str, Option<ProcessKey>),
     ) -> Option<Ticket> {
         let lifetime = self.ticket_lifetime();
@@ -185,9 +174,6 @@ impl DataBook {
                 generation,
                 subprotocol,
                 origin: origin.clone(),
-                scope: scope
-                    .filter(|value| SessionId::parse(value).is_ok())
-                    .map(str::to_owned),
                 issued: Instant::now(),
             },
         );
@@ -368,12 +354,7 @@ impl HostData {
         subprotocol: &str,
     ) -> Result<Opening, Reject> {
         let issued = self.book.redeem(ticket, &self.origin, subprotocol)?;
-        if !permitted(
-            &self.host,
-            &issued.caller,
-            &issued.session,
-            issued.scope.as_deref(),
-        ) {
+        if !permitted(&self.host, &issued.caller, &issued.session) {
             return Err(Reject::Unknown);
         }
         let source = self
@@ -396,7 +377,6 @@ impl HostData {
             runtime_id: source.as_ref().map(|(_, runtime_id, _)| *runtime_id),
             nonce: paneflow_wire::data::random_nonce(),
             origin: issued.origin,
-            scope: issued.scope,
             opened: Instant::now(),
             subprotocol: subprotocol.to_string(),
             stream: source.map(|(_, _, stream)| stream.follow()),
@@ -808,7 +788,6 @@ mod tests {
             SessionGeneration::FIRST,
             None,
             &Origin::Local,
-            None,
             (caller, "test", None),
         )
     }
@@ -941,7 +920,6 @@ mod tests {
                 generation,
                 None,
                 &Origin::Local,
-                None,
                 (&caller, "test", None),
             )
             .unwrap();
@@ -1013,7 +991,6 @@ mod tests {
                     generation,
                     None,
                     &Origin::Local,
-                    None,
                     (caller, "test", None),
                 )
                 .unwrap();
@@ -1355,7 +1332,6 @@ mod tests {
                 generation,
                 Some(TERMINAL_SUBPROTOCOL.to_string()),
                 &Origin::Local,
-                None,
                 (&Principal::External, "test", None),
             )
             .unwrap();
@@ -1375,7 +1351,6 @@ mod tests {
                 generation,
                 None,
                 &Origin::Remote(super::super::RemoteAccess::anonymous()),
-                None,
                 (&Principal::External, "test", None),
             )
             .unwrap();
@@ -1391,7 +1366,6 @@ mod tests {
                 generation,
                 Some("paneflow.data.bytes.v1".to_string()),
                 &Origin::Local,
-                None,
                 (&Principal::External, "test", None),
             )
             .unwrap();

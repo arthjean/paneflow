@@ -14,7 +14,6 @@ macro_rules! method {
             summary: $summary:literal,
             owner: $owner:expr,
             fallback: $fallback:expr,
-            gate: $gate:expr,
             audience: $audience:expr,
             $(scope: $scope:expr,)?
             reply: $reply:expr,
@@ -35,7 +34,6 @@ macro_rules! method {
                 summary: $summary,
                 owner: $owner,
                 fallback: $fallback,
-                gate: $gate,
                 audience: $audience,
                 scope: method!(@scope $($scope)?),
                 reply: $reply,
@@ -75,7 +73,6 @@ pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug;
 pub mod events;
-pub mod grant;
 pub mod host;
 pub mod hosts;
 pub mod layout;
@@ -152,7 +149,7 @@ pub struct WorktreeRequestSpec {
     )]
     pub copy_env: Option<bool>,
     #[schemars(
-        description = "Shell command run once in a new worktree before its terminal starts; needs orchestration"
+        description = "Shell command run once in a new worktree before its terminal starts"
     )]
     pub setup: Option<String>,
     #[schemars(description = "Seconds the setup may run", extend("default" = 300))]
@@ -315,8 +312,6 @@ pub fn host_protocol_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::SessionText>(),
         Descriptor::of::<session::SessionAttach>(),
         Descriptor::of::<session::SessionOutput>(),
-        Descriptor::of::<session::ApprovalFollow>(),
-        Descriptor::of::<session::ApprovalDecide>(),
         Descriptor::of::<session::SandboxTrustFolder>(),
         Descriptor::of::<session::AgentEvent>(),
     ]
@@ -354,10 +349,6 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<layout::Launch>(),
         Descriptor::of::<layout::Sweep>(),
         Descriptor::of::<layout::HoldUnsaved>(),
-        Descriptor::of::<grant::Request>(),
-        Descriptor::of::<grant::List>(),
-        Descriptor::of::<grant::Revoke>(),
-        Descriptor::of::<grant::Delegate>(),
     ]
 }
 

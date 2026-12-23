@@ -217,7 +217,7 @@ impl Bench {
 
     fn assert_refused_as_sandboxed(&self, parent: &SessionId) {
         for (method, params) in [
-            ("layout.apply", json!({})),
+            ("layout.apply", json!({"op": {"op": "split"}})),
             ("layout.adopt", json!({})),
             ("action.invoke", json!({"name": "anything"})),
         ] {

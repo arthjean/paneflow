@@ -29,17 +29,15 @@ use serde_json::Value;
 
 use super::{
     CATALOG, ConnectionAliases, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE,
-    ERR_ENGINE_REQUIRED, ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INVALID_PARAMS,
-    ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER,
-    ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
-    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE,
-    ERR_SURFACE_TAKEN, METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE,
-    METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT, METHOD_TRUST_FOLDER,
-    METHOD_WHOAMI, Placed, SessionHost, agent_event_envelope, answer_request, authorize_request,
-    classify_for, classify_read, classify_read_known_as, closed_gate_refusal, decide_approval,
-    error_envelope, error_to_envelope, handshake, refuse_window_params_from_outside,
-    result_envelope, resume_attempt, resume_start_from_unplaced_caller, shutdown_envelope,
-    stop_serving,
+    ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
+    ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER, ERR_OUTPUT_EVICTED,
+    ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND,
+    ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SURFACE_GONE, ERR_SURFACE_TAKEN,
+    METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_RESUME_ATTEMPT,
+    METHOD_TRUST_FOLDER, METHOD_WHOAMI, Placed, SessionHost, agent_event_envelope, answer_request,
+    authorize_request, classify_for, classify_read, classify_read_known_as, error_to_envelope,
+    handshake, refuse_window_params_from_outside, result_envelope, resume_attempt,
+    resume_start_from_unplaced_caller, shutdown_envelope, stop_serving,
 };
 use crate::host::WriteTarget;
 use crate::protocol::ClientHello;
@@ -51,8 +49,6 @@ struct KeyDesk<'a> {
     caller: LaneCaller<'a>,
     identity: &'a Caller,
     revision: u32,
-    scope: Value,
-    permissions: crate::control::ControlPermissions,
     lane: &'a Arc<dyn crate::worker_lane::WorkerLane>,
 }
 
@@ -87,7 +83,6 @@ const SERVER_NAME: &str = "Paneflow server";
 const METHOD_CLIENT_REPLY: &str = "client.reply";
 const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
-const FOLLOW_LIVENESS: Duration = Duration::from_secs(1);
 pub(crate) const PERFORM_EVENT: &str = "client.perform";
 const APP_KIND: &str = "app";
 const CONTROL_CLAIM: &str = "paneflow-control";
@@ -98,7 +93,7 @@ const METHOD_DATA_CONNECT: &str = crate::worker_lane::DATA_INSTEAD;
 
 const SERVER_WORKSPACE_READS: &[&str] = &["workspace.list", "workspace.current"];
 
-const FOLLOWED: &[&str] = &[METHOD_APPROVAL_FOLLOW, METHOD_AGENT_FOLLOW];
+const FOLLOWED: &[&str] = &[METHOD_AGENT_FOLLOW];
 
 pub(super) struct Caller {
     principal: Principal,
@@ -648,20 +643,12 @@ fn read_peer(peer: &Peer) -> PeerRead {
         .map_or_else(remote_peer, paneflow_peer::read_unix_peer)
 }
 
-fn performable_actions(
-    host: &SessionHost,
-    principal: &Principal,
-    params: &Value,
-) -> Vec<&'static str> {
-    let mut scope = serde_json::json!({});
-    if let Some(session) = params.get("scope_session") {
-        scope["scope_session"] = session.clone();
-    }
+fn performable_actions(host: &SessionHost, principal: &Principal) -> Vec<&'static str> {
     PERFORM_ACTIONS
         .iter()
         .filter(|(action, _)| *action != DISPATCH_ACTION_NAME)
         .filter(|(action, _)| {
-            let mut asked = serde_json::json!({"action": action, "args": scope.clone()});
+            let mut asked = serde_json::json!({"action": action, "args": {}});
             authorize_perform(host, principal, &Value::Null, &mut asked).is_ok()
         })
         .map(|(action, _)| *action)
@@ -670,25 +657,6 @@ fn performable_actions(
 
 const DISPATCH_ACTION: &str = "client.dispatch_action";
 const DISPATCH_ACTION_NAME: &str = "dispatch_action";
-
-fn confine_to_own_session(principal: &Principal, args: &mut Value) {
-    use paneflow_api::authorize::SCOPE_SESSION_ONLY;
-    let Some(fields) = args.as_object_mut() else {
-        return;
-    };
-    let workspace_less = matches!(
-        principal,
-        Principal::Pane {
-            workspace: None,
-            ..
-        }
-    );
-    if workspace_less && fields.contains_key("scope_session") {
-        fields.insert(SCOPE_SESSION_ONLY.to_string(), Value::Bool(true));
-    } else {
-        fields.remove(SCOPE_SESSION_ONLY);
-    }
-}
 
 fn authorize_perform(
     host: &SessionHost,
@@ -705,60 +673,10 @@ fn authorize_perform(
     };
     authorize_request(host, principal, id, performed, &mut args)
         .map_err(|envelope| api_error(&envelope))?;
-    confine_to_own_session(principal, &mut args);
-    if let Some(envelope) = closed_gate_refusal(host, principal, performed, &args) {
-        return Err(api_error(&envelope));
-    }
-    if args.get("scope_session").is_some()
-        && args.get("scope").and_then(Value::as_str) == Some("all")
-    {
-        return Err(api_error(&super::refusal_envelope(
-            id,
-            performed,
-            principal,
-            paneflow_api::Refusal::ScopeRefused,
-        )));
-    }
-    #[cfg(debug_assertions)]
-    if performed == <paneflow_api::methods::debug::ScrollReplay as paneflow_api::Method>::SPEC.name
-    {
-        refuse_replay_in_wider_sandbox(host, principal, &args)?;
-    }
     if let Some(fields) = params.as_object_mut() {
         fields.insert("args".to_string(), args);
     }
     Ok(())
-}
-
-#[cfg(debug_assertions)]
-fn refuse_replay_in_wider_sandbox(
-    host: &SessionHost,
-    principal: &Principal,
-    args: &Value,
-) -> Result<(), ApiError> {
-    let Some(surface) = args["surface_id"].as_u64() else {
-        return Ok(());
-    };
-    if host.sandbox_inherited_from(principal).is_none() {
-        return Ok(());
-    }
-    let shown = host.worker_lane().and_then(|lane| {
-        host.list(None)
-            .into_iter()
-            .map(|summary| summary.manifest.session)
-            .find(|session| {
-                lane.terminal_address(session.as_str())
-                    .is_some_and(|(_, shown)| shown == surface)
-            })
-    });
-    let Some(session) = shown else {
-        return Err(ApiError::new(
-            ErrorCode::NotFound,
-            format!("surface {surface} shows no terminal of this server"),
-        ));
-    };
-    host.refuse_write_to_wider_sandbox(principal, &session)
-        .map_err(|error| api_error(&error_to_envelope(&Value::Null, error.into())))
 }
 
 impl SessionHost {
@@ -872,9 +790,9 @@ fn api_error(envelope: &Value) -> ApiError {
         _ => None,
     };
     let code = match legacy {
-        paneflow_api::principal::ERR_PRINCIPAL_REFUSED
-        | ERR_ENGINE_REQUIRED
-        | ERR_PROCESS_UNVERIFIED => ErrorCode::Refused,
+        paneflow_api::principal::ERR_PRINCIPAL_REFUSED | ERR_PROCESS_UNVERIFIED => {
+            ErrorCode::Refused
+        }
         ERR_INVALID_PARAMS | ERR_INVALID_REQUEST => ErrorCode::BadRequest,
         ERR_METHOD_NOT_FOUND => ErrorCode::MethodNotFound,
         ERR_SESSION_NOT_FOUND => ErrorCode::SessionNotFound,
@@ -922,12 +840,7 @@ const SERVER_SYSTEM_METHODS: &[&str] = &[
     METHOD_WHOAMI,
 ];
 
-pub(crate) const FOLLOWABLE: &[&str] = &[
-    "events.follow",
-    METHOD_AGENT_FOLLOW,
-    METHOD_APPROVAL_FOLLOW,
-    "prompt.follow",
-];
+pub(crate) const FOLLOWABLE: &[&str] = &["events.follow", METHOD_AGENT_FOLLOW, "prompt.follow"];
 
 fn retired_on_control(method: &str) -> ApiError {
     ApiError::new(
@@ -1059,11 +972,7 @@ fn served_on_control(descriptor: &paneflow_api::Descriptor) -> bool {
     }
 }
 
-fn system_answer(
-    method: &str,
-    params: &Value,
-    permissions: crate::control::ControlPermissions,
-) -> Option<Result<Value, ApiError>> {
+fn system_answer(method: &str, params: &Value) -> Option<Result<Value, ApiError>> {
     let catalog = CATALOG.as_ref()?;
     let answer = match method {
         "system.ping" => serde_json::json!({"pong": true}),
@@ -1073,8 +982,8 @@ fn system_answer(
             "protocol": paneflow_wire::CONTROL_SUBPROTOCOL,
         }),
         "system.capabilities" => serde_json::json!({
-            "scripting": permissions.scripting,
-            "orchestration": permissions.orchestration,
+            "scripting": true,
+            "orchestration": true,
             "methods": catalog
                 .iter()
                 .filter(|descriptor| served_on_control(descriptor))
@@ -1127,14 +1036,12 @@ impl HostApi {
         &self,
         client_id: &str,
         caller: &Caller,
-        permissions: crate::control::ControlPermissions,
         (method, params): (&str, &Value),
     ) -> Result<Value, ApiError> {
         let aliases = self.aliases_of(client_id);
         answer_request(
             &self.host,
             &aliases,
-            permissions,
             (&Value::Null, method, params),
             &caller.principal,
             crate::protocol::InputOrigin::of_principal(&caller.principal)
@@ -1158,18 +1065,14 @@ impl HostApi {
     fn client_key(&self, call: Call<'_, Caller>) -> Result<Value, ApiError> {
         let principal = &call.principal.principal;
         let host = &*self.host;
-        let mut scope = serde_json::json!({});
-        let permissions = authorize_request(host, principal, &Value::Null, call.method, &mut scope)
-            .map_err(|error| api_error(&error))?;
-        if !permissions.scripting {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                format!("{} requires scripting access", call.method),
-            )
-            .with_data(Some(
-                serde_json::json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED}),
-            )));
-        }
+        authorize_request(
+            host,
+            principal,
+            &Value::Null,
+            call.method,
+            &mut serde_json::json!({}),
+        )
+        .map_err(|error| api_error(&error))?;
         use crate::worker_lane::BindingRequest;
         use paneflow_api::methods::host::{
             ClientActionParams, ClientKeyParams, ClientKeysParams, KeyResult, MAX_KEYS_PER_CALL,
@@ -1190,8 +1093,6 @@ impl HostApi {
             },
             identity: call.principal,
             revision: call.revision,
-            scope,
-            permissions,
             lane,
         };
         match call.method {
@@ -1256,14 +1157,6 @@ impl HostApi {
             .lane
             .surface_session(workspace, surface)
             .ok_or_else(no_matching_surface)?;
-        crate::control::authorize_write_scope(
-            &self.host,
-            desk.caller.principal,
-            &desk.scope,
-            desk.permissions,
-            &session,
-        )
-        .map_err(|error| api_error(&super::control_error_to_envelope(&Value::Null, error)))?;
         let generation =
             input_generation(&self.host, &session, attachment).ok_or_else(no_matching_surface)?;
         Ok((session, generation))
@@ -1406,7 +1299,6 @@ impl HostApi {
         if written {
             let origin = crate::protocol::InputOrigin::of_principal(desk.caller.principal);
             let target = WriteTarget {
-                writer: desk.caller.principal,
                 session: &session,
                 generation: Some(generation),
             };
@@ -1552,7 +1444,6 @@ impl HostApi {
                 generation,
                 subprotocol,
                 &self.origin,
-                params.get("scope_session").and_then(Value::as_str),
                 (principal, client_id, caller.process()),
             )
             .ok_or_else(|| ApiError::new(ErrorCode::Refused, "too many unused data tickets"))?;
@@ -1584,9 +1475,6 @@ impl HostApi {
         let mut stream_params = asked.params.unwrap_or_default();
         paneflow_api::params::require_object(&mut stream_params)
             .map_err(|error| ApiError::new(ErrorCode::BadRequest, format!("{method}: {error}")))?;
-        if method == METHOD_APPROVAL_FOLLOW {
-            return self.follow_approvals(call, stream_params);
-        }
         let Some(lane) = self.host.worker_lane() else {
             return Err(ApiError::new(
                 ErrorCode::NotSupported,
@@ -1676,12 +1564,7 @@ impl HostApi {
             .map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
     }
 
-    fn bootstrap(
-        &self,
-        call: &Call<'_, Caller>,
-        permissions: crate::control::ControlPermissions,
-        params: Value,
-    ) -> Result<Value, ApiError> {
+    fn bootstrap(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
         let asked: paneflow_api::methods::workspace::BootstrapParams =
             serde_json::from_value(params).map_err(|error| {
                 ApiError::new(
@@ -1701,7 +1584,6 @@ impl HostApi {
         let status = self.answer_control(
             call.client_id,
             call.principal,
-            permissions,
             ("host.status", &serde_json::json!({})),
         )?;
         let listed = worker("workspace.list", serde_json::json!({}))?;
@@ -1752,70 +1634,6 @@ impl HostApi {
             "view": view,
             "tickets": tickets,
         }))
-    }
-
-    fn follow_approvals(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
-        let principal = &call.principal.principal;
-        let mut params = params;
-        authorize_request(
-            &self.host,
-            principal,
-            &Value::Null,
-            METHOD_APPROVAL_FOLLOW,
-            &mut params,
-        )
-        .map_err(|envelope| api_error(&envelope))?;
-        if *principal != Principal::Window {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                format!(
-                    "{METHOD_APPROVAL_FOLLOW} belongs to the Paneflow window: only the window sees write approvals"
-                ),
-            ));
-        }
-        let mut sink = self
-            .shared
-            .start_follow(call.client_id, METHOD_APPROVAL_FOLLOW);
-        let host = Arc::clone(&self.host);
-        let shutdown = Arc::clone(&self.shutdown);
-        let watch = host.write_approvals().watch();
-        let header = host.write_approvals().snapshot(Instant::now());
-        let spawned = std::thread::Builder::new()
-            .name("paneflow-follow-approvals".into())
-            .spawn(move || {
-                let approvals = host.write_approvals();
-                loop {
-                    if shutdown.load(Ordering::Acquire) {
-                        sink(serde_json::json!({"type": "end", "reason": "the Paneflow server is stopping"}));
-                        break;
-                    }
-                    let wait = approvals
-                        .next_expiry(Instant::now())
-                        .map_or(FOLLOW_LIVENESS, |due| due.min(FOLLOW_LIVENESS))
-                        .max(Duration::from_millis(10));
-                    let alive = match watch.frames.recv_timeout(wait) {
-                        Ok(frame) => sink(frame),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            approvals.expire(Instant::now());
-                            sink(serde_json::json!({"type": "keepalive"}))
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
-                    };
-                    if !alive {
-                        break;
-                    }
-                }
-                approvals.unwatch(watch.id);
-            });
-        if let Err(error) = spawned {
-            self.shared
-                .stop_follow(call.client_id, METHOD_APPROVAL_FOLLOW);
-            return Err(ApiError::new(
-                ErrorCode::Internal,
-                format!("the approval follow could not start: {error}"),
-            ));
-        }
-        Ok(header)
     }
 
     fn aliases_of(&self, client_id: &str) -> Arc<Mutex<ConnectionAliases>> {
@@ -1981,23 +1799,9 @@ impl HostApi {
         {
             return Ok(report);
         }
-        let permissions = authorize_request(host, principal, &id, method, &mut params)
+        authorize_request(host, principal, &id, method, &mut params)
             .map_err(|envelope| api_error(&envelope))?;
         if method == "surface.event" {
-            if !permissions.scripting {
-                return Err(api_error(&super::refusal_envelope(
-                    &id,
-                    method,
-                    principal,
-                    paneflow_api::Refusal::GateClosed {
-                        refusal: "surface.event disabled; enable scripting to use",
-                    },
-                )));
-            }
-            let mut scope = serde_json::json!({});
-            if let Some(session) = params.get("scope_session") {
-                scope["scope_session"] = session.clone();
-            }
             let asked: paneflow_api::methods::surface::EventParams = serde_json::from_value(params)
                 .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
             let mut event = crate::surface_event::Event::try_from(asked.event)
@@ -2015,8 +1819,6 @@ impl HostApi {
                 .worker_lane()
                 .and_then(|lane| lane.surface_session(asked.workspace_id, asked.surface_id))
                 .ok_or_else(missing)?;
-            crate::control::authorize_write_scope(host, principal, &scope, permissions, &session)
-                .map_err(|error| api_error(&super::control_error_to_envelope(&id, error)))?;
             let origin = crate::protocol::InputOrigin::of_principal(principal);
             let generation =
                 input_generation(host, &session, asked.attachment).ok_or_else(missing)?;
@@ -2024,7 +1826,6 @@ impl HostApi {
                 *grid = self.pointer_grid(call.client_id, &session, generation);
             }
             let target = WriteTarget {
-                writer: principal,
                 session: &session,
                 generation: Some(generation),
             };
@@ -2149,17 +1950,17 @@ impl HostApi {
             }
             return Ok(serde_json::json!({"followed": followed}));
         }
-        if let Some(answer) = system_answer(method, &params, permissions) {
+        if let Some(answer) = system_answer(method, &params) {
             return answer;
         }
         if method == "workspace.attach" || method == "workspace.attach_all" {
             return self.workspace_attach(&call, method, params);
         }
         if method == "client.bootstrap" {
-            return self.bootstrap(&call, permissions, params);
+            return self.bootstrap(&call, params);
         }
         if method == METHOD_CLIENT_LIST {
-            let performable = performable_actions(host, principal, &params);
+            let performable = performable_actions(host, principal);
             return self.shared.list_clients(params, &performable, local_owner);
         }
         if method == METHOD_CLIENT_PERFORM {
@@ -2217,9 +2018,6 @@ impl HostApi {
             && !served_on_control(descriptor)
             && !crate::control::CONTROL_METHODS.contains(&method)
         {
-            if let Some(envelope) = closed_gate_refusal(host, principal, method, &params) {
-                return Err(api_error(&envelope));
-            }
             return Err(ApiError::new(
                 ErrorCode::NotSupported,
                 format!("{method} is answered by the Paneflow window, not by the server"),
@@ -2246,20 +2044,6 @@ impl HostApi {
                 Ok(result) => result_envelope(&id, result),
                 Err(error) => error_to_envelope(&id, error),
             },
-            METHOD_APPROVAL_DECIDE if *principal != Principal::Window => error_envelope(
-                &id,
-                ERR_ENGINE_REQUIRED,
-                format!(
-                    "{method} belongs to the Paneflow window: only a client that attaches a terminal engine sees or decides write approvals"
-                ),
-                None,
-            ),
-            METHOD_APPROVAL_DECIDE => {
-                match decide_approval(host, &call.principal.client, &params) {
-                    Ok(result) => result_envelope(&id, result),
-                    Err(message) => error_envelope(&id, ERR_INVALID_PARAMS, message, None),
-                }
-            }
             _ => Value::Null,
         };
         if !envelope.is_null() {
@@ -2268,12 +2052,7 @@ impl HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
-        let result = self.answer_control(
-            call.client_id,
-            call.principal,
-            permissions,
-            (method, &params),
-        );
+        let result = self.answer_control(call.client_id, call.principal, (method, &params));
         #[cfg(test)]
         if method == "session.input"
             && super::drops_the_connection_after_this_input(&params)
@@ -2287,20 +2066,11 @@ impl HostApi {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{DECISION_TABLE, granted, table_principal, test_endpoint};
+    use super::super::tests::{DECISION_TABLE, table_principal, test_endpoint};
     use super::*;
 
-    const AUTHORIZATION_REASONS: &[&str] = &[
-        "principal_refused",
-        "unverified_caller",
-        "gate_closed",
-        "scope_refused",
-        "source_mismatch",
-        "grants_unsynced",
-    ];
-
-    const STRICTER_THAN_THE_TABLE: &[(&str, &str)] =
-        &[("session.create", "pane"), ("session.create", "external")];
+    const AUTHORIZATION_REASONS: &[&str] =
+        &["principal_refused", "unverified_caller", "source_mismatch"];
 
     fn decided(answer: &Result<Value, ApiError>) -> String {
         let reason = answer
@@ -2369,61 +2139,10 @@ mod tests {
                 revision: 1,
             })
         };
-        host.override_permissions(granted(false, false));
-        assert_eq!(decided(&perform("scroll_replay")), "refused:gate_closed");
         let counters = perform("counters").expect_err("no such client");
         assert_eq!(counters.code, ErrorCode::NotFound, "{counters:?}");
-        host.override_permissions(granted(true, true));
         let replay = perform("scroll_replay").expect_err("no such client");
         assert_eq!(replay.code, ErrorCode::NotFound, "{replay:?}");
-        let _ = host.request_shutdown(true);
-    }
-
-    #[test]
-    fn client_perform_refuses_scope_all_to_a_pane_without_orchestration() {
-        let home = tempfile::tempdir().unwrap();
-        let host = SessionHost::open(
-            home.path(),
-            &test_endpoint(home.path()),
-            crate::HostTimings::default(),
-        )
-        .unwrap();
-        let api = HostApi {
-            shared: host.control_shared(),
-            host: Arc::clone(&host),
-            origin: Origin::Local,
-            shutdown: Arc::new(AtomicBool::new(false)),
-            aliases: Mutex::new(HashMap::new()),
-        };
-        let pane = Caller {
-            principal: table_principal("pane").expect("a pane principal"),
-            client: "perform-scope".to_string(),
-            peer: None,
-            _control: None,
-            doubt: None,
-        };
-        let replay_everywhere = || {
-            api.call(Call {
-                client_id: "perform-scope",
-                principal: &pane,
-                method: "client.perform",
-                payload: serde_json::json!({
-                    "client_id": "no-such-client",
-                    "action": "scroll_replay",
-                    "args": {"surface_id": 3, "scope": "all"},
-                }),
-                revision: 1,
-            })
-        };
-        host.override_permissions(granted(true, false));
-        assert_eq!(
-            decided(&replay_everywhere()),
-            "refused:scope_refused",
-            "the window runs a performed action with its own open gates"
-        );
-        host.override_permissions(granted(true, true));
-        let reached = replay_everywhere().expect_err("no such client");
-        assert_eq!(reached.code, ErrorCode::NotFound, "{reached:?}");
         let _ = host.request_shutdown(true);
     }
 
@@ -2514,13 +2233,9 @@ mod tests {
             .collect();
         rows.sort_by_key(|fields| fields[0] == "host.shutdown");
         let mut checked = 0;
-        for (column, open) in [(3, false), (4, true)] {
-            host.override_permissions(granted(open, open));
+        {
             for fields in &rows {
                 let (method, kind) = (fields[0], fields[2]);
-                if method == "host.shutdown" && !open {
-                    continue;
-                }
                 let caller = Caller {
                     principal: match kind {
                         "pane" => Principal::Pane {
@@ -2545,23 +2260,16 @@ mod tests {
                     payload,
                     revision: 1,
                 });
-                let expected = if !open && STRICTER_THAN_THE_TABLE.contains(&(method, kind)) {
-                    "refused:gate_closed"
-                } else if fields[column].starts_with("allowed") {
+                let expected = if fields[3].starts_with("allowed") {
                     "allowed"
                 } else {
-                    fields[column]
+                    fields[3]
                 };
-                assert_eq!(
-                    decided(&answer),
-                    expected,
-                    "{method} as {kind} with every gate {}: {answer:?}",
-                    if open { "open" } else { "closed" }
-                );
+                assert_eq!(decided(&answer), expected, "{method} as {kind}: {answer:?}");
                 checked += 1;
             }
         }
-        assert!(checked >= 2 * 4 * 2, "{checked}");
+        assert!(checked >= 4 * 2, "{checked}");
         for opened in host.list(None) {
             assert_eq!(opened.manifest.cwd, cwd.path().display().to_string());
             assert!(!opened.manifest.launch.sandbox);
@@ -2775,7 +2483,6 @@ mod tests {
     fn client_list_names_only_the_clients_the_caller_may_perform_on_in_connection_order() {
         let mut listing = Listing::start();
         let mut lister = opened_control(listing.server.as_ref().unwrap().endpoint(), "cli", &[]);
-        listing.host.override_permissions(granted(true, true));
         let response = lister.call("client.list", serde_json::json!({})).unwrap();
         let listed = response["payload"].clone();
         assert_eq!(
@@ -2834,21 +2541,8 @@ mod tests {
         let listing = Listing::start();
         let pane = || table_principal("pane").expect("a pane principal");
         let both = listing.ids(&[&listing.counting, &listing.replaying]);
-        let counting_only = listing.ids(&[&listing.counting]);
         let silent = listing.silent.client_id().to_string();
-        listing.host.override_permissions(granted(false, false));
         assert_eq!(listing.sees(Origin::Local, Principal::Window), both);
-        assert_eq!(
-            listing.sees(Origin::Local, Principal::External),
-            counting_only,
-            "a closed scripting gate hides the client that only replays scroll"
-        );
-        assert_eq!(
-            listing.sees(Origin::Pane(pane()), pane()),
-            counting_only,
-            "the pane lane sees only what its gates let it perform"
-        );
-        listing.host.override_permissions(granted(true, true));
         assert_eq!(listing.sees(Origin::Local, Principal::External), both);
         assert_eq!(listing.sees(Origin::Pane(pane()), pane()), both);
         for principal in [Principal::Window, Principal::External, pane()] {
@@ -2911,7 +2605,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_surface_read_perform_carries_its_own_scope_and_never_all() {
+    fn a_pane_surface_read_perform_carries_its_own_scope_unless_it_asks_for_all() {
         let listing = Listing::start();
         let endpoint = listing.server.as_ref().unwrap().endpoint().to_path_buf();
         let mut window = opened_control(&endpoint, "app", &["surface_read"]);
@@ -2939,7 +2633,6 @@ mod tests {
                 revision: 1,
             })
         };
-        listing.host.override_permissions(granted(false, false));
         let forged = read(serde_json::json!({"surface_id": 3, "scope_session": "s-forged"}))
             .expect_err("the window never answers");
         assert_eq!(forged.code, ErrorCode::Timeout, "{forged:?}");
@@ -2948,19 +2641,16 @@ mod tests {
         assert_eq!(performed["action"], "surface_read", "{delivered}");
         assert_eq!(
             performed["args"]["scope_session"], "s-caller",
-            "a pane reads only inside its own scope: {delivered}"
+            "a name is looked up from the calling pane first: {delivered}"
         );
         assert_eq!(performed["args"]["surface_id"], 3, "{delivered}");
-        let everywhere = read(serde_json::json!({"surface_id": 3, "scope": "all"}));
-        assert_eq!(
-            decided(&everywhere),
-            "refused:scope_refused",
-            "{everywhere:?}"
-        );
-        window.set_timeout(Duration::from_millis(300));
+        read(serde_json::json!({"surface_id": 3, "scope": "all"}))
+            .expect_err("the window never answers");
+        let everywhere = window.event().expect("the window receives the read");
+        let performed = &everywhere["payload"]["payload"];
         assert!(
-            window.event().is_err(),
-            "a refused read never reaches the window"
+            performed["args"].get("scope_session").is_none(),
+            "{everywhere}"
         );
     }
 

@@ -88,16 +88,11 @@ fn call_server(argv: &[String]) -> Result<serde_json::Value, String> {
         .ok()
         .and_then(|value| value.parse().ok())
         .ok_or("PANEFLOW_SURFACE_ID is not set; run inside a Paneflow pane")?;
-    let mut params = serde_json::json!({
+    let params = serde_json::json!({
         "team": team,
         "surface_id": surface_id,
         "argv": argv,
     });
-    if let Ok(session) = std::env::var("PANEFLOW_SESSION_ID")
-        && !session.is_empty()
-    {
-        params["scope_session"] = serde_json::Value::String(session);
-    }
     crate::cli::call_server(
         <paneflow_api::methods::tmux::Compat as paneflow_api::Method>::SPEC.name,
         params,

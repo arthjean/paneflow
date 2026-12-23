@@ -12,7 +12,6 @@ use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use serde_json::{Value, json};
 
 use crate::agent::AgentEvent;
-use crate::agent_write::{METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_TRUST_FOLDER};
 use crate::control::{ConnectionAliases, ControlError};
 use crate::host::{
     Acquaintance, CellSize, CreateSession, HostError, PEER_LAUNCH_SETTLE_DEADLINE, Placement,
@@ -22,18 +21,18 @@ use crate::manifest::now_ms;
 use crate::owner_watch::OwnerWatch;
 use crate::peer::{ClassifiedBy, METHOD_PEER_CLASSIFY};
 use crate::protocol::{
-    self, ClientHello, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE, ERR_ENGINE_REQUIRED,
-    ERR_FRAME_TOO_LARGE, ERR_GENERATION_MISMATCH, ERR_INCOMPATIBLE, ERR_INTERNAL,
-    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND,
-    ERR_NO_CONTROLLER, ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED,
-    ERR_SESSION_LIVE, ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN,
-    ERR_SPAWN_FAILED, ERR_SURFACE_GONE, ERR_SURFACE_TAKEN, HOST_PROTOCOL_VERSION,
-    METHOD_AGENT_EVENT, METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, error_envelope,
+    self, ClientHello, ERR_BUSY, ERR_CHECKPOINT_TOO_LARGE, ERR_DEADLINE, ERR_FRAME_TOO_LARGE,
+    ERR_GENERATION_MISMATCH, ERR_INCOMPATIBLE, ERR_INTERNAL, ERR_INVALID_PARAMS,
+    ERR_INVALID_REQUEST, ERR_LAUNCH_PENDING, ERR_METHOD_NOT_FOUND, ERR_NO_CONTROLLER,
+    ERR_OUTPUT_EVICTED, ERR_OWNERSHIP_UNRESOLVED, ERR_PROCESS_UNVERIFIED, ERR_SESSION_LIVE,
+    ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE, ERR_SHUTTING_DOWN, ERR_SPAWN_FAILED,
+    ERR_SURFACE_GONE, ERR_SURFACE_TAKEN, HOST_PROTOCOL_VERSION, METHOD_AGENT_EVENT,
+    METHOD_AGENT_FOLLOW, METHOD_AGENT_SNAPSHOT, METHOD_TRUST_FOLDER, error_envelope,
     result_envelope,
 };
 use crate::runtime::RuntimeError;
 use paneflow_api::methods::host::PeerClassifyParams;
-use paneflow_api::{Decision, Principal, Refusal, Scope, ScopeRule};
+use paneflow_api::{Decision, Principal, Refusal};
 use paneflow_peer::{Membership, PeerRead};
 
 pub(crate) mod api_lane;
@@ -616,27 +615,16 @@ fn agent_event_envelope(host: &SessionHost, id: &Value, params: &Value) -> Value
 fn answer_request(
     host: &SessionHost,
     aliases: &std::sync::Mutex<ConnectionAliases>,
-    permissions: crate::control::ControlPermissions,
     (id, method, params): (&Value, &str, &Value),
     caller: &Principal,
     typed_input: bool,
     client: &str,
 ) -> Result<Value, Value> {
-    crate::control::authorize_session_write(host, caller, permissions, method, params)
-        .map_err(|error| control_error_to_envelope(id, error))?;
     let answered = {
         let mut aliases = aliases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::control::dispatch(
-            host,
-            caller,
-            &mut aliases,
-            permissions,
-            method,
-            params,
-            now_ms(),
-        )
+        crate::control::dispatch(host, &mut aliases, method, params, now_ms())
     };
     match answered {
         Some(Ok(result)) => Ok(result),
@@ -789,19 +777,6 @@ static CATALOG: std::sync::LazyLock<Option<paneflow_api::Catalog>> =
 fn refusal_envelope(id: &Value, method: &str, principal: &Principal, refusal: Refusal) -> Value {
     let data = paneflow_api::authorize::refusal_data(principal, refusal);
     match refusal {
-        Refusal::PrincipalRefused
-            if method == METHOD_APPROVAL_FOLLOW || method == METHOD_APPROVAL_DECIDE =>
-        {
-            error_envelope(
-                id,
-                ERR_ENGINE_REQUIRED,
-                format!(
-                    "{method} belongs to the Paneflow window: only the window sees or decides write approvals; this caller is identified as {}",
-                    principal.kind()
-                ),
-                Some(data),
-            )
-        }
         Refusal::PrincipalRefused => {
             let (code, message, data) = principal.refusal(method);
             error_envelope(id, code, message, Some(data))
@@ -818,136 +793,6 @@ fn refusal_envelope(id: &Value, method: &str, principal: &Principal, refusal: Re
             paneflow_api::authorize::source_mismatch_message(method),
             Some(data),
         ),
-        Refusal::GrantsUnsynced => error_envelope(
-            id,
-            ERR_METHOD_NOT_FOUND,
-            paneflow_api::grants::GRANTS_UNSYNCED_MESSAGE.to_string(),
-            Some(data),
-        ),
-        Refusal::ScopeRefused | Refusal::GateClosed { .. } => error_envelope(
-            id,
-            ERR_INVALID_PARAMS,
-            format!("{method} refused: {}", refusal.reason()),
-            Some(data),
-        ),
-    }
-}
-
-fn check_target_scope(
-    host: &SessionHost,
-    (scope, gates): (&Scope, &paneflow_api::Gates),
-    id: &Value,
-    method: &str,
-    principal: &Principal,
-    params: &Value,
-) -> Result<(), Value> {
-    if matches!(method, "surface.own" | "terminal.resize")
-        && let Scope::Pane {
-            session: source, ..
-        }
-        | Scope::Claimed { session: source } = scope
-        && let Some(target) = params["session"].as_str()
-        && let Some(in_scope) = host
-            .worker_lane()
-            .and_then(|lane| lane.terminals_share_workspace(source, target))
-    {
-        return if in_scope {
-            Ok(())
-        } else {
-            Err(refusal_envelope(
-                id,
-                method,
-                principal,
-                paneflow_api::authorize::scope_refusal(gates),
-            ))
-        };
-    }
-    let claimed;
-    let scope = match scope {
-        Scope::Instance => return Ok(()),
-        Scope::Claimed { .. } if method == "session.input" => return Ok(()),
-        Scope::Pane { .. } => scope,
-        Scope::Claimed { session } => {
-            let workspace = SessionId::parse(session).ok().and_then(|claimed| {
-                host.list(None)
-                    .into_iter()
-                    .find(|summary| summary.manifest.session == claimed)
-                    .map(|summary| summary.manifest.workspace.map(|w| w.to_string()))
-            });
-            let Some(workspace) = workspace else {
-                return Ok(());
-            };
-            claimed = Scope::Pane {
-                session: session.clone(),
-                workspace,
-            };
-            &claimed
-        }
-    };
-    let Some(target) = params
-        .get("session")
-        .and_then(Value::as_str)
-        .and_then(|raw| SessionId::parse(raw).ok())
-    else {
-        return Ok(());
-    };
-    let Ok(summary) = host.inspect(&target) else {
-        return Ok(());
-    };
-    let workspace = summary
-        .manifest
-        .workspace
-        .map(|workspace| workspace.to_string());
-    scope
-        .check(target.as_str(), workspace.as_deref())
-        .map_err(|_| match paneflow_api::authorize::scope_refusal(gates) {
-            Refusal::GrantsUnsynced => {
-                refusal_envelope(id, method, principal, Refusal::GrantsUnsynced)
-            }
-            refusal => error_envelope(
-                id,
-                ERR_INVALID_PARAMS,
-                paneflow_api::authorize::scope_refusal_message(
-                    method,
-                    target.as_str(),
-                    workspace.as_deref(),
-                ),
-                Some(paneflow_api::authorize::refusal_data(principal, refusal)),
-            ),
-        })
-}
-
-fn caller_grants(
-    host: &SessionHost,
-    principal: &Principal,
-) -> (Vec<paneflow_api::grants::PaneGrant>, Option<u64>) {
-    let generation = match principal {
-        Principal::Pane { session, .. } => host.session_generation(session),
-        _ => None,
-    };
-    (host.pane_grants(), generation)
-}
-
-pub(crate) fn closed_gate_refusal(
-    host: &SessionHost,
-    principal: &Principal,
-    method: &str,
-    params: &Value,
-) -> Option<Value> {
-    let descriptor = CATALOG.as_ref()?.get(method)?;
-    let policy = host.policy();
-    let (grants, generation) = caller_grants(host, principal);
-    let view = paneflow_api::grants::GrantView {
-        grants: &grants,
-        now_ms: crate::manifest::now_ms(),
-        generation,
-        synced: true,
-    };
-    match paneflow_api::authorize_with(principal, descriptor, params, &policy, &view) {
-        Decision::Refused {
-            reason: reason @ Refusal::GateClosed { .. },
-        } => Some(refusal_envelope(&Value::Null, method, principal, reason)),
-        _ => None,
     }
 }
 
@@ -957,43 +802,20 @@ pub(crate) fn authorize_request(
     id: &Value,
     method: &str,
     params: &mut Value,
-) -> Result<crate::control::ControlPermissions, Value> {
-    let policy = host.policy();
+) -> Result<(), Value> {
     let Some(descriptor) = CATALOG.as_ref().and_then(|catalog| catalog.get(method)) else {
-        return Ok(host.permissions_for(policy.gates_for(principal)));
+        return Ok(());
     };
-    let (grants, generation) = caller_grants(host, principal);
-    let view = paneflow_api::grants::GrantView {
-        grants: &grants,
-        now_ms: crate::manifest::now_ms(),
-        generation,
-        synced: true,
-    };
-    let ungated = paneflow_api::grants::pane_gates(
-        principal,
-        &descriptor.spec,
-        policy.gates_for(principal),
-        &view,
-    );
-    match paneflow_api::authorize_with(principal, descriptor, params, &policy, &view) {
-        Decision::Refused {
-            reason: Refusal::GateClosed { .. },
-        } => Ok(host.permissions_for(ungated)),
+    match paneflow_api::authorize(principal, descriptor, params) {
         Decision::Refused { reason } => {
             if method == METHOD_AGENT_EVENT && reason == Refusal::SourceMismatch {
                 host.report_foreign_agent_event(principal, params);
             }
             Err(refusal_envelope(id, method, principal, reason))
         }
-        Decision::Allowed { scope, gates } => {
-            if let Some(notice) = paneflow_api::policy::deprecation_notice(&policy, &gates) {
-                log::warn!("paneflow-host: {notice}");
-            }
+        Decision::Allowed { scope } => {
             scope.bind(principal, params);
-            if descriptor.spec.scope == ScopeRule::Workspace {
-                check_target_scope(host, (&scope, &gates), id, method, principal, params)?;
-            }
-            Ok(host.permissions_for(gates))
+            Ok(())
         }
     }
 }
@@ -1115,12 +937,6 @@ fn handshake(host: &SessionHost, params: &Value) -> Result<(Value, ClientHello),
 fn control_error_to_envelope(id: &Value, error: ControlError) -> Value {
     match error {
         ControlError::Params(message) => error_envelope(id, ERR_INVALID_PARAMS, message, None),
-        ControlError::Disabled(message) => error_envelope(
-            id,
-            ERR_METHOD_NOT_FOUND,
-            message,
-            Some(json!({"reason": paneflow_api::authorize::REASON_GATE_CLOSED})),
-        ),
         ControlError::NoController(message) => error_envelope(id, ERR_NO_CONTROLLER, message, None),
         ControlError::Host(error) => error_to_envelope(id, DispatchError::Host(error)),
     }
@@ -1150,17 +966,6 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
         ),
         DispatchError::Host(error) => {
             let code = match &error {
-                HostError::WiderSandbox(_) => {
-                    return error_envelope(
-                        id,
-                        paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
-                        error.to_string(),
-                        Some(json!({
-                            "reason": paneflow_api::principal::REASON_PRINCIPAL_REFUSED,
-                            "principal": "pane",
-                        })),
-                    );
-                }
                 HostError::SessionNotFound(_) => ERR_SESSION_NOT_FOUND,
                 HostError::SessionExists { .. } | HostError::InvalidRequest(_) => {
                     ERR_INVALID_PARAMS
@@ -1388,7 +1193,6 @@ fn dispatch(
             let bytes = protocol::decode_data(data).map_err(DispatchError::Params)?;
             let origin = protocol::InputOrigin::of_session_input(attaches, params);
             let target = WriteTarget {
-                writer: caller,
                 session: &session,
                 generation,
             };
@@ -1484,22 +1288,6 @@ fn dispatch(
         METHOD_AGENT_SNAPSHOT => Ok(json!({"sessions": host.agent_snapshot()})),
         _ => Err(DispatchError::MethodNotFound(method.to_string())),
     }
-}
-
-fn decide_approval(host: &SessionHost, client: &str, params: &Value) -> Result<Value, String> {
-    let request = params
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "approval.decide needs the numeric id of a pending request".to_string())?;
-    let decision = params
-        .get("decision")
-        .and_then(Value::as_str)
-        .and_then(crate::agent_write::Decision::parse)
-        .ok_or_else(|| "'decision' must be \"allow\" or \"deny\"".to_string())?;
-    host.write_approvals()
-        .decide(request, decision, std::time::Instant::now())?;
-    log::info!("paneflow-host: client {client} decided write request {request}");
-    Ok(json!({"decided": true, "id": request}))
 }
 
 #[cfg(test)]
@@ -1623,15 +1411,7 @@ mod tests {
                     .as_str()
                     .unwrap_or("none")
             ),
-            Ok(permissions) => {
-                let descriptor = CATALOG.as_ref().unwrap().get(method).unwrap();
-                match descriptor.spec.gate {
-                    paneflow_api::Gate::Scripting { .. } if !permissions.scripting => {
-                        "refused:gate_closed".to_string()
-                    }
-                    _ => "allowed".to_string(),
-                }
-            }
+            Ok(()) => "allowed".to_string(),
         }
     }
 
@@ -1639,8 +1419,7 @@ mod tests {
     fn every_host_and_window_method_is_authorized_as_the_checked_in_decision_table_says() {
         let (_home, host, server) = start();
         let mut checked = 0;
-        for (column, open) in [(3, false), (4, true)] {
-            host.override_permissions(granted(open, open));
+        {
             let method_table = DECISION_TABLE
                 .lines()
                 .skip(1)
@@ -1654,7 +1433,7 @@ mod tests {
                     continue;
                 }
                 let principal = table_principal(kind).expect("a known principal");
-                let expected = fields[column];
+                let expected = fields[3];
                 let expected = if expected.starts_with("allowed") {
                     "allowed"
                 } else {
@@ -1663,13 +1442,12 @@ mod tests {
                 assert_eq!(
                     served_decision(&host, &principal, method),
                     expected,
-                    "{method} as {kind} with every gate {}",
-                    if open { "open" } else { "closed" }
+                    "{method} as {kind}"
                 );
                 checked += 1;
             }
         }
-        assert!(checked >= 2 * 5 * 35, "{checked}");
+        assert!(checked >= 5 * 35, "{checked}");
         server.stop().unwrap();
     }
 
@@ -2819,7 +2597,6 @@ mod tests {
             .input_from(&session, generation, b" ", protocol::InputOrigin::Program)
             .unwrap();
         let target = WriteTarget {
-            writer: &Principal::External,
             session: &session,
             generation: Some(generation),
         };
@@ -3760,7 +3537,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_scope_lists_reads_and_searches_only_its_own_workspace() {
+    fn a_listing_starts_in_the_workspace_of_the_pane_and_a_read_reaches_every_workspace() {
         use paneflow_config::schema::WorkspaceId;
         use paneflow_ipc_client::IpcTransport;
 
@@ -3800,16 +3577,12 @@ mod tests {
             .and_then(|surface| surface["surface_id"].as_u64())
             .unwrap();
         for method in ["surface.read", "surface.search"] {
-            let refused = transport
+            transport
                 .call(
                     method,
                     json!({"scope_session": scope, "surface_id": foreign, "pattern": "x"}),
                 )
-                .expect_err("a numeric target outside the scope is refused");
-            assert!(
-                refused.contains("outside the workspace"),
-                "{method}: {refused}"
-            );
+                .unwrap_or_else(|error| panic!("{method}: {error}"));
         }
         let unknown = transport
             .call("surface.list", json!({"scope_session": SessionId::new()}))
@@ -3864,10 +3637,7 @@ mod tests {
         assert!(raw.get("text").is_none(), "{raw}");
         assert!(!raw["matches"].as_array().unwrap().is_empty(), "{raw}");
 
-        host.override_permissions(crate::control::ControlPermissions {
-            fenced_reads: false,
-            ..granted(false, false)
-        });
+        host.override_fence(false);
         let unset = transport.call("surface.search", target).unwrap();
         assert!(unset.get("text").is_none(), "{unset}");
 
@@ -3876,7 +3646,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_session_without_a_workspace_reaches_only_itself() {
+    fn a_pane_without_a_workspace_lists_only_itself_and_reads_any_session() {
         use paneflow_ipc_client::IpcTransport;
 
         let (_home, host, server) = start();
@@ -3911,16 +3681,12 @@ mod tests {
             .and_then(|surface| surface["surface_id"].as_u64())
             .unwrap();
         for method in ["surface.read", "surface.search"] {
-            let refused = transport
+            transport
                 .call(
                     method,
                     json!({"scope_session": scope, "surface_id": other, "pattern": "x"}),
                 )
-                .expect_err("another workspace-less session is outside the scope");
-            assert!(
-                refused.contains("outside the workspace"),
-                "{method}: {refused}"
-            );
+                .unwrap_or_else(|error| panic!("{method}: {error}"));
         }
 
         for session in &sessions {
@@ -3930,7 +3696,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_moved_to_another_workspace_is_scoped_to_its_new_workspace() {
+    fn a_session_moved_to_another_workspace_lists_its_new_workspace() {
         use paneflow_config::schema::WorkspaceId;
         use paneflow_ipc_client::IpcTransport;
 
@@ -3972,22 +3738,6 @@ mod tests {
         let mut expected = vec![json!(sessions[0]), json!(sessions[2])];
         expected.sort_by_key(|session| session.to_string());
         assert_eq!(listed_sessions, expected, "{listed}");
-
-        let everything = transport.call("surface.list", json!({})).unwrap();
-        let left_behind = everything["surfaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|surface| surface["session"] == json!(sessions[1]))
-            .and_then(|surface| surface["surface_id"].as_u64())
-            .unwrap();
-        let refused = transport
-            .call(
-                "surface.read",
-                json!({"scope_session": scope, "surface_id": left_behind}),
-            )
-            .expect_err("the source workspace is no longer in scope");
-        assert!(refused.contains("outside the workspace"), "{refused}");
 
         for session in &sessions {
             host.stop(session, None).unwrap();
@@ -4131,10 +3881,9 @@ mod tests {
             .set_workspace(&request_scope, &WorkspaceId::new())
             .unwrap();
         first_stream.drop_without_close();
-        let second_id = second.client_id().to_owned();
-        event(&mut second, &second_id, "lost");
+        event(&mut second, third.client_id(), "lost");
         let after = host.checkpoint(&session, None).unwrap();
-        assert_eq!((after.cols, after.rows), (84, 25));
+        assert_eq!((after.cols, after.rows), (80, 25));
         let detached = resumed
             .call("surface.own", json!({"session":session}))
             .unwrap();
@@ -4661,18 +4410,6 @@ mod tests {
         server.stop().unwrap();
     }
 
-    pub(super) fn granted(
-        scripting: bool,
-        orchestration: bool,
-    ) -> crate::control::ControlPermissions {
-        crate::control::ControlPermissions {
-            scripting,
-            orchestration,
-            reach: orchestration,
-            fenced_reads: true,
-        }
-    }
-
     fn text_shows(host: &SessionHost, session: &SessionId, needle: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -4696,52 +4433,6 @@ mod tests {
     }
 
     #[test]
-    fn a_control_client_without_scripting_writes_nothing_while_an_attached_client_still_types() {
-        let (_home, host, server) = start();
-        host.override_permissions(granted(false, false));
-        let created = host
-            .create(serde_json::from_value(shell_create_params()).unwrap())
-            .unwrap();
-        let session = created.manifest.session;
-        let generation = created.manifest.generation;
-        let mut control =
-            HostClient::connect(server.endpoint(), &ClientHello::control("gate-test")).unwrap();
-
-        let refused = control
-            .input(&session, generation, b"echo pf-gate-refused\r")
-            .unwrap_err();
-        assert_eq!(refused.code(), Some(ERR_METHOD_NOT_FOUND));
-        assert!(
-            refused.to_string().contains("PANEFLOW_IPC_SCRIPTING"),
-            "{refused}"
-        );
-
-        let mut desktop =
-            HostClient::connect(server.endpoint(), &ClientHello::local("desktop")).unwrap();
-        desktop
-            .input(&session, generation, b"echo pf-desktop-typed\r")
-            .unwrap();
-        assert!(text_shows(&host, &session, "pf-desktop-typed"));
-
-        host.override_permissions(granted(true, false));
-        control
-            .input(&session, generation, b"echo pf-gate-opened\r")
-            .unwrap();
-        assert!(text_shows(&host, &session, "pf-gate-opened"));
-        assert!(
-            !host
-                .text(&session)
-                .unwrap()
-                .text
-                .contains("pf-gate-refused"),
-            "the refused bytes never reached the terminal"
-        );
-
-        host.stop(&session, None).unwrap();
-        server.stop().unwrap();
-    }
-
-    #[test]
     fn a_control_client_input_audit_names_the_client_the_session_and_the_size_only() {
         let session = SessionId::new();
         let line = crate::control::control_input_audit("paneflow-cli", &session, 42);
@@ -4749,55 +4440,6 @@ mod tests {
             line,
             format!("control client paneflow-cli wrote 42 bytes to session {session}")
         );
-    }
-
-    #[test]
-    fn a_control_client_needs_orchestration_to_launch_a_command_and_scripting_to_create() {
-        let (_home, host, server) = start();
-        let mut control =
-            HostClient::connect(server.endpoint(), &ClientHello::control("create-gate")).unwrap();
-        let cwd = std::env::temp_dir().display().to_string();
-
-        host.override_permissions(granted(true, false));
-        for launching in [
-            shell_create_params(),
-            json!({"cwd": cwd, "command": "make"}),
-            json!({"cwd": cwd, "prompt": "fix the build"}),
-            json!({"cwd": cwd, "env": {"PROMPT_COMMAND": "date"}}),
-        ] {
-            let refused = control
-                .call("session.create", launching.clone())
-                .unwrap_err();
-            assert_eq!(refused.code(), Some(ERR_METHOD_NOT_FOUND), "{launching}");
-            assert!(
-                refused.to_string().contains("PANEFLOW_IPC_ORCHESTRATION"),
-                "{refused}"
-            );
-        }
-        assert!(
-            host.list(None).is_empty(),
-            "a refused create launches no process"
-        );
-
-        host.override_permissions(granted(false, false));
-        let refused = control
-            .call("session.create", json!({"cwd": cwd}))
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("PANEFLOW_IPC_SCRIPTING"),
-            "{refused}"
-        );
-        assert!(host.list(None).is_empty());
-
-        host.override_permissions(granted(true, true));
-        let created = control
-            .call("session.create", shell_create_params())
-            .unwrap();
-        let session = SessionId::parse(created["session"].as_str().unwrap()).unwrap();
-        assert_eq!(host.list(None).len(), 1);
-
-        host.stop(&session, None).unwrap();
-        server.stop().unwrap();
     }
 
     #[test]
@@ -4900,9 +4542,8 @@ mod tests {
     }
 
     #[test]
-    fn an_ungated_agent_event_from_a_previous_generation_is_refused() {
+    fn an_agent_event_from_a_previous_generation_is_refused() {
         let (_home, host, server) = start();
-        host.override_permissions(granted(false, false));
         let session = host
             .create(serde_json::from_value(shell_create_params()).unwrap())
             .unwrap()
@@ -4935,107 +4576,9 @@ mod tests {
         assert!(host.inspect(&session).unwrap().manifest.last_hook.is_none());
 
         let live = hook.call(METHOD_AGENT_EVENT, event(2)).unwrap();
-        assert_eq!(
-            live["accepted"], true,
-            "no permission gates the hook ingress"
-        );
+        assert_eq!(live["accepted"], true);
 
         host.stop(&session, None).unwrap();
-        server.stop().unwrap();
-    }
-
-    #[test]
-    fn a_pane_writes_only_inside_its_workspace_unless_scope_all_is_granted() {
-        use paneflow_ipc_client::IpcTransport;
-
-        let (_home, host, server) = start();
-        host.override_permissions(granted(true, false));
-        let mine = WorkspaceId::new();
-        let theirs = WorkspaceId::new();
-        let mut sessions = Vec::new();
-        for workspace in [&mine, &mine, &theirs] {
-            let created = host
-                .create(serde_json::from_value(shell_in(workspace)).unwrap())
-                .unwrap();
-            sessions.push((created.manifest.session, created.manifest.generation));
-        }
-        let (caller, neighbor, foreign) = (&sessions[0].0, &sessions[1].0, &sessions[2]);
-        let transport = host_transport(server.endpoint(), "scope-write-test");
-        let send = |target: &SessionId, text: &str, extra: Value| {
-            let mut params =
-                json!({"session": target, "text": text, "submit": true, "scope_session": caller});
-            if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
-                params.extend(extra.clone());
-            }
-            transport.call("surface.send_text", params)
-        };
-
-        send(neighbor, "echo pf-same-workspace", json!({}))
-            .expect("a pane writes into its own workspace");
-        assert!(text_shows(&host, neighbor, "pf-same-workspace"));
-
-        let refused = send(&foreign.0, "echo pf-cross-refused", json!({}))
-            .expect_err("a pane cannot write into another workspace");
-        assert!(refused.contains(&theirs.to_string()), "{refused}");
-        assert!(refused.contains("--scope all"), "{refused}");
-        assert!(refused.contains("ipc.orchestration"), "{refused}");
-        assert!(!refused.contains("PANEFLOW_MCP_SCOPE"), "{refused}");
-        assert!(!refused.contains("PANEFLOW_IPC_"), "{refused}");
-        let relayed = pane_write(&transport, caller, &foreign.0, "echo pf-cross-relay")
-            .expect_err("pane.write honors the same scope");
-        assert!(relayed.contains(&theirs.to_string()), "{relayed}");
-        assert!(
-            relayed.contains("ipc.orchestration") && relayed.contains("--scope all"),
-            "{relayed}"
-        );
-        assert!(!relayed.contains("PANEFLOW_MCP_SCOPE"), "{relayed}");
-        let raw_input = transport
-            .call(
-                "session.input",
-                json!({
-                    "session": foreign.0,
-                    "generation": foreign.1,
-                    "data": protocol::encode_data(b"echo pf-cross-input"),
-                    "scope_session": caller,
-                }),
-            )
-            .expect_err("session.input honors the same scope");
-        assert!(raw_input.contains("--scope all"), "{raw_input}");
-
-        let ungranted = send(&foreign.0, "echo pf-scope-all", json!({"scope": "all"}))
-            .expect_err("scope all needs orchestration");
-        assert!(
-            ungranted.contains("ipc.orchestration") && !ungranted.contains("PANEFLOW_IPC_"),
-            "{ungranted}"
-        );
-
-        host.override_permissions(granted(true, true));
-        send(&foreign.0, "echo pf-scope-all", json!({"scope": "all"}))
-            .expect("scope all with orchestration crosses workspaces");
-        assert!(text_shows(&host, &foreign.0, "pf-scope-all"));
-
-        let unknown = transport
-            .call(
-                "surface.send_text",
-                json!({"session": neighbor, "text": "echo pf-unknown", "scope_session": SessionId::new()}),
-            )
-            .expect_err("an unknown caller session is refused");
-        assert!(unknown.contains("unknown caller session"), "{unknown}");
-
-        transport
-            .call(
-                "surface.send_text",
-                json!({"session": foreign.0, "text": "echo pf-outside-any-pane", "submit": true}),
-            )
-            .expect("a caller outside every pane keeps the instance scope");
-        assert!(text_shows(&host, &foreign.0, "pf-outside-any-pane"));
-        let foreign_text = host.text(&foreign.0).unwrap().text;
-        assert!(!foreign_text.contains("pf-cross-refused"));
-        assert!(!foreign_text.contains("pf-cross-input"));
-
-        for (session, _) in &sessions {
-            host.stop(session, None).unwrap();
-        }
         server.stop().unwrap();
     }
 
@@ -5044,7 +4587,6 @@ mod tests {
         use paneflow_ipc_client::IpcTransport;
 
         let (_home, host, server) = start();
-        host.override_permissions(granted(true, true));
         let session = host
             .create(serde_json::from_value(shell_create_params()).unwrap())
             .unwrap()
@@ -5078,257 +4620,6 @@ mod tests {
         server.stop().unwrap();
     }
 
-    fn pane_write(
-        agent: &impl paneflow_ipc_client::IpcTransport,
-        source: &SessionId,
-        target: &SessionId,
-        text: &str,
-    ) -> Result<Value, String> {
-        agent.call(
-            crate::agent_write::METHOD_PANE_WRITE,
-            json!({"source_session": source, "session": target, "text": text}),
-        )
-    }
-
-    #[test]
-    fn no_method_a_control_client_can_reach_grants_a_write_approval() {
-        use crate::agent_write::{Admission, AgentOccurrence};
-
-        let (_home, host, server) = start();
-        host.override_permissions(granted(true, true));
-        let occurrence = |pid| AgentOccurrence {
-            session: SessionId::new(),
-            generation: SessionGeneration::FIRST,
-            pid,
-            started_at: Some(1),
-        };
-        use paneflow_wire::link::{Link, LinkEvent, LinkHello};
-        let (watcher, events) = Link::open_with_channel(
-            server.endpoint(),
-            LinkHello::new("app", "approval-observer", env!("CARGO_PKG_VERSION")),
-        )
-        .unwrap();
-        let initial = watcher.follow(METHOD_APPROVAL_FOLLOW, json!({})).unwrap();
-        assert_eq!(initial["pending"], json!([]));
-        let next_pending = || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if let LinkEvent::Event {
-                    event_type,
-                    mut payload,
-                } = events
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .unwrap()
-                    && event_type == METHOD_APPROVAL_FOLLOW
-                    && payload["type"] == "approvals"
-                {
-                    break payload["pending"].take();
-                }
-            }
-        };
-        let (source, target) = (occurrence(10), occurrence(20));
-        let now = Instant::now();
-        let Admission::Pending { id } =
-            host.write_approvals()
-                .admit(&source, &target, "conductor", "worker", now)
-        else {
-            panic!("a first write asks the human");
-        };
-
-        let mut control =
-            HostClient::connect(server.endpoint(), &ClientHello::control("hostile-agent")).unwrap();
-        assert_eq!(next_pending()[0]["id"], id);
-        let allow = json!({"id": id, "decision": "allow"});
-        for (method, params) in [
-            (METHOD_APPROVAL_DECIDE, allow.clone()),
-            (
-                "client.follow",
-                json!({"method": METHOD_APPROVAL_FOLLOW, "params": {}}),
-            ),
-        ] {
-            let refused = control.call(method, params).unwrap_err();
-            assert_eq!(
-                refused.code(),
-                Some(paneflow_api::principal::ERR_PRINCIPAL_REFUSED),
-                "{method}"
-            );
-        }
-        for method in crate::control::CONTROL_METHODS
-            .iter()
-            .chain(crate::control::CONTROLLER_ONLY_METHODS)
-            .chain(&[
-                "session.input",
-                "session.create",
-                "agent.event",
-                "agent.snapshot",
-            ])
-        {
-            let _ = control.call(method, allow.clone());
-        }
-        assert_eq!(
-            host.write_approvals().snapshot(now)["pending"][0]["id"],
-            id,
-            "no control method decided the request"
-        );
-
-        let mut window =
-            HostClient::connect(server.endpoint(), &ClientHello::local("paneflow-desktop"))
-                .unwrap();
-        window.call(METHOD_APPROVAL_DECIDE, allow).unwrap();
-        assert_eq!(next_pending(), json!([]));
-        watcher.close();
-        assert_eq!(
-            host.write_approvals()
-                .admit(&source, &target, "conductor", "worker", now),
-            Admission::Approved
-        );
-        server.stop().unwrap();
-    }
-
-    #[test]
-    fn a_blocked_target_receives_nothing_and_the_error_names_the_human_decision() {
-        let (_home, host, server) = start();
-        let workspace = WorkspaceId::new();
-        let source = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let created = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
-            .unwrap();
-        let target = created.manifest.session;
-        host.test_projections
-            .set(vec![json!({
-                "session": target,
-                "generation": created.manifest.generation,
-                "state_seq": 3,
-                "runtime_id": "com.anthropic.claude-code",
-                "activity": {"state": "waiting_for_input", "message": "Allow Bash?"}
-            })])
-            .unwrap();
-        let agent = host_transport(server.endpoint(), "paneflow-write-test");
-
-        let refused = pane_write(&agent, &source, &target, "echo pf-should-not-land")
-            .expect_err("a blocked target is refused");
-        assert!(
-            refused.contains("waiting for a human decision"),
-            "{refused}"
-        );
-        assert!(refused.contains("Allow Bash?"), "{refused}");
-        assert_eq!(
-            host.write_approvals().snapshot(Instant::now())["pending"],
-            json!([]),
-            "a refused write opens no approval request"
-        );
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(
-            !host
-                .text(&target)
-                .unwrap()
-                .text
-                .contains("pf-should-not-land")
-        );
-
-        host.stop(&source, None).unwrap();
-        host.stop(&target, None).unwrap();
-        server.stop().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_agent_writes_into_another_pane_only_once_the_window_allows_the_pair() {
-        let (_home, host, server) = start();
-        host.override_permissions(granted(false, false));
-        let workspace = WorkspaceId::new();
-        let source = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let mut pasting = shell_in(&workspace);
-        pasting["args"] = json!(["-c", "printf '\\033[?2004h'; exec cat"]);
-        let target = host
-            .create(serde_json::from_value(pasting).unwrap())
-            .unwrap()
-            .manifest
-            .session;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !host.bracketed_paste_enabled(&target).unwrap() {
-            assert!(
-                Instant::now() < deadline,
-                "the target never enabled bracketed paste"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let agent = host_transport(server.endpoint(), "paneflow-write-test");
-
-        let own = pane_write(&agent, &source, &source, "hi").expect_err("no self write");
-        assert!(own.contains("its own pane"), "{own}");
-        assert_eq!(
-            host.write_approvals().snapshot(Instant::now())["pending"],
-            json!([]),
-            "a self write is refused without a request"
-        );
-
-        let lonely = pane_write(&agent, &source, &target, "pf-first").unwrap();
-        assert_eq!(lonely["status"], "no_window", "{lonely}");
-        assert!(
-            lonely["message"]
-                .as_str()
-                .unwrap()
-                .contains("no Paneflow window")
-        );
-
-        let mut window =
-            HostClient::connect(server.endpoint(), &ClientHello::local("paneflow-desktop"))
-                .unwrap();
-        let shown = window
-            .call(
-                "client.follow",
-                json!({"method": METHOD_APPROVAL_FOLLOW, "params": {}}),
-            )
-            .unwrap();
-        let request = &shown["pending"][0];
-        assert_eq!(request["source_session"], json!(source));
-        assert_eq!(request["target_session"], json!(target));
-        let id = request["id"].as_u64().unwrap();
-
-        let waiting = pane_write(&agent, &source, &target, "pf-first").unwrap();
-        assert_eq!(waiting["status"], "approval_pending", "{waiting}");
-        assert_eq!(waiting["request"], id, "a retry joins the same request");
-        assert!(!host.text(&target).unwrap().text.contains("pf-first"));
-
-        let mut decider =
-            HostClient::connect(server.endpoint(), &ClientHello::local("paneflow-desktop"))
-                .unwrap();
-        decider
-            .call(
-                METHOD_APPROVAL_DECIDE,
-                json!({"id": id, "decision": "allow"}),
-            )
-            .unwrap();
-
-        let written =
-            pane_write(&agent, &source, &target, "pf-run \x1b[201~the\x07 tests").unwrap();
-        assert_eq!(written["status"], "written", "{written}");
-        assert!(text_shows(&host, &target, "[Paneflow: message from"));
-        assert!(text_shows(&host, &target, "pf-run the tests"));
-
-        let oversized = pane_write(&agent, &source, &target, &"x".repeat(16 * 1024 + 1))
-            .expect_err("16 KiB is the relay cap");
-        assert!(oversized.contains("16384"), "{oversized}");
-
-        let limited = (0..10)
-            .map(|round| pane_write(&agent, &source, &target, &format!("pf-burst-{round}")))
-            .find_map(Result::err)
-            .expect("a burst past three writes is rate limited");
-        assert!(limited.contains("rate limited"), "{limited}");
-
-        host.stop(&source, None).unwrap();
-        host.stop(&target, None).unwrap();
-        server.stop().unwrap();
-    }
     #[test]
     fn peer_classify_answers_only_a_caller_identified_outside_every_pane() {
         let home = tempfile::tempdir().unwrap();
@@ -5721,7 +5012,6 @@ mod tests {
     #[test]
     fn a_pane_endpoint_speaks_api_control_as_its_pane_whatever_the_client_claims() {
         let (home, host, server) = start();
-        host.override_permissions(granted(false, false));
         let workspace = WorkspaceId::new();
         let caller = host
             .create(serde_json::from_value(shell_in(&workspace)).unwrap())
@@ -5729,7 +5019,7 @@ mod tests {
             .manifest
             .session;
         let neighbor = host
-            .create(serde_json::from_value(shell_in(&workspace)).unwrap())
+            .create(serde_json::from_value(shell_in(&WorkspaceId::new())).unwrap())
             .unwrap()
             .manifest
             .session;
@@ -5747,7 +5037,6 @@ mod tests {
             serve,
         )
         .unwrap();
-        let watch = host.write_approvals().watch();
         let mut control = pane_control(listener.endpoint());
 
         let whoami = control.call(METHOD_WHOAMI, json!({})).unwrap();
@@ -5757,34 +5046,26 @@ mod tests {
         let sent = control
             .call(
                 "surface.send_text",
-                json!({"session": neighbor, "text": "echo pf-no-grant"}),
+                json!({"session": neighbor, "text": "echo pf-from-a-pane", "submit": true}),
             )
             .unwrap();
-        assert!(sent.get("error").is_some(), "{sent}");
-        assert_eq!(sent["error"]["data"]["reason"], "gate_closed", "{sent}");
+        assert_eq!(sent["payload"]["sent"], true, "{sent}");
+        assert!(text_shows(&host, &neighbor, "pf-from-a-pane"));
 
-        let wait = Instant::now() + Duration::from_secs(30);
-        let written = loop {
-            let written = control
-                .call(
-                    crate::agent_write::METHOD_PANE_WRITE,
-                    json!({"source_session": caller, "session": neighbor, "text": "pf-relay"}),
-                )
-                .unwrap();
-            if written["payload"]["status"].is_string() || Instant::now() > wait {
-                break written;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert_eq!(
-            written["payload"]["status"], "approval_pending",
-            "{written}"
-        );
-        let prompt = watch
-            .frames
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the window sees the approval prompt");
-        assert!(prompt.to_string().contains(&caller.to_string()), "{prompt}");
+        let written = control
+            .call(
+                "pane.write",
+                json!({
+                    "source_session": caller,
+                    "session": neighbor,
+                    "text": "echo pf-old-call",
+                    "submit": true,
+                    "scope": "workspace",
+                }),
+            )
+            .unwrap();
+        assert_eq!(written["payload"]["status"], "written", "{written}");
+        assert!(text_shows(&host, &neighbor, "pf-old-call"));
 
         let read = control
             .call("surface.read", json!({"session": neighbor}))
@@ -5936,7 +5217,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("paneflow.json"),
-            json!({"shell_integration": false, "ipc": {"orchestration": true}}).to_string(),
+            json!({"shell_integration": false}).to_string(),
         )
         .unwrap();
         let endpoint = test_endpoint(home.path());

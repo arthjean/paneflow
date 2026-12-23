@@ -1099,7 +1099,7 @@ fn pane_data_connect(
 }
 
 #[test]
-fn a_pane_gets_a_ticket_for_its_own_workspace_and_is_refused_another() {
+fn a_pane_gets_a_ticket_for_a_terminal_of_any_workspace() {
     let mut harness = harness();
     let mine = paneflow_config::schema::WorkspaceId::new();
     let other = paneflow_config::schema::WorkspaceId::new();
@@ -1117,15 +1117,15 @@ fn a_pane_gets_a_ticket_for_its_own_workspace_and_is_refused_another() {
         .session;
     harness.wait_text(&target, "fixture idle");
 
-    let allowed = pane_data_connect(&mut harness, mine.clone(), &target);
-    assert!(
-        allowed["payload"]["ticket"]
-            .as_str()
-            .is_some_and(|ticket| Ticket::decode(ticket).is_some()),
-        "{allowed}"
-    );
-    let refused = pane_data_connect(&mut harness, other, &target);
-    assert_eq!(refused["error"]["code"], "refused", "{refused}");
+    for workspace in [mine, other] {
+        let answer = pane_data_connect(&mut harness, workspace, &target);
+        assert!(
+            answer["payload"]["ticket"]
+                .as_str()
+                .is_some_and(|ticket| Ticket::decode(ticket).is_some()),
+            "{answer}"
+        );
+    }
 }
 
 #[test]

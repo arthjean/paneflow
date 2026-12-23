@@ -882,16 +882,6 @@ pub(crate) fn backdrop(
     .into_any_element()
 }
 
-pub(crate) fn floating_card(card: Stateful<Div>, radius: gpui::Pixels, ink: Ink) -> Stateful<Div> {
-    card.rounded(radius)
-        .bg(ink.dialog)
-        .border_1()
-        .border_color(ink.dialog_edge)
-        .shadow(vec![
-            gpui::BoxShadow::new(px(0.), px(6.), ink.dialog_shadow).blur_radius(px(20.)),
-        ])
-}
-
 pub(crate) const DIALOG_PRIORITY: usize = 10;
 pub(crate) const DIALOG_MENU_PRIORITY: usize = DIALOG_PRIORITY + 1;
 

@@ -431,7 +431,7 @@ paneflow.client.bootstrap = function(params) end
 paneflow.client.dispatch_action = function(params) end
 
 ---@class paneflow.client.follow.params
----@field method string The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method
+---@field method string The stream to follow on this connection: events.follow, agent.follow, or prompt.follow, authorized as that method
 ---@field params? any The stream's own parameters, as its method describes them
 
 ---@class paneflow.client.follow.result
@@ -669,74 +669,6 @@ paneflow.fleet = {}
 ---@return integer? code
 paneflow.fleet.list = function(params) end
 
----@class paneflow.grant
-paneflow.grant = {}
-
----@class paneflow.grant.delegate.params
----@field duration_secs? integer Seconds the delegated grant lasts, until the delegator's grant ends by default
----@field rights ("write"|"spawn"|"layout")[]
----@field scope? "workspace"|"instance"
----@field session string The session of a pane the caller spawned with surface.split
-
----@class paneflow.grant.delegate.result
----@field expires_at_ms? integer
----@field granted boolean
----@field id? string
----@field reason? string
-
----Give a pane the caller spawned a grant no wider than one the caller holds.
----@param params paneflow.grant.delegate.params
----@return paneflow.grant.delegate.result? result
----@return string? message
----@return integer? code
-paneflow.grant.delegate = function(params) end
-
----@class paneflow.grant.list.params
-
----@class paneflow.grant.list.result
----@field grants table[]
----@field revision integer
-
----List the grants panes hold, with the revision of the set; a pane sees the grants it holds or delegated.
----@param params paneflow.grant.list.params?
----@return paneflow.grant.list.result? result
----@return string? message
----@return integer? code
-paneflow.grant.list = function(params) end
-
----@class paneflow.grant.request.params
----@field duration_secs? integer Seconds the grant lasts once allowed, 3600 by default; 0 asks for a grant with no expiry
----@field reason? string Why the agent needs it, shown to the human
----@field rights ("write"|"spawn"|"layout")[] Rights asked for, among write, spawn and layout
----@field scope? "workspace"|"instance" workspace reaches the calling pane's own workspace, instance every workspace
-
----@class paneflow.grant.request.result
----@field expires_at_ms? integer
----@field granted boolean
----@field id? string
----@field reason? string
-
----Ask the human for rights the calling pane does not hold, for a scope and a time.
----@param params paneflow.grant.request.params
----@return paneflow.grant.request.result? result
----@return string? message
----@return integer? code
-paneflow.grant.request = function(params) end
-
----@class paneflow.grant.revoke.params
----@field id string The grant to revoke; every grant delegated from it is revoked too
-
----@class paneflow.grant.revoke.result
----@field revision integer
----@field revoked string[]
-
----Revoke a grant and every grant delegated from it.
----@param params paneflow.grant.revoke.params
----@return paneflow.grant.revoke.result? result
----@return string? message
----@return integer? code
-paneflow.grant.revoke = function(params) end
-
 ---@class paneflow.hosts
 paneflow.hosts = {}
 
@@ -817,7 +749,6 @@ paneflow.layout.adopt = function(params) end
 ---@field ids_from? integer The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here
 ---@field op? table One op, applied with ids the client leased; exclusive with ops
 ---@field ops? table[] Ops applied in order, all or none. The server assigns every new id: name each element an op creates with its own placeholder id of 2^52 or more, which later ops of the request may name, and read the ids the server gave in the answer's ids
----@field spawned_by? string The session of the pane that requested this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it
 
 ---@class paneflow.layout.apply.result
 ---@field events table[]
@@ -825,7 +756,7 @@ paneflow.layout.adopt = function(params) end
 ---@field revision integer
 ---@field revisions? table<string, integer>
 
----Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. A definition that sets a command, a prompt or an env needs the orchestration right or a layout grant. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
+---Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, detach, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.
 ---@param params paneflow.layout.apply.params?
 ---@return paneflow.layout.apply.result? result
 ---@return string? message
@@ -934,19 +865,17 @@ paneflow.pane = {}
 ---@class paneflow.pane.write.params
 ---@field scope? "workspace"|"all"
 ---@field session string The session to write into
----@field source_session string The calling pane's session (PANEFLOW_SESSION_ID)
+---@field source_session? string Accepted from earlier clients and ignored
 ---@field submit? boolean
----@field text string Text to relay, prefixed with a provenance line
+---@field text string Text to type
 
 ---@class paneflow.pane.write.result
 ---@field bytes? integer
----@field message? string
----@field request? string
 ---@field status string
 ---@field submit_mode? string
 ---@field submitted? boolean
 
----Relay a message from one agent's pane into another's, once a human allows the pair.
+---Type text into a session, as surface.send_text does. Kept for clients released before every caller could type into any pane; new clients use surface.send_text.
 ---@param params paneflow.pane.write.params
 ---@return paneflow.pane.write.result? result
 ---@return string? message
@@ -1179,7 +1108,7 @@ paneflow.surface.event = function(params) end
 paneflow.surface.focus = function(params) end
 
 ---@class paneflow.surface.list.params
----@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
+---@field scope? "workspace"|"all" "all" covers every workspace instead of the workspace of the calling pane
 ---@field scope_session? string List the workspace that holds this session
 ---@field workspace_id? integer List this workspace instead of the shown one
 
@@ -1218,7 +1147,7 @@ paneflow.surface.own = function(params) end
 ---@field lines? integer Trailing lines to return, clamped to 1..4000
 ---@field name? string Pick the surface by its unique name instead of its id
 ---@field offset? integer Lines to skip back from the end of the buffer
----@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
+---@field scope? "workspace"|"all" "all" covers every workspace instead of the workspace of the calling pane
 ---@field scope_session? string
 ---@field surface_id? integer The surface to read; the first surface of the shown tab when absent
 ---@field workspace_id? integer
@@ -1259,7 +1188,7 @@ paneflow.surface.rename = function(params) end
 ---@field max_matches? integer Matches to return, clamped to 1..1000
 ---@field name? string
 ---@field pattern string Substring or pattern to find, at most 512 bytes
----@field scope? "workspace"|"all" "all" reads beyond the calling pane's workspace when orchestration is open for it
+---@field scope? "workspace"|"all" "all" covers every workspace instead of the workspace of the calling pane
 ---@field scope_session? string
 ---@field surface_id? integer
 ---@field workspace_id? integer
@@ -1382,7 +1311,7 @@ paneflow.system = {}
 ---@field orchestration boolean
 ---@field scripting boolean
 
----List the methods this endpoint serves and whether its gates are open.
+---List the methods this endpoint serves.
 ---@param params paneflow.system.capabilities.params?
 ---@return paneflow.system.capabilities.result? result
 ---@return string? message
@@ -1408,8 +1337,6 @@ paneflow.system.counters = function(params) end
 ---@field callable boolean
 ---@field examples table[]
 ---@field fallback? string
----@field gate string
----@field gate_note? string
 ---@field in_capabilities boolean
 ---@field methods table[]
 ---@field name string
@@ -1420,7 +1347,7 @@ paneflow.system.counters = function(params) end
 ---@field stream boolean
 ---@field summary string
 
----Describe every method, or one: owner, gate, params and result schemas, examples.
+---Describe every method, or one: owner, params and result schemas, examples.
 ---@param params paneflow.system.describe.params?
 ---@return paneflow.system.describe.result? result
 ---@return string? message

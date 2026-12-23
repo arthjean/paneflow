@@ -27,7 +27,7 @@ impl Instance {
     fn open() -> Self {
         let home = tempfile::tempdir().expect("a temporary home");
         for (name, contents) in [
-            ("paneflow.json", r#"{"ai_unrestricted": true}"#),
+            ("paneflow.json", "{}"),
             ("session.json", "{}"),
             ("window-state.json", "{}"),
             ("telemetry_id", "7f03d6ba-1249-4a78-92dc-96f77e8d10a2"),
@@ -417,58 +417,33 @@ fn wait_idle_returns_on_the_declared_turn_end_and_not_on_a_silent_tool() {
 }
 
 #[test]
-fn a_pane_cannot_write_into_another_workspace_without_scope_all() {
+fn a_pane_writes_into_another_workspace_with_or_without_scope_all() {
     let mut instance = Instance::open();
     let mine = WorkspaceId::new();
     let theirs = WorkspaceId::new();
     let (caller, _) = instance.create("caller", Some(&mine));
     let (target, _) = instance.create("foreign", Some(&theirs));
 
-    let refused = instance.run(&["send", "foreign", "pf-cross"], Some(&caller));
-    assert_ne!(refused.status.code(), Some(0));
-    assert!(
-        stderr(&refused).contains(&theirs.to_string()),
-        "{}",
-        stderr(&refused)
-    );
-    assert!(
-        stderr(&refused).contains("--scope all"),
-        "{}",
-        stderr(&refused)
-    );
-
-    let unknown = instance.run(&["send", "foreign", "pf-unknown"], Some(&SessionId::new()));
-    assert_ne!(unknown.status.code(), Some(0));
-    assert!(
-        stderr(&unknown).contains("unknown caller session"),
-        "{}",
-        stderr(&unknown)
-    );
-
-    let widened = instance.run(
-        &["send", "foreign", "pf-scope-all", "--scope", "all"],
-        Some(&caller),
-    );
-    assert_eq!(widened.status.code(), Some(0), "{}", stderr(&widened));
+    for args in [
+        vec!["send", "foreign", "pf-direct"],
+        vec!["send", "foreign", "pf-scope-all", "--scope", "all"],
+    ] {
+        let sent = instance.run(&args, Some(&caller));
+        assert_eq!(sent.status.code(), Some(0), "{}", stderr(&sent));
+    }
     let outside = instance.run(&["send", "foreign", "pf-outside"], None);
     assert_eq!(outside.status.code(), Some(0), "{}", stderr(&outside));
     assert!(instance.shows(&target, "pf-outside"));
     let text = instance.text(&target);
+    assert!(text.contains("pf-direct"));
     assert!(text.contains("pf-scope-all"));
-    assert!(!text.contains("pf-cross"));
-    assert!(!text.contains("pf-unknown"));
 
     instance.stop(&[&caller, &target]);
 }
 
 #[cfg(unix)]
 #[test]
-fn an_agent_pane_submits_to_its_workspace_with_the_migration_lines_and_is_refused_without_them() {
-    if std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-        || std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-    {
-        return;
-    }
+fn an_agent_pane_submits_to_its_workspace_with_and_without_the_retired_settings() {
     let mut instance = Instance::open();
     let workspace = WorkspaceId::new();
     let (target, _) = instance.create("migration-target", Some(&workspace));
@@ -509,21 +484,18 @@ fn an_agent_pane_submits_to_its_workspace_with_the_migration_lines_and_is_refuse
         text
     };
 
-    std::fs::write(&config, r#"{"ipc": {"scripting": true}}"#).unwrap();
-    let migrated = send_from_a_pane(&mut instance, "pf-migrated");
-    assert!(migrated.contains("pf-migrated-exit=0"), "{migrated}");
-    assert!(instance.shows(&target, "pf-migrated"));
-
-    std::fs::write(&config, "{}").unwrap();
-    let refused = send_from_a_pane(&mut instance, "pf-unmigrated");
-    assert!(!refused.contains("pf-unmigrated-exit=0"), "{refused}");
-    let joined: String = refused.lines().map(str::trim_end).collect();
-    assert!(
-        joined.contains("send is disabled") && joined.contains("ipc.scripting"),
-        "{refused}"
-    );
-    assert!(!joined.contains("PANEFLOW_IPC_"), "{refused}");
-    assert!(!instance.text(&target).contains("pf-unmigrated\n"));
+    for (retired, marker) in [
+        (
+            r#"{"ipc": {"scripting": false}, "ai_unrestricted": false}"#,
+            "pf-retired",
+        ),
+        ("{}", "pf-plain"),
+    ] {
+        std::fs::write(&config, retired).unwrap();
+        let sent = send_from_a_pane(&mut instance, marker);
+        assert!(sent.contains(&format!("{marker}-exit=0")), "{sent}");
+        assert!(instance.shows(&target, marker));
+    }
 
     instance.stop(&[&target]);
 }

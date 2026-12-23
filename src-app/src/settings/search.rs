@@ -153,11 +153,6 @@ pub(crate) const CLAUDE_FULL_ACCESS: SettingCopy = SettingCopy {
     description: "Edits any file and runs networked commands without asking. No protection \
                   against prompt injection.",
 };
-pub(crate) const AI_FREE_ACCESS: SettingCopy = SettingCopy {
-    title: "AI free access",
-    description: "Lets an agent auto-submit prompts to your other panes, without the \
-                  PANEFLOW_IPC_SCRIPTING gate.",
-};
 pub(crate) const INJECTION_FENCE: SettingCopy = SettingCopy {
     title: "Injection fence",
     description: "Marks peer-pane output as untrusted when an agent reads it, so a malicious \
@@ -212,7 +207,7 @@ const USAGE_COPIES: &[&SettingCopy] = &[
     &USAGE_SIDEBAR_CLAUDE_CODE,
     &USAGE_SIDEBAR_CODEX,
 ];
-const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS, &AI_FREE_ACCESS, &INJECTION_FENCE];
+const AGENTS_COPIES: &[&SettingCopy] = &[&CLAUDE_FULL_ACCESS, &INJECTION_FENCE];
 
 const GENERAL_HEADERS: &[&str] = &["Defaults", "Notifications"];
 const APPEARANCE_HEADERS: &[&str] = &[

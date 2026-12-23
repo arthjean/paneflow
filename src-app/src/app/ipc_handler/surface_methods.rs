@@ -23,43 +23,6 @@ pub(crate) struct SurfaceMeta {
     pub workspace_id: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadScopeSource {
-    CallingPane,
-    RequestedWorkspace,
-}
-
-impl ReadScopeSource {
-    fn of(params: &serde_json::Value) -> Self {
-        if params.get("scope_session").is_some() {
-            Self::CallingPane
-        } else {
-            Self::RequestedWorkspace
-        }
-    }
-}
-
-fn authorize_surface_workspace(
-    surface_id: u64,
-    expected_workspace_id: Option<u64>,
-    actual_workspace_id: Option<u64>,
-    source: ReadScopeSource,
-) -> Result<(), JsonRpcError> {
-    match expected_workspace_id {
-        None => Ok(()),
-        Some(expected) if actual_workspace_id == Some(expected) => Ok(()),
-        Some(_) if source == ReadScopeSource::CallingPane => {
-            Err(JsonRpcError::invalid_params(format!(
-                "surface_id {surface_id} is outside the workspace of the calling pane; {}",
-                paneflow_api::policy::cross_workspace_read_hint()
-            )))
-        }
-        Some(expected) => Err(JsonRpcError::invalid_params(format!(
-            "surface_id {surface_id} not found in workspace_id {expected}"
-        ))),
-    }
-}
-
 struct SurfaceEntry {
     entity: Entity<TerminalView>,
     custom_name: Option<String>,
@@ -110,96 +73,6 @@ fn requested_workspace_id(params: &serde_json::Value) -> Result<Option<u64>, Jso
     })
 }
 
-fn scoped_workspace_id(
-    params: &serde_json::Value,
-    session_workspace: impl FnOnce(&str) -> Option<u64>,
-) -> Result<Option<u64>, JsonRpcError> {
-    let Some(value) = params.get("scope_session") else {
-        return requested_workspace_id(params);
-    };
-    let session = value
-        .as_str()
-        .filter(|session| !session.trim().is_empty())
-        .ok_or_else(|| JsonRpcError::invalid_params("'scope_session' must be a session id"))?;
-    session_workspace(session.trim()).map(Some).ok_or_else(|| {
-        JsonRpcError::invalid_params(format!(
-            "scope session {session} is not open in any workspace of this window"
-        ))
-    })
-}
-
-fn authorize_own_session_only(
-    params: &serde_json::Value,
-    surface_id: u64,
-    target_session: Option<&str>,
-) -> Result<(), JsonRpcError> {
-    if params
-        .get(paneflow_api::authorize::SCOPE_SESSION_ONLY)
-        .and_then(serde_json::Value::as_bool)
-        != Some(true)
-    {
-        return Ok(());
-    }
-    let own = params
-        .get("scope_session")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim);
-    if own.is_some() && own == target_session {
-        return Ok(());
-    }
-    Err(JsonRpcError::invalid_params(format!(
-        "surface_id {surface_id} is not the calling pane's own surface: its session belongs to no workspace on the server, so it reaches only itself; {}",
-        paneflow_api::policy::cross_workspace_read_hint()
-    )))
-}
-
-#[cfg(debug_assertions)]
-fn authorize_write_scope(
-    params: &serde_json::Value,
-    reach: bool,
-    caller_workspace: impl FnOnce(&str) -> Option<u64>,
-    surface_id: u64,
-    target: Option<(u64, &str)>,
-) -> Result<(), JsonRpcError> {
-    match params.get("scope").map(serde_json::Value::as_str) {
-        None | Some(Some("workspace")) => {}
-        Some(Some("all")) if reach => return Ok(()),
-        Some(Some("all")) => {
-            return Err(JsonRpcError::method_not_enabled(format!(
-                "scope all needs orchestration; {} to write across workspaces",
-                paneflow_api::policy::OPEN_ORCHESTRATION
-            )));
-        }
-        Some(_) => {
-            return Err(JsonRpcError::invalid_params(
-                "'scope' must be \"workspace\" or \"all\"",
-            ));
-        }
-    }
-    let Some(caller) = params.get("scope_session") else {
-        return Ok(());
-    };
-    let expected = scoped_workspace_id(params, caller_workspace).map_err(|_| {
-        let caller = caller
-            .as_str()
-            .map_or_else(|| caller.to_string(), str::to_string);
-        JsonRpcError::invalid_params(format!(
-            "unknown caller session {caller}: no workspace of this window holds it, so the write is refused"
-        ))
-    })?;
-    if expected.is_some() && target.map(|(id, _)| id) == expected {
-        return Ok(());
-    }
-    let place = target.map_or_else(
-        || "no workspace".to_string(),
-        |(id, title)| format!("workspace \"{title}\" (id {id})"),
-    );
-    Err(JsonRpcError::invalid_params(format!(
-        "surface {surface_id} belongs to {place}, outside the workspace of the calling pane; {}",
-        paneflow_api::policy::cross_workspace_hint()
-    )))
-}
-
 fn session_workspace_id(workspaces: &[Workspace], session: &str, cx: &App) -> Option<u64> {
     workspace_surface_entries(workspaces, cx)
         .iter()
@@ -208,8 +81,20 @@ fn session_workspace_id(workspaces: &[Workspace], session: &str, cx: &App) -> Op
         .map(|workspace| workspace.id)
 }
 
-fn surface_matches_workspace(surface: &SurfaceMeta, workspace_id: Option<u64>) -> bool {
-    workspace_id.is_none_or(|expected| surface.workspace_id == Some(expected))
+fn surfaces_named<'a>(
+    surfaces: &'a [SurfaceMeta],
+    name: &str,
+    own_workspace: Option<u64>,
+) -> Vec<&'a SurfaceMeta> {
+    let named = || surfaces.iter().filter(|surface| surface.name == name);
+    let own: Vec<_> = named()
+        .filter(|surface| own_workspace.is_some() && surface.workspace_id == own_workspace)
+        .collect();
+    if own.is_empty() {
+        named().collect()
+    } else {
+        own
+    }
 }
 
 pub(crate) use paneflow_ipc_client::scrollback::fit_read_to_ipc_frame;
@@ -466,40 +351,6 @@ impl PaneFlowApp {
             .map(|location| location.workspace_idx)
     }
 
-    fn scope_workspace_id(
-        &self,
-        params: &serde_json::Value,
-        cx: &App,
-    ) -> Result<Option<u64>, JsonRpcError> {
-        scoped_workspace_id(params, |session| {
-            session_workspace_id(&self.workspaces, session, cx)
-        })
-    }
-
-    #[cfg(debug_assertions)]
-    pub(super) fn authorize_surface_write(
-        &self,
-        params: &serde_json::Value,
-        surface_id: u64,
-        cx: &App,
-    ) -> Result<(), JsonRpcError> {
-        let session = self
-            .terminal_for_surface(surface_id)
-            .map(|terminal| terminal.read(cx).terminal.session_id.to_string());
-        authorize_own_session_only(params, surface_id, session.as_deref())?;
-        let target = self
-            .surface_workspace_idx(surface_id)
-            .and_then(|idx| self.workspaces.get(idx))
-            .map(|workspace| (workspace.id, workspace.title.as_str()));
-        authorize_write_scope(
-            params,
-            self.ipc_gates.reach,
-            |session| session_workspace_id(&self.workspaces, session, cx),
-            surface_id,
-            target,
-        )
-    }
-
     pub(crate) fn workspace_id_for_workspace_idx(&self, idx: usize) -> Option<u64> {
         self.workspaces.get(idx).map(|workspace| workspace.id)
     }
@@ -507,7 +358,7 @@ impl PaneFlowApp {
     fn resolve_surface_within(
         &self,
         params: &serde_json::Value,
-        named_in: Option<u64>,
+        own_workspace: Option<u64>,
         cx: &App,
     ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
         let surface_id = opt_u64(params, "surface_id")?;
@@ -518,12 +369,8 @@ impl PaneFlowApp {
             });
         }
         if let Some(name) = name.filter(|n| !n.is_empty()) {
-            let meta: Vec<SurfaceMeta> = self
-                .collect_surface_meta(cx)
-                .into_iter()
-                .filter(|surface| surface_matches_workspace(surface, named_in))
-                .collect();
-            let matches: Vec<&SurfaceMeta> = meta.iter().filter(|m| m.name == name).collect();
+            let meta = self.collect_surface_meta(cx);
+            let matches = surfaces_named(&meta, name, own_workspace);
             match matches.as_slice() {
                 [one] => {
                     let sid = one.surface_id;
@@ -562,22 +409,23 @@ impl PaneFlowApp {
         params: &serde_json::Value,
         cx: &App,
     ) -> Result<gpui::Entity<TerminalView>, JsonRpcError> {
-        let expected_workspace_id = self.scope_workspace_id(params, cx)?;
-        let source = ReadScopeSource::of(params);
-        let named_in = expected_workspace_id.filter(|_| source == ReadScopeSource::CallingPane);
-        let terminal = self.resolve_surface_within(params, named_in, cx)?;
-        let surface_id = terminal.read(cx).surface_id();
-        let session = terminal.read(cx).terminal.session_id.to_string();
-        authorize_own_session_only(params, surface_id, Some(&session))?;
-        let actual_workspace_id = self
-            .surface_workspace_idx(surface_id)
-            .and_then(|idx| self.workspace_id_for_workspace_idx(idx));
-        authorize_surface_workspace(
-            surface_id,
-            expected_workspace_id,
-            actual_workspace_id,
-            source,
-        )?;
+        let caller = opt_str(params, "scope_session")?;
+        let own_workspace =
+            caller.and_then(|session| session_workspace_id(&self.workspaces, session.trim(), cx));
+        let terminal = self.resolve_surface_within(params, own_workspace, cx)?;
+        if caller.is_none()
+            && let Some(expected) = requested_workspace_id(params)?
+        {
+            let surface_id = terminal.read(cx).surface_id();
+            let actual = self
+                .surface_workspace_idx(surface_id)
+                .and_then(|idx| self.workspace_id_for_workspace_idx(idx));
+            if actual != Some(expected) {
+                return Err(JsonRpcError::invalid_params(format!(
+                    "surface_id {surface_id} not found in workspace_id {expected}"
+                )));
+            }
+        }
         Ok(terminal)
     }
 
@@ -608,9 +456,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn a_moved_tab_takes_its_session_scope_to_the_destination_workspace(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_moved_tab_takes_its_session_to_the_destination_workspace(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
 
         let cx = cx.add_empty_window();
@@ -621,7 +467,6 @@ mod tests {
         let pane = cx.new(|cx| crate::pane::Pane::new(terminal.clone(), 1, cx));
         let other_pane = cx.new(|cx| crate::pane::Pane::new(other, 1, cx));
         let tab = |name: &str, pane| crate::workspace::Tab::new(name, Some(LayoutTree::Leaf(pane)));
-        let params = serde_json::json!({ "scope_session": session.to_string() });
 
         let before = vec![
             Workspace::restored_with_id(
@@ -639,9 +484,8 @@ mod tests {
                 0,
             ),
         ];
-        let scope = cx
-            .update(|_, cx| scoped_workspace_id(&params, |s| session_workspace_id(&before, s, cx)));
-        assert_eq!(scope.unwrap(), Some(1));
+        let workspace = cx.update(|_, cx| session_workspace_id(&before, session.as_str(), cx));
+        assert_eq!(workspace, Some(1));
 
         let after = vec![
             Workspace::restored_with_id(1, "a", Default::default(), vec![], 0),
@@ -653,87 +497,8 @@ mod tests {
                 0,
             ),
         ];
-        let scope = cx
-            .update(|_, cx| scoped_workspace_id(&params, |s| session_workspace_id(&after, s, cx)));
-        assert_eq!(scope.unwrap(), Some(2));
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn a_pane_write_stays_in_the_workspace_of_its_calling_pane() {
-        let caller = |session: &str| (session == "0a9e5266").then_some(7);
-        let scoped = serde_json::json!({ "scope_session": "0a9e5266" });
-        assert!(authorize_write_scope(&scoped, false, caller, 12, Some((7, "api"))).is_ok());
-
-        let refused = authorize_write_scope(&scoped, false, caller, 18, Some((9, "web")))
-            .expect_err("a write into another workspace is refused");
-        assert!(
-            refused.message.contains("workspace \"web\" (id 9)"),
-            "{}",
-            refused.message
-        );
-        assert!(
-            refused.message.contains("--scope all")
-                && refused.message.contains("ipc.orchestration")
-                && !refused.message.contains("PANEFLOW_IPC_"),
-            "{}",
-            refused.message
-        );
-
-        let widened = serde_json::json!({ "scope_session": "0a9e5266", "scope": "all" });
-        let ungranted = authorize_write_scope(&widened, false, caller, 18, Some((9, "web")))
-            .expect_err("scope all needs orchestration");
-        assert!(
-            ungranted.message.contains("ipc.orchestration")
-                && !ungranted.message.contains("PANEFLOW_IPC_"),
-            "{}",
-            ungranted.message
-        );
-        assert!(authorize_write_scope(&widened, true, caller, 18, Some((9, "web"))).is_ok());
-
-        let unknown = serde_json::json!({ "scope_session": "deadbeef" });
-        let refused = authorize_write_scope(&unknown, false, caller, 12, Some((7, "api")))
-            .expect_err("an unknown caller session is refused");
-        assert!(refused.message.contains("unknown caller session deadbeef"));
-
-        let outside = serde_json::json!({});
-        assert!(
-            authorize_write_scope(&outside, false, |_| None, 18, Some((9, "web"))).is_ok(),
-            "a caller outside every pane keeps the instance scope"
-        );
-        let bogus = serde_json::json!({ "scope": "galaxy" });
-        assert!(authorize_write_scope(&bogus, true, |_| None, 18, Some((9, "web"))).is_err());
-    }
-
-    #[test]
-    fn a_scope_session_resolves_to_the_workspace_that_holds_it_now() {
-        let params = serde_json::json!({ "scope_session": "0a9e5266", "workspace_id": 1 });
-        assert_eq!(
-            scoped_workspace_id(&params, |session| (session == "0a9e5266").then_some(7)).unwrap(),
-            Some(7),
-            "the live mapping wins over any workspace_id the caller sends"
-        );
-        let moved = serde_json::json!({ "scope_session": "0a9e5266" });
-        assert_eq!(
-            scoped_workspace_id(&moved, |_| Some(9)).unwrap(),
-            Some(9),
-            "each call re-derives the scope, so a moved tab follows its session"
-        );
-        assert!(scoped_workspace_id(&moved, |_| None).is_err());
-        assert!(
-            scoped_workspace_id(&serde_json::json!({ "scope_session": 3 }), |_| Some(1)).is_err()
-        );
-        assert!(
-            scoped_workspace_id(&serde_json::json!({ "scope_session": " " }), |_| Some(1)).is_err()
-        );
-        assert_eq!(
-            scoped_workspace_id(&serde_json::json!({ "workspace_id": 4 }), |_| None).unwrap(),
-            Some(4)
-        );
-        assert_eq!(
-            scoped_workspace_id(&serde_json::json!({}), |_| None).unwrap(),
-            None
-        );
+        let workspace = cx.update(|_, cx| session_workspace_id(&after, session.as_str(), cx));
+        assert_eq!(workspace, Some(2));
     }
 
     #[gpui::test]
@@ -783,42 +548,28 @@ mod tests {
     }
 
     #[test]
-    fn workspace_scope_uses_stable_id_not_positional_index() {
-        let surface = super::SurfaceMeta {
-            surface_id: 7,
-            name: "shell".to_string(),
-            workspace_id: Some(42),
+    fn a_name_is_looked_up_in_the_callers_workspace_then_in_every_other_one() {
+        let surface = |surface_id, name: &str, workspace_id| super::SurfaceMeta {
+            surface_id,
+            name: name.to_string(),
+            workspace_id: Some(workspace_id),
         };
-
-        assert!(super::surface_matches_workspace(&surface, Some(42)));
-        assert!(
-            !super::surface_matches_workspace(&surface, Some(0)),
-            "the positional index must never authorize a stable-id scope"
-        );
-        assert!(super::surface_matches_workspace(&surface, None));
-    }
-
-    #[test]
-    fn readable_surface_authorization_rejects_cross_workspace_targets() {
-        use super::ReadScopeSource::{CallingPane, RequestedWorkspace};
-        assert_eq!(
-            super::authorize_surface_workspace(7, Some(42), Some(42), CallingPane),
-            Ok(())
-        );
-        let error = super::authorize_surface_workspace(7, Some(42), Some(99), RequestedWorkspace)
-            .expect_err("cross-workspace read/search must fail");
-        assert_eq!(error.code, super::JsonRpcError::INVALID_PARAMS);
-        assert_eq!(error.message, "surface_id 7 not found in workspace_id 42");
-        let refused = super::authorize_surface_workspace(7, Some(42), Some(99), CallingPane)
-            .expect_err("a pane caller cannot read another workspace");
-        assert!(
-            refused
-                .message
-                .ends_with(&paneflow_api::policy::cross_workspace_read_hint()),
-            "{}",
-            refused.message
-        );
-        assert!(super::authorize_surface_workspace(7, None, Some(99), CallingPane).is_ok());
+        let surfaces = [
+            surface(1, "shell", 42),
+            surface(2, "shell", 43),
+            surface(3, "logs", 43),
+        ];
+        let found = |name, own| {
+            super::surfaces_named(&surfaces, name, own)
+                .iter()
+                .map(|surface| surface.surface_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("shell", Some(42)), [1]);
+        assert_eq!(found("logs", Some(42)), [3]);
+        assert_eq!(found("shell", None), [1, 2]);
+        assert_eq!(found("shell", Some(0)), [1, 2]);
+        assert!(found("missing", Some(42)).is_empty());
     }
 
     #[test]

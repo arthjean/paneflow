@@ -93,8 +93,6 @@ actions!(
         OpenCommandPalette,
         CloneRepository,
         InsertPath,
-        ForkConversation,
-        AcceptConversationNotice,
-        DismissConversationNotice
+        ForkConversation
     ]
 );

@@ -1150,7 +1150,6 @@ fn pin_remote_shortcuts_follow_the_active_server_across_switch_reload_and_reconn
         json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"scripting": true, "orchestration": true},
             "shortcuts": {
                 (pane): "close_pane",
                 (workspace): "close_workspace",

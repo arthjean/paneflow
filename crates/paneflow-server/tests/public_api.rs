@@ -439,10 +439,6 @@ fn client_follow_delivers_a_stream_as_control_events_and_a_dropped_link_resumes_
         .follow("session.output", json!({}))
         .expect_err("session.output cannot be followed on the control connection");
     assert_eq!(refused.code, "not_supported", "{refused}");
-    let refused = link
-        .follow("approval.follow", json!({}))
-        .expect_err("only the window follows approvals");
-    assert_eq!(refused.code, "refused", "{refused}");
     link.close();
 }
 

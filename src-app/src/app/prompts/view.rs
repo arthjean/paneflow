@@ -854,20 +854,20 @@ mod tests {
             .collect()
     }
 
-    fn grant_prompt() -> PromptSpec {
+    fn allow_or_deny_prompt() -> PromptSpec {
         serde_json::from_value(serde_json::json!({
             "kind": "pick",
-            "title": "Allow an agent in pane a0c439b1 to write in its own workspace for 2 min?",
-            "body": "Rights: write\nScope: workspace\nDuration: for 2 min",
+            "title": "Publish the release now?",
+            "body": "Tag: v1\nTarget: main",
             "items": [{"id": "allow", "title": "Allow"}, {"id": "deny", "title": "Deny"}],
         }))
         .unwrap()
     }
 
     #[test]
-    fn the_grant_prompt_exposes_allow_and_deny_as_options_a_press_answers() {
+    fn a_two_option_prompt_exposes_allow_and_deny_as_options_a_press_answers() {
         use gpui::accesskit::{Action, Role};
-        let spec = grant_prompt();
+        let spec = allow_or_deny_prompt();
         let rows = pick_rows(&spec, "");
         for selected in [0, 1] {
             let nodes = exposed_rows(&spec, "", selected, &[false, false]);
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(group.label(), Some(spec.title.as_str()));
         assert_eq!(
             group.description(),
-            Some("Rights: write\nScope: workspace\nDuration: for 2 min\nAsked by an agent in gsh")
+            Some("Tag: v1\nTarget: main\nAsked by an agent in gsh")
         );
         let list = exposed(&quick_pick::list_box("prompt-options", PROMPT_LIST_LABEL));
         assert_eq!(list.role(), Role::ListBox);

@@ -413,3 +413,38 @@ fn prefer_generated_titles_defaults_on_and_a_bad_value_is_named_and_ignored() {
     let config = parse_and_validate(json);
     assert!(config.terminal.unwrap().resolved_prefer_generated_titles());
 }
+
+#[test]
+fn a_config_that_still_carries_the_retired_permission_settings_keeps_every_other_setting() {
+    let mut retired: serde_json::Value = serde_json::json!({
+        "theme": "One Dark",
+        "default_shell": "/bin/zsh",
+        "agents": {"restore_conversations": false, "claude-code": {"grants": [{"rights": ["write"], "scope": "workspace"}]}},
+        "ai_unrestricted": true,
+        "ipc": {"scripting": false, "orchestration": "yes"},
+    });
+    let kept = serde_json::json!({"theme": "One Dark", "default_shell": "/bin/zsh"});
+    assert_eq!(
+        try_parse_and_validate(&retired.to_string()).unwrap(),
+        PaneFlowConfig {
+            agents: Some(AgentsConfig {
+                restore_conversations: Some(false),
+                profiles: [(
+                    "claude-code".to_string(),
+                    retired["agents"]["claude-code"].clone()
+                )]
+                .into(),
+                ..AgentsConfig::default()
+            }),
+            ..try_parse_and_validate(&kept.to_string()).unwrap()
+        }
+    );
+    for value in [serde_json::json!("broken"), serde_json::json!(null)] {
+        retired["ipc"] = value.clone();
+        retired["ai_unrestricted"] = value;
+        assert_eq!(
+            try_parse_and_validate(&retired.to_string()).unwrap().theme,
+            Some("One Dark".to_string())
+        );
+    }
+}

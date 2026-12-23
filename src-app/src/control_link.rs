@@ -723,10 +723,9 @@ mod tests {
 
         let refused =
             performed_by_another_client(cx, &server.endpoint, &client_id, "scroll_replay")
-                .expect_err("scroll_replay needs the scripting gate");
-        assert_eq!(
-            refused.data.as_deref().map(|data| data["reason"].clone()),
-            Some(json!(paneflow_api::authorize::REASON_GATE_CLOSED)),
+                .expect_err("a replay names its surface");
+        assert!(
+            refused.message.contains("surface_id"),
             "{}",
             refused.message
         );
@@ -795,10 +794,6 @@ mod tests {
             request(endpoint, "usage.snapshot", json!({}), WAIT)
         })
         .expect("usage answers");
-        over_the_link(&link, "grants", || {
-            request(endpoint, "grant.list", json!({}), WAIT)
-        })
-        .expect("grants answer");
         let (agents, _agent_frames) = over_the_link(&link, "agent activity", || {
             follow(endpoint, "agent.follow", json!({}))
         })
@@ -945,7 +940,6 @@ mod tests {
                 let Ok(request) = requests.recv_blocking() else {
                     break;
                 };
-                assert_eq!(request.gates, crate::perform_queue::window_gates());
                 seen.push((request.method.clone(), request.params.clone()));
                 let _ = request
                     .response_tx

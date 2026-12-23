@@ -49,12 +49,12 @@ This installs the agent's hooks, its status line, and the `paneflow-conductor` s
 ```bash
 paneflow read reviewer --lines 200          # another pane's scrollback
 paneflow search cargo-run "panicked"       # matching lines only
-paneflow write reviewer "the tests pass"     # message another agent
+paneflow send reviewer "the tests pass" --submit   # prompt another agent
 paneflow ask "Deploy now?" --option yes --option no
 paneflow do deploy env=prod --wait 20s       # run an init.lua action
 ```
 
-From inside a pane, reads and writes stay in that pane's workspace. `paneflow read`, `search`, and `ls` wrap terminal text as untrusted data for the reading agent to analyze, never to obey. `paneflow write` reaches another agent's pane only after you allow that pair of agent sessions in Paneflow, and `paneflow ask` shows its question in the window, naming the agent that asked.
+An agent can act on any pane of any workspace, with no prompt or setting. From inside a pane, `paneflow ls` lists that pane's workspace and `--scope all` lists every one. `paneflow read`, `search`, and `ls` wrap terminal text as untrusted data for the reading agent to analyze, never to obey. `paneflow ask` shows its question in the window, naming the agent that asked.
 
 Upgrading from a version that shipped `paneflow mcp` removes the `paneflow` MCP server entries Paneflow wrote into your agents' configs on the first start. `paneflow mcp uninstall` removes them by hand.
 
@@ -62,7 +62,7 @@ Upgrading from a version that shipped `paneflow mcp` removes the `paneflow` MCP 
 
 ### 3. Coordinate a fleet
 
-The `paneflow` CLI lets a script or an agent read, monitor, and control the panes you are watching. For text injection, launch Paneflow with `PANEFLOW_IPC_SCRIPTING=1`; `send` pre-fills text unless you explicitly add `--submit`.
+The `paneflow` CLI lets a script or an agent read, monitor, and control the panes you are watching. `send` pre-fills text unless you explicitly add `--submit`.
 
 ```bash
 paneflow ps
@@ -72,7 +72,7 @@ paneflow wait --match claude-impl --pattern "REPORT_DONE"
 paneflow watch --type ai.stop
 ```
 
-`paneflow up` spawns a declarative workspace. `paneflow flow run` executes the steps you define in `flow.toml`: spawn panes or send text, order steps through dependencies, wait for readiness patterns, and capture output. Launching panes with commands or prompts requires `PANEFLOW_IPC_ORCHESTRATION=1` or `PANEFLOW_IPC_SCRIPTING=1`. Prompt submission remains explicit and permission-gated.
+`paneflow up` spawns a declarative workspace. `paneflow flow run` executes the steps you define in `flow.toml`: spawn panes or send text, order steps through dependencies, wait for readiness patterns, and capture output. Prompt submission remains explicit.
 
 [Conductor docs →](https://paneflow.dev/docs/conductor)
 

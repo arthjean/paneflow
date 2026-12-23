@@ -117,29 +117,16 @@ impl PaneFlowApp {
     pub(crate) fn attention_items(&self, cx: &Context<Self>) -> Vec<AttentionItem> {
         let mut live_surfaces: HashSet<u64> = HashSet::new();
         let mut surface_workspaces: HashMap<u64, usize> = HashMap::new();
-        let mut session_surfaces = HashMap::new();
         for (ws_idx, ws) in self.workspaces.iter().enumerate() {
             for pane in ws.collect_panes() {
                 for t in pane.read(cx).terminals() {
                     let surface_id = t.read(cx).surface_id();
                     live_surfaces.insert(surface_id);
                     surface_workspaces.insert(surface_id, ws_idx);
-                    session_surfaces
-                        .insert(t.read(cx).terminal.session_id.clone(), (surface_id, ws_idx));
                 }
             }
         }
-        let mut items = Vec::new();
-        for pending in &self.write_approvals.pending {
-            let place = session_surfaces.get(&pending.target);
-            items.push(AttentionItem {
-                surface_id: place.map(|(surface_id, _)| *surface_id),
-                workspace_idx: place.map(|(_, ws_idx)| *ws_idx),
-                waiting_secs: pending.asked_at.elapsed().as_secs(),
-                errored: false,
-            });
-        }
-        items.extend(prompt_items(&self.prompts.pending, &surface_workspaces));
+        let mut items = prompt_items(&self.prompts.pending, &surface_workspaces);
         for (ws_idx, ws) in self.workspaces.iter().enumerate() {
             for session in ws.agent_sessions.values() {
                 if session.state != AgentState::WaitingForInput {

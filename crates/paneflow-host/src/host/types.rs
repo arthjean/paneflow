@@ -74,21 +74,10 @@ impl InheritedSandbox {
             folder: launch.sandbox_folder.clone(),
         })
     }
-
-    pub(super) fn is_as_wide_as(&self, other: &Self, home: &Path) -> bool {
-        let profile = other.profile.unix_scope || !self.profile.unix_scope;
-        profile
-            && self
-                .folder
-                .as_deref()
-                .zip(other.folder.as_deref())
-                .is_some_and(|(own, other)| crate::sandbox::folder_opens_all_of(home, own, other))
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct WriteTarget<'a> {
-    pub writer: &'a paneflow_api::Principal,
     pub session: &'a SessionId,
     pub generation: Option<SessionGeneration>,
 }
@@ -506,10 +495,6 @@ pub enum HostError {
     SurfaceTaken { surface: u64, session: SessionId },
     #[error("surface {0} is no longer a terminal of the layout")]
     SurfaceGone(u64),
-    #[error(
-        "this pane is sandboxed and cannot write to session {0}: that pane is not sandboxed, or its sandbox is wider. A sandboxed pane writes only to itself and to panes with the same or a stricter sandbox. To write there, type in that pane yourself"
-    )]
-    WiderSandbox(SessionId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -579,80 +564,6 @@ impl SessionRow {
             host_protocol_version: manifest.host_protocol_version,
             host_build_id: manifest.host_build_id,
             updated_at_ms: manifest.updated_at_ms,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sandbox_covers_only_an_equal_or_stricter_one() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let worktree = paneflow_home::worktrees_dir_in(&home)
-            .join("repository")
-            .join("branch");
-        std::fs::create_dir_all(&worktree).unwrap();
-        let root = std::fs::canonicalize(root.path()).unwrap();
-        let worktree = std::fs::canonicalize(worktree).unwrap();
-        let sandbox = |unix_scope, folder: Option<&Path>| InheritedSandbox {
-            profile: paneflow_config::schema::ProfileSandbox { unix_scope },
-            folder: folder.map(Path::to_path_buf),
-        };
-        let (project, inside) = (root.join("project"), root.join("project").join("inside"));
-        let sibling = root.join("project-two");
-        let cases = [
-            (
-                sandbox(false, Some(&project)),
-                sandbox(false, Some(&project)),
-                true,
-            ),
-            (
-                sandbox(false, Some(&project)),
-                sandbox(true, Some(&project)),
-                true,
-            ),
-            (
-                sandbox(false, Some(&project)),
-                sandbox(false, Some(&inside)),
-                true,
-            ),
-            (
-                sandbox(true, Some(&project)),
-                sandbox(false, Some(&project)),
-                false,
-            ),
-            (
-                sandbox(false, Some(&inside)),
-                sandbox(false, Some(&project)),
-                false,
-            ),
-            (
-                sandbox(false, Some(&project)),
-                sandbox(false, Some(&sibling)),
-                false,
-            ),
-            (sandbox(false, Some(&project)), sandbox(false, None), false),
-            (sandbox(false, None), sandbox(false, None), false),
-            (
-                sandbox(false, Some(&root)),
-                sandbox(false, Some(&worktree)),
-                false,
-            ),
-            (
-                sandbox(false, Some(&worktree)),
-                sandbox(false, Some(&worktree)),
-                true,
-            ),
-        ];
-        for (own, other, covered) in cases {
-            assert_eq!(
-                own.is_as_wide_as(&other, &home),
-                covered,
-                "{own:?} over {other:?}"
-            );
         }
     }
 }

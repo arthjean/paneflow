@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::NO_FALLBACK;
 use super::events::PublishedEvent;
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 const WORKER: Owner = Owner::Worker;
 
@@ -118,10 +118,6 @@ pub struct ApplyParams {
         description = "The client's next id when it applied the op; ids the op allocates are taken from the client's leases from here"
     )]
     pub ids_from: Option<u64>,
-    #[schemars(
-        description = "The session of the pane that requested this op; the worker records it as the spawner of the terminals the op creates. Only the attached window may send it"
-    )]
-    pub spawned_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -262,7 +258,6 @@ method! {
         summary: "Return the layout model the worker holds, with its revision and the worker's epoch.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ViewParams,
@@ -277,7 +272,6 @@ method! {
         summary: "Attach this connection as a layout client until it closes, and return the view, its revision and the worker's epoch.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: AttachParams,
@@ -292,7 +286,6 @@ method! {
         summary: "Grant this connection a contiguous block of 1,024 ids for the elements it creates; the worker never grants an id twice, across restarts included.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: LeaseParams,
@@ -304,10 +297,9 @@ method! {
 method! {
     Apply {
         name: "layout.apply",
-        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. A definition that sets a command, a prompt or an env needs the orchestration right or a layout grant. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
+        summary: "Apply layout ops to the server's model in order, all or none, and return the view revisions and assigned ids. API revision 2 adds detach_pane {pane}, place_detached_pane {pane, target, direction, edge}, and close_detached_pane {pane}. In each terminal the server starts for the request, it types the definition's command and submits it, then types the prompt without submitting it, once. From a sandboxed pane, only the ops that select, name, move, resize, detach, reopen or close what already exists run: surface.split, workspace.create and workspace.up open panes in its sandbox. A surface that names a session, a reused, moved, placed or reopened pane, and a later restart type nothing. The server starts the new terminals before it publishes the layout, so no client sees one of them without its session. If some do not start, the layout is kept and the others run: the call fails with data {reason, surface_ids, ids}, where surface_ids names the terminals that did not start and ids holds the assigned ids; they stay in the layout without a session, and their command and prompt are not typed. A failure without surface_ids changed nothing and leaves no terminal running. A missing id returns not_found, as does a close_detached_pane for a pane already placed. Other model refusals include zoomed, pane_limit, tab_limit, surface_limit, ids_exhausted, invalid, and detached. Ops that would remove a tab another connection holds with layout.hold_unsaved fail conflict with data {reason: unsaved, tab_ids, files}, and nothing changes.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::OrchestrationWhenSpawning,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
@@ -323,7 +315,6 @@ method! {
         summary: "Hand the worker a client's model after an outage. The worker takes it when its own revision is not greater than the revision it last acknowledged to the client, and otherwise returns its own view.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: AdoptParams,
@@ -338,7 +329,6 @@ method! {
         summary: "Start the terminal of a surface for the attached layout client that created it: the worker builds the launch from its configuration and the layout and creates the session under the id the client chose, which the client binds with bind_session. The surface must have no session or this one. Fails with -32070 and data {reason}: not_attached, not_found, invalid, host_unreachable or launch_failed with the host's message.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::OrchestrationWhenSpawning,
         audience: Audience::PaneflowOnly,
         reply: Reply::Ready,
         params: LaunchParams,
@@ -353,7 +343,6 @@ method! {
         summary: "Remove the records of ended sessions that no surface of the layout, no undo hold and no pending launch names, and with live, also stop the live sessions this host started that nothing holds. Only the Paneflow window, or a Paneflow worker connection attached with layout.attach, may call it; the window calls it after it restores, and the worker runs the host requests. Fails with -32070 and data {reason}: principal_refused for any other caller, not_attached for a worker connection that is not attached, or host_unreachable.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::PaneflowOnly,
         reply: Reply::Ready,
         params: SweepParams,
@@ -368,7 +357,6 @@ method! {
         summary: "Report the tabs whose files this window holds unsaved, replacing what this connection reported before; the report ends when the connection closes, drops or resumes, and a window that reconnects reports again. A caller without a connection of its own, such as a Lua script, fails refused with data {reason: no_connection}. While a connection holds a tab, a request from any other caller that would remove it, such as workspace.close or a layout.apply that closes or empties it, fails conflict with data {reason: unsaved, tab_ids, files}, and nothing changes. workspace.restore_layout keeps the tab, so it is never refused, and a session file rewritten outside the server is read again only once it keeps every held tab. With no window connected nothing is held, and a close proceeds.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::PaneflowOnly,
         reply: Reply::Ready,
         ordered: true,

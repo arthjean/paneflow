@@ -40,7 +40,6 @@ impl TestServer {
         };
         let worker = paneflow_serve::open_with(&host, paneflow_serve::Launching::default())
             .expect("the worker part opens");
-        host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         before_it_answers(&host);
         let handle = loop {

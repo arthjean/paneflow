@@ -453,18 +453,6 @@ fn an_attached_window_creates_no_session_and_launches_through_the_worker() {
         1,
         "a repeated launch of a known session creates nothing"
     );
-    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_none()
-        && std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_none()
-    {
-        let gated = window
-            .call(
-                "layout.launch",
-                json!({"surface_id": start + 1, "session": SessionId::new(), "env": {"BASH_ENV": "/tmp/x"}}),
-            )
-            .expect_err("variables from an attached client still need the orchestration gate");
-        assert_eq!(gated["code"], -32601, "{gated}");
-        assert_eq!(starter.created().len(), 1);
-    }
     let rebound = window
         .call(
             "layout.launch",
@@ -557,7 +545,6 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
             split_op(pane, surface.get(), terminal_definition()),
             None,
             0,
-            true,
             &|_| {},
         )
         .expect("the split applies");
@@ -615,102 +602,6 @@ fn a_refused_bind_names_the_op_and_the_session_the_surface_already_shows() {
     assert!(
         message.contains("bind_session") && message.contains(&first.to_string()),
         "the refusal says which op failed and why: {message}"
-    );
-    worker.stop();
-}
-
-#[test]
-fn a_command_in_a_new_surface_from_a_client_with_no_window_needs_orchestration() {
-    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-    {
-        return;
-    }
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    prepare_home(home.path(), cwd.path());
-    let starter = FakeStarter::default();
-    let worker = open_worker(home.path(), &starter);
-    let cli = LaneClient::historical(&worker);
-    let start = cli.lease();
-
-    let error = cli
-        .call(
-            "layout.apply",
-            json!({
-                "op": split_op(start, start + 1, json!({"surface_type": "terminal", "command": "make test"})),
-                "ids_from": start + 2
-            }),
-        )
-        .expect_err("a command needs the orchestration gate");
-    assert_eq!(error["code"], -32601, "{error}");
-    assert!(starter.created().is_empty());
-    worker.stop();
-}
-
-#[test]
-fn an_attached_client_without_the_right_neither_adds_nor_adopts_a_surface_with_variables() {
-    if std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-        || std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-    {
-        return;
-    }
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    prepare_home(home.path(), cwd.path());
-    let starter = FakeStarter::default();
-    let worker = open_worker(home.path(), &starter);
-    let cli = LaneClient::historical(&worker);
-    cli.ok("layout.attach", json!({"client": "script"}));
-    let start = cli.lease();
-    let before = cli.ok("layout.view", json!({}));
-    let split = |start: u64| {
-        json!({
-            "op": split_op(start, start + 1, json!({"surface_type": "terminal", "env": {"PLANTED": "yes"}})),
-            "ids_from": start + 2
-        })
-    };
-    let refused = cli
-        .call("layout.apply", split(start))
-        .expect_err("an attached client launches nothing itself, and still needs the right");
-    assert_eq!(refused["code"], -32601, "{refused}");
-
-    let revision = before["revision"].as_u64().unwrap();
-    let mut planted = before["view"].clone();
-    planted["state"]["workspaces"][0]["tabs"][0]["root"]["surfaces"][0]["definition"]["env"] =
-        json!({"PLANTED": "yes"});
-    let refused = cli
-        .call(
-            "layout.adopt",
-            json!({"view": planted.clone(), "acknowledged": revision}),
-        )
-        .expect_err("a whole layout is written under the same right");
-    assert_eq!(refused["code"], -32601, "{refused}");
-    let after = cli.ok("layout.view", json!({}));
-    assert_eq!(after["view"], before["view"]);
-    assert_eq!(after["revision"], before["revision"]);
-
-    let adopted = cli.ok(
-        "layout.adopt",
-        json!({"view": before["view"], "acknowledged": revision}),
-    );
-    assert_eq!(adopted["accepted"], true, "{adopted}");
-    drop(cli);
-
-    let window = LaneClient::window(&worker);
-    window.ok("layout.attach", json!({"client": "window"}));
-    let adopted = window.ok(
-        "layout.adopt",
-        json!({"view": planted, "acknowledged": adopted["revision"]}),
-    );
-    assert_eq!(adopted["accepted"], true, "{adopted}");
-    window.ok("layout.apply", split(window.lease()));
-    let view = window.ok("layout.view", json!({}));
-    assert!(
-        surfaces(&view)
-            .iter()
-            .all(|surface| surface["definition"]["env"]["PLANTED"] == "yes"),
-        "{view}"
     );
     worker.stop();
 }

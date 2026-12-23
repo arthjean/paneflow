@@ -159,18 +159,9 @@ fn unwrapped(text: &str) -> String {
     text.lines().map(str::trim_end).collect::<Vec<_>>().join("")
 }
 
-fn skipped_by_environment() -> bool {
-    std::env::var_os("PANEFLOW_IPC_SCRIPTING").is_some()
-        || std::env::var_os("PANEFLOW_IPC_ORCHESTRATION").is_some()
-}
-
 #[test]
-fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
-    if skipped_by_environment() {
-        return;
-    }
+fn a_pane_lists_its_own_workspace_and_reads_and_searches_every_other_one_through_the_cli() {
     let mut instance = Instance::open("{}");
-    let hint = paneflow_api::policy::cross_workspace_read_hint();
 
     let (code, listed) = instance.run_in_a_pane("paneflow ls | cat");
     assert_eq!(code, 0, "{listed}");
@@ -198,7 +189,7 @@ fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
     assert_eq!(code, 0, "{widened}");
     assert!(!widened.contains("untrusted_terminal_output"), "{widened}");
     assert!(widened.contains("alpha-pane"), "{widened}");
-    assert!(!widened.contains("beta-pane"), "{widened}");
+    assert!(widened.contains("beta-pane"), "{widened}");
 
     let beta = instance.beta.to_string();
     for (method, extra) in [
@@ -207,13 +198,16 @@ fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
     ] {
         let command =
             format!("paneflow api call {method} --args '{{\"session\": \"{beta}\"{extra}}}'");
-        let (code, refused) = instance.run_in_a_pane(&command);
-        assert_ne!(code, 0, "{method}: {refused}");
-        assert!(unwrapped(&refused).contains(&hint), "{method}: {refused}");
-        assert!(!refused.contains(FOREIGN_LINE), "{method}: {refused}");
+        let (code, read) = instance.run_in_a_pane(&command);
+        assert_eq!(code, 0, "{method}: {read}");
+        assert!(unwrapped(&read).contains(FOREIGN_LINE), "{method}: {read}");
     }
 
-    let (code, missed) = instance.run_in_a_pane("paneflow read beta-pane --raw");
+    let (code, found) = instance.run_in_a_pane("paneflow read beta-pane --raw");
+    assert_eq!(code, 0, "{found}");
+    assert!(found.contains(FOREIGN_LINE), "{found}");
+
+    let (code, missed) = instance.run_in_a_pane("paneflow read beta-pane --scope workspace --raw");
     assert_ne!(code, 0, "{missed}");
     assert!(unwrapped(&missed).contains("--scope all"), "{missed}");
     assert!(!missed.contains(FOREIGN_LINE), "{missed}");
@@ -250,9 +244,6 @@ fn a_pane_reads_lists_and_searches_only_its_own_workspace_through_the_cli() {
 
 #[test]
 fn a_pane_search_prints_one_fence_and_raw_prints_plain_lines() {
-    if skipped_by_environment() {
-        return;
-    }
     let mut instance = Instance::open("{}");
     let alpha = instance.alpha.to_string();
 
@@ -281,28 +272,6 @@ fn a_pane_search_prints_one_fence_and_raw_prints_plain_lines() {
             })),
         "{raw}"
     );
-
-    instance.stop();
-}
-
-#[test]
-fn a_pane_reads_another_workspace_with_scope_all_once_orchestration_is_open() {
-    if skipped_by_environment() {
-        return;
-    }
-    let mut instance = Instance::open(r#"{"ipc": {"orchestration": true}}"#);
-
-    let (code, scoped) = instance.run_in_a_pane("paneflow ls --raw");
-    assert_eq!(code, 0, "{scoped}");
-    assert!(!scoped.contains("beta-pane"), "{scoped}");
-
-    let (code, read) = instance.run_in_a_pane("paneflow read beta-pane --scope all --raw");
-    assert_eq!(code, 0, "{read}");
-    assert!(read.contains(FOREIGN_LINE), "{read}");
-
-    let (code, listed) = instance.run_in_a_pane("paneflow ls --scope all --raw");
-    assert_eq!(code, 0, "{listed}");
-    assert!(listed.contains("beta-pane"), "{listed}");
 
     instance.stop();
 }

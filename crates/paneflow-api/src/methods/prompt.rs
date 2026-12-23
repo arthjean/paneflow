@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::NO_FALLBACK;
 use crate::Principal;
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 const WORKER: Owner = Owner::Worker;
 
@@ -683,7 +683,6 @@ method! {
         summary: "Ask the user through every attached client that can show the prompt; the first answer wins. Returns {status: answered, answer} within wait_ms, {status: pending, id} when wait_ms passes first, or the reason it ended: cancelled, timeout, no_client, unsupported, busy, rate_limited (an agent asking more than 3 times in a burst or more than once a second after it) or failed with a detail.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: RequestParams,
@@ -701,7 +700,6 @@ method! {
         summary: "Keep waiting on a pending prompt by id, with the same outcomes as prompt.request. A pane waits only on a prompt it asked itself; any other id reads as unknown.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: WaitParams,
@@ -716,7 +714,6 @@ method! {
         summary: "Answer or cancel a pending prompt. The first reply wins and every follower receives ended; a later one is refused with -32060 and data {reason: not_pending}. An agent's prompt takes a reply only with its token, from outside every pane.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ReplyParams,
@@ -734,7 +731,6 @@ method! {
         summary: "Stream the prompts this client can show: a following header, a requested frame for each pending prompt oldest first, then requested frames (id, spec, origin, remaining time, token) and ended frames (id, reason), keepalive frames when quiet. A pane never receives an agent's prompt.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Stream,
         params: FollowParams,
@@ -813,7 +809,6 @@ method! {
         summary: "Ask the user, in the window, the question or the permission request a coding agent's hook received, when agent_prompts is paneflow in paneflow.json. Holds one 300 second deadline for the whole call and replies answered with the JSON the hook prints, or declined, after which the agent asks in its own terminal.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ResolveParams,

@@ -78,7 +78,6 @@ pub fn open_with(home: &Path, launching: Launching) -> Result<Server, WorkerErro
 
 pub fn install(host: &Arc<SessionHost>, launching: Launching) -> Result<Server, WorkerError> {
     let worker = paneflow_serve::open_with(host, launching)?;
-    assert!(host.share_grants(worker.grant_source()));
     assert!(host.serve_worker_lane(worker.control_lane()));
     Ok(Server::running(worker))
 }

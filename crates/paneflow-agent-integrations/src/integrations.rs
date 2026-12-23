@@ -2434,7 +2434,7 @@ mod tests {
             assert!(skill.contains(rule), "missing {rule:?}");
         }
         for verb in [
-            "paneflow write",
+            "paneflow send reviewer",
             "paneflow ask",
             "paneflow do deploy env=staging --wait 20s",
             "paneflow do --resume",

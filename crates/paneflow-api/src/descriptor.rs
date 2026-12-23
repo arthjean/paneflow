@@ -22,44 +22,6 @@ impl Owner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gate {
-    Open,
-    Scripting { refusal: &'static str },
-    OrchestrationWhenSpawning,
-}
-
-impl Gate {
-    pub const fn closed_refusal(self, gates: &crate::policy::Gates) -> Option<&'static str> {
-        match self {
-            Self::Scripting { refusal } if !gates.scripting => Some(refusal),
-            Self::Open | Self::Scripting { .. } | Self::OrchestrationWhenSpawning => None,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "none",
-            Self::Scripting { .. } => "scripting",
-            Self::OrchestrationWhenSpawning => "orchestration",
-        }
-    }
-
-    pub const fn note(self) -> Option<&'static str> {
-        match self {
-            Self::Open => None,
-            Self::Scripting { .. } => Some(
-                "Refused with -32601 unless ipc.scripting or ai_unrestricted is true in paneflow.json, or a write grant covers the calling pane.",
-            ),
-            Self::OrchestrationWhenSpawning => Some(
-                "A request that sets a command, a prompt or an env is refused with -32601 unless \
-                 ipc.orchestration, ipc.scripting or ai_unrestricted is true in paneflow.json, or a \
-                 spawn or layout grant covers the calling pane.",
-            ),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     Anyone,
     NotPane,
@@ -83,7 +45,6 @@ impl Audience {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeRule {
     Unscoped,
-    Workspace,
     WorkspaceUnlessAll,
 }
 
@@ -91,7 +52,6 @@ impl ScopeRule {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Unscoped => "none",
-            Self::Workspace => "workspace",
             Self::WorkspaceUnlessAll => "workspace_unless_all",
         }
     }
@@ -99,11 +59,8 @@ impl ScopeRule {
     pub const fn note(self) -> Option<&'static str> {
         match self {
             Self::Unscoped => None,
-            Self::Workspace => Some(
-                "A caller in a pane reaches only sessions of its own workspace unless orchestration is open for it.",
-            ),
             Self::WorkspaceUnlessAll => Some(
-                "A caller in a pane reaches only its own workspace unless it sends scope \"all\" with orchestration open for it.",
+                "For a caller in a pane, the listing or the name lookup starts in its own workspace; scope \"all\" covers every workspace.",
             ),
         }
     }
@@ -136,7 +93,6 @@ pub struct Spec {
     pub summary: &'static str,
     pub owner: Owner,
     pub fallback: Option<Owner>,
-    pub gate: Gate,
     pub audience: Audience,
     pub scope: ScopeRule,
     pub reply: Reply,
@@ -241,8 +197,6 @@ impl Descriptor {
             "summary": spec.summary,
             "owner": spec.owner.label(),
             "fallback": spec.fallback.map(Owner::label),
-            "gate": spec.gate.label(),
-            "gate_note": spec.gate.note(),
             "audience": spec.audience.label(),
             "scope": spec.scope.label(),
             "scope_note": spec.scope.note(),

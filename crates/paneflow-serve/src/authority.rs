@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use paneflow_api::authorize::{
-    refusal_data, scope_refusal_message, source_mismatch_message, unverified_message,
-};
+use paneflow_api::authorize::{refusal_data, source_mismatch_message, unverified_message};
 use paneflow_api::methods::config::InvokeContext;
 use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
-use paneflow_api::{Decision, Descriptor, Gates, Principal, Refusal};
+use paneflow_api::{Decision, Descriptor, Principal, Refusal};
 use paneflow_host::host::InheritedSandbox;
 use serde_json::Value;
 
-use crate::protocol::{ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
+use crate::protocol::ERR_INVALID_PARAMS;
 use crate::registry::ServeError;
 use crate::server::Worker;
 
@@ -20,33 +18,12 @@ const ACTING_PREFIX: &str = "acting:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Authority {
     pub(crate) principal: Principal,
-    pub(crate) gates: Gates,
-    pub(crate) switches: Gates,
     pub(crate) sandbox: Option<InheritedSandbox>,
 }
 
 impl Authority {
-    pub(crate) const fn may_spawn(&self) -> bool {
-        self.gates.orchestration
-    }
-
     pub(crate) fn refuse_in_sandbox(&self, what: &str) -> Result<(), ServeError> {
         refuse_from(self.sandbox.as_ref(), &self.principal, what)
-    }
-
-    pub(crate) const fn spawns_in_own_workspace_only(&self) -> bool {
-        self.gates.spawn_confined
-    }
-
-    pub(crate) const fn switch_open_for_variables(&self) -> bool {
-        self.switches.orchestration
-    }
-}
-
-fn switches_for(policy: &paneflow_api::Policy, principal: &Principal, gates: Gates) -> Gates {
-    match principal {
-        Principal::Window | Principal::Worker => policy.gates_for(&Principal::External),
-        _ => gates,
     }
 }
 
@@ -70,35 +47,54 @@ pub(crate) fn refusal_error(method: &str, principal: &Principal, refusal: Refusa
             message: unverified_message(method, principal),
             data,
         },
-        Refusal::GateClosed { refusal } => ServeError {
-            code: ERR_METHOD_NOT_FOUND,
-            message: refusal.to_string(),
-            data,
-        },
         Refusal::SourceMismatch => ServeError {
             code: ERR_INVALID_PARAMS,
             message: source_mismatch_message(method),
             data,
         },
-        Refusal::GrantsUnsynced => ServeError {
-            code: ERR_METHOD_NOT_FOUND,
-            message: paneflow_api::grants::GRANTS_UNSYNCED_MESSAGE.to_string(),
-            data,
-        },
-        Refusal::ScopeRefused => ServeError {
-            code: ERR_INVALID_PARAMS,
-            message: scope_refusal_message(method, "?", None),
-            data,
-        },
     }
 }
 
-pub const REFUSED_IN_SANDBOX: &[&str] = &[
-    "layout.apply",
-    "layout.adopt",
-    "usage.refresh",
-    "usage.import",
+pub const REFUSED_IN_SANDBOX: &[&str] = &["layout.adopt", "usage.refresh", "usage.import"];
+
+const OPS_THAT_LAUNCH_NOTHING: &[&str] = &[
+    "apply_preset",
+    "close_detached_pane",
+    "close_pane",
+    "close_surface",
+    "close_tab",
+    "close_workspace",
+    "detach_pane",
+    "equalize",
+    "focus_pane",
+    "move_pane",
+    "move_pane_to_new_tab",
+    "move_surface",
+    "move_tab",
+    "place_detached_pane",
+    "rename_surface",
+    "rename_tab",
+    "rename_workspace",
+    "reorder_tab",
+    "reorder_workspace",
+    "select_surface",
+    "select_tab",
+    "select_workspace",
+    "set_ratios",
+    "set_zoom",
+    "swap_panes",
+    "undo_close",
 ];
+
+impl Authority {
+    pub(crate) fn refuse_launching_op(&self, op: &Value) -> Result<(), ServeError> {
+        let name = op["op"].as_str().unwrap_or("?");
+        if OPS_THAT_LAUNCH_NOTHING.contains(&name) {
+            return Ok(());
+        }
+        self.refuse_in_sandbox(&format!("the layout op {name}"))
+    }
+}
 
 pub(crate) fn refuse_in_sandbox(
     worker: &Worker,
@@ -139,25 +135,12 @@ pub(crate) fn authorize_call(
     if REFUSED_IN_SANDBOX.contains(&descriptor.name()) {
         refuse_from(sandbox.as_ref(), principal, descriptor.name())?;
     }
-    let policy = worker.policy.current();
-    let (grants, generation) = worker.caller_grants(principal);
-    let view = paneflow_api::grants::GrantView {
-        grants: &grants,
-        now_ms: crate::state::now_ms(),
-        generation,
-        synced: true,
-    };
-    match paneflow_api::authorize_with(principal, descriptor, params, &policy, &view) {
+    match paneflow_api::authorize(principal, descriptor, params) {
         Decision::Refused { reason } => Err(refusal_error(descriptor.name(), principal, reason)),
-        Decision::Allowed { scope, gates } => {
-            if let Some(notice) = paneflow_api::policy::deprecation_notice(&policy, &gates) {
-                log::warn!("paneflow-serve: {notice}");
-            }
+        Decision::Allowed { scope } => {
             scope.bind(principal, params);
             Ok(Authority {
                 principal: principal.clone(),
-                gates,
-                switches: switches_for(&policy, principal, gates),
                 sandbox,
             })
         }

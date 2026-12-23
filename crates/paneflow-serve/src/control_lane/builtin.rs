@@ -189,8 +189,6 @@ mod tests {
                 "fork_conversation",
                 "check_for_updates",
                 "clone_repository",
-                "accept_conversation_notice",
-                "dismiss_conversation_notice",
             ])
         {
             assert!(destination(action).is_some(), "{action}");

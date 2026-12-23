@@ -11,7 +11,6 @@ mod events_conformance;
 mod layout_authority;
 mod legacy_mcp_upgrade;
 mod pane_authorization;
-mod pane_grants;
 mod prompt_conformance;
 mod prompt_tokens;
 mod sandbox_inheritance;

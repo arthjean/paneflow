@@ -25,6 +25,7 @@ pub const DATA_CHUNK_RAW_BYTES: usize = 32 * 1024;
 
 const _: () = assert!(DATA_CHUNK_RAW_BYTES * 4 / 3 + 1024 <= MAX_CONTROL_FRAME_BYTES);
 
+pub const METHOD_TRUST_FOLDER: &str = "sandbox.trust_folder";
 pub const ERR_PARSE: i64 = -32700;
 pub const ERR_INVALID_REQUEST: i64 = -32600;
 pub const ERR_METHOD_NOT_FOUND: i64 = -32601;
@@ -42,7 +43,6 @@ pub const ERR_FRAME_TOO_LARGE: i64 = -32026;
 pub const ERR_SPAWN_FAILED: i64 = -32027;
 pub const ERR_DEADLINE: i64 = -32028;
 pub const ERR_SESSION_LIVE: i64 = -32029;
-pub const ERR_ENGINE_REQUIRED: i64 = -32031;
 pub const ERR_LAUNCH_PENDING: i64 = -32032;
 pub const ERR_OWNERSHIP_UNRESOLVED: i64 = -32033;
 pub const ERR_SHUTTING_DOWN: i64 = -32034;

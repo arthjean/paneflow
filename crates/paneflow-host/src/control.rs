@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
-use paneflow_api::Principal;
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
     fence_search_matches, fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback,
@@ -53,7 +52,6 @@ pub const CONTROLLER_ONLY_METHODS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlError {
     Params(String),
-    Disabled(String),
     NoController(&'static str),
     Host(HostError),
 }
@@ -62,14 +60,6 @@ impl From<HostError> for ControlError {
     fn from(error: HostError) -> Self {
         Self::Host(error)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ControlPermissions {
-    pub scripting: bool,
-    pub orchestration: bool,
-    pub reach: bool,
-    pub fenced_reads: bool,
 }
 
 #[derive(Debug, Default)]
@@ -239,140 +229,8 @@ pub(crate) fn output_generation(host: &SessionHost, session: &SessionId) -> Opti
     }
 }
 
-pub const SCOPE_ALL: &str = "all";
-
-const SCOPE_WORKSPACE: &str = "workspace";
-
-fn string_is_nonempty(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|text| !text.is_empty())
-}
-
-pub fn create_requires_orchestration(params: &Value) -> bool {
-    string_is_nonempty(params.get("command"))
-        || string_is_nonempty(params.get("prompt"))
-        || string_is_nonempty(params.get("shell"))
-        || params
-            .get("args")
-            .and_then(Value::as_array)
-            .is_some_and(|args| !args.is_empty())
-        || params
-            .get("env")
-            .and_then(Value::as_object)
-            .is_some_and(|env| env.values().any(Value::is_string))
-}
-
-fn create_gate(params: &Value, permissions: ControlPermissions) -> Result<(), ControlError> {
-    if create_requires_orchestration(params) {
-        if permissions.orchestration {
-            return Ok(());
-        }
-        return Err(ControlError::Disabled(
-            "session.create orchestration disabled; set PANEFLOW_IPC_ORCHESTRATION=1 or \
-             PANEFLOW_IPC_SCRIPTING=1 to launch a command, prompt, or env"
-                .to_string(),
-        ));
-    }
-    if permissions.scripting {
-        return Ok(());
-    }
-    Err(ControlError::Disabled(
-        "session.create disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable".to_string(),
-    ))
-}
-
-fn input_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
-    if permissions.scripting {
-        return Ok(());
-    }
-    Err(ControlError::Disabled(
-        "session.input disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable".to_string(),
-    ))
-}
-
-pub fn authorize_session_write(
-    host: &SessionHost,
-    caller: &Principal,
-    permissions: ControlPermissions,
-    method: &str,
-    params: &Value,
-) -> Result<(), ControlError> {
-    match method {
-        "session.input" => {
-            input_gate(permissions)?;
-            match params
-                .get("session")
-                .and_then(Value::as_str)
-                .map(SessionId::parse)
-            {
-                Some(Ok(target)) => {
-                    authorize_write_scope(host, caller, params, permissions, &target)
-                }
-                _ => Ok(()),
-            }
-        }
-        "session.create" => create_gate(params, permissions),
-        _ => Ok(()),
-    }
-}
-
 pub fn control_input_audit(client: &str, session: &SessionId, bytes: u64) -> String {
     format!("control client {client} wrote {bytes} bytes to session {session}")
-}
-
-fn caller_scope(host: &SessionHost, params: &Value) -> Result<Option<ReadScope>, ControlError> {
-    read_scope(host, params).map_err(|_| {
-        let caller = params
-            .get("scope_session")
-            .map(|raw| raw.as_str().map_or_else(|| raw.to_string(), str::to_string))
-            .unwrap_or_default();
-        ControlError::Params(format!(
-            "unknown caller session {caller}: this instance does not host it, so the write is refused"
-        ))
-    })
-}
-
-pub fn authorize_write_scope(
-    host: &SessionHost,
-    caller: &Principal,
-    params: &Value,
-    permissions: ControlPermissions,
-    target: &SessionId,
-) -> Result<(), ControlError> {
-    host.refuse_write_to_wider_sandbox(caller, target)?;
-    match params.get("scope").map(Value::as_str) {
-        None | Some(Some(SCOPE_WORKSPACE)) => {}
-        Some(Some(SCOPE_ALL)) => {
-            if permissions.reach {
-                return Ok(());
-            }
-            return Err(ControlError::Disabled(format!(
-                "scope all needs orchestration; {} to write across workspaces",
-                paneflow_api::policy::OPEN_ORCHESTRATION
-            )));
-        }
-        Some(_) => {
-            return Err(ControlError::Params(
-                "'scope' must be \"workspace\" or \"all\"".to_string(),
-            ));
-        }
-    }
-    let Some(scope) = caller_scope(host, params)? else {
-        return Ok(());
-    };
-    let workspace = host.inspect(target)?.manifest.workspace;
-    if scope.admits(target, &workspace) {
-        return Ok(());
-    }
-    let place = workspace.map_or_else(
-        || "no workspace".to_string(),
-        |workspace| format!("workspace {workspace}"),
-    );
-    Err(ControlError::Params(format!(
-        "session {target} belongs to {place}, outside the workspace of the calling pane; {}",
-        paneflow_api::policy::cross_workspace_hint()
-    )))
 }
 
 fn submit_after_echo(
@@ -439,25 +297,6 @@ pub(crate) fn deliver_text(
         submit_mode,
         terminal_bracketed_paste,
     })
-}
-
-pub fn send_text_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
-    if permissions.scripting {
-        return Ok(());
-    }
-    Err(ControlError::Disabled(
-        "surface.send_text disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable".to_string(),
-    ))
-}
-
-pub fn send_keystroke_gate(permissions: ControlPermissions) -> Result<(), ControlError> {
-    if permissions.scripting {
-        return Ok(());
-    }
-    Err(ControlError::Disabled(
-        "surface.send_keystroke disabled; set PANEFLOW_IPC_SCRIPTING=1 or enable ai_unrestricted to use"
-            .to_string(),
-    ))
 }
 
 fn param_usize(params: &Value, key: &str) -> Option<usize> {
@@ -527,29 +366,9 @@ fn read_scope(host: &SessionHost, params: &Value) -> Result<Option<ReadScope>, C
         })
 }
 
-fn authorize_scoped_session(
-    host: &SessionHost,
-    scope: Option<&ReadScope>,
-    session: &SessionId,
-) -> Result<(), ControlError> {
-    let Some(scope) = scope else {
-        return Ok(());
-    };
-    if scope.admits(session, &host.inspect(session)?.manifest.workspace) {
-        Ok(())
-    } else {
-        Err(ControlError::Params(format!(
-            "session {session} is outside the workspace of the calling pane; {}",
-            paneflow_api::policy::cross_workspace_read_hint()
-        )))
-    }
-}
-
 pub fn dispatch(
     host: &SessionHost,
-    caller: &Principal,
     aliases: &mut ConnectionAliases,
-    permissions: ControlPermissions,
     method: &str,
     params: &Value,
     now_ms: u64,
@@ -562,30 +381,20 @@ pub fn dispatch(
     if !CONTROL_METHODS.contains(&method) {
         return None;
     }
-    Some(answer(
-        host,
-        caller,
-        aliases,
-        permissions,
-        method,
-        params,
-        now_ms,
-    ))
+    Some(answer(host, aliases, method, params, now_ms))
 }
 
 fn answer(
     host: &SessionHost,
-    caller: &Principal,
     aliases: &mut ConnectionAliases,
-    permissions: ControlPermissions,
     method: &str,
     params: &Value,
     now_ms: u64,
 ) -> Result<Value, ControlError> {
     match method {
         "system.capabilities" => Ok(json!({
-            "scripting": permissions.scripting,
-            "orchestration": permissions.orchestration,
+            "scripting": true,
+            "orchestration": true,
             "controller": false,
             "host": host.identity(),
         })),
@@ -618,9 +427,7 @@ fn answer(
             Ok(result)
         }
         "surface.read" => {
-            let scope = read_scope(host, params)?;
             let session = resolve_session(aliases, params)?;
-            authorize_scoped_session(host, scope.as_ref(), &session)?;
             let lines = param_usize(params, "lines")
                 .map(|lines| lines.clamp(1, MAX_READ_LINES))
                 .unwrap_or(DEFAULT_READ_LINES);
@@ -636,7 +443,7 @@ fn answer(
             let fenced = params
                 .get("fenced")
                 .and_then(Value::as_bool)
-                .unwrap_or(permissions.fenced_reads);
+                .unwrap_or_else(|| host.fenced_reads());
             let header =
                 fenced.then(|| format!("source=\"session:{session}\" total_lines=\"{total}\""));
             let page = fit_read_to_ipc_frame(text, returned, eof, header.as_deref());
@@ -667,16 +474,14 @@ fn answer(
                     "pattern exceeds {MAX_SEARCH_PATTERN_BYTES} bytes"
                 )));
             }
-            let scope = read_scope(host, params)?;
             let session = resolve_session(aliases, params)?;
-            authorize_scoped_session(host, scope.as_ref(), &session)?;
             let max_matches = param_usize(params, "max_matches")
                 .map(|max| max.clamp(1, MAX_SEARCH_MATCHES))
                 .unwrap_or(DEFAULT_SEARCH_MATCHES);
             let fenced = params
                 .get("fenced")
                 .and_then(Value::as_bool)
-                .unwrap_or(permissions.fenced_reads);
+                .unwrap_or_else(|| host.fenced_reads());
             let full = host.text(&session)?.text;
             let (matches, capped) = search_text(&full, pattern, max_matches);
             let (matches, clipped, text) = if fenced {
@@ -739,9 +544,16 @@ fn answer(
                 .collect();
             Ok(json!({"agents": agents}))
         }
-        "pane.write" => crate::agent_write::pane_write(host, caller, permissions, params, now_ms),
+        "pane.write" => {
+            let sent = answer(host, aliases, "surface.send_text", params, now_ms)?;
+            Ok(json!({
+                "status": "written",
+                "bytes": sent["length"],
+                "submitted": sent["submitted"],
+                "submit_mode": sent["submit_mode"],
+            }))
+        }
         "surface.send_keystroke" => {
-            send_keystroke_gate(permissions)?;
             let keystroke = params
                 .get("keystroke")
                 .and_then(Value::as_str)
@@ -754,7 +566,6 @@ fn answer(
             }
             let input = crate::keystroke::parse(keystroke).map_err(ControlError::Params)?;
             let session = resolve_session(aliases, params)?;
-            authorize_write_scope(host, caller, params, permissions, &session)?;
             let generation = Some(host.inspect(&session)?.manifest.generation);
             let bytes = host.encode_key(&session, generation, input)?;
             if bytes.is_empty() {
@@ -769,7 +580,6 @@ fn answer(
                 )));
             }
             let target = WriteTarget {
-                writer: caller,
                 session: &session,
                 generation,
             };
@@ -777,7 +587,6 @@ fn answer(
             Ok(json!({"sent": true}))
         }
         "surface.send_text" => {
-            send_text_gate(permissions)?;
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
             let submit = params
                 .get("submit")
@@ -793,7 +602,6 @@ fn answer(
                 ));
             }
             let session = resolve_session(aliases, params)?;
-            authorize_write_scope(host, caller, params, permissions, &session)?;
             let summary = host.inspect(&session)?;
             let generation = Some(summary.manifest.generation);
             let agent_tool = agent_target_tool(&summary);
@@ -805,7 +613,6 @@ fn answer(
             let delivered = deliver_text(
                 host,
                 WriteTarget {
-                    writer: caller,
                     session: &session,
                     generation,
                 },
@@ -1123,26 +930,5 @@ mod tests {
             );
             assert_eq!(value["hooked"], hooked, "{tool}");
         }
-    }
-
-    #[test]
-    fn permissions_default_closed_until_an_operator_opens_them() {
-        let closed = ControlPermissions {
-            scripting: false,
-            orchestration: false,
-            reach: false,
-            fenced_reads: true,
-        };
-        let error = send_text_gate(closed).unwrap_err();
-        assert!(
-            matches!(error, ControlError::Disabled(ref message) if message.contains("PANEFLOW_IPC_SCRIPTING"))
-        );
-        assert_eq!(
-            send_text_gate(ControlPermissions {
-                scripting: true,
-                ..closed
-            }),
-            Ok(())
-        );
     }
 }

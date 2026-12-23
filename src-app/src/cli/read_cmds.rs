@@ -66,7 +66,6 @@ pub fn read(
     if options.raw {
         params["fenced"] = json!(false);
     }
-    add_read_scope(&mut params, options.reach);
     let result = super::reject_legacy_error(
         client
             .call("surface.read", params)
@@ -109,7 +108,6 @@ pub fn search(
     if options.raw {
         params["fenced"] = json!(false);
     }
-    add_read_scope(&mut params, options.reach);
     let result = super::reject_legacy_error(
         client
             .call("surface.search", params)
@@ -151,12 +149,6 @@ fn match_lines(result: &Value) -> String {
         .join("\n")
 }
 
-fn add_read_scope(params: &mut Value, reach: Reach) {
-    if reach == Reach::All {
-        params["scope"] = json!("all");
-    }
-}
-
 fn listed_panes(client: &impl IpcTransport, reach: Reach) -> Result<Value, CliError> {
     let listed = super::reject_legacy_error(
         client
@@ -164,7 +156,7 @@ fn listed_panes(client: &impl IpcTransport, reach: Reach) -> Result<Value, CliEr
             .map_err(CliError::runtime)?,
     )?;
     Ok(match reach {
-        Reach::Workspace => active_workspace_listing(listed),
+        Reach::OwnWorkspaceFirst | Reach::Workspace => active_workspace_listing(listed),
         Reach::All => listed,
     })
 }
@@ -382,15 +374,6 @@ mod tests {
             search_output(&older, SearchFormat::Default).expect("printed"),
             serde_json::to_string_pretty(&older).expect("json")
         );
-    }
-
-    #[test]
-    fn a_widened_read_carries_scope_all_and_a_plain_read_does_not() {
-        let mut params = json!({});
-        add_read_scope(&mut params, Reach::Workspace);
-        assert!(params.get("scope").is_none());
-        add_read_scope(&mut params, Reach::All);
-        assert_eq!(params["scope"], "all");
     }
 
     #[test]

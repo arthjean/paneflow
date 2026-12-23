@@ -2,7 +2,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use gpui::Context;
 use paneflow_api::methods::host::PERFORM_ACTIONS;
-use paneflow_api::{Descriptor, Gate, Gates, Method, Reply, Spec};
+use paneflow_api::{Descriptor, Method, Reply, Spec};
 use serde_json::Value;
 
 use super::{IpcReply, JsonRpcError};
@@ -46,11 +46,6 @@ fn decode<P: serde::de::DeserializeOwned>(raw: &Value) -> Result<P, JsonRpcError
         .map_err(|error| JsonRpcError::invalid_params(format!("invalid params: {error}")))
 }
 
-pub(crate) fn gate_refusal(gate: Gate, gates: Gates) -> Option<JsonRpcError> {
-    gate.closed_refusal(&gates)
-        .map(JsonRpcError::method_not_enabled)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryError {
     Undeclared(&'static str),
@@ -62,7 +57,6 @@ pub(crate) enum RegistryError {
     },
     Unserved(&'static str),
     NotPerformed(&'static str),
-    GatedOffTheAppThread(&'static str),
 }
 
 fn queued_methods() -> impl Iterator<Item = &'static str> {
@@ -149,10 +143,6 @@ impl RegistryBuilder {
             if !queued_methods().any(|queued| queued == name) {
                 return Err(RegistryError::NotPerformed(name));
             }
-            let gate_is_checked = matches!(entry.serve, Serve::App(_));
-            if !gate_is_checked && entry.spec().gate != Gate::Open {
-                return Err(RegistryError::GatedOffTheAppThread(name));
-            }
             if entry.spec().reply != registered {
                 return Err(RegistryError::WrongReply {
                     method: name,
@@ -192,7 +182,6 @@ impl Registry {
         app: &mut PaneFlowApp,
         method: &str,
         params: &Value,
-        gates: Gates,
         cx: &mut Context<PaneFlowApp>,
     ) -> IpcReply {
         let Some(entry) = self.get(method) else {
@@ -203,16 +192,8 @@ impl Registry {
         if let Err(error) = entry.validate(params) {
             return IpcReply::Ready(error.into_value());
         }
-        if let Some(refusal) = gate_refusal(entry.spec().gate, gates) {
-            return IpcReply::Ready(refusal.into_value());
-        }
         match &entry.serve {
-            Serve::App(handler) => {
-                let outer = std::mem::replace(&mut app.ipc_gates, gates);
-                let reply = handler(app, params, cx);
-                app.ipc_gates = outer;
-                reply
-            }
+            Serve::App(handler) => handler(app, params, cx),
             Serve::Inline(answer) => IpcReply::Ready(answer(params)),
         }
     }
@@ -231,9 +212,7 @@ pub(crate) fn registry() -> &'static Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(debug_assertions)]
-    use paneflow_api::methods::debug;
-    use paneflow_api::methods::{config, surface, system};
+    use paneflow_api::methods::{config, system};
 
     #[test]
     fn the_window_serves_exactly_the_methods_its_perform_actions_queue() {
@@ -292,32 +271,6 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
-    #[test]
-    fn a_gated_method_served_where_no_gate_is_read_is_refused() {
-        let error = Registry::builder()
-            .inline::<debug::ScrollReplay>(|_| Value::Null)
-            .build()
-            .err()
-            .expect("an inline answer is given without reading the scripting gate");
-        assert_eq!(
-            error,
-            RegistryError::GatedOffTheAppThread("debug.scroll_replay")
-        );
-    }
-
-    #[test]
-    fn every_method_a_release_window_serves_is_open() {
-        let released = registry()
-            .method_names()
-            .into_iter()
-            .filter(|method| !method.starts_with(paneflow_api::methods::DEBUG_ONLY_PREFIX));
-        for method in released {
-            let entry = registry().get(method).expect("a served method");
-            assert_eq!(entry.spec().gate, Gate::Open, "{method}");
-        }
-    }
-
     #[test]
     fn a_method_registered_twice_is_refused() {
         let error = Registry::builder()
@@ -351,21 +304,6 @@ mod tests {
             entry
                 .validate(&serde_json::json!({"lines": 50, "from_a_newer_client": true}))
                 .is_ok()
-        );
-    }
-
-    #[test]
-    fn the_scripting_gate_refusal_comes_from_the_declaration() {
-        let spec = surface::SendText::SPEC;
-        let Gate::Scripting { refusal } = spec.gate else {
-            panic!("surface.send_text is scripting gated");
-        };
-        let error = gate_refusal(spec.gate, Gates::CLOSED).expect("closed gate");
-        assert_eq!(error.code, -32601);
-        assert_eq!(error.message, refusal);
-        assert!(
-            gate_refusal(spec.gate, Gates::OPEN).is_none(),
-            "an open gate"
         );
     }
 }

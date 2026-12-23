@@ -111,7 +111,12 @@ impl SandboxPlan {
     }
 
     fn writable_from(&self, folder: &Path) -> PathBuf {
-        opened_folder(&self.home, folder, OPENS_WHOLE_WORKTREES)
+        let writable = if cfg!(target_os = "linux") {
+            workdir::worktree_holding(&self.home, folder)
+        } else {
+            None
+        };
+        writable.unwrap_or_else(|| folder.to_path_buf())
     }
 
     pub(crate) fn keep_git_actions_out_of(
@@ -178,29 +183,6 @@ impl SandboxPlan {
             String::from(platform_mechanism())
         }
     }
-}
-
-const OPENS_WHOLE_WORKTREES: bool = cfg!(target_os = "linux");
-
-fn opened_folder(home: &Path, folder: &Path, whole_worktrees: bool) -> PathBuf {
-    whole_worktrees
-        .then(|| workdir::worktree_holding(home, folder))
-        .flatten()
-        .unwrap_or_else(|| folder.to_path_buf())
-}
-
-pub(crate) fn folder_opens_all_of(home: &Path, own: &Path, other: &Path) -> bool {
-    one_opens_all_of_another(home, own, other, OPENS_WHOLE_WORKTREES)
-}
-
-fn one_opens_all_of_another(home: &Path, own: &Path, other: &Path, whole_worktrees: bool) -> bool {
-    own == other
-        || (opened_folder(home, other, whole_worktrees).starts_with(opened_folder(
-            home,
-            own,
-            whole_worktrees,
-        )) && (workdir::worktree_holding(home, other).is_none()
-            || workdir::worktree_holding(home, own).is_some()))
 }
 
 #[cfg(windows)]
@@ -366,30 +348,6 @@ impl ExecArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn panes_of_one_worktree_reach_each_other_only_where_the_sandbox_opens_it_whole() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let worktrees = paneflow_home::worktrees_dir_in(&home).join("app");
-        for folder in ["w/src", "w/docs", "v/src"] {
-            std::fs::create_dir_all(worktrees.join(folder)).unwrap();
-        }
-        let at = |folder: &str| std::fs::canonicalize(worktrees.join(folder)).unwrap();
-        let (whole, src, docs) = (at("w"), at("w/src"), at("w/docs"));
-        let (elsewhere, every) = (at("v/src"), at(""));
-        let covers = |own: &Path, other: &Path, whole_worktrees| {
-            one_opens_all_of_another(&home, own, other, whole_worktrees)
-        };
-        for whole_worktrees in [true, false] {
-            assert!(covers(&src, &src, whole_worktrees));
-            assert!(covers(&whole, &src, whole_worktrees));
-            assert_eq!(covers(&src, &docs, whole_worktrees), whole_worktrees);
-            assert_eq!(covers(&src, &whole, whole_worktrees), whole_worktrees);
-            assert!(!covers(&src, &elsewhere, whole_worktrees));
-            assert!(!covers(&every, &src, whole_worktrees));
-        }
-    }
 
     #[test]
     fn the_exec_arguments_survive_a_round_trip() {

@@ -274,10 +274,7 @@ fn dismiss(home: &Path, shown: &Value) {
 }
 
 fn instance() -> pane::Instance {
-    let instance = pane::Instance::start(
-        &json!({"shell_integration": false, "ipc": {"scripting": false, "orchestration": false}}),
-        Some(INIT_LUA),
-    );
+    let instance = pane::Instance::start(&json!({"shell_integration": false}), Some(INIT_LUA));
     loaded(instance.home());
     instance
 }

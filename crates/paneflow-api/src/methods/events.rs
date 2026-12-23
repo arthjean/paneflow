@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::NO_FALLBACK;
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 pub const LAYOUT_EVENT_TYPES: &[&str] = &[
     "workspace.created",
@@ -128,7 +128,6 @@ method! {
         summary: "Stream the worker's numbered event log: a following header, then every event with consecutive seq values, keepalive frames when quiet, and an end frame when the worker closes the stream. A since that left the ring, or an epoch from another worker start, is refused with -32040 and data {reason: evicted, seq, epoch}.",
         owner: Owner::Worker,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Stream,
         params: FollowParams,

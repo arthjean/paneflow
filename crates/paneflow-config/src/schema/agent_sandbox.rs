@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn a_profile_opts_into_the_paneflow_sandbox_with_or_without_the_unix_scope() {
         let parsed = config(
-            r#"{"agents": {"claude": {"sandbox": "paneflow"}, "codex": {"sandbox": "paneflow", "sandbox_unix_scope": true}, "pi": {"grants": []}}}"#,
+            r#"{"agents": {"claude": {"sandbox": "paneflow"}, "codex": {"sandbox": "paneflow", "sandbox_unix_scope": true}, "pi": {}}}"#,
         )
         .agent_sandbox_profiles_on("linux");
         assert_eq!(

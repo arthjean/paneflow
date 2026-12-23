@@ -38,13 +38,8 @@ struct Host {
 }
 
 impl Host {
-    fn start(config: Value) -> Self {
+    fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join("paneflow.json"),
-            serde_json::to_vec(&config).unwrap(),
-        )
-        .unwrap();
         let endpoint = endpoint_in(home.path());
         let host = SessionHost::open(
             home.path(),
@@ -148,10 +143,6 @@ fn line(screen: &str, prefix: &str) -> Option<String> {
     Some(rest[..end].trim().to_string())
 }
 
-fn closed_gates() -> Value {
-    json!({"ipc": {"scripting": false, "orchestration": false}})
-}
-
 fn live(host: &Host, session: &SessionId) -> bool {
     host.client(&ClientHello::control("authorization-probe"))
         .inspect(session)
@@ -159,24 +150,8 @@ fn live(host: &Host, session: &SessionId) -> bool {
 }
 
 #[test]
-fn a_pane_that_claims_an_engine_cannot_decide_a_write_approval() {
-    let host = Host::start(closed_gates());
-    let (_, screen) = host.call_from_pane(
-        &WorkspaceId::new(),
-        "engine",
-        "approval.decide",
-        json!({"id": 1, "decision": "allow"}),
-    );
-    assert_eq!(
-        line(&screen, "call reason=").as_deref(),
-        Some("principal_refused"),
-        "{screen}"
-    );
-}
-
-#[test]
 fn a_pane_that_claims_an_engine_cannot_trust_a_folder() {
-    let host = Host::start(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let host = Host::start();
     let (_, screen) = host.call_from_pane(
         &WorkspaceId::new(),
         "engine",
@@ -191,86 +166,27 @@ fn a_pane_that_claims_an_engine_cannot_trust_a_folder() {
 }
 
 #[test]
-fn a_pane_that_claims_an_engine_is_refused_input_as_a_control_client_is() {
-    let host = Host::start(closed_gates());
+fn a_pane_stops_a_session_of_any_workspace() {
+    let host = Host::start();
     let workspace = WorkspaceId::new();
-    let target = host.idle(&workspace);
-    let (_, screen) = host.call_from_pane(
-        &workspace,
-        "engine",
-        "session.input",
-        json!({"session": target.as_str(), "data": "eA=="}),
-    );
-    assert_eq!(
-        line(&screen, "call code=").as_deref(),
-        Some("-32601"),
-        "{screen}"
-    );
-    assert_eq!(
-        line(&screen, "call error=").as_deref(),
-        Some("session.input disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable"),
-        "{screen}"
-    );
-}
-
-#[test]
-fn a_pane_writing_as_another_source_session_is_refused_as_a_source_mismatch() {
-    let host = Host::start(json!({"ipc": {"scripting": true}}));
-    let workspace = WorkspaceId::new();
-    let target = host.idle(&workspace);
-    let other = host.idle(&workspace);
-    let (_, screen) = host.call_from_pane(
-        &workspace,
-        "control",
-        "pane.write",
-        json!({"source_session": other.as_str(), "session": target.as_str(), "text": "hi"}),
-    );
-    assert_eq!(
-        line(&screen, "call reason=").as_deref(),
-        Some("source_mismatch"),
-        "{screen}"
-    );
-}
-
-#[test]
-fn a_pane_stops_a_session_of_its_workspace_and_is_refused_one_of_another() {
-    let host = Host::start(closed_gates());
-    let workspace = WorkspaceId::new();
-    let elsewhere = WorkspaceId::new();
-    let foreign = host.idle(&elsewhere);
+    let foreign = host.idle(&WorkspaceId::new());
     let (_, screen) = host.call_from_pane(
         &workspace,
         "control",
         "session.stop",
         json!({"session": foreign.as_str()}),
     );
-    assert_eq!(
-        line(&screen, "call reason=").as_deref(),
-        Some("scope_refused"),
-        "{screen}"
-    );
-    let message = line(&screen, "call error=").unwrap_or_default();
-    assert!(message.contains(elsewhere.as_str()), "{screen}");
-    assert!(live(&host, &foreign), "the foreign session still runs");
-
-    let neighbour = host.idle(&workspace);
-    let (_, screen) = host.call_from_pane(
-        &workspace,
-        "control",
-        "session.stop",
-        json!({"session": neighbour.as_str()}),
-    );
     assert!(line(&screen, "call ok=").is_some(), "{screen}");
     let deadline = Instant::now() + Duration::from_secs(30);
-    while live(&host, &neighbour) {
-        assert!(Instant::now() < deadline, "the neighbour never stopped");
+    while live(&host, &foreign) {
+        assert!(Instant::now() < deadline, "the session never stopped");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 #[test]
 fn a_pane_cannot_shut_the_host_down() {
-    let host = Host::start(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let host = Host::start();
     let (_, screen) = host.call_from_pane(
         &WorkspaceId::new(),
         "engine",
@@ -291,7 +207,7 @@ fn a_pane_cannot_shut_the_host_down() {
 
 #[test]
 fn the_window_and_the_worker_reach_any_workspace_as_before() {
-    let host = Host::start(closed_gates());
+    let host = Host::start();
     let target = host.idle(&WorkspaceId::new());
     let mut worker = HostClient::in_process(
         Arc::clone(&host.host),
@@ -311,35 +227,8 @@ fn the_window_and_the_worker_reach_any_workspace_as_before() {
 }
 
 #[test]
-fn a_claimed_scope_session_confines_a_session_write_to_the_claimed_workspace() {
-    let host = Host::start(closed_gates());
-    let here = WorkspaceId::new();
-    let caller = host.idle(&here);
-    let foreign = host.idle(&WorkspaceId::new());
-    let mut worker = host.client(&ClientHello::control("paneflow-cli"));
-    let refused = worker
-        .call(
-            "session.stop",
-            json!({"session": foreign.as_str(), "scope_session": caller.as_str()}),
-        )
-        .unwrap_err();
-    let paneflow_host::HostClientError::Rpc { data, .. } = refused else {
-        panic!("an RPC refusal: {refused}");
-    };
-    assert_eq!(data.unwrap()["reason"], "scope_refused");
-    assert!(live(&host, &foreign));
-    let neighbour = host.idle(&here);
-    worker
-        .call(
-            "session.stop",
-            json!({"session": neighbour.as_str(), "scope_session": caller.as_str()}),
-        )
-        .unwrap();
-}
-
-#[test]
-fn a_pane_cannot_move_a_foreign_session_into_its_workspace_nor_resize_it() {
-    let host = Host::start(closed_gates());
+fn a_pane_cannot_move_a_foreign_session_into_its_workspace() {
+    let host = Host::start();
     let workspace = WorkspaceId::new();
     let elsewhere = WorkspaceId::new();
     let foreign = host.idle(&elsewhere);
@@ -359,18 +248,6 @@ fn a_pane_cannot_move_a_foreign_session_into_its_workspace_nor_resize_it() {
         .inspect(&foreign)
         .unwrap();
     assert_eq!(summary.manifest.workspace.as_ref(), Some(&elsewhere));
-
-    let (_, screen) = host.call_from_pane(
-        &workspace,
-        "control",
-        "session.resize",
-        json!({"session": foreign.as_str(), "cols": 10, "rows": 5}),
-    );
-    assert_eq!(
-        line(&screen, "call reason=").as_deref(),
-        Some("scope_refused"),
-        "{screen}"
-    );
 }
 
 fn answering_window(endpoint: &Path) -> (String, std::thread::JoinHandle<Value>) {
@@ -409,7 +286,7 @@ fn answering_window(endpoint: &Path) -> (String, std::thread::JoinHandle<Value>)
 
 #[test]
 fn a_pane_finds_the_window_through_client_list_and_reads_its_counters() {
-    let host = Host::start(closed_gates());
+    let host = Host::start();
     let (window, answering) = answering_window(&host.endpoint);
     let args = [
         "call",

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{NO_FALLBACK, NoParams, WINDOW};
-use crate::descriptor::{Audience, Gate, Owner, Reply};
+use crate::descriptor::{Audience, Owner, Reply};
 
 const WORKER: Owner = Owner::Worker;
 
@@ -32,8 +32,6 @@ pub const ACTION_REPLY_DEADLINE: std::time::Duration = std::time::Duration::from
     2 * super::prompt::MAX_TIMEOUT_SECS + SLOW_REPLY_DEADLINE.as_secs(),
 );
 
-const GRANT_REQUEST: &str = "grant.request";
-
 fn creates_a_worktree(method: &str, params: &Value) -> bool {
     let asks_for_one = |request: &Value| request.get("worktree").is_some_and(|it| !it.is_null());
     match method {
@@ -53,7 +51,7 @@ pub fn reply_deadline(
 ) -> std::time::Duration {
     if method == ACTION_INVOKE {
         ACTION_REPLY_DEADLINE
-    } else if method == super::prompt::AGENT_PROMPT_RESOLVE || method == GRANT_REQUEST {
+    } else if method == super::prompt::AGENT_PROMPT_RESOLVE {
         std::time::Duration::from_secs(
             super::prompt::AGENT_PROMPT_DEADLINE_SECS + SLOW_REPLY_DEADLINE.as_secs(),
         )
@@ -313,7 +311,6 @@ method! {
         summary: "Read the state of init.lua: its path, whether it was found, when it loaded, what it declared and its load problems.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -340,7 +337,6 @@ method! {
         summary: "Load init.lua again now and return the status; a failed load keeps the previous configuration active.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -366,7 +362,6 @@ method! {
         summary: "List the actions init.lua declared, with their titles, argument schemas and sources.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -389,7 +384,6 @@ method! {
         summary: "Run an action of init.lua with arguments and return what it returned. Arguments are checked against its schema first; a run is stopped after 30 seconds. With wait_ms, a run still going past it answers {status: running, run_id} for action.wait. With ctx.origin agent, only an action declared with agents = true runs.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         ordered: true,
@@ -405,7 +399,6 @@ method! {
         summary: "Keep waiting on an action run that action.invoke returned as {status: running, run_id}: the run's result with status done, the same running status, or the action's error.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: WaitRunParams,
@@ -434,7 +427,6 @@ method! {
         summary: "List the active shortcuts after applying init.lua and paneflow.json.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -452,7 +444,6 @@ method! {
         summary: "List the key bindings init.lua declared and the keys it unbound, for the window to apply.",
         owner: WORKER,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: NoParams,
@@ -470,7 +461,6 @@ method! {
         summary: "List the window's built-in actions: the names key bindings and client.dispatch_action accept.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         params: NoParams,
@@ -485,7 +475,6 @@ method! {
         summary: "Dispatch a built-in action in the window that started the run. Only that window can act on its current focus or use its clipboard. To name a target explicitly, use methods such as surface.send_text or session.stop.",
         owner: WINDOW,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::WindowOnly,
         reply: Reply::Async,
         ordered: true,

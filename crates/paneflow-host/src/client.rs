@@ -844,15 +844,6 @@ impl HostClient {
             .map_err(StreamOpenError::from)?;
         Ok(TerminalStream::read(stream, timeout)?)
     }
-
-    pub fn decide_approval(&mut self, id: u64, allow: bool) -> Result<(), HostClientError> {
-        let decision = if allow { "allow" } else { "deny" };
-        self.call(
-            crate::agent_write::METHOD_APPROVAL_DECIDE,
-            json!({"id": id, "decision": decision}),
-        )
-        .map(|_| ())
-    }
 }
 
 fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, HostClientError> {

@@ -236,10 +236,6 @@ impl ControlLane {
 }
 
 impl WorkerLane for ControlLane {
-    fn agent_projections(&self) -> Option<Vec<Value>> {
-        Some(self.worker.upgrade()?.lock_state().snapshot())
-    }
-
     fn save_layout(&self) -> Result<(), String> {
         self.worker()
             .map_err(|error| error.message)?
@@ -264,13 +260,6 @@ impl WorkerLane for ControlLane {
         };
         self.run_binding(&worker, caller, (workspace, surface), revision, binding)
             .map_err(LaneError::of_action)
-    }
-
-    fn terminals_share_workspace(&self, source: &str, target: &str) -> Option<bool> {
-        self.worker
-            .upgrade()?
-            .layout
-            .terminals_share_workspace(source, target)
     }
 
     fn surface_session(
@@ -406,14 +395,8 @@ mod tests {
 
     const DECISION_TABLE: &str = include_str!("../../paneflow-api/tests/decision_table.txt");
 
-    const AUTHORIZATION_REASONS: &[&str] = &[
-        "principal_refused",
-        "unverified_caller",
-        "gate_closed",
-        "scope_refused",
-        "source_mismatch",
-        "grants_unsynced",
-    ];
+    const AUTHORIZATION_REASONS: &[&str] =
+        &["principal_refused", "unverified_caller", "source_mismatch"];
 
     fn start_calling_pane(host: &paneflow_host::SessionHost, cwd: &std::path::Path) -> Principal {
         let workspace = paneflow_config::schema::WorkspaceId::new();
@@ -581,13 +564,7 @@ mod tests {
 
     #[test]
     fn every_worker_case_of_the_decision_table_decides_the_same_on_api_control() {
-        if std::env::var_os(paneflow_api::policy::SCRIPTING_ENV).is_some()
-            || std::env::var_os(paneflow_api::policy::ORCHESTRATION_ENV).is_some()
-        {
-            return;
-        }
         let home = tempfile::tempdir().expect("a temporary home");
-        let config = home.path().join("paneflow.json");
         let running = crate::test_host::open_worker(home.path(), Default::default());
         let host = Arc::clone(running.worker().core.host());
         let cwd = tempfile::tempdir().expect("a temporary directory");
@@ -602,19 +579,20 @@ mod tests {
             .collect();
         rows.sort_by_key(|fields| fields[0] == "worker.shutdown");
         let mut checked = 0;
-        for (column, body) in [
-            (3, r#"{"ipc": {}}"#),
-            (4, r#"{"ipc": {"scripting": true}}"#),
-        ] {
-            std::fs::write(&config, body).expect("the config is written");
+        for claimed in [true, false] {
             for fields in &rows {
                 let (method, kind) = (fields[0], fields[2]);
-                if method == "worker.shutdown" && column == 3 {
+                if method == "worker.shutdown" && claimed {
                     continue;
                 }
                 let principal = table_principal(kind, &calling_pane);
-                let client_id = format!("{kind}-{column}");
-                let mut params = json!({"scope_session": "s-claimed"});
+                let client_id = format!("{kind}-{claimed}");
+                let mut params = if claimed {
+                    json!({"scope_session": "s-claimed"})
+                } else {
+                    json!({})
+                };
+                let column = if claimed { 3 } else { 4 };
                 if ["surface.split", "workspace.create"].contains(&method) {
                     params["cwd"] = json!(cwd.path());
                 }
@@ -635,7 +613,7 @@ mod tests {
                 assert_eq!(
                     decided(&answer),
                     expected,
-                    "{method} as {kind} under {body}: {answer:?}"
+                    "{method} as {kind} with a claim {claimed}: {answer:?}"
                 );
                 checked += 1;
             }

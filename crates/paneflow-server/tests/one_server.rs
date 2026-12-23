@@ -285,7 +285,7 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
     std::fs::write(
         home.join("paneflow.json"),
         json!({
-            "default_shell": shell, "shell_integration": false, "ipc": {"orchestration": true, "scripting": true},
+            "default_shell": shell, "shell_integration": false,
             "terminal": {"program_resume": {"accept_elevated": true}}
         })
         .to_string(),
@@ -401,7 +401,6 @@ fn a_layout_launch_creates_its_terminal_without_the_server_connecting_to_itself(
         serde_json::to_vec(&json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"orchestration": true},
         }))
         .unwrap(),
     )
@@ -626,7 +625,7 @@ fn a_caller_in_a_pane_is_the_pane_principal_on_api_control_even_when_it_claims_t
         home.path().join("paneflow.json"),
         serde_json::to_vec(&json!({
             "shell_integration": false,
-            "ipc": {"orchestration": true, "scripting": true},
+
         }))
         .unwrap(),
     )
@@ -751,7 +750,7 @@ fn with_no_window_open_the_server_answers_every_read_from_its_own_state() {
         serde_json::to_vec(&json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"orchestration": true, "scripting": true},
+
         }))
         .unwrap(),
     )
@@ -844,14 +843,11 @@ fn with_no_window_open_the_server_answers_every_read_from_its_own_state() {
     stop_server(server);
 }
 
-fn server_with_a_terminal(scripting: bool) -> (tempfile::TempDir, Server, String) {
-    server_with_a_terminal_and_init(scripting, None)
+fn server_with_a_terminal() -> (tempfile::TempDir, Server, String) {
+    server_with_a_terminal_and_init(None)
 }
 
-fn server_with_a_terminal_and_init(
-    scripting: bool,
-    init_lua: Option<&str>,
-) -> (tempfile::TempDir, Server, String) {
+fn server_with_a_terminal_and_init(init_lua: Option<&str>) -> (tempfile::TempDir, Server, String) {
     let home = tempfile::tempdir().expect("a home");
     if let Some(source) = init_lua {
         std::fs::write(paneflow_home::init_lua_path_in(home.path()), source).unwrap();
@@ -862,7 +858,6 @@ fn server_with_a_terminal_and_init(
         serde_json::to_vec(&json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ipc": {"orchestration": true, "scripting": scripting},
         }))
         .unwrap(),
     )
@@ -900,7 +895,7 @@ fn server_with_a_terminal_and_init(
 
 #[test]
 fn with_no_window_open_the_server_writes_text_and_keystrokes_to_the_pty() {
-    let (home, server, session) = server_with_a_terminal(true);
+    let (home, server, session) = server_with_a_terminal();
     let mut lane = control(home.path());
     let mut call = |method: &str, params: serde_json::Value| {
         let reply = lane.call(method, params).expect("a reply");
@@ -933,36 +928,6 @@ fn with_no_window_open_the_server_writes_text_and_keystrokes_to_the_pty() {
             "the keystroke never reached the shell: {text}"
         );
         std::thread::sleep(Duration::from_millis(100));
-    }
-    stop_server(server);
-}
-
-#[test]
-fn with_the_scripting_grant_off_an_outside_caller_cannot_send_text_or_keystrokes() {
-    let (home, server, session) = server_with_a_terminal(false);
-    let mut lane = control(home.path());
-    for (method, params) in [
-        (
-            "surface.event",
-            json!({
-                "workspace_id": 1, "surface_id": 1,
-                "event": {"type": "paste", "payload": {"text": "pf-refused"}}
-            }),
-        ),
-        (
-            "surface.send_text",
-            json!({"session": session, "text": "echo pf-refused"}),
-        ),
-        (
-            "surface.send_keystroke",
-            json!({"session": session, "keystroke": "y"}),
-        ),
-    ] {
-        let reply = lane.call(method, params).expect("a reply");
-        assert_eq!(
-            reply["error"]["data"]["reason"], "gate_closed",
-            "{method}: {reply}"
-        );
     }
     stop_server(server);
 }
@@ -1008,8 +973,8 @@ fn init_loaded(link: &mut Control) {
 }
 
 #[test]
-fn a_lua_run_writes_with_window_authority_only_when_the_genuine_window_starts_it() {
-    let (home, server, session) = server_with_a_terminal_and_init(false, Some(GESTURE_ACTIONS));
+fn a_lua_run_types_for_any_caller_and_performs_only_in_the_window_that_started_it() {
+    let (home, server, session) = server_with_a_terminal_and_init(Some(GESTURE_ACTIONS));
     let mut window = app_link(home.path());
     let whoami = window
         .call("system.whoami", json!({}))
@@ -1028,20 +993,13 @@ fn a_lua_run_writes_with_window_authority_only_when_the_genuine_window_starts_it
         let claimed = outside
             .call(
                 "action.invoke",
-                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-forged-{origin}")},
+                json!({"name": "type_it", "args": {"surface_id": surface, "text": format!("echo pf-outside-{origin}")},
                        "ctx": {"origin": origin, "grant": "g-123"}}),
             )
             .expect("action.invoke answers");
         for write in ["text", "keystroke"] {
             let attempt = &claimed["payload"]["result"][write];
-            assert_eq!(attempt["done"], false, "{origin} {write}: {claimed}");
-            assert!(
-                attempt["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("disabled"),
-                "{origin} {write}: {claimed}"
-            );
+            assert_eq!(attempt["done"], true, "{origin} {write}: {claimed}");
         }
         let replayed = outside
             .call(
@@ -1095,7 +1053,10 @@ fn a_lua_run_writes_with_window_authority_only_when_the_genuine_window_starts_it
         );
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(!text.contains("pf-forged"), "an outside run wrote: {text}");
+    assert!(
+        text.contains("pf-outside"),
+        "an outside run never wrote: {text}"
+    );
     window.set_timeout(Duration::from_millis(500));
     let quiet_until = Instant::now() + Duration::from_secs(2);
     while let (true, Ok(event)) = (Instant::now() < quiet_until, window.event()) {
@@ -1151,8 +1112,7 @@ struct DeferredRig {
 
 impl DeferredRig {
     fn start() -> Self {
-        let (home, server, session) =
-            server_with_a_terminal_and_init(false, Some(DEFERRED_ACTIONS));
+        let (home, server, session) = server_with_a_terminal_and_init(Some(DEFERRED_ACTIONS));
         let mut window = app_link(home.path());
         init_loaded(&mut window);
         let listed = window
@@ -1229,17 +1189,6 @@ fn invoke_deferred(link: &mut Control, surface: u64, name: &str, text: &str) -> 
     .expect("action.invoke answers")
 }
 
-fn refused_by_the_gate(outcome: &serde_json::Value) {
-    assert_eq!(outcome["payload"]["result"]["done"], false, "{outcome}");
-    assert!(
-        outcome["payload"]["result"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("disabled"),
-        "{outcome}"
-    );
-}
-
 fn written_by_the_window_after(rig: &mut DeferredRig, refused: &str) {
     let written = rig.invoke_from_window("defer_write", "echo pf-deferred-window");
     assert_eq!(written["payload"]["result"]["done"], true, "{written}");
@@ -1248,11 +1197,11 @@ fn written_by_the_window_after(rig: &mut DeferredRig, refused: &str) {
 }
 
 #[test]
-fn a_deferred_write_of_a_run_an_outside_caller_started_is_refused() {
+fn a_deferred_write_of_a_run_an_outside_caller_started_still_writes() {
     let mut rig = DeferredRig::start();
     let deferred = rig.invoke_from_outside("defer_write", "echo pf-deferred-outside");
-    refused_by_the_gate(&deferred);
-    written_by_the_window_after(&mut rig, "pf-deferred-outside");
+    assert_eq!(deferred["payload"]["result"]["done"], true, "{deferred}");
+    rig.text_once_written("pf-deferred-outside");
     rig.stop();
 }
 
@@ -1275,23 +1224,22 @@ fn a_deferred_write_that_fires_after_its_run_ended_does_not_write() {
 }
 
 #[test]
-fn an_init_timer_no_run_started_writes_only_as_an_outside_caller_would() {
+fn an_init_timer_no_run_started_writes_as_any_local_program_does() {
     let mut rig = DeferredRig::start();
     let handed = rig.invoke_from_window("hand_to_init_timer", "echo pf-deferred-init");
     assert_eq!(handed["payload"]["result"]["started"], true, "{handed}");
     let booted = rig.outcome_of("init_timer_outcome");
-    refused_by_the_gate(&booted);
-    written_by_the_window_after(&mut rig, "pf-deferred-init");
+    assert_eq!(booted["payload"]["result"]["done"], true, "{booted}");
+    rig.text_once_written("pf-deferred-init");
     rig.stop();
 }
 
-fn scripting_home() -> tempfile::TempDir {
+fn plain_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().expect("a home");
     std::fs::write(
         home.path().join("paneflow.json"),
         serde_json::to_vec(&json!({
             "shell_integration": false,
-            "ipc": {"orchestration": false, "scripting": true},
         }))
         .unwrap(),
     )
@@ -1334,7 +1282,7 @@ fn answering_window(
 
 #[test]
 fn a_replay_its_client_perform_cannot_wait_for_is_refused_before_it_reaches_the_window() {
-    let home = scripting_home();
+    let home = plain_home();
     let server = start_server(home.path());
     worker_identity(home.path());
     let window = control_within(home.path(), PATIENCE);
@@ -1387,8 +1335,8 @@ fn a_replay_its_client_perform_cannot_wait_for_is_refused_before_it_reaches_the_
 }
 
 #[test]
-fn a_pane_whose_session_has_no_workspace_asks_the_window_for_its_own_surface_only() {
-    let home = scripting_home();
+fn a_window_action_a_pane_asks_for_reaches_the_window_and_a_read_names_the_pane() {
+    let home = plain_home();
     let server = start_server(home.path());
     worker_identity(home.path());
     let endpoint = paneflow_home::host_endpoint_path(home.path());
@@ -1433,19 +1381,14 @@ fn a_pane_whose_session_has_no_workspace_asks_the_window_for_its_own_surface_onl
         .into_iter()
         .map(|row| row.session.to_string())
         .collect();
-    for perform in &asked {
+    for perform in asked
+        .iter()
+        .filter(|perform| perform["action"] == "surface_read")
+    {
         let scope = perform["args"]["scope_session"]
             .as_str()
             .unwrap_or_default();
         assert!(sessions.iter().any(|session| session == scope), "{perform}");
-    }
-    for pair in asked.chunks(2) {
-        assert_eq!(pair[0]["args"]["scope_session_only"], true, "{}", pair[0]);
-        assert!(
-            pair[1]["args"].get("scope_session_only").is_none(),
-            "{}",
-            pair[1]
-        );
     }
     stop_server(server);
 }
@@ -1674,8 +1617,7 @@ fn with_no_window_open_a_team_pane_drives_tmux_through_the_server() {
         serde_json::to_vec(&json!({
             "default_shell": shell,
             "shell_integration": false,
-            "ai_unrestricted": true,
-            "ipc": {"orchestration": true, "scripting": true},
+
         }))
         .unwrap(),
     )

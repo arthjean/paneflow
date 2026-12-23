@@ -755,41 +755,10 @@
       "description": "When true, the built-in 'Claude Code' tab-bar button launches the CLI with --permission-mode bypassPermissions, disabling all permission prompts. Per Anthropic's docs this mode offers no protection against prompt injection - opt in only on machines where that risk is acceptable.",
       "default": false
     },
-    "ai_unrestricted": {
-      "type": ["boolean", "null"],
-      "description": "Opens both IPC gates, ipc.scripting and ipc.orchestration, for every caller. Null/false (default) leaves each gate to its ipc key. Re-evaluated per call, so turning it off revokes the access with no residual grant.",
-      "default": false
-    },
     "ai_injection_fence": {
       "type": ["boolean", "null"],
-      "description": "Anti-injection fence on the surface.read CLI/IPC path, independent of ai_unrestricted. Null/true (default) wraps returned terminal text in an <untrusted_terminal_output> marker so a malicious peer pane cannot hijack a conductor reading it. False returns raw text (an assumed risk). Stays ON by default even in free-access mode because the fence protects the AI, it does not bridle it.",
+      "description": "Anti-injection fence on the surface.read CLI/IPC path. Null/true (default) wraps returned terminal text in an <untrusted_terminal_output> marker so a malicious peer pane cannot hijack a conductor reading it. False returns raw text (an assumed risk).",
       "default": true
-    },
-    "ipc": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "description": "IPC write gates. Each applies to the next request after the file is saved. A malformed section is logged and closes both gates.",
-      "additionalProperties": true,
-      "properties": {
-        "scripting": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Opens text and keystroke writes (surface.send_text, surface.send_keystroke, session.input) and implies ipc.orchestration.",
-          "default": false
-        },
-        "orchestration": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Lets a request launch a command, a prompt or environment variables, and lets --scope all reach every workspace.",
-          "default": false
-        }
-      }
     },
     "on_quit": {
       "type": ["string", "null"],

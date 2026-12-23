@@ -7,9 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use paneflow_host::protocol::ClientHello;
-use paneflow_host::{
-    CreateSession, HostClient, HostClientError, HostLifetime, ProcessIdentity, bootstrap,
-};
+use paneflow_host::{HostClient, HostLifetime, ProcessIdentity, bootstrap};
 use serde_json::json;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
@@ -65,11 +63,6 @@ impl DetachedHost {
     fn start() -> Self {
         allow_breakaway_like_the_desktop_does();
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join("paneflow.json"),
-            json!({"ipc": {"scripting": false, "orchestration": false}}).to_string(),
-        )
-        .unwrap();
         let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
         let adoption = bootstrap::ensure_host_running_for(
             home.path(),
@@ -179,33 +172,10 @@ fn a_process_outside_every_pane_that_is_not_paneflow_is_external_whatever_its_he
 }
 
 #[test]
-fn a_foreign_process_that_claims_an_engine_cannot_decide_approvals_type_or_stop_the_host() {
+fn a_foreign_process_that_claims_an_engine_cannot_trust_a_folder_or_stop_the_host() {
     let host = DetachedHost::start();
     let endpoint = endpoint_arg(&host.endpoint);
-    let manifest = host
-        .spawner()
-        .create(&CreateSession {
-            shell: Some(fixture_executable().display().to_string()),
-            args: vec!["idle".to_string()],
-            cwd: Some(std::env::temp_dir().display().to_string()),
-            cols: Some(100),
-            rows: Some(30),
-            ..CreateSession::default()
-        })
-        .unwrap()
-        .manifest;
-    let session = manifest.session;
     for (claim, method, params) in [
-        (
-            "engine",
-            "approval.decide",
-            json!({"id": 1, "decision": "allow"}),
-        ),
-        (
-            "desktop",
-            "approval.decide",
-            json!({"id": 1, "decision": "allow"}),
-        ),
         (
             "engine",
             "sandbox.trust_folder",
@@ -234,71 +204,6 @@ fn a_foreign_process_that_claims_an_engine_cannot_decide_approvals_type_or_stop_
             value_of(&lines, "call reason="),
             Some("principal_refused"),
             "{method} from a {claim} hello: {lines:?}"
-        );
-    }
-    let typed = json!({
-        "session": session.as_str(),
-        "generation": manifest.generation,
-        "data": paneflow_host::protocol::encode_data(b"echo pf-foreign-typed\r"),
-    });
-    let lines = fixture_lines(
-        &[
-            "call",
-            "host",
-            &endpoint,
-            "engine",
-            "session.input",
-            &typed.to_string(),
-        ],
-        "call done",
-    );
-    assert!(
-        value_of(&lines, "call error=").is_some(),
-        "session.input with the scripting gate closed: {lines:?}"
-    );
-    let mut spawner = host.spawner();
-    assert!(
-        !spawner
-            .text(&session)
-            .unwrap()
-            .text
-            .contains("pf-foreign-typed"),
-        "the refused input never reached the pane"
-    );
-    assert!(host.process.is_provably_live(), "the host still serves");
-}
-
-#[test]
-fn no_caller_can_hand_the_host_a_grant_set_of_its_own() {
-    let host = DetachedHost::start();
-    let endpoint = endpoint_arg(&host.endpoint);
-    let set = json!({"revision": u64::MAX, "grants": []});
-    let refused = host.spawner().call("host.grants.set", set.clone());
-    assert_eq!(
-        refused.as_ref().err().and_then(HostClientError::code),
-        Some(paneflow_host::protocol::ERR_METHOD_NOT_FOUND),
-        "the window that started the server: {refused:?}"
-    );
-    for claim in ["engine", "worker"] {
-        let lines = fixture_lines(
-            &[
-                "call",
-                "host",
-                &endpoint,
-                claim,
-                "host.grants.set",
-                &set.to_string(),
-            ],
-            "call done",
-        );
-        assert_eq!(
-            value_of(&lines, "call code="),
-            Some(
-                paneflow_host::protocol::ERR_METHOD_NOT_FOUND
-                    .to_string()
-                    .as_str()
-            ),
-            "a {claim} hello: {lines:?}"
         );
     }
     assert!(host.process.is_provably_live(), "the host still serves");

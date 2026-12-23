@@ -987,7 +987,11 @@ mod tests {
         let start = || {
             let home = tempfile::tempdir().unwrap();
             let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-            std::fs::write(home.path().join("paneflow.json"), json!({"default_shell": shell, "shell_integration": false, "ipc":{"orchestration":true,"scripting":true}}).to_string()).unwrap();
+            std::fs::write(
+                home.path().join("paneflow.json"),
+                json!({"default_shell": shell, "shell_integration": false}).to_string(),
+            )
+            .unwrap();
             let server = crate::test_server::TestServer::start(home.path());
             let path = server.endpoint.clone();
             let opens = Arc::new(AtomicUsize::new(0));

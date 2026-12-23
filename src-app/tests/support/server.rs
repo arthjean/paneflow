@@ -38,7 +38,6 @@ impl InProcessServer {
             },
         )
         .expect("the server's worker part opens");
-        host.share_grants(worker.grant_source());
         host.serve_worker_lane(worker.control_lane());
         let handle = ServerHandle::spawn(Arc::clone(&host), endpoint).expect("the server serves");
         Self {

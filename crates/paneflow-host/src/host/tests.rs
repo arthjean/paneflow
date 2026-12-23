@@ -177,7 +177,7 @@ fn a_launch_command_follows_its_session_through_a_restart_but_not_to_a_replaceme
 
     host.stop(&session, None).unwrap();
     host.restart(&session, None).unwrap();
-    host.type_into_created(&created, None, b"echo after-a-restart\r")
+    host.type_into_created(&created, b"echo after-a-restart\r")
         .unwrap();
     assert!(wait_until(Duration::from_secs(30), || shows(
         "after-a-restart"
@@ -188,7 +188,7 @@ fn a_launch_command_follows_its_session_through_a_restart_but_not_to_a_replaceme
     let mut again = shell_request(80, 24);
     again.session = Some(session.clone());
     host.create(again).unwrap();
-    let refused = host.type_into_created(&created, None, b"echo into-a-replacement\r");
+    let refused = host.type_into_created(&created, b"echo into-a-replacement\r");
     assert!(
         matches!(refused, Err(HostError::SessionNotFound(_))),
         "{refused:?}"

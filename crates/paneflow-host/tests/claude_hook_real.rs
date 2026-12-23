@@ -148,11 +148,6 @@ fn real_claude_hooks_report_a_hand_typed_prompt_and_survive_controller_loss() {
     );
 
     let home = tempfile::tempdir().expect("temporary Paneflow home");
-    std::fs::write(
-        home.path().join("paneflow.json"),
-        br#"{"ai_unrestricted":true}"#,
-    )
-    .expect("test config");
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let hello = ClientHello::local("real-claude-hook-test");
     let child = Command::new(host_executable())
@@ -257,11 +252,6 @@ fn a_hard_kill_of_paneflow_never_rewrites_the_claude_integration() {
     );
 
     let home = tempfile::tempdir().expect("temporary Paneflow home");
-    std::fs::write(
-        home.path().join("paneflow.json"),
-        br#"{"ai_unrestricted":true}"#,
-    )
-    .expect("test config");
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let hello = ClientHello::local("real-claude-kill-test");
     let mut child = Command::new(host_executable())

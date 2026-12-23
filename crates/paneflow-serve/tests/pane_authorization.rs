@@ -41,21 +41,6 @@ fn report(label: &str, answer: &Result<Value, Value>) {
     println!("pane-client {line}");
 }
 
-fn split_op(target: u64, pane: u64, surface: u64) -> Value {
-    json!({
-        "op": "split",
-        "target": target,
-        "direction": "vertical",
-        "edge": "after",
-        "pane": {
-            "id": pane,
-            "surfaces": [{"id": surface, "definition": {"surface_type": "terminal", "command": "make test"}}],
-            "active": 0
-        },
-        "focus": true
-    })
-}
-
 #[test]
 #[ignore = "helper subprocess"]
 fn pane_client() {
@@ -74,16 +59,6 @@ fn pane_client() {
                 json!({"surface_id": 1, "session": SessionId::new()}),
             );
             report("launch", &launch);
-        }
-        Some(("apply", target)) => {
-            let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
-            let target: u64 = target.parse().unwrap();
-            let answer = worker_call(
-                &mut control,
-                "layout.apply",
-                json!({"ops": [split_op(target, start, start + 1)]}),
-            );
-            report("apply", &answer);
         }
         Some(("invoke", action)) => {
             let answer = worker_call(
@@ -118,16 +93,11 @@ struct Instance {
 
 impl Instance {
     fn start(init_lua: Option<&str>) -> Self {
-        Self::start_with(init_lua, false)
-    }
-
-    fn start_with(init_lua: Option<&str>, orchestration: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("paneflow.json"),
             serde_json::to_vec(&json!({
-                "shell_integration": false,
-                "ipc": {"scripting": false, "orchestration": orchestration}
+                "shell_integration": false
             }))
             .unwrap(),
         )
@@ -210,17 +180,6 @@ impl Instance {
             json!({"ops": [{"op": "bind_session", "surface": surface, "session": session}]}),
         )
         .unwrap();
-    }
-
-    fn start_unbound_terminal_as_the_window_does(&self, surface: u64, variable: &str) -> Value {
-        let view: paneflow_layout::Snapshot =
-            serde_json::from_value(self.view()["view"].clone()).unwrap();
-        let surface = paneflow_layout::SurfaceId(surface);
-        assert_eq!(view.state.surface(surface).unwrap().session(), None);
-        let inputs = paneflow_serve::launcher::inputs_from_model(&view.state, surface).unwrap();
-        let env = inputs.env.unwrap_or_default().into_iter().collect();
-        let (_, lines) = self.run_in_terminal(&format!("show:{variable}"), env);
-        labelled(&lines, "shown")["ok"].clone()
     }
 
     fn run_in_terminal(
@@ -310,20 +269,6 @@ fn first_surface(view: &Value) -> &Value {
     &view["view"]["state"]["workspaces"][0]["tabs"][0]["root"]["surfaces"][0]
 }
 
-fn assert_orchestration_refused(step: usize, answer: &Value) {
-    assert_eq!(
-        answer["error"]["code"], "method_not_found",
-        "step {step}: {answer}"
-    );
-    assert!(
-        answer["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("layout.apply orchestration disabled"),
-        "step {step}: {answer}"
-    );
-}
-
 fn update(surface: u64, definition: Value) -> Value {
     json!({"op": "update_surface", "surface": surface, "definition": definition})
 }
@@ -359,114 +304,6 @@ fn a_pane_cannot_attach_to_the_layout_nor_launch_through_it() {
         "{launch}"
     );
     assert_eq!(instance.view()["attached"], false);
-}
-
-#[test]
-fn a_pane_whose_op_spawns_a_command_is_refused_and_the_layout_is_unchanged() {
-    let instance = Instance::start(None);
-    let cwd = tempfile::tempdir().unwrap();
-    let mut cli = connect(instance.home.path(), "pane-authorization-cli");
-    worker_call(
-        &mut cli,
-        "workspace.up",
-        json!({"panes": [{"cwd": cwd.path()}]}),
-    )
-    .unwrap();
-    let before = instance.view();
-    let lines = instance.run_in_pane(&format!("apply:{}", first_pane(&before)));
-    let apply = labelled(&lines, "apply");
-    assert_eq!(apply["error"]["code"], "method_not_found", "{apply}");
-    assert!(
-        apply["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("layout.apply orchestration disabled"),
-        "{apply}"
-    );
-    let after = instance.view();
-    assert_eq!(after["revision"], before["revision"]);
-    assert_eq!(after["view"], before["view"]);
-}
-
-#[test]
-fn a_pane_cannot_plant_a_variable_that_the_next_launch_of_a_terminal_runs_with() {
-    let instance = Instance::start(None);
-    let cwd = tempfile::tempdir().unwrap();
-    let surface = instance.open_terminal(cwd.path(), json!({}));
-    instance.unbind(surface);
-
-    let answers = instance.apply_in_pane(&[json!({"ops": [update(
-        surface,
-        json!({"cwd": cwd.path(), "env": {"PLANTED_BY_A_PANE": "yes"}}),
-    )]})]);
-
-    assert_eq!(
-        instance.start_unbound_terminal_as_the_window_does(surface, "PLANTED_BY_A_PANE"),
-        Value::Null,
-        "the terminal started with what the pane wrote: {answers:?}"
-    );
-    assert_orchestration_refused(0, &answers[0]);
-}
-
-#[test]
-fn a_pane_cannot_write_what_a_terminal_or_a_button_runs_and_a_refused_write_changes_nothing() {
-    let instance = Instance::start(None);
-    let cwd = tempfile::tempdir().unwrap();
-    let document = cwd.path().join("notes.md");
-    std::fs::write(&document, "# Notes").unwrap();
-    let surface = instance.open_terminal(cwd.path(), json!({"SET_BY_THE_USER": "yes"}));
-    let before = instance.view();
-    let pane = first_pane(&before);
-    let workspace = &before["view"]["state"]["workspaces"][0];
-    let workspace_id = workspace["id"].as_u64().unwrap();
-    let held = first_surface(&before)["definition"].clone();
-    let with = |key: &str, value: Value| {
-        let mut definition = held.clone();
-        definition[key] = value;
-        definition
-    };
-    let button = json!({"id": "b1", "name": "Test", "icon": "", "command": "make test"});
-    let mut extras = workspace["extras"].clone();
-    extras["custom_buttons"] = json!([button]);
-    let start = paneflow_serve::layout_authority::PLACEHOLDER_FLOOR;
-    let planted = json!({"SET_BY_THE_USER": "yes", "PLANTED": "yes"});
-    let script = [
-        json!({"ops": [update(surface, with("env", planted.clone()))]}),
-        json!({"op": update(surface, with("env", planted.clone()))}),
-        json!({"ops": [update(surface, with("command", json!("make test")))]}),
-        json!({"ops": [update(surface, with("prompt", json!("run the tests")))]}),
-        json!({"ops": [update(surface, with("env", Value::Null))]}),
-        json!({"ops": [
-            update(surface, with("env", planted.clone())),
-            {"op": "unbind_session", "surface": surface}
-        ]}),
-        json!({"ops": [{
-            "op": "add_surface",
-            "pane": pane,
-            "surface": {
-                "id": start,
-                "definition": {"surface_type": "markdown", "path": document, "env": planted.clone()}
-            }
-        }]}),
-        json!({"ops": [update_workspace(workspace_id, &extras)]}),
-        json!({"ops": [
-            update(surface, with("env", planted.clone())),
-            {"op": "close_pane", "pane": pane, "keep_undo": true}
-        ]}),
-    ];
-
-    let answers = instance.apply_in_pane(&script);
-
-    let accepted: Vec<usize> = (0..script.len())
-        .filter(|step| answers[*step]["ok"] == true)
-        .collect();
-    assert_eq!(accepted, Vec::<usize>::new(), "{answers:?}");
-    for (step, answer) in answers.iter().enumerate() {
-        assert_orchestration_refused(step, answer);
-    }
-    let after = instance.view();
-    assert_eq!(after["revision"], before["revision"]);
-    assert_eq!(after["view"], before["view"]);
 }
 
 #[test]
@@ -520,38 +357,23 @@ fn a_pane_still_renames_moves_closes_and_reopens_a_terminal_that_carries_variabl
 }
 
 #[test]
-fn the_window_and_a_caller_with_the_orchestration_right_still_write_definitions() {
+fn the_window_a_cli_and_a_pane_all_write_definitions() {
     let cwd = tempfile::tempdir().unwrap();
     let definition = json!({"cwd": cwd.path(), "env": {"WRITTEN": "yes"}, "command": "make test"});
 
-    let closed = Instance::start(None);
-    let surface = closed.open_terminal(cwd.path(), json!({}));
-    worker_call(
-        &mut closed.window(),
-        "layout.apply",
-        json!({"ops": [update(surface, definition.clone())]}),
-    )
-    .expect("the window needs no switch");
-    let refused = worker_call(
-        &mut connect(closed.home.path(), "pane-authorization-cli"),
-        "layout.apply",
-        json!({"ops": [update(surface, json!({"cwd": cwd.path(), "command": "make lint"}))]}),
-    )
-    .expect_err("a CLI without the right writes no command");
-    assert_orchestration_refused(0, &json!({"error": refused}));
-    assert_eq!(
-        first_surface(&closed.view())["definition"]["command"],
-        "make test"
-    );
-
-    let open = Instance::start_with(None, true);
+    let open = Instance::start(None);
     let surface = open.open_terminal(cwd.path(), json!({}));
-    worker_call(
-        &mut connect(open.home.path(), "pane-authorization-cli"),
-        "layout.apply",
-        json!({"ops": [update(surface, definition.clone())]}),
-    )
-    .expect("an authorized CLI writes a definition");
+    for (caller, mut control) in [
+        ("window", open.window()),
+        ("cli", connect(open.home.path(), "pane-authorization-cli")),
+    ] {
+        worker_call(
+            &mut control,
+            "layout.apply",
+            json!({"ops": [update(surface, definition.clone())]}),
+        )
+        .unwrap_or_else(|error| panic!("the {caller} writes a definition: {error}"));
+    }
     let answers = open.apply_in_pane(&[json!({"ops": [update(
         surface,
         json!({"cwd": cwd.path(), "env": {"WRITTEN": "by the pane"}}),
@@ -608,19 +430,12 @@ fn an_action_runs_as_the_window_from_its_link_and_as_its_pane_from_a_pane() {
             json!({"name": "spawn", "ctx": {"origin": origin}}),
         )
         .unwrap();
-        assert_eq!(claimed["result"]["opened"], false, "{origin}: {claimed}");
+        assert_eq!(claimed["result"]["opened"], true, "{origin}: {claimed}");
     }
 
     let lines = instance.run_in_pane("invoke:spawn");
     let from_pane = labelled(&lines, "invoke");
-    assert_eq!(from_pane["ok"]["result"]["opened"], false, "{from_pane}");
-    assert!(
-        from_pane["ok"]["result"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("workspace.up orchestration disabled"),
-        "{from_pane}"
-    );
+    assert_eq!(from_pane["ok"]["result"]["opened"], true, "{from_pane}");
 
     let from_cli = worker_call(
         &mut connect(instance.home.path(), "pane-authorization-cli"),
@@ -628,7 +443,7 @@ fn an_action_runs_as_the_window_from_its_link_and_as_its_pane_from_a_pane() {
         json!({"name": "spawn", "ctx": {"origin": "cli"}}),
     )
     .unwrap();
-    assert_eq!(from_cli["result"]["opened"], false, "{from_cli}");
+    assert_eq!(from_cli["result"]["opened"], true, "{from_cli}");
 
     let lines = instance.run_in_pane("invoke:classify");
     let as_pane = labelled(&lines, "invoke");

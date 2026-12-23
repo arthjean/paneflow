@@ -51,7 +51,7 @@ pub(crate) fn trust(home: &Path, folder: &Path) -> Result<(), String> {
     let folder = folder.to_str().ok_or("its path is not UTF-8")?;
     crate::control_link::request(
         &paneflow_home::host_endpoint_path(home),
-        paneflow_host::agent_write::METHOD_TRUST_FOLDER,
+        paneflow_host::protocol::METHOD_TRUST_FOLDER,
         serde_json::json!({ "folder": folder }),
         TRUST_DEADLINE,
     )

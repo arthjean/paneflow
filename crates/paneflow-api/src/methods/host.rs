@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{NO_FALLBACK, WriteScope};
-use crate::descriptor::{Audience, Gate, Owner, Reply, ScopeRule};
+use crate::descriptor::{Audience, Owner, Reply};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ServerStatusResult {
@@ -46,7 +46,6 @@ method! {
         summary: "Approve the waiting device and close the pairing link.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: DeviceId,
@@ -61,7 +60,6 @@ method! {
         summary: "Reject the waiting device and close the pairing link.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: DeviceId,
@@ -76,7 +74,6 @@ method! {
         summary: "Revoke a paired device and disconnect its sessions.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: DeviceId,
@@ -96,7 +93,6 @@ method! {
         summary: "List paired devices by public key and name on the local server.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: super::NoParams,
@@ -111,7 +107,6 @@ method! {
         summary: "Replace the local server's five-minute pairing link and discard any pending request.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: PairingOpenParams,
@@ -126,7 +121,6 @@ method! {
         summary: "Report the running server's identity, supported API revisions, endpoint, uptime, and work counters.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: super::NoParams,
@@ -137,11 +131,12 @@ method! {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneWriteParams {
-    #[schemars(description = "The calling pane's session (PANEFLOW_SESSION_ID)")]
-    pub source_session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Accepted from earlier clients and ignored")]
+    pub source_session: Option<String>,
     #[schemars(description = "The session to write into")]
     pub session: String,
-    #[schemars(description = "Text to relay, prefixed with a provenance line")]
+    #[schemars(description = "Text to type")]
     pub text: String,
     pub submit: Option<bool>,
     pub scope: Option<WriteScope>,
@@ -149,12 +144,8 @@ pub struct PaneWriteParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneWritten {
-    #[schemars(description = "written, approval_pending or no_window")]
+    #[schemars(description = "written")]
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,20 +157,17 @@ pub struct PaneWritten {
 method! {
     PaneWrite {
         name: "pane.write",
-        summary: "Relay a message from one agent's pane into another's, once a human allows the pair.",
+        summary: "Type text into a session, as surface.send_text does. Kept for clients released before every caller could type into any pane; new clients use surface.send_text.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
-        scope: ScopeRule::WorkspaceUnlessAll,
         reply: Reply::Ready,
         params: PaneWriteParams,
         result: PaneWritten,
         examples: [({
-            "source_session": "123e4567-e89b-42d3-a456-426614174000",
             "session": "223e4567-e89b-42d3-a456-426614174000",
             "text": "the tests pass on main"
-        } => {"status": "approval_pending", "request": "7", "message": "a human must allow it"})],
+        } => {"status": "written", "bytes": 21, "submitted": false})],
     }
 }
 
@@ -212,9 +200,7 @@ method! {
         summary: "Get a one-time ticket for a data connection that streams a surface's terminal bytes at /api/data.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
-        scope: ScopeRule::Workspace,
         reply: Reply::Inline,
         params: DataConnectParams,
         result: DataTicket,
@@ -256,7 +242,6 @@ method! {
         summary: "Say whether a process runs inside one of the host's panes, and which one.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::NotPane,
         reply: Reply::Ready,
         params: PeerClassifyParams,
@@ -349,7 +334,6 @@ method! {
         summary: "List the connected clients this caller may run a client.perform action on, with the ids client.perform takes.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ClientListParams,
@@ -395,7 +379,6 @@ method! {
         summary: "Ask a connected client to run one of its own actions and return its answer.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Deferred,
         params: PerformParams,
@@ -410,7 +393,6 @@ method! {
         summary: "Answer a client.perform event this client received.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         params: ReplyParams,
@@ -419,17 +401,12 @@ method! {
     }
 }
 
-pub const FOLLOWABLE: &[&str] = &[
-    "events.follow",
-    "agent.follow",
-    "approval.follow",
-    "prompt.follow",
-];
+pub const FOLLOWABLE: &[&str] = &["events.follow", "agent.follow", "prompt.follow"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FollowParams {
     #[schemars(
-        description = "The stream to follow on this connection: events.follow, agent.follow, approval.follow or prompt.follow, authorized as that method"
+        description = "The stream to follow on this connection: events.follow, agent.follow, or prompt.follow, authorized as that method"
     )]
     pub method: String,
     #[schemars(description = "The stream's own parameters, as its method describes them")]
@@ -583,11 +560,7 @@ method! {
         summary: "Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "client.action disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::Workspace,
         reply: Reply::Ready,
         ordered: true,
         params: ClientActionParams,
@@ -602,11 +575,7 @@ method! {
         summary: "Match a shortcut or encode the key using the terminal modes of a workspace surface. A shortcut bound to a window action, or to a server action that brings a terminal into view, returns to the caller as a client_action or client_shown event, as for client.action. The answer has bound set to true whenever a shortcut took the key. An encoded key returns written, which is true when it wrote bytes to the program, and the client that owns the terminal, when one does. An error whose data has action_failed set to true comes from the action the shortcut ran: the key itself was received.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "client.key disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::Workspace,
         reply: Reply::Ready,
         ordered: true,
         params: ClientKeyParams,
@@ -621,11 +590,7 @@ method! {
         summary: "Type several keys into one workspace surface, in order, as if each had its own client.key call. A key that does not reach the program ends the call, and the keys after it are not typed, so what the program receives never has a piece missing. A shortcut whose action fails does not end the call. A call that takes too long stops between two keys: send the keys left without an answer again.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Scripting {
-            refusal: "client.keys disabled; set PANEFLOW_IPC_SCRIPTING=1 to enable",
-        },
         audience: Audience::Anyone,
-        scope: ScopeRule::Workspace,
         reply: Reply::Ready,
         ordered: true,
         params: ClientKeysParams,
@@ -640,7 +605,6 @@ method! {
         summary: "Follow one of the server's streams on this control connection: the stream's header answers the call, then each frame arrives as an event named after the stream. Following a stream again replaces the earlier follow.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: FollowParams,
@@ -655,7 +619,6 @@ method! {
         summary: "Stop following a stream that client.follow started on this connection.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
-        gate: Gate::Open,
         audience: Audience::Anyone,
         reply: Reply::Inline,
         params: UnfollowParams,

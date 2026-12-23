@@ -201,7 +201,6 @@ pub fn open_worker(home: &Path, host: &Arc<SessionHost>) -> Result<RunningWorker
         }
         other => format!("cannot open the worker part of the server: {other}"),
     })?;
-    host.share_grants(worker.grant_source());
     host.serve_worker_lane(worker.control_lane());
     Ok(worker)
 }

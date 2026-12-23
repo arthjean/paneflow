@@ -148,7 +148,7 @@ fn restore_timeout_leaves_the_previous_generations_available_for_retry() {
     std::fs::write(
         home.join("paneflow.json"),
         json!({
-            "default_shell":shell, "shell_integration":false, "ipc":{"orchestration":true}
+            "default_shell":shell, "shell_integration":false
         })
         .to_string(),
     )
@@ -221,7 +221,7 @@ fn confirmed_restart_replaces_the_server_and_restores_the_workspace_before_adopt
     std::fs::write(
         home.join("paneflow.json"),
         json!({
-            "default_shell": shell, "shell_integration": false, "ipc": {"orchestration": true}
+            "default_shell": shell, "shell_integration": false
         })
         .to_string(),
     )
@@ -564,11 +564,6 @@ fn a_detached_host_is_started_once_adopted_afterwards_and_stopped_only_when_idle
 #[test]
 fn a_gpu_free_client_drives_agents_and_surfaces_while_no_window_is_open() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        home.path().join("paneflow.json"),
-        br#"{"ai_unrestricted": true}"#,
-    )
-    .unwrap();
     let endpoint = paneflow_host::endpoint::host_endpoint_path(home.path());
     let hello = ClientHello::local("agent-test");
     let controller = host_executable();

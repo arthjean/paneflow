@@ -1,22 +1,15 @@
 use std::sync::{Arc, Mutex};
 
-use paneflow_api::{Gates, Principal};
+use paneflow_api::Principal;
 use serde_json::Value;
 
 use super::{
     ConnectionAliases, ERR_INCOMPATIBLE, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
-    METHOD_AGENT_FOLLOW, METHOD_APPROVAL_DECIDE, METHOD_APPROVAL_FOLLOW, METHOD_PEER_CLASSIFY,
-    METHOD_TRUST_FOLDER, SessionHost, answer_request, classify_for, error_envelope, handshake,
-    result_envelope,
+    METHOD_AGENT_FOLLOW, METHOD_PEER_CLASSIFY, METHOD_TRUST_FOLDER, SessionHost, answer_request,
+    classify_for, error_envelope, handshake, result_envelope,
 };
 
-const STREAMED: &[&str] = &[
-    "session.attach",
-    "session.output",
-    METHOD_AGENT_FOLLOW,
-    METHOD_APPROVAL_FOLLOW,
-    METHOD_APPROVAL_DECIDE,
-];
+const STREAMED: &[&str] = &["session.attach", "session.output", METHOD_AGENT_FOLLOW];
 
 pub(crate) struct InProcess {
     host: Arc<SessionHost>,
@@ -79,11 +72,9 @@ impl InProcess {
         if method == METHOD_PEER_CLASSIFY {
             return classify_for(&self.host, &Principal::Worker, &id, &params);
         }
-        let permissions = self.host.permissions_for(Gates::OPEN);
         match answer_request(
             &self.host,
             &self.aliases,
-            permissions,
             (&id, method, &params),
             &Principal::Worker,
             self.typed_input,
