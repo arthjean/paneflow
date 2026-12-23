@@ -264,6 +264,130 @@ fn every_read_and_write_verb_is_served_by_the_server_with_no_window() {
     server.stop();
 }
 
+#[cfg(windows)]
+const PRINT_ROWS: &str = "for /L %i in (1,1,100) do @echo row %i";
+#[cfg(not(windows))]
+const PRINT_ROWS: &str = "i=1; while [ $i -le 100 ]; do echo row $i; i=$((i+1)); done";
+
+fn printed_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    lines
+        .map(str::trim_end)
+        .filter(|line| line.starts_with("row "))
+        .collect()
+}
+
+#[test]
+fn a_scrolled_pane_gives_each_line_once_to_a_read_a_search_and_its_final_text() {
+    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "rows"]);
+    let listed = ok(home.path(), &["ls", "--raw"]);
+    let pane = listed["surfaces"][0]["surface_id"].to_string();
+    let session = listed["surfaces"][0]["session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the pane has a session: {listed}"))
+        .to_string();
+    let expected: Vec<String> = (1..=100).map(|row| format!("row {row}")).collect();
+
+    ok(home.path(), &["send", &pane, PRINT_ROWS, "--submit"]);
+    printed_line(home.path(), &pane, "row 100");
+
+    let read = ok_text(home.path(), &["read", &pane, "--raw", "--lines", "4000"]);
+    assert_eq!(printed_rows(read.lines()), expected, "{read}");
+    let envelope = ok(home.path(), &["read", &pane, "--raw", "--json"]);
+    assert_eq!(envelope["eof"], true, "{envelope}");
+    assert_eq!(envelope["total_lines"], envelope["lines"], "{envelope}");
+
+    let found = ok(
+        home.path(),
+        &["search", &pane, "row ", "--raw", "--json", "--max", "1000"],
+    );
+    let matches = found["matches"].as_array().unwrap();
+    assert_eq!(
+        printed_rows(matches.iter().filter_map(|found| found["text"].as_str())),
+        expected,
+        "{found}"
+    );
+
+    let target = format!("session={session}");
+    let text = ok(home.path(), &["api", "call", "session.text", &target]);
+    assert_eq!(text["live"], true, "{text}");
+    assert_eq!(
+        printed_rows(text["text"].as_str().unwrap().lines()),
+        expected,
+        "{text}"
+    );
+
+    ok(home.path(), &["send", &pane, "exit", "--submit"]);
+    let deadline = Instant::now() + SETTLE;
+    let ended = loop {
+        let text = ok(home.path(), &["api", "call", "session.text", &target]);
+        if text["live"] == false {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "the shell never ended: {text}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(ended["available"], true, "{ended}");
+    assert_eq!(
+        printed_rows(ended["text"].as_str().unwrap().lines()),
+        expected,
+        "{ended}"
+    );
+    server.stop();
+}
+
+#[cfg(windows)]
+const PRINT_LONG_ROWS: &str = "for /L %i in (1,1,5000) do @echo row %i ------------------------------------------------------------";
+#[cfg(not(windows))]
+const PRINT_LONG_ROWS: &str = "i=1; while [ $i -le 5000 ]; do echo row $i ------------------------------------------------------------; i=$((i+1)); done";
+
+#[test]
+fn paging_a_long_pane_by_the_lines_each_read_returned_gives_every_line_once() {
+    let home = configured_home(json!({"ipc": {"scripting": true, "orchestration": true}}));
+    let server = ServerProcess::start(home.path());
+    ok(home.path(), &["new", "--name", "long"]);
+    let listed = ok(home.path(), &["ls", "--raw"]);
+    let pane = listed["surfaces"][0]["surface_id"].to_string();
+    let dashes = "-".repeat(60);
+    let expected: Vec<String> = (1..=5000)
+        .map(|row| format!("row {row} {dashes}"))
+        .collect();
+    ok(home.path(), &["send", &pane, PRINT_LONG_ROWS, "--submit"]);
+    printed_line(home.path(), &pane, &expected[4999]);
+
+    let mut pages = Vec::new();
+    let mut offset = 0;
+    let mut cut = false;
+    loop {
+        let from = offset.to_string();
+        let page = ok(
+            home.path(),
+            &[
+                "read", &pane, "--raw", "--json", "--lines", "4000", "--offset", &from,
+            ],
+        );
+        let lines = page["lines"].as_u64().unwrap();
+        assert!(lines > 0, "a page always moves on: {page}");
+        cut |= page["truncated"] == true;
+        pages.push(page["text"].as_str().unwrap().to_string());
+        offset += lines;
+        if page["eof"] == true {
+            assert_eq!(page["total_lines"], offset, "every line was returned");
+            break;
+        }
+    }
+    assert!(cut, "the pane is longer than one reply");
+    let shown = printed_rows(pages.iter().rev().flat_map(|page| page.lines()));
+    assert!(
+        shown == expected,
+        "{} rows came back in {} pages",
+        shown.len(),
+        pages.len()
+    );
+    server.stop();
+}
+
 #[test]
 fn a_read_verb_prints_the_same_output_with_a_window_attached() {
     let home = configured_home(json!({}));

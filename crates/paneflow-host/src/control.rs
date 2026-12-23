@@ -3,8 +3,8 @@ use std::path::Path;
 use paneflow_agent_config::runtime_catalog::{RuntimeHookAdapter, runtime_for_tool};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_ipc_client::scrollback::{
-    fence_search_matches, fit_matches_to_ipc_frame, neutralize_untrusted, paginate_scrollback,
-    search_text, truncate_ipc_text, wrap_untrusted,
+    fence_search_matches, fit_matches_to_ipc_frame, fit_read_to_ipc_frame, paginate_scrollback,
+    search_text,
 };
 use paneflow_ipc_client::send_text::{
     SUBMIT_ECHO_EXTRA, SUBMIT_ECHO_POLL, SubmitTick, bracketed_paste_frame, resolve_paste_mode,
@@ -621,30 +621,19 @@ fn answer(
                 .get("fenced")
                 .and_then(Value::as_bool)
                 .unwrap_or(permissions.fenced_reads);
-            let text = if fenced {
-                neutralize_untrusted(&text)
-            } else {
-                text
-            };
-            let (text, truncated) = truncate_ipc_text(text);
+            let header =
+                fenced.then(|| format!("source=\"session:{session}\" total_lines=\"{total}\""));
+            let page = fit_read_to_ipc_frame(text, returned, eof, header.as_deref());
             let alias = aliases.alias_of(&session).unwrap_or(0);
-            let text = if fenced {
-                wrap_untrusted(
-                    &format!("source=\"session:{session}\" total_lines=\"{total}\" eof=\"{eof}\""),
-                    &text,
-                )
-            } else {
-                text
-            };
             Ok(json!({
                 "surface_id": alias,
                 "session": session,
-                "text": text,
-                "lines": returned,
+                "text": page.text,
+                "lines": page.lines,
                 "total_lines": total,
-                "eof": eof,
+                "eof": page.eof,
                 "output_generation": generation,
-                "truncated": truncated,
+                "truncated": page.truncated,
             }))
         }
         "surface.search" => {

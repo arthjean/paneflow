@@ -45,7 +45,6 @@ const SCROLLBACK_BYTES_PER_LINE: usize = 1024;
 const MAX_SCROLLBACK_BYTES: usize = 128 * 1024 * 1024;
 pub const CONTINUATION_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const MEMORY_USAGE_BUDGET: Duration = Duration::from_millis(500);
-const NEWLINE: &str = "\n";
 const NEWLINE_CHAR: char = '\n';
 const RUNTIME_PANIC_REASON: &str =
     "the session runtime panicked; its child process is held for recovery";
@@ -2611,19 +2610,14 @@ fn checkpoint(
 }
 
 fn text(terminal: &mut ghostty::DisplayTerminal) -> Result<String, RuntimeError> {
-    let history = terminal
-        .extract_scrollback()
-        .map_err(|e| RuntimeError::Engine(e.to_string()))?;
-    let screen = terminal
+    let mut history_and_screen = terminal
         .format(ghostty::FormatterOptions::plain_text())
         .map_err(|e| RuntimeError::Engine(e.to_string()))?;
-    let screen = screen.trim_end_matches([NEWLINE_CHAR, ' ']).to_string();
-    Ok(match (history, screen.is_empty()) {
-        (Some(history), false) => [history, screen].join(NEWLINE),
-        (Some(history), true) => history,
-        (None, false) => screen,
-        (None, true) => String::new(),
-    })
+    let shown = history_and_screen
+        .trim_end_matches([NEWLINE_CHAR, ' '])
+        .len();
+    history_and_screen.truncate(shown);
+    Ok(history_and_screen)
 }
 
 pub fn bounded_final_text(text: String, max_bytes: usize) -> String {
@@ -4121,6 +4115,57 @@ mod tests {
             Err(RuntimeError::OutputEvicted { requested, .. }) if requested == beyond
         ));
         let _ = runtime.stop();
+    }
+
+    fn shown_text(cols: usize, rows: usize, output: &str) -> String {
+        let size = ghostty::WindowSize::new(cols, rows, 8, 16).expect("valid terminal size");
+        let mut terminal =
+            ghostty::DisplayTerminal::new(size, 10_000, ghostty::TerminalAppearance::default())
+                .expect("terminal starts");
+        terminal
+            .set_scrollback_max_bytes(Some(64 * 1024 * 1024))
+            .expect("scrollback budget");
+        terminal.feed(output.as_bytes()).expect("output parses");
+        text(&mut terminal).expect("terminal text")
+    }
+
+    fn numbered_rows(count: usize) -> Vec<String> {
+        (1..=count).map(|row| format!("row {row}")).collect()
+    }
+
+    #[test]
+    fn a_text_holds_every_line_once_and_in_order_with_or_without_scrolling() {
+        for count in [3, 24, 25, 100, 6_000] {
+            let rows = numbered_rows(count);
+            let shown = shown_text(80, 24, &rows.join("\r\n"));
+            assert!(
+                shown.lines().eq(rows.iter().map(String::as_str)),
+                "{count} rows came back as {} lines",
+                shown.lines().count()
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_rejoins_the_wrapped_lines_of_the_history_and_of_its_edge() {
+        let long = "the quick brown fox jumps over the lazy dog";
+        for below in 0..12 {
+            let mut rows = vec!["first".to_string(), String::new(), long.to_string()];
+            rows.extend(numbered_rows(below));
+            assert_eq!(shown_text(10, 4, &rows.join("\r\n")), rows.join("\n"));
+        }
+    }
+
+    #[test]
+    fn a_text_shows_the_alternate_screen_once_then_the_history_again() {
+        let rows = numbered_rows(50);
+        let entered = format!(
+            "{}\x1b[?1049h\x1b[2J\x1b[Hmenu\r\nstatus",
+            rows.join("\r\n")
+        );
+        assert_eq!(shown_text(80, 10, &entered), "menu\nstatus");
+        let left = format!("{entered}\x1b[?1049l");
+        assert_eq!(shown_text(80, 10, &left), rows.join("\n"));
     }
 
     #[test]

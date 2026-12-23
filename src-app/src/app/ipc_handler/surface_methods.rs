@@ -212,9 +212,7 @@ fn surface_matches_workspace(surface: &SurfaceMeta, workspace_id: Option<u64>) -
     workspace_id.is_none_or(|expected| surface.workspace_id == Some(expected))
 }
 
-pub(crate) use paneflow_ipc_client::scrollback::{
-    neutralize_untrusted, truncate_ipc_text, wrap_untrusted,
-};
+pub(crate) use paneflow_ipc_client::scrollback::fit_read_to_ipc_frame;
 
 fn surface_read_value(
     text: String,
@@ -265,32 +263,25 @@ pub(super) fn answer_surface_read(
         ))
         .into_value();
     }
-    let returned = window.lines.len();
-    let text = window.lines.join("\n");
-    let text = if request.fenced {
-        neutralize_untrusted(&text)
-    } else {
-        text
-    };
-    let (text, truncated) = truncate_ipc_text(text);
-    let text = if request.fenced {
-        wrap_untrusted(
-            &format!(
-                "source=\"surface:{}\" total_lines=\"{total}\" eof=\"{}\"",
-                request.surface_id, window.eof
-            ),
-            &text,
+    let header = request.fenced.then(|| {
+        format!(
+            "source=\"surface:{}\" total_lines=\"{total}\"",
+            request.surface_id
         )
-    } else {
-        text
-    };
-    surface_read_value(
-        text,
-        returned,
-        total,
+    });
+    let page = fit_read_to_ipc_frame(
+        window.lines.join("\n"),
+        window.lines.len(),
         window.eof,
+        header.as_deref(),
+    );
+    surface_read_value(
+        page.text,
+        page.lines,
+        total,
+        page.eof,
         request.output_generation,
-        truncated,
+        page.truncated,
     )
 }
 
@@ -1497,6 +1488,15 @@ mod tests {
             &read_request(MAX_READ_LINES),
             Duration::from_secs(5),
         );
+        let kept = value["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|line| *line == row)
+            .count();
+        assert!(kept < rows, "the oldest rows were dropped");
+        assert_eq!(value["eof"], false);
+        assert_eq!(value["lines"], kept);
         let envelope = serde_json::to_string(&promote_response(value, serde_json::json!(5)))
             .expect("serialize");
 
