@@ -506,10 +506,15 @@ fn the_fixture_modes_are_driven_through_the_real_host_ipc() {
         matches!(ended, SessionLifecycle::Exited { code: 0, .. }),
         "{ended:?}"
     );
-    assert!(wait_until(Duration::from_secs(10), || {
-        client.text(&flood.manifest.session).is_ok()
-    }));
-    let final_text = client.text(&flood.manifest.session).unwrap();
+    let mut final_text = None;
+    wait_until(Duration::from_secs(10), || {
+        final_text = client
+            .text(&flood.manifest.session)
+            .ok()
+            .filter(|text| !text.live);
+        final_text.is_some()
+    });
+    let final_text = final_text.expect("the ended session gives its final text");
     assert!(
         final_text.text.len() > 64 * 1024,
         "the retained final text spans several control frames: {} bytes",
