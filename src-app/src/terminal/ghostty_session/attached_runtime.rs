@@ -170,15 +170,24 @@ impl ControlRequest {
         }
     }
 
-    fn deadline(&self, budget: Duration, answered: Option<Instant>) -> Option<Instant> {
+    fn loss_notices(&self) -> &'static LossNotices {
+        LossNotices::of(matches!(self, Self::Surface(params, ..) if pasted(params)))
+    }
+
+    fn queued_at(&self) -> Option<Instant> {
         match self {
             Self::Key(_, queued)
             | Self::Surface(_, _, queued)
             | Self::Input(_, _, queued)
             | Self::Claim(queued)
-            | Self::Touch(queued) => Some(answered.map_or(*queued, |at| at.max(*queued)) + budget),
+            | Self::Touch(queued) => Some(*queued),
             _ => None,
         }
+    }
+
+    fn deadline(&self, budget: Duration, answered: Option<Instant>) -> Option<Instant> {
+        self.queued_at()
+            .map(|queued| answered.map_or(queued, |at| at.max(queued)) + budget)
     }
 }
 
@@ -386,22 +395,59 @@ const HOST_HISTORY_NOT_CLEARED: &str =
 const HOST_STATE_NOT_RESET: &str =
     "The session host could not reset its terminal; the old state can come back after a restart.";
 
-const INPUT_NOT_SENT: &str = "Your last input did not reach the terminal. Type it again.";
-const INPUT_UNCONFIRMED: &str =
-    "Your last input may not have reached the terminal. Check the screen before you type it again.";
+pub(super) struct LossNotices {
+    pub(super) not_sent: &'static str,
+    unconfirmed: &'static str,
+}
 
-fn refuse_input(
+const TYPING_LOST: LossNotices = LossNotices {
+    not_sent: "Some of what you typed did not reach the terminal. Check the line before you press Enter.",
+    unconfirmed: "Some of what you typed may not have reached the terminal. Check the line before you press Enter.",
+};
+
+const PASTE_LOST: LossNotices = LossNotices {
+    not_sent: "Your paste did not reach the terminal. Check the line before you paste it again.",
+    unconfirmed: "Your paste may not have reached the terminal. Check the line before you paste it again.",
+};
+
+impl LossNotices {
+    pub(super) fn of(pasted: bool) -> &'static Self {
+        if pasted { &PASTE_LOST } else { &TYPING_LOST }
+    }
+}
+
+const NOT_ATTACHED: &str = "the session is not attached; input discarded";
+
+const LOSS_NOTICE_ON_SCREEN: Duration = Duration::from_millis(
+    crate::app::constants::TOAST_ENTER_MS
+        + crate::app::constants::TOAST_HOLD_MS
+        + crate::app::constants::TOAST_EXIT_MS,
+);
+
+pub(super) fn refuse_input(
     inner: &SessionInner,
     input_kind: &'static str,
     error: impl std::fmt::Display,
-    notice: &str,
+    notice: &'static str,
 ) {
     reject_input(inner, input_kind, error);
-    if !inner.input_refusal_shown.swap(true, Ordering::AcqRel) {
+    let mut shown = lock_losses_shown(inner);
+    shown.retain(|(_, at)| at.elapsed() < LOSS_NOTICE_ON_SCREEN);
+    if shown.iter().all(|(on_screen, _)| *on_screen != notice) {
+        shown.push((notice, Instant::now()));
         let _ = inner
             .events_tx
             .unbounded_send(GhosttyUiEvent::HostNotice(notice.to_owned()));
     }
+}
+
+fn lock_losses_shown(
+    inner: &SessionInner,
+) -> std::sync::MutexGuard<'_, Vec<(&'static str, Instant)>> {
+    inner
+        .input_losses_shown
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn refuse_after_call(
@@ -409,13 +455,14 @@ fn refuse_after_call(
     input_kind: &'static str,
     error: &HostClientError,
     by_the_user: bool,
+    lost: &LossNotices,
 ) {
     let unconfirmed =
         error.is_connection_loss() || error.code() == Some(paneflow_host::protocol::ERR_DEADLINE);
     let notice = if unconfirmed {
-        INPUT_UNCONFIRMED
+        lost.unconfirmed
     } else {
-        INPUT_NOT_SENT
+        lost.not_sent
     };
     let received = error.is_action_failure();
     let message = format!("{error}; input not resent");
@@ -427,12 +474,14 @@ fn refuse_after_call(
 }
 
 fn input_delivered(inner: &SessionInner) {
-    inner.input_refusal_shown.store(false, Ordering::Release);
+    lock_losses_shown(inner).clear();
 }
 
 struct ControlLink {
     tx: Arc<SyncSender<ControlRequest>>,
     window_resize_waits: Arc<AtomicBool>,
+    typed_waiting: Arc<AtomicUsize>,
+    overflowed: AtomicBool,
 }
 
 impl ControlLink {
@@ -445,6 +494,8 @@ impl ControlLink {
         let (tx, rx) = sync_channel::<ControlRequest>(CONTROL_REQUEST_SLOTS);
         let tx = Arc::new(tx);
         let mut control = HostControl::new(attachment, Arc::downgrade(&tx)).timed(timings);
+        let typed_waiting = Arc::new(AtomicUsize::new(0));
+        let still_waiting = Arc::clone(&typed_waiting);
         std::thread::Builder::new()
             .name("paneflow-ghostty-control".into())
             .spawn(move || {
@@ -477,7 +528,12 @@ impl ControlLink {
                     if !link.attached.load(Ordering::Acquire) && link.ended().is_some() {
                         break;
                     }
-                    if !control.serve(link, inner, request) {
+                    let typed = request.typed_by_the_user();
+                    let goes_on = control.serve(link, inner, request);
+                    if typed {
+                        still_waiting.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    if !goes_on {
                         break;
                     }
                 }
@@ -485,6 +541,8 @@ impl ControlLink {
         Ok(Self {
             tx,
             window_resize_waits: Arc::default(),
+            typed_waiting,
+            overflowed: AtomicBool::new(false),
         })
     }
 
@@ -503,12 +561,27 @@ impl ControlLink {
     }
 
     fn enqueue_input(&self, inner: &SessionInner, request: ControlRequest) {
+        let typed = request.typed_by_the_user();
+        let lost = request.loss_notices();
+        if typed {
+            let behind_a_loss = self.overflowed.load(Ordering::Acquire)
+                && self.typed_waiting.load(Ordering::Acquire) > 0;
+            if behind_a_loss {
+                let error = "earlier input found the queue full; discarded to keep the order";
+                refuse_input(inner, "host", error, lost.not_sent);
+                return;
+            }
+            self.overflowed.store(false, Ordering::Release);
+            self.typed_waiting.fetch_add(1, Ordering::AcqRel);
+        }
         match self.tx.try_send(request) {
             Ok(()) => {}
-            Err(TrySendError::Full(request)) => {
+            Err(TrySendError::Full(_)) => {
                 let error = "the host control queue is full; input discarded before it was sent";
-                if request.typed_by_the_user() {
-                    refuse_input(inner, "host", error, INPUT_NOT_SENT);
+                if typed {
+                    self.typed_waiting.fetch_sub(1, Ordering::AcqRel);
+                    self.overflowed.store(true, Ordering::Release);
+                    refuse_input(inner, "host", error, lost.not_sent);
                 } else {
                     reject_input(inner, "host", error);
                 }
@@ -675,6 +748,7 @@ struct HostControl {
     appearance_unsupported: bool,
     keys_down: KeysDown,
     returned_after: Option<UserScroll>,
+    input_lost_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -726,7 +800,22 @@ impl HostControl {
             appearance_unsupported: false,
             keys_down: KeysDown::default(),
             returned_after: None,
+            input_lost_at: None,
         }
+    }
+
+    fn note_input_loss(&mut self, by_the_user: bool) {
+        if by_the_user {
+            self.input_lost_at = Some(Instant::now());
+        }
+    }
+
+    fn typed_before_a_loss(&self, request: &ControlRequest) -> bool {
+        let may_write = match request {
+            ControlRequest::Key(key, _) => !key.params.shortcut_only,
+            _ => true,
+        };
+        may_write && request.typed_by_the_user() && request.queued_at() <= self.input_lost_at
     }
 
     fn timed(mut self, timings: &RuntimeTimings) -> Self {
@@ -936,7 +1025,7 @@ impl HostControl {
             return;
         }
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unattached(inner, link, "key", pressed);
+            self.refuse_unsent(inner, link, "key", NOT_ATTACHED, pressed, &TYPING_LOST);
             return;
         };
         let answer = client.call("client.key", serde_json::json!(params));
@@ -973,7 +1062,9 @@ impl HostControl {
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                refuse_after_call(inner, "key", &error, pressed && !returns_unless_bound);
+                let typed = pressed && !returns_unless_bound;
+                self.note_input_loss(typed && !error.is_action_failure());
+                refuse_after_call(inner, "key", &error, typed, &TYPING_LOST);
             }
         }
     }
@@ -988,7 +1079,7 @@ impl HostControl {
         params.attachment = Some(self.surface_attachment());
         let pasted = pasted(&params);
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unattached(inner, link, "surface", pasted);
+            self.refuse_unsent(inner, link, "surface", NOT_ATTACHED, pasted, &PASTE_LOST);
             return;
         };
         match client.call("surface.event", serde_json::json!(params)) {
@@ -1002,6 +1093,7 @@ impl HostControl {
                         }
                     ) =>
             {
+                self.note_input_loss(true);
                 let _ = inner.events_tx.unbounded_send(GhosttyUiEvent::HostNotice(
                     "The program turned off bracketed paste. Paste again to confirm the lines."
                         .to_owned(),
@@ -1015,7 +1107,8 @@ impl HostControl {
             }
             Err(error) => {
                 self.note_input_failure(&error);
-                refuse_after_call(inner, "surface", &error, pasted);
+                self.note_input_loss(pasted);
+                refuse_after_call(inner, "surface", &error, pasted, &PASTE_LOST);
             }
         }
     }
@@ -1033,28 +1126,31 @@ impl HostControl {
         let (session, generation) = (self.attachment.session.clone(), self.attachment.generation);
         let typed = origin == InputOrigin::Typed;
         let Some(client) = self.lane(inner, link) else {
-            self.refuse_unattached(inner, link, "host", typed);
+            self.refuse_unsent(inner, link, "host", NOT_ATTACHED, typed, &TYPING_LOST);
             return;
         };
         match client.input_from(&session, generation, bytes, origin) {
             Ok(_) => input_delivered(inner),
             Err(error) => {
-                refuse_after_call(inner, "host", &error, typed);
+                self.note_input_loss(typed);
+                refuse_after_call(inner, "host", &error, typed, &TYPING_LOST);
                 self.note_failure(&error);
             }
         }
     }
 
-    fn refuse_unattached(
-        &self,
+    fn refuse_unsent(
+        &mut self,
         inner: &SessionInner,
         link: &HostLinkShared,
         input_kind: &'static str,
+        error: &str,
         by_the_user: bool,
+        lost: &LossNotices,
     ) {
-        let error = "the session is not attached; input discarded";
+        self.note_input_loss(by_the_user);
         if by_the_user && !self.gone && !link.stopped() && link.ended().is_none() {
-            refuse_input(inner, input_kind, error, INPUT_NOT_SENT);
+            refuse_input(inner, input_kind, error, lost.not_sent);
         } else {
             reject_input(inner, input_kind, error);
         }
@@ -1163,6 +1259,11 @@ impl HostControl {
             && let Some(desk) = self.reach(link)
         {
             lock_desk(&desk).lay_out(self.view);
+        }
+        if self.typed_before_a_loss(&request) {
+            let error = "earlier input was lost; discarded to keep the order";
+            self.refuse_unsent(inner, link, "host", error, true, request.loss_notices());
+            return true;
         }
         self.until = request.deadline(self.budget, self.answered);
         if request.acts_on_the_pane() {
@@ -3405,7 +3506,7 @@ paneflow.bind('y','broken')
         serve(typed("NEVER_SENT\r"));
         serve(typed("NEVER_SENT\r"));
         take_events(&mut state, &mut events);
-        assert_eq!(state.pending_host_notices, [INPUT_NOT_SENT]);
+        assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
 
         link.attached.store(true, Ordering::Release);
         serve(typed(&prints_once("PF_DELIVERED")));
@@ -3425,7 +3526,7 @@ paneflow.bind('y','broken')
         take_events(&mut state, &mut events);
         assert_eq!(
             state.pending_host_notices,
-            [INPUT_NOT_SENT, INPUT_UNCONFIRMED]
+            [TYPING_LOST.not_sent, TYPING_LOST.unconfirmed]
         );
         eventually("the connection never came back", || {
             serve(typed(&prints_once("PF_AFTER")));
@@ -3437,6 +3538,113 @@ paneflow.bind('y','broken')
         let text = text();
         assert!(!text.contains("NEVER_SENT"), "{text}");
         assert_eq!(text.matches("PF_UNCONFIRMED").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn input_lost_after_the_first_notice_left_the_screen_is_shown_again() {
+        let _accounting = checkpoint_accounting_lock();
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let tapped = TappedHost::open();
+        let link = HostLinkShared::default();
+        let mut control = tapped.control(&RuntimeTimings::default());
+        for expected in [1, 1, 2] {
+            if expected == 2 {
+                for (_, at) in lock_losses_shown(&pane.inner).iter_mut() {
+                    *at = at
+                        .checked_sub(LOSS_NOTICE_ON_SCREEN)
+                        .expect("an earlier time");
+                }
+            }
+            assert!(control.serve(&link, &pane.inner, typed("LOST\r")));
+            take_events(&mut state, &mut events);
+            assert_eq!(
+                state.pending_host_notices,
+                vec![TYPING_LOST.not_sent.to_owned(); expected]
+            );
+        }
+    }
+
+    #[test]
+    fn input_typed_after_a_full_queue_waits_until_the_queued_keys_have_left() {
+        let _accounting = checkpoint_accounting_lock();
+        let tapped = TappedHost::open();
+        let _stream = tapped
+            .attachment
+            .route
+            .open_stream(&tapped.session)
+            .expect("the view's stream");
+        let (mut state, _pending) =
+            crate::terminal::pty_session::TerminalState::new_pending(80, 24);
+        let pane = state.ghostty_session();
+        let mut events = state.take_backend_events();
+        let link = Arc::new(HostLinkShared::default());
+        link.attached.store(true, Ordering::Release);
+        let control = ControlLink::spawn(
+            &tapped.attachment,
+            Arc::clone(&link),
+            Arc::clone(&pane.inner),
+            &RuntimeTimings {
+                control_budget: Duration::from_secs(60),
+                ..RuntimeTimings::default()
+            },
+        )
+        .expect("the control thread");
+        let view = tapped.attachment.route.link().expect("the view's link");
+        let next_held_take = || {
+            let mut held = None;
+            eventually("the click never asked for the terminal", || {
+                held = tapped.sent.held.lock().unwrap().take();
+                held.is_some()
+            });
+            held.unwrap()
+        };
+        let answer = |id: serde_json::Value| {
+            tapped.sent.answer(&serde_json::json!({
+                "type": "response",
+                "id": id,
+                "payload": {"owner": view.client_id()},
+            }));
+        };
+
+        tapped.sent.hold_own.store(true, Ordering::Release);
+        control.claim(ClaimAct::Discrete);
+        let first = next_held_take();
+        control.send_input(&pane.inner, b"q");
+        control.claim(ClaimAct::Discrete);
+        for _ in 2..CONTROL_REQUEST_SLOTS {
+            control.send_input(&pane.inner, b"q");
+        }
+        take_events(&mut state, &mut events);
+        assert!(state.pending_host_notices.is_empty(), "every key has room");
+        control.send_input(&pane.inner, b"X");
+        take_events(&mut state, &mut events);
+        assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
+
+        tapped.sent.hold_own.store(true, Ordering::Release);
+        answer(first);
+        let second = next_held_take();
+        control.send_input(&pane.inner, b"Y");
+        answer(second);
+        eventually("the queued keys never left", || {
+            control.typed_waiting.load(Ordering::Acquire) == 0
+        });
+        control.send_input(&pane.inner, b"Z");
+        let text = || {
+            let answer = tapped.host.text(&tapped.session);
+            answer
+                .map(|answer| answer.text.replace(['\r', '\n'], ""))
+                .unwrap_or_default()
+        };
+        eventually("the key typed once the queue was empty never came", || {
+            text()
+                .split_once("qq")
+                .is_some_and(|(_, typed)| typed.contains('Z'))
+        });
+        let typed = "q".repeat(CONTROL_REQUEST_SLOTS - 1) + "Z";
+        assert!(text().contains(&typed), "{}", text());
     }
 
     #[test]
@@ -3459,7 +3667,7 @@ paneflow.bind('y','broken')
         .unwrap();
         control.send_key(&pane.inner, &link, pane.type_key(key));
         take_events(&mut state, &mut events);
-        assert_eq!(state.pending_host_notices, [INPUT_NOT_SENT]);
+        assert_eq!(state.pending_host_notices, [TYPING_LOST.not_sent]);
         assert!(
             !clears_the_selection(&pane),
             "a key that did not arrive leaves the selection"

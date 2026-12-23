@@ -107,6 +107,17 @@ impl PendingTerminalInput {
         }
     }
 
+    fn typed_by_the_user(&self) -> bool {
+        match self {
+            Self::Raw(_, origin) | Self::Paste { origin, .. } => *origin == InputOrigin::Typed,
+            Self::Key(key) => !matches!(
+                key.params.key.action,
+                paneflow_api::client_key::KeyAction::Release
+            ),
+            Self::Surface(_) => false,
+        }
+    }
+
     fn fits_after(&self, queued_bytes: usize) -> bool {
         queued_bytes.saturating_add(self.queued_bytes()) <= self.queue_limit()
     }
@@ -965,6 +976,11 @@ impl TerminalState {
                 "Ghostty input rejected at the {} byte queue limit",
                 queue_limit
             );
+            if input.typed_by_the_user() {
+                let pasted = matches!(input, PendingTerminalInput::Paste { .. });
+                self.ghostty
+                    .refuse_typed_input("the input queue of the pane is full", pasted);
+            }
             return BackendInputResult::Rejected;
         }
 

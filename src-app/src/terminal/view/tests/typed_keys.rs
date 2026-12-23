@@ -45,6 +45,12 @@ impl KeyLane {
         }
     }
 
+    fn lose(&self) {
+        let mut waiting = self.waiting.lock().unwrap();
+        self.held.store(false, Ordering::Release);
+        waiting.clear();
+    }
+
     fn sent(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
     }
@@ -84,7 +90,8 @@ impl RemoteStream for KeyTunnel {
     fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
         let (_, data) = unmasked(payload);
         let request: serde_json::Value = serde_json::from_slice(&data).unwrap_or_default();
-        if request["method"] == "client.key" {
+        let is_key = request["method"] == "client.key";
+        if is_key {
             let key = &request["payload"]["key"];
             let shortcut_only = request["payload"]["shortcut_only"] == true;
             self.lane.sent.lock().unwrap().push(format!(
@@ -93,6 +100,8 @@ impl RemoteStream for KeyTunnel {
                 key["action"].as_str().unwrap_or_default(),
                 key["key"].as_str().unwrap_or_default()
             ));
+        }
+        if is_key || request["payload"]["event"]["type"] == "paste" {
             let mut waiting = self.lane.waiting.lock().unwrap();
             if self.lane.held.load(Ordering::Acquire) {
                 waiting.push((Arc::clone(&self.writer), payload.to_vec()));
@@ -174,6 +183,22 @@ impl<'a> TypedPane<'a> {
             link,
             shared,
             _home: home,
+        }
+    }
+
+    fn run_a_program_without_bracketed_paste(&mut self) {
+        let terminal = self.terminal.clone();
+        if cfg!(unix) {
+            terminal.read_with(self.cx, |view, _| {
+                let _ = view.terminal.write_to_pty(b"cat\rPF_CAT\r".to_vec());
+            });
+            settle_until(self.cx, "a program without bracketed paste", |cx| {
+                terminal.read_with(cx, |view, _| {
+                    let text = view.terminal.session_backend().select_all_text();
+                    !view.bracketed_paste_enabled()
+                        && text.is_some_and(|text| text.matches("PF_CAT").count() == 2)
+                })
+            });
         }
     }
 
@@ -334,29 +359,9 @@ fn a_key_written_to_the_program_returns_to_the_bottom(cx: &mut gpui::TestAppCont
 #[gpui::test]
 fn a_paste_the_server_refuses_keeps_the_place(cx: &mut gpui::TestAppContext) {
     let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
-    let notices = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&notices);
     let terminal = pane.terminal.clone();
-    pane.cx.update(|_, cx| {
-        cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| {
-            if let TerminalEvent::Notice(notice) = event {
-                seen.lock().unwrap().push(notice.clone());
-            }
-        })
-        .detach();
-    });
-    if cfg!(unix) {
-        terminal.read_with(pane.cx, |view, _| {
-            let _ = view.terminal.write_to_pty(b"cat\rPF_CAT\r".to_vec());
-        });
-        settle_until(pane.cx, "a program without bracketed paste", |cx| {
-            terminal.read_with(cx, |view, _| {
-                let text = view.terminal.session_backend().select_all_text();
-                !view.bracketed_paste_enabled()
-                    && text.is_some_and(|text| text.matches("PF_CAT").count() == 2)
-            })
-        });
-    }
+    let notices = notices_of(&terminal, pane.cx);
+    pane.run_a_program_without_bracketed_paste();
     let place = pane.scroll_to_the_top();
     terminal.update(pane.cx, |view, _| view.write_paste_text("one\ntwo"));
     settle_until(pane.cx, "the refusal of the paste", |_| {
@@ -367,6 +372,94 @@ fn a_paste_the_server_refuses_keeps_the_place(cx: &mut gpui::TestAppContext) {
             .any(|notice| notice.contains("turned off bracketed paste"))
     });
     assert_eq!(pane.rows_from_the_top(), place);
+    pane.close();
+}
+
+#[gpui::test]
+fn a_key_typed_before_a_paste_was_refused_does_not_run_what_is_left(cx: &mut gpui::TestAppContext) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    pane.run_a_program_without_bracketed_paste();
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    pane.lane.hold();
+    terminal.update(pane.cx, |view, _| view.write_paste_text("one\ntwo"));
+    let lane = Arc::clone(&pane.lane);
+    settle_until(pane.cx, "the paste leaving the window", |_| {
+        !lane.waiting.lock().unwrap().is_empty()
+    });
+    pane.cx.simulate_keystrokes("x");
+    pane.lane.let_go();
+    settle_until(pane.cx, "the notices", |_| {
+        notices.lock().unwrap().len() >= 2
+    });
+    let notices = notices.lock().unwrap().clone();
+    assert!(
+        notices[0].contains("turned off bracketed paste"),
+        "{notices:?}"
+    );
+    assert!(
+        notices[1].starts_with("Some of what you typed did not reach the terminal"),
+        "{notices:?}"
+    );
+    assert!(!pane.lane.sent().contains(&"press key_x".to_owned()));
+    pane.close();
+}
+
+#[gpui::test]
+fn text_typed_before_a_key_was_lost_never_arrives_without_it(cx: &mut gpui::TestAppContext) {
+    let mut pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    let sent = pane.lane.sent().len();
+    pane.lane.hold();
+    pane.cx.simulate_keystrokes("a");
+    pane.wait_sent(sent + 1);
+    pane.cx.simulate_keystrokes("b");
+    pane.lane.lose();
+    pane.link.drop_connection_for_test();
+    settle_until(pane.cx, "the notices of the lost keys", |_| {
+        let notices = notices.lock().unwrap();
+        ["may not have reached", "did not reach"]
+            .iter()
+            .all(|loss| notices.iter().any(|notice| notice.contains(loss)))
+    });
+    let last_line = |cx: &mut VisualTestContext| {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            let text = text.unwrap_or_default();
+            text.trim_end()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned()
+        })
+    };
+    settle_until(pane.cx, "a key typed after the notice", |cx| {
+        cx.simulate_keystrokes("z");
+        std::thread::sleep(Duration::from_millis(100));
+        last_line(cx).ends_with('z')
+    });
+    let line = last_line(pane.cx);
+    let typed = line.trim_end_matches('z');
+    assert!(typed.ends_with(['>', '$', '#', ' ']), "{line}");
+    pane.close();
+}
+
+#[gpui::test]
+fn a_paste_too_large_for_the_queue_is_shown_as_lost(cx: &mut gpui::TestAppContext) {
+    let pane = TypedPane::open(cx, INIT_LUA, SHORTCUT);
+    let terminal = pane.terminal.clone();
+    let notices = notices_of(&terminal, pane.cx);
+    terminal.update(pane.cx, |view, _| {
+        view.write_paste_text(&"x".repeat(1024 * 1024));
+    });
+    settle_until(pane.cx, "the notice of the lost paste", |_| {
+        notices
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|notice| notice.starts_with("Your paste did not reach the terminal"))
+    });
     pane.close();
 }
 

@@ -3361,11 +3361,36 @@ mod tests {
         })
     }
 
+    fn notices_of(
+        terminal: &Entity<TerminalView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Arc<Mutex<Vec<String>>> {
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&notices);
+        cx.update(|_, cx| {
+            cx.subscribe(terminal, move |_, event: &TerminalEvent, _| {
+                if let TerminalEvent::Notice(notice) = event {
+                    seen.lock().unwrap().push(notice.clone());
+                }
+            })
+            .detach();
+        });
+        notices
+    }
+
+    fn pane_text(terminal: &Entity<TerminalView>, cx: &mut gpui::VisualTestContext) -> String {
+        terminal.read_with(cx, |view, _| {
+            let text = view.terminal.session_backend().select_all_text();
+            text.unwrap_or_else(|| "no text at all".to_owned())
+        })
+    }
+
     pub(crate) fn echo_through(
         terminal: &Entity<TerminalView>,
         cx: &mut gpui::VisualTestContext,
         marker: &str,
     ) {
+        let notices = notices_of(terminal, cx);
         let line = format!("echo {marker}\r").into_bytes();
         terminal.update(cx, |view, _| {
             assert!(matches!(
@@ -3374,15 +3399,16 @@ mod tests {
             ));
         });
         let deadline = std::time::Instant::now() + SharedTerminal::PATIENCE;
-        while !terminal.read_with(cx, |view, _| {
-            view.terminal
-                .session_backend()
-                .select_all_text()
-                .is_some_and(|text| text.contains(marker))
-        }) {
+        loop {
+            let text = pane_text(terminal, cx);
+            if text.contains(marker) {
+                return;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{marker} never echoed"
+                "{marker} never echoed\ninput notices: {:?}\nlink: {:?}\npane:\n{text}",
+                notices.lock().unwrap(),
+                terminal.read_with(cx, |view, _| view.terminal.host_link.clone()),
             );
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(10));

@@ -292,7 +292,7 @@ struct SessionInner {
     queued_input_bytes: AtomicUsize,
     command_backpressure: AtomicBool,
     promoted: AtomicBool,
-    input_refusal_shown: AtomicBool,
+    input_losses_shown: Mutex<Vec<(&'static str, Instant)>>,
     shutdown_sent: AtomicBool,
     exit_published: AtomicBool,
     option_as_alt: AtomicBool,
@@ -367,7 +367,7 @@ impl GhosttySession {
                 queued_input_bytes: AtomicUsize::new(0),
                 command_backpressure: AtomicBool::new(false),
                 promoted: AtomicBool::new(false),
-                input_refusal_shown: AtomicBool::new(false),
+                input_losses_shown: Mutex::default(),
                 shutdown_sent: AtomicBool::new(false),
                 exit_published: AtomicBool::new(false),
                 option_as_alt: AtomicBool::new(false),
@@ -596,6 +596,15 @@ impl GhosttySession {
                 GhosttyInputSendResult::Closed
             }
         }
+    }
+
+    pub(super) fn refuse_typed_input(&self, error: &str, pasted: bool) {
+        refuse_input(
+            &self.inner,
+            "queue",
+            error,
+            LossNotices::of(pasted).not_sent,
+        );
     }
 
     pub(super) fn queued_input_bytes(&self) -> usize {
