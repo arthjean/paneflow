@@ -11,7 +11,6 @@ impl PaneFlowApp {
         i: usize,
         first: bool,
         cursor: bool,
-        folder: FolderGlyphs,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -130,35 +129,8 @@ impl PaneFlowApp {
             .font_weight(FontWeight::MEDIUM)
             .child(self.sidebar_filter_label(title, cx));
 
-        let openness = self.sidebar_row_motion.borrow_mut().folder_openness(
-            ws_id,
-            is_expanded,
-            std::time::Instant::now(),
-        );
-        let folder_glyph = |path: &'static str, visibility: f32| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(visibility)
-                .child(folder.render(path, ui))
-        };
-        let disclosure = div()
-            .relative()
-            .flex_none()
-            .size(px(SIDEBAR_FOLDER_SLOT_WIDTH))
-            .when(openness < 1., |slot| {
-                slot.child(folder_glyph(folder.closed, 1. - openness))
-            })
-            .when(openness > 0., |slot| {
-                slot.child(folder_glyph(folder.open, openness))
-            });
-
         let row_content_width = sidebar_heading_content_width(self.sidebar_width());
         let title_main = div()
-            .when(SIDEBAR_FOLDER_DISCLOSURE, |row| row.child(disclosure))
             .child(sidebar_title_with_trailing(
                 title_el,
                 self.render_workspace_branch_label(ws, cx),

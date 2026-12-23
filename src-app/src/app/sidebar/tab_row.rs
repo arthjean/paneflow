@@ -243,9 +243,6 @@ impl PaneFlowApp {
             (None, tab_logo)
         };
         let title_main = div()
-            .when(SIDEBAR_FOLDER_DISCLOSURE && !indent_guide, |row| {
-                row.child(div().flex_none().w(px(SIDEBAR_FOLDER_SLOT_WIDTH)))
-            })
             .when_some(tab_logo, |row, logo| row.child(logo))
             .child(if is_renaming {
                 titled

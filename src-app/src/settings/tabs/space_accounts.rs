@@ -23,7 +23,6 @@ use crate::ui_primitives::{AccessibleControlExt, LABEL_SM};
 
 const SELECT_WIDTH: f32 = 200.;
 const CODE_ROW_PADDING_BOTTOM: f32 = 12.;
-const ACCOUNTS_HINT: &str = "The account each agent signs in with in this space.";
 const ADD_ICON: &str = "icons/settings/add-01.svg";
 const ADD_ACCOUNT_LABEL: &str = "Add account…";
 
@@ -317,15 +316,7 @@ impl PaneFlowApp {
             .into_iter()
             .map(|(usage, agent)| self.render_space_account_row(space, usage, agent, ui, ink, cx))
             .collect();
-        Some(
-            kit::section(
-                ink,
-                "Accounts",
-                Some(ACCOUNTS_HINT),
-                kit::separated(ink, rows),
-            )
-            .into_any_element(),
-        )
+        Some(kit::section(ink, "Accounts", None, kit::separated(ink, rows)).into_any_element())
     }
 
     fn render_space_account_row(

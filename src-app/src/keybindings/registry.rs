@@ -62,16 +62,6 @@ impl ShortcutGroup {
             ShortcutGroup::Lua => "init.lua",
         }
     }
-
-    pub fn context_hint(self) -> Option<&'static str> {
-        match self {
-            ShortcutGroup::Terminal => Some("while a pane has focus"),
-            ShortcutGroup::Search => Some("while the search bar is open"),
-            ShortcutGroup::Markdown => Some("while a Markdown view has focus"),
-            ShortcutGroup::Lua => Some("set in your Lua files, where you can change them"),
-            _ => None,
-        }
-    }
 }
 
 pub(super) struct ActionMeta {

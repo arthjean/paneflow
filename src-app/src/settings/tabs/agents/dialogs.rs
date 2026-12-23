@@ -26,8 +26,6 @@ const HOOKS_DESCRIPTION: &str = "Lets Paneflow follow this agent's status and re
      and installs the conductor skill where the agent reads skills.";
 const CONDUCTOR_SKILL_DESCRIPTION: &str = "Installs Paneflow's conductor skill where this agent reads \
      skills, so it can read and drive other panes through the paneflow CLI.";
-const LAUNCH_PRESETS_DESCRIPTION: &str =
-    "A named way to start this agent with its own variables and arguments.";
 const COPY_ICON: &str = "icons/settings/copy-01.svg";
 const REMOVE_ICON: &str = "icons/settings/delete-02.svg";
 
@@ -176,7 +174,7 @@ impl PaneFlowApp {
             kit::row(
                 ink,
                 None,
-                Text::new("Launch presets").line(kit::line(ink, LAUNCH_PRESETS_DESCRIPTION)),
+                Text::new("Launch presets"),
                 Some(
                     kit::button(
                         SharedString::from(format!("agent-profile-add-{}", agent.tag())),
@@ -312,8 +310,7 @@ impl PaneFlowApp {
             trigger = trigger.child(deferred_select_menu_at(menu, kit::DIALOG_MENU_PRIORITY));
         }
 
-        let mut text =
-            Text::new("Update with").line(kit::line(ink, "The tool Paneflow runs to update it."));
+        let mut text = Text::new("Update with");
         if let Some(Err(reason)) = inspection.plan(selected) {
             text = text.line(kit::line_in(ink.danger, reason.clone()));
         }

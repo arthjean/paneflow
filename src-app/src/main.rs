@@ -283,7 +283,6 @@ struct PaneFlowApp {
     workspace_pane_prompt_input: gpui::Entity<crate::widgets::text_input::TextInput>,
     agent_profile_editor: Option<crate::settings::tabs::agents::AgentProfileEditor>,
     agent_account_namer: Option<crate::settings::tabs::agents::AgentAccountNamer>,
-    app_icon_picker: crate::settings::tabs::appearance::AppIconPicker,
     integration_status: Option<Vec<paneflow_agent_integrations::IntegrationStatus>>,
     integration_busy: Option<String>,
     integration_errors: std::collections::HashMap<String, String>,

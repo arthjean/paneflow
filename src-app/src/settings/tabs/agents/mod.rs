@@ -31,10 +31,6 @@ const INPUT_HEIGHT: f32 = 28.;
 const MENU_WIDTH: f32 = 232.;
 const MENU_GLYPH: f32 = 16.;
 const PAGE_BOTTOM_SPACE: f32 = 180.;
-const AGENTS_INTRO: &str = "The coding agents on your PATH, their accounts and launch presets.";
-const MORE_AGENTS_HINT: &str = "Install one and it appears above, ready to launch.";
-const OTHER_PROFILES_DESCRIPTION: &str =
-    "Their agent is not installed here, or Paneflow cannot read them.";
 const AGENTS_LIST_KEYWORDS: &[&str] = &[
     "Agents",
     "Profiles",
@@ -137,7 +133,7 @@ impl PaneFlowApp {
                     .child(kit::section(
                         ink,
                         "More agents",
-                        Some(MORE_AGENTS_HINT),
+                        None,
                         kit::separated(ink, missing.iter().map(|agent| install_row(*agent, ink))),
                     ))
                     .finish(),
@@ -153,19 +149,6 @@ impl PaneFlowApp {
         }
         page.child(self.render_agent_permissions_section(kit::section_gap(&mut first), ink, cx))
             .child(div().h(px(PAGE_BOTTOM_SPACE)).flex_none())
-            .into_any_element()
-    }
-
-    pub(crate) fn render_agents_heading(&self, title: Div, _cx: &mut Context<Self>) -> AnyElement {
-        let ink = Ink::of(crate::theme::active_palette());
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(ink, AGENTS_INTRO))
             .into_any_element()
     }
 
@@ -426,7 +409,7 @@ impl PaneFlowApp {
         Some(kit::section(
             ink,
             "Other launch presets",
-            Some(OTHER_PROFILES_DESCRIPTION),
+            None,
             kit::separated(ink, rows),
         ))
     }
@@ -851,7 +834,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            Text::new(copy.title).line(kit::line(ink, copy.description)),
+            Text::new(copy.title),
             Some(
                 kit::switch(id, copy.title, on, ink)
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _w, cx| {

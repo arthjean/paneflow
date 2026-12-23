@@ -16,7 +16,6 @@ use crate::ui_primitives::AccessibleControlExt;
 
 use crate::{PaneFlowApp, TerminalDropdown};
 
-const TERMINAL_INTRO: &str = "How text and the cursor look in every terminal pane.";
 const ADD_ICON: &str = "icons/settings/add-01.svg";
 const REMOVE_ICON: &str = "icons/settings/remove-01.svg";
 const TICK_ICON: &str = "icons/settings/tick-02.svg";
@@ -158,21 +157,6 @@ fn hex_string_from_hsla(color: Hsla) -> String {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn render_terminal_heading(&self, title: gpui::Div) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(
-                Ink::of(crate::theme::active_palette()),
-                TERMINAL_INTRO,
-            ))
-            .into_any_element()
-    }
-
     pub(crate) fn render_terminal_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let config = &self.cached_config;
         let ui = crate::theme::active_palette();
@@ -533,7 +517,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::FONT_FAMILY, ink),
+            Text::new(search::FONT_FAMILY.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
@@ -605,7 +589,7 @@ impl PaneFlowApp {
             .child(kit::row(
                 ink,
                 None,
-                setting_copy(&search::CURSOR_COLOR, ink),
+                Text::new(search::CURSOR_COLOR.title),
                 Some(summary.into_any_element()),
             ));
 
@@ -789,7 +773,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(copy, ink),
+            Text::new(copy.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
@@ -807,7 +791,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(copy, ink),
+            Text::new(copy.title),
             Some(
                 kit::switch(id, copy.title, current, ink)
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
@@ -867,7 +851,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(copy, ink),
+            Text::new(copy.title),
             Some(
                 kit::stepper(ink, format!("{value:.decimals$}"), decrease, increase)
                     .into_any_element(),
@@ -917,7 +901,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::MINIMUM_CONTRAST, ink),
+            Text::new(search::MINIMUM_CONTRAST.title),
             Some(kit::stepper(ink, label, decrease, increase).into_any_element()),
         )
         .into_any_element()
@@ -931,10 +915,6 @@ struct NumberStep {
     max: f64,
     step: f64,
     decimals: usize,
-}
-
-fn setting_copy(copy: &search::SettingCopy, ink: Ink) -> Text {
-    Text::new(copy.title).line(kit::line(ink, copy.description))
 }
 
 fn terminal_section(title: &'static str, card: SearchCard, top_gap: f32, ink: Ink) -> AnyElement {

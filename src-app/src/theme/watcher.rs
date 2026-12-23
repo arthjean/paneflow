@@ -80,6 +80,9 @@ mod tests {
     #[test]
     fn retired_names_resolve_to_the_default_palette_of_their_appearance_case_insensitively() {
         assert!(resolve_theme_name(Some("PaneFlow Light")) == crate::theme::default_light());
+        let tidepool = crate::theme::theme_by_name("Tidepool").expect("bundled theme");
+        assert!(resolve_theme_name(None) == tidepool);
+        assert!(resolve_theme_name(Some("Default Dark")) == tidepool);
         assert!(resolve_theme_name(Some("paneflow dark")) == default_dark());
         assert!(resolve_theme_name(Some("No Such Theme")) == default_dark());
         assert!(resolve_theme_name(Some("Vercel Light")) == crate::theme::default_light());

@@ -65,7 +65,7 @@ mod tests {
             reduce_motion: Some(false),
             comfortable_density: Some(true),
             interface_style: Some(InterfaceStyle::Classic),
-            app_icon: Some(AppIcon::Black),
+            app_icon: Some(AppIcon::Dusk),
             sidebar_show: SidebarShow {
                 branch: Some(true),
                 diffstat: Some(true),
@@ -82,7 +82,6 @@ mod tests {
                 agent_shimmer: Some(false),
                 agent_all_spaces: Some(true),
             },
-            workspace_icon: Some(WorkspaceIcon::Pixel),
             editor: EditorDisplayConfig {
                 minimap: Some(true),
                 scrollbar: Some(false),

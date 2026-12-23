@@ -4,7 +4,6 @@ mod agents_section;
 pub(crate) mod context_menu;
 pub(crate) mod customize_menu;
 mod drop;
-mod folder_glyph;
 pub(crate) mod keyboard;
 mod lane;
 mod meta;
@@ -32,7 +31,6 @@ use crate::ui_primitives::scroll_edge_fade::{
 use crate::ui_primitives::squircle_skin;
 pub(crate) use agents_section::AgentsSection;
 use drop::*;
-pub(crate) use folder_glyph::{FolderGlyphs, folder_glyphs};
 use keyboard::{SIDEBAR_ROW_MENU_HINT, SIDEBAR_ROW_MENU_SHORTCUT};
 pub(crate) use lane::SpinnerClock;
 use lane::{Lane, infer_lane, render_lane_slot};
@@ -188,56 +186,9 @@ pub(crate) struct SidebarRowMotion {
     target: Vec<SidebarRow>,
     started: Option<std::time::Instant>,
     heights: std::collections::HashMap<SidebarRow, f32>,
-    folds: std::collections::HashMap<u64, FolderFold>,
-}
-
-#[derive(Clone, Copy)]
-struct FolderFold {
-    expanded: bool,
-    from: f32,
-    started: Option<std::time::Instant>,
-}
-
-impl FolderFold {
-    fn openness_at(&self, now: std::time::Instant) -> f32 {
-        let to = if self.expanded { 1. } else { 0. };
-        let Some(started) = self.started else {
-            return to;
-        };
-        let progress =
-            (now.duration_since(started).as_secs_f32() / SIDEBAR_MOTION.as_secs_f32()).min(1.);
-        let eased = 1. - (1. - progress).powi(3);
-        self.from + (to - self.from) * eased
-    }
-
-    fn is_animating(&self, now: std::time::Instant) -> bool {
-        self.started
-            .is_some_and(|started| now.duration_since(started) < SIDEBAR_MOTION)
-    }
 }
 
 impl SidebarRowMotion {
-    fn folder_openness(&mut self, ws_id: u64, expanded: bool, now: std::time::Instant) -> f32 {
-        let fold = self.folds.entry(ws_id).or_insert(FolderFold {
-            expanded,
-            from: 0.,
-            started: None,
-        });
-        if fold.expanded != expanded {
-            fold.from = fold.openness_at(now);
-            fold.expanded = expanded;
-            fold.started = (!crate::ui_primitives::reduce_motion()).then_some(now);
-        }
-        if !fold.is_animating(now) {
-            fold.started = None;
-        }
-        fold.openness_at(now)
-    }
-
-    fn folds_animating(&self, now: std::time::Instant) -> bool {
-        self.folds.values().any(|fold| fold.is_animating(now))
-    }
-
     fn lay_out(&mut self, compact: bool) {
         if self.compact != compact {
             self.compact = compact;
@@ -278,7 +229,6 @@ impl SidebarRowMotion {
         if !self.initialized || self.topology != topology || crate::ui_primitives::reduce_motion() {
             if self.topology != topology {
                 self.heights.clear();
-                self.folds.clear();
             }
             self.rows = target.iter().map(|row| (*row, 1.)).collect();
             self.started = None;
@@ -426,20 +376,16 @@ impl PaneFlowApp {
         .on_activate(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.toggle_activity_view(cx);
         }))
-        .child(
-            gpui::svg()
-                .path(SHOW_ACTIVITY_ICON)
-                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                .flex_none()
-                .text_color(if showing_activity {
-                    ui.text_color
-                } else {
-                    ui.text_muted_color
-                })
-                .group_hover("sidebar-activity-group", move |style| {
-                    style.text_color(ui.text_color)
-                }),
-        )
+        .child(sidebar_header_glyph(
+            SHOW_ACTIVITY_ICON,
+            "sidebar-activity-group",
+            if showing_activity {
+                ui.text_color
+            } else {
+                sidebar_header_soft_ink(ui)
+            },
+            ui.text_color,
+        ))
         .into_any_element()
     }
 
@@ -468,20 +414,16 @@ impl PaneFlowApp {
         .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_command_palette(window, cx);
         }))
-        .child(
-            gpui::svg()
-                .path(COMMAND_PALETTE_ICON)
-                .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                .flex_none()
-                .text_color(if open {
-                    ui.text_color
-                } else {
-                    ui.text_muted_color
-                })
-                .group_hover("sidebar-command-palette-group", move |style| {
-                    style.text_color(ui.text_color)
-                }),
-        )
+        .child(sidebar_header_glyph(
+            COMMAND_PALETTE_ICON,
+            "sidebar-command-palette-group",
+            if open {
+                ui.text_color
+            } else {
+                sidebar_header_soft_ink(ui)
+            },
+            ui.text_color,
+        ))
         .into_any_element()
     }
 
@@ -517,7 +459,6 @@ impl PaneFlowApp {
                         all_expanded: self.all_workspaces_expanded(),
                         spaces_declared: !self.cached_config.spaces.is_empty(),
                     },
-                    SIDEBAR_HEADER_ICON_WIDTH,
                     ui,
                     cx,
                 )
@@ -536,16 +477,12 @@ impl PaneFlowApp {
                 .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.create_workspace_with_picker(window, cx);
                 }))
-                .child(
-                    gpui::svg()
-                        .path("icons/folder-plus.svg")
-                        .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                        .flex_none()
-                        .text_color(ui.text_muted_color)
-                        .group_hover("sidebar-new-workspace-group", move |style| {
-                            style.text_color(ui.text_color)
-                        }),
-                )
+                .child(sidebar_header_glyph(
+                    "icons/plus.svg",
+                    "sidebar-new-workspace-group",
+                    ui.text_muted_color,
+                    ui.text_color,
+                ))
                 .into_any_element(),
             ),
         ]
@@ -1098,10 +1035,6 @@ impl PaneFlowApp {
             list = list.child(sidebar_no_match_message(&query, ui));
         }
         let slots = sidebar_drop_slots(&rows, self.workspaces.len());
-        let folder = folder_glyphs(
-            self.cached_config.resolved_workspace_icon(),
-            window.scale_factor(),
-        );
         let indent_guide = self.cached_config.sidebar_show.indent_guide_enabled() && !compact;
         let seams: Vec<_> = (0..animated_rows.len())
             .map(|k| {
@@ -1153,7 +1086,6 @@ impl PaneFlowApp {
                         i,
                         k == 0,
                         keyboard_focused && self.sidebar_cursor_matches(*row),
-                        folder,
                         ui,
                         cx,
                     )
@@ -1230,12 +1162,7 @@ impl PaneFlowApp {
                 edge_fade,
             ));
         }
-        if self
-            .sidebar_row_motion
-            .borrow()
-            .folds_animating(std::time::Instant::now())
-            || self.sidebar_tab_drag.is_animating(now)
-        {
+        if self.sidebar_tab_drag.is_animating(now) {
             window.request_animation_frame();
         }
         if query.is_empty()
@@ -1460,27 +1387,6 @@ mod tests {
         assert_eq!(motion.rows, vec![(folder, 1.), (tab, 0.)]);
         motion.sample(unfolded + std::time::Duration::from_millis(180));
         assert_eq!(motion.rows, vec![(folder, 1.), (tab, 1.)]);
-    }
-
-    #[test]
-    fn folder_icon_crossfades_on_toggle_and_rests_on_first_sight() {
-        let now = std::time::Instant::now();
-        let mut motion = super::SidebarRowMotion::default();
-        assert_eq!(motion.folder_openness(7, true, now), 1.);
-        assert!(!motion.folds_animating(now));
-
-        let folded = now + std::time::Duration::from_millis(10);
-        assert_eq!(motion.folder_openness(7, false, folded), 1.);
-        assert!(motion.folds_animating(folded));
-        let midway = folded + std::time::Duration::from_millis(90);
-        let fading = motion.folder_openness(7, false, midway);
-        assert!(fading > 0. && fading < 1.);
-
-        let reopened = motion.folder_openness(7, true, midway);
-        assert_eq!(reopened, fading);
-        let settled = midway + std::time::Duration::from_millis(180);
-        assert_eq!(motion.folder_openness(7, true, settled), 1.);
-        assert!(!motion.folds_animating(settled));
     }
 
     #[test]

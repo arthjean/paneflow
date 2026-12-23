@@ -48,7 +48,6 @@ impl PaneFlowApp {
             title_bar::TitleBarEvent::CloseRequested => {
                 self.request_quit(cx);
             }
-            title_bar::TitleBarEvent::ToggleSidebar => self.toggle_workspaces_sidebar(cx),
             title_bar::TitleBarEvent::ToggleDiffDock => {
                 if self.remote_hosts.active() {
                     self.remote_hosts.notice(true);

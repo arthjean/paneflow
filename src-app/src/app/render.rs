@@ -350,6 +350,12 @@ impl Render for PaneFlowApp {
             (primary_sidebar_width / self.primary_sidebar_expanded_width().max(1.)).clamp(0., 1.)
         };
         let panel_edge_share = 1. - primary_sidebar_opacity;
+        let app_icon_share =
+            if !settings_open && crate::app::sidebar::sidebar_is_compact(self.sidebar_width()) {
+                0.
+            } else {
+                primary_sidebar_opacity
+            };
         let leading_controls_h =
             title_bar_h - (title_bar_h - content_top) * primary_sidebar_opacity;
         #[cfg(target_os = "macos")]
@@ -420,7 +426,9 @@ impl Render for PaneFlowApp {
             let width = self.sidebar_width();
             self.title_bar.update(cx, |bar, _| {
                 bar.workspace_name = None;
-                bar.sidebar_visible = self.primary_sidebar_visible();
+                bar.app_icon_share = app_icon_share;
+                bar.sidebar_hidden_share = 0.;
+                bar.panes_beside_menu = false;
                 bar.diff_dock_open = Some(false);
             });
             let mut content = div()
@@ -626,7 +634,7 @@ impl Render for PaneFlowApp {
             (
                 compact_rail_width.map_or_else(
                     || title_bar.brand_extent.get() - content_left,
-                    |rail| crate::window_chrome::title_bar::compact_menu_right(rail, window),
+                    |rail| crate::window_chrome::title_bar::compact_menu_extent(rail, window),
                 ),
                 title_bar.trailing_origin.get() - content_left,
                 title_bar.trailing_origin.get(),
@@ -708,7 +716,10 @@ impl Render for PaneFlowApp {
                 height: flush_shell.then_some(f32::from(title_bar_h)),
                 leading_inset: crate::window_chrome::title_band::leading_inset(
                     brand_extent,
-                    primary_sidebar_width,
+                    primary_sidebar_width
+                        + main_panel_left_inset
+                        + pane_grid_left_gutter
+                        + crate::pane::unified_tab_bar_inset(),
                 ),
                 trailing_inset: if flush_shell || window_controls_card {
                     crate::window_chrome::title_band::band_trailing_inset(
@@ -741,7 +752,9 @@ impl Render for PaneFlowApp {
             .then_some(self.diff_dock.open);
         self.title_bar.update(cx, |tb, _| {
             tb.workspace_name = ws_name;
-            tb.sidebar_visible = self.primary_sidebar_visible();
+            tb.app_icon_share = app_icon_share;
+            tb.sidebar_hidden_share = panel_edge_share;
+            tb.panes_beside_menu = panes_in_title_band;
             tb.diff_dock_open = diff_dock_toggle;
             tb.left_rail_width = title_bar_rail_width;
             tb.compact_rail_width = compact_rail_width;

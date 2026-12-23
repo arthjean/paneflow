@@ -253,20 +253,16 @@ impl PaneFlowApp {
                 this.sidebar_space_menu_open = !open;
                 cx.notify();
             }))
-            .child(
-                gpui::svg()
-                    .path(SPACE_TRIGGER_ICON)
-                    .size(px(SIDEBAR_HEADER_ICON_WIDTH))
-                    .flex_none()
-                    .text_color(if open {
-                        ui.text_color
-                    } else {
-                        ui.text_muted_color
-                    })
-                    .group_hover("sidebar-space-trigger-group", move |style| {
-                        style.text_color(ui.text_color)
-                    }),
-            )
+            .child(sidebar_header_glyph(
+                SPACE_TRIGGER_ICON,
+                "sidebar-space-trigger-group",
+                if open {
+                    ui.text_color
+                } else {
+                    sidebar_header_soft_ink(ui)
+                },
+                ui.text_color,
+            ))
             .when(open, |trigger| {
                 trigger.child(self.render_space_menu(attention, ui, cx))
             })

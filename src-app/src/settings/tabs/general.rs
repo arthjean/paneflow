@@ -18,8 +18,6 @@ use crate::ui_primitives::AccessibleControlExt;
 type SelectOption = (String, Option<Logo>, Value, bool);
 
 const OPTION_LOGO_SIZE: f32 = 14.;
-const GENERAL_INTRO: &str =
-    "Your editor and shell, what quitting does, and when Paneflow notifies you.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum OptionLead {
@@ -37,21 +35,6 @@ fn option_lead(icon: Option<Logo>, any_logo: bool) -> OptionLead {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn render_general_heading(&self, title: gpui::Div) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(
-                Ink::of(crate::theme::active_palette()),
-                GENERAL_INTRO,
-            ))
-            .into_any_element()
-    }
-
     pub(crate) fn render_general_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = crate::theme::active_palette();
         let ink = Ink::of(ui);
@@ -224,7 +207,7 @@ impl PaneFlowApp {
                 kit::row(
                     ink,
                     None,
-                    setting_copy(&search::NATIVE_NOTIFICATIONS, ink),
+                    Text::new(search::NATIVE_NOTIFICATIONS.title),
                     Some(switch.into_any_element()),
                 ),
             )
@@ -343,15 +326,11 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(copy, ink),
+            Text::new(copy.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
     }
-}
-
-fn setting_copy(copy: &search::SettingCopy, ink: Ink) -> Text {
-    Text::new(copy.title).line(kit::line(ink, copy.description))
 }
 
 pub(crate) const EDITOR_PRESETS: &[(&str, &str)] = &[

@@ -1,17 +1,17 @@
 dims 8.000x16.000 grid 12x4 off=0 hist=0 exited=None signal=None
-bg=hsla(0.0000,0.0000,0.0000,0.0000) thumb=hsla(0.0000,0.0000,0.2784,1.0000) track=hsla(0.0000,0.0000,0.2784,0.1000) link=hsla(0.6006,1.0000,0.6784,1.0000)
+bg=hsla(0.0000,0.0000,0.0000,0.0000) thumb=hsla(0.5417,0.0571,0.2745,1.0000) track=hsla(0.5417,0.0571,0.2745,0.1000) link=hsla(0.4625,0.5329,0.6725,1.0000)
 runs[0]:
 decorations[0]:
 symbols[0]:
 sprites[8]:
-  L0 C0+1c Lines(Lines { up: Heavy, right: Heavy, down: Heavy, left: None }) hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C1+1c Lines(Lines { up: Light, right: Double, down: Light, left: Double }) hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C2+1c DashHorizontal { count: 3, heavy: false, gap: AtLeastFour } hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C3+1c Arc(BottomRight) hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C4+1c DiagonalCross hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C5+1c Shade(Medium) hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C6+1c Braille(255) hsla(0.6078,0.2787,0.8804,1.0000)
-  L0 C7+1c Powerline(RightTriangle) hsla(0.6078,0.2787,0.8804,1.0000)
+  L0 C0+1c Lines(Lines { up: Heavy, right: Heavy, down: Heavy, left: None }) hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C1+1c Lines(Lines { up: Light, right: Double, down: Light, left: Double }) hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C2+1c DashHorizontal { count: 3, heavy: false, gap: AtLeastFour } hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C3+1c Arc(BottomRight) hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C4+1c DiagonalCross hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C5+1c Shade(Medium) hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C6+1c Braille(255) hsla(0.5000,0.1111,0.8059,1.0000)
+  L0 C7+1c Powerline(RightTriangle) hsla(0.5000,0.1111,0.8059,1.0000)
 rects[1]:
   L0+1ln C0+8c hsla(0.0000,0.0000,0.0000,0.0000)
 blocks[0]:

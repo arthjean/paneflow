@@ -476,7 +476,6 @@ impl PaneFlowApp {
         let mut rows: Vec<AnyElement> = vec![template_row(
             ink,
             "Runs",
-            "What opens in this pane.",
             self.render_kind_control(kind, ink, cx),
         )];
         match kind {
@@ -484,13 +483,11 @@ impl PaneFlowApp {
                 rows.push(template_row(
                     ink,
                     "Agent",
-                    "Starts in this pane when the template launches.",
                     self.render_agent_select(pane, ui, cx),
                 ));
                 rows.push(self.template_text_row(
                     ink,
                     "Prompt",
-                    "Typed into the agent. You press Enter to send it.",
                     self.workspace_pane_prompt_input.clone(),
                     ui,
                     cx,
@@ -500,7 +497,6 @@ impl PaneFlowApp {
                 rows.push(self.template_text_row(
                     ink,
                     "Command",
-                    "Runs as soon as the pane opens.",
                     self.workspace_pane_command_input.clone(),
                     ui,
                     cx,
@@ -511,7 +507,6 @@ impl PaneFlowApp {
         rows.push(self.template_text_row(
             ink,
             "Name",
-            "Shown on the pane tab.",
             self.workspace_pane_name_input.clone(),
             ui,
             cx,
@@ -519,7 +514,6 @@ impl PaneFlowApp {
         rows.push(self.template_text_row(
             ink,
             "Folder",
-            "Leave empty to open the project folder.",
             self.workspace_pane_cwd_input.clone(),
             ui,
             cx,
@@ -754,8 +748,7 @@ impl PaneFlowApp {
                 kit::row(
                     ink,
                     None,
-                    Text::new("Duplicate template")
-                        .line(kit::line(ink, "Start a variation from this one.")),
+                    Text::new("Duplicate template"),
                     Some(duplicate.into_any_element()),
                 )
                 .into_any_element(),
@@ -778,7 +771,6 @@ impl PaneFlowApp {
         &self,
         ink: Ink,
         title: &'static str,
-        description: &'static str,
         input: gpui::Entity<crate::widgets::text_input::TextInput>,
         ui: crate::theme::ColorPalette,
         cx: &mut Context<Self>,
@@ -786,7 +778,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            Text::new(title).line(kit::line(ink, description)),
+            Text::new(title),
             Some(
                 self.commit_on_leave(text_field(input, ui), cx)
                     .w(px(FIELD_WIDTH))
@@ -1194,16 +1186,11 @@ impl PaneFlowApp {
     }
 }
 
-fn template_row(
-    ink: Ink,
-    title: &'static str,
-    description: &'static str,
-    control: impl IntoElement,
-) -> AnyElement {
+fn template_row(ink: Ink, title: &'static str, control: impl IntoElement) -> AnyElement {
     kit::wide_row(
         ink,
         None,
-        Text::new(title).line(kit::line(ink, description)),
+        Text::new(title),
         Some(control.into_any_element()),
     )
     .into_any_element()

@@ -1,12 +1,12 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Stateful, Styled, Window, div,
-    prelude::*, px, svg,
+    img, prelude::*, px, svg,
 };
 
 use crate::keybindings::ShortcutEntry;
-use crate::settings::search;
 use crate::settings::tabs::shortcuts::any_shortcut_matches;
+use crate::settings::{kit, search};
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::squircle_skin;
 use crate::{PaneFlowApp, SettingsSection};
@@ -16,6 +16,7 @@ pub(super) const SETTINGS_NAV_ROW_MARGIN_X: f32 = 8.0;
 pub(super) const SETTINGS_NAV_ROW_PADDING_X: f32 = 7.0;
 const SETTINGS_NAV_GROUP_LABEL_INDENT: f32 = SETTINGS_NAV_ROW_MARGIN_X + SETTINGS_NAV_ROW_PADDING_X;
 const SETTINGS_NAV_ICON_SIZE: f32 = 15.0;
+const SETTINGS_NAV_TILE_SIZE: f32 = 20.0;
 pub(super) const SETTINGS_NAV_ROW_GAP: f32 = crate::app::sidebar::SIDEBAR_TITLE_ROW_GAP;
 
 pub(super) fn settings_nav_icon(path: &'static str, ui: crate::theme::ColorPalette) -> gpui::Div {
@@ -37,6 +38,10 @@ pub(super) fn settings_nav_icon(path: &'static str, ui: crate::theme::ColorPalet
         )
 }
 
+fn settings_nav_tile(path: &'static str) -> gpui::Img {
+    img(path).flex_none().size(px(SETTINGS_NAV_TILE_SIZE))
+}
+
 struct NavItem {
     section: SettingsSection,
     label: &'static str,
@@ -56,7 +61,7 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::General,
                 label: "General",
-                icon: "icons/settings/settings-02.svg",
+                icon: "icons/settings/nav/general.svg",
                 keywords: &[
                     "window",
                     "decorations",
@@ -77,19 +82,19 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Devices,
                 label: "Devices",
-                icon: "icons/palette/computer.svg",
+                icon: "icons/settings/nav/devices.svg",
                 keywords: &["pair", "server", "qr code", "link", "remove"],
             },
             NavItem {
                 section: SettingsSection::Appearance,
-                label: "Appearance",
-                icon: "icons/settings/paint-board.svg",
+                label: "Themes",
+                icon: "icons/settings/nav/themes.svg",
                 keywords: &["theme", "themes", "colors", "appearance"],
             },
             NavItem {
                 section: SettingsSection::Shortcuts,
-                label: "Keyboard Shortcuts",
-                icon: "icons/settings/keyboard.svg",
+                label: "Shortcuts",
+                icon: "icons/settings/nav/shortcuts.svg",
                 keywords: &["keyboard", "shortcuts", "keys", "bindings", "hotkey"],
             },
         ],
@@ -100,13 +105,13 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Terminal,
                 label: "Terminal",
-                icon: "icons/settings/computer-terminal-02.svg",
+                icon: "icons/settings/nav/terminal.svg",
                 keywords: &["cursor", "font", "font family", "font size"],
             },
             NavItem {
                 section: SettingsSection::Editor,
                 label: "Editor",
-                icon: "icons/settings/pencil-edit-02.svg",
+                icon: "icons/settings/nav/editor.svg",
                 keywords: &[
                     "editor",
                     "semantic",
@@ -121,7 +126,7 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Workspaces,
                 label: "Workspaces",
-                icon: "icons/settings/dashboard-square-01.svg",
+                icon: "icons/settings/nav/workspaces.svg",
                 keywords: &[
                     "workspace",
                     "workspaces",
@@ -138,13 +143,13 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Spaces,
                 label: "Spaces",
-                icon: "icons/settings/layers-01.svg",
+                icon: "icons/settings/nav/spaces.svg",
                 keywords: &["space", "spaces", "context", "work", "personal", "group"],
             },
             NavItem {
                 section: SettingsSection::Worktrees,
                 label: "Worktrees",
-                icon: "icons/settings/git-branch.svg",
+                icon: "icons/settings/nav/worktrees.svg",
                 keywords: &[
                     "worktree",
                     "worktrees",
@@ -163,7 +168,7 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Agents,
                 label: "Agents",
-                icon: "icons/settings/ai-magic.svg",
+                icon: "icons/settings/nav/agents.svg",
                 keywords: &[
                     "ai",
                     "agent",
@@ -179,7 +184,7 @@ const NAV_GROUPS: &[NavGroup] = &[
             NavItem {
                 section: SettingsSection::Usage,
                 label: "Usage",
-                icon: "icons/settings/chart-bar-line.svg",
+                icon: "icons/settings/nav/usage.svg",
                 keywords: &[
                     "usage",
                     "limits",
@@ -232,8 +237,8 @@ fn first_matching_section(query: &str, shortcuts: &[ShortcutEntry]) -> Option<Se
 pub(crate) fn section_title(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::General => "General",
-        SettingsSection::Appearance => "Appearance",
-        SettingsSection::Shortcuts => "Keyboard Shortcuts",
+        SettingsSection::Appearance => "Themes",
+        SettingsSection::Shortcuts => "Shortcuts",
         SettingsSection::Terminal => "Terminal",
         SettingsSection::Editor => "Editor",
         SettingsSection::Agents => "Agents",
@@ -346,7 +351,7 @@ fn settings_nav_tab(
     .aria_selected(tab.selected)
     .aria_position_in_set(tab.position)
     .aria_size_of_set(tab.count)
-    .child(settings_nav_icon(tab.item.icon, ui))
+    .child(settings_nav_tile(tab.item.icon))
     .child(
         div()
             .flex_1()
@@ -542,26 +547,14 @@ impl PaneFlowApp {
             .child(settings_page_heading(section));
         let title = if section == SettingsSection::Usage {
             self.render_usage_heading(title_text, window, cx)
-        } else if section == SettingsSection::Agents {
-            self.render_agents_heading(title_text, cx)
         } else if section == SettingsSection::Spaces {
             self.render_spaces_heading(title_text, cx)
         } else if section == SettingsSection::Workspaces {
             self.render_workspaces_heading(title_text, cx)
         } else if section == SettingsSection::Shortcuts {
             self.render_shortcuts_heading(title_text, cx)
-        } else if section == SettingsSection::Worktrees {
-            self.render_worktrees_heading(title_text)
-        } else if section == SettingsSection::Terminal {
-            self.render_terminal_heading(title_text)
-        } else if section == SettingsSection::Editor {
-            self.render_editor_heading(title_text)
-        } else if section == SettingsSection::Appearance {
-            self.render_appearance_heading(title_text)
-        } else if section == SettingsSection::General {
-            self.render_general_heading(title_text)
         } else {
-            title_text.pb(px(20.)).into_any_element()
+            kit::page_heading(title_text)
         };
 
         let heading = div()
@@ -761,9 +754,9 @@ impl PaneFlowApp {
 mod tests {
     use super::{
         NAV_GROUPS, NavTab, NavTabGroup, SETTINGS_NAV_EMPTY, SETTINGS_NAV_ICON_SIZE,
-        SETTINGS_NAV_LIST_LABEL, first_matching_section, nav_section_matches, settings_nav_empty,
-        settings_nav_tab, settings_nav_tab_list, settings_page_heading, settings_page_panel,
-        shortcuts_named_by, visible_nav_tabs,
+        SETTINGS_NAV_LIST_LABEL, first_matching_section, nav_section_matches, section_title,
+        settings_nav_empty, settings_nav_tab, settings_nav_tab_list, settings_page_heading,
+        settings_page_panel, shortcuts_named_by, visible_nav_tabs,
     };
     use crate::SettingsSection;
     use crate::keybindings::{ShortcutEntry, ShortcutGroup};
@@ -968,6 +961,18 @@ mod tests {
     }
 
     #[test]
+    fn the_themes_page_is_found_by_its_name_and_its_former_one() {
+        assert_eq!(section_title(SettingsSection::Appearance), "Themes");
+        for query in ["themes", "appearance"] {
+            assert_eq!(
+                first_matching_section(query, &[]),
+                Some(SettingsSection::Appearance),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn naming_the_page_shows_every_shortcut() {
         assert!(shortcuts_named_by("keyboard"));
         assert!(shortcuts_named_by("hotkey"));
@@ -993,8 +998,10 @@ mod tests {
     }
 
     #[test]
-    fn every_nav_item_has_an_embedded_icon() {
+    fn every_nav_item_has_its_own_embedded_icon() {
+        let mut icons = std::collections::HashSet::new();
         for item in NAV_GROUPS.iter().flat_map(|group| group.items) {
+            assert!(icons.insert(item.icon), "{} is used twice", item.icon);
             assert!(
                 crate::assets::Assets::get(item.icon).is_some(),
                 "{} points at the missing icon {}",

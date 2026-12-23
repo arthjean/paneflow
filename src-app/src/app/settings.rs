@@ -29,7 +29,6 @@ impl PaneFlowApp {
         self.space_delete_armed = None;
         self.space_detail = None;
         self.space_account_menu = None;
-        self.app_icon_picker.close();
         self.space_avatar_import.error = None;
         self.space_env_editor = None;
         self.font_dropdown_open = false;
@@ -82,7 +81,6 @@ impl PaneFlowApp {
         self.space_delete_armed = None;
         self.space_detail = None;
         self.space_account_menu = None;
-        self.app_icon_picker.close();
         self.space_avatar_import.error = None;
         self.space_env_editor = None;
         self.clear_settings_search(cx);

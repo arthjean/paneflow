@@ -113,11 +113,10 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
             .unwrap_or_else(|| panic!("{selector} is painted"))
     };
     let menu = bounds(cx, "title-bar-main-menu-trigger");
-    let toggle = bounds(cx, "toggle-primary-sidebar");
     let app_icon = bounds(cx, "title-bar-app-icon");
     assert!(
-        app_icon.right() <= toggle.left(),
-        "the app icon leads the sidebar toggle: {app_icon:?} {toggle:?}"
+        app_icon.right() <= menu.left(),
+        "the app icon leads the menu: {app_icon:?} {menu:?}"
     );
     assert_eq!(
         (app_icon.size, app_icon.center().y),
@@ -126,21 +125,20 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
                 crate::app::constants::TITLE_BAR_CONTROL_SIZE,
                 crate::app::constants::TITLE_BAR_CONTROL_SIZE
             ),
-            toggle.center().y
+            menu.center().y
         ),
-        "the app icon is a square on the toggle's line"
+        "the app icon is a square on the menu's line"
     );
-    for (name, control) in [("sidebar toggle", toggle), ("menu", menu)] {
-        assert_eq!(
-            control.size,
-            gpui::size(px(26.), px(24.)),
-            "the {name} has the header button's size"
-        );
-    }
     assert_eq!(
-        toggle.right(),
-        menu.left(),
-        "the sidebar toggle and the menu touch"
+        menu.size,
+        gpui::size(px(26.), px(24.)),
+        "the menu has the header button's size"
+    );
+    let bars = bounds(cx, "title-bar-main-menu-glyph");
+    assert_eq!(
+        (bars.size, bars.center()),
+        (gpui::size(px(12.), px(10.)), menu.center()),
+        "three 2 px bars sit in the middle of the menu button"
     );
     let glyph = bounds(cx, "title-bar-app-icon-glyph");
     assert_eq!(
@@ -190,7 +188,7 @@ fn pin_the_sidebar_actions_share_the_title_row_with_the_menu_and_end_at_the_side
                 f32::from(control.top()).fract()
             ),
             (0., 0.),
-            "the {name} button sits on whole pixels, so its 14 px glyph does too"
+            "the {name} button sits on whole pixels, so its glyph does not blur"
         );
     }
     assert_eq!(
@@ -742,12 +740,10 @@ fn pin_the_narrowest_sidebar_holds_the_menu_alone_and_a_tile_for_every_tab(
         (px(menu_left), px(26.)),
         "the menu button is centered over the tiles, past the traffic lights on macOS"
     );
-    for hidden in ["title-bar-app-icon", "toggle-primary-sidebar"] {
-        assert!(
-            cx.debug_bounds(hidden).is_none(),
-            "{hidden} has no room above a narrow sidebar"
-        );
-    }
+    assert!(
+        cx.debug_bounds("title-bar-app-icon").is_none(),
+        "the app icon has no room above a narrow sidebar"
+    );
     if !cfg!(target_os = "macos") {
         let band = crate::window_chrome::title_band::active().expect("the title band is active");
         assert_eq!(
@@ -941,27 +937,149 @@ fn pin_the_app_icon_opens_the_about_dialog_in_the_window_center(cx: &mut TestApp
         cx.debug_bounds("about-dialog").is_none(),
         "the close button dismisses the dialog"
     );
-    let toggle = cx
-        .debug_bounds("toggle-primary-sidebar")
-        .expect("the sidebar toggle is painted");
-    let sidebar_visible = cx.update(|_, cx| app.read(cx).primary_sidebar_visible());
+    let menu = cx
+        .debug_bounds("title-bar-main-menu-trigger")
+        .expect("the menu button is painted");
     cx.simulate_click(app_icon.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("about-dialog").is_some(),
         "the app icon opens the dialog again"
     );
-    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.simulate_click(menu.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("about-dialog").is_none(),
         "a click outside the dialog dismisses it"
     );
-    assert_eq!(
-        cx.update(|_, cx| app.read(cx).primary_sidebar_visible()),
-        sidebar_visible,
+    assert!(
+        cx.update(|_, cx| app.read(cx).title_bar_menu_open.is_none()),
         "a click outside the dialog never reaches the control behind it"
     );
+}
+
+#[gpui::test]
+fn pin_a_hidden_sidebar_takes_the_app_icon_with_it_and_leaves_the_menu(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(
+        pin_a_hidden_sidebar_takes_the_app_icon_with_it_and_leaves_the_menu,
+    ) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.update(|_, cx| crate::ui_primitives::set_reduce_motion(true, cx));
+    cx.run_until_parked();
+    for visible in [true, false, true] {
+        if cx.update(|_, cx| app.read(cx).primary_sidebar_visible()) != visible {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.handle_toggle_workspaces_sidebar(
+                        &crate::ToggleWorkspacesSidebar,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            cx.debug_bounds("title-bar-app-icon").is_some(),
+            visible,
+            "the app icon shows only while the sidebar does"
+        );
+        let menu = cx
+            .debug_bounds("title-bar-main-menu-trigger")
+            .expect("the menu button stays painted");
+        let (beside_icon, alone) = if cfg!(target_os = "macos") {
+            (104., 80.)
+        } else {
+            (32., 16.)
+        };
+        assert_eq!(
+            menu.left(),
+            px(if visible { beside_icon } else { alone }),
+            "the menu alone stands clear of the pane's edge"
+        );
+        assert!(
+            cx.debug_bounds("title-bar-menu-rule").is_none(),
+            "no rule stands beside the menu while no pane shows"
+        );
+    }
+}
+
+#[gpui::test]
+fn pin_a_rule_stands_between_the_menu_and_the_first_tab_once_the_sidebar_hides(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        pin_a_rule_stands_between_the_menu_and_the_first_tab_once_the_sidebar_hides,
+    ) {
+        return;
+    }
+    forget_the_previous_pin();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        cx.set_global(DisplayOnlyTerminals);
+        cx.set_global(FakeHost::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| PaneFlowApp::start(Startup::Conformance, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            crate::ui_primitives::set_reduce_motion(true, cx);
+            let ws_id = next_workspace_id_in(None);
+            let terminal = cx.new(|cx| TerminalView::new(ws_id, cx));
+            let pane = app.create_pane(terminal, ws_id, cx);
+            let idx = app.add_workspace_in(Workspace::with_id(ws_id, "alpha", pane), None, cx);
+            app.select_workspace_through_model(idx, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("title-bar-menu-rule").is_none(),
+        "the sidebar's edge already parts the menu from the pane"
+    );
+    for style in [
+        paneflow_config::schema::InterfaceStyle::Rounded,
+        paneflow_config::schema::InterfaceStyle::Classic,
+    ] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.cached_config.interface_style = Some(style);
+                crate::ui_primitives::interface_style::set_interface_style(style, cx);
+                app.sidebar_resize.set_collapsed(true);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let mut bounds = |selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is painted in {style:?}"))
+        };
+        let menu = bounds("title-bar-main-menu-trigger");
+        let rule = bounds("title-bar-menu-rule");
+        let tab = bounds("pane-tab-0");
+        assert_eq!(
+            (rule.left() - menu.right(), rule.size),
+            (px(7.), gpui::size(px(1.), px(16.))),
+            "the rule follows the menu in {style:?}"
+        );
+        assert_eq!(rule.center().y, menu.center().y);
+        assert_eq!(
+            tab.left() - rule.right(),
+            px(5.),
+            "the first tab follows the rule in {style:?}: {menu:?} {rule:?} {tab:?}"
+        );
+    }
 }
 
 #[gpui::test]

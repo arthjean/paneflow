@@ -17,7 +17,9 @@ use crate::{
 pub struct TitleBar {
     should_move: bool,
     pub workspace_name: Option<String>,
-    pub sidebar_visible: bool,
+    pub app_icon_share: f32,
+    pub sidebar_hidden_share: f32,
+    pub panes_beside_menu: bool,
     pub diff_dock_open: Option<bool>,
     pub left_rail_width: f32,
     pub compact_rail_width: Option<f32>,
@@ -214,7 +216,9 @@ impl TitleBar {
         Self {
             should_move: false,
             workspace_name: None,
-            sidebar_visible: true,
+            app_icon_share: 1.,
+            sidebar_hidden_share: 0.,
+            panes_beside_menu: false,
             diff_dock_open: None,
             left_rail_width: SIDEBAR_WIDTH,
             compact_rail_width: None,
@@ -260,15 +264,13 @@ impl TitleBar {
                 .child(self.render_main_menu_trigger(window, cx))
                 .into_any_element();
         }
-        let ui = crate::theme::active_palette();
-        let brand_pl = traffic_lights_extent(window).unwrap_or(TITLE_BAR_EDGE_INSET);
-        let toggle_sidebar_handle = cx.entity().downgrade();
-        let sidebar_tooltip: gpui::SharedString = if self.sidebar_visible {
-            "Hide sidebar"
-        } else {
-            "Show sidebar"
-        }
-        .into();
+        let app_icon_share = self.app_icon_share.clamp(0., 1.);
+        let hidden_share = self.sidebar_hidden_share.clamp(0., 1.);
+        let brand_pl = traffic_lights_extent(window).unwrap_or_else(|| {
+            (TITLE_BAR_EDGE_INSET + (LONE_MENU_EDGE_INSET - TITLE_BAR_EDGE_INSET) * hidden_share)
+                .round()
+        });
+        let tab_gap = (MENU_TAB_GAP + (RULED_MENU_TAB_GAP - MENU_TAB_GAP) * hidden_share).round();
         let brand = div()
             .map(|brand| {
                 if self.detached {
@@ -280,62 +282,66 @@ impl TitleBar {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.))
             .pl(brand_pl)
-            .pr(px(4.))
+            .when(app_icon_share > 0., |brand| {
+                brand.child(
+                    div()
+                        .flex_none()
+                        .w((APP_ICON_SLOT_WIDTH * app_icon_share).round())
+                        .overflow_x_hidden()
+                        .opacity(app_icon_share)
+                        .child(Self::render_app_icon()),
+                )
+            })
+            .child(self.render_main_menu_trigger(window, cx))
             .child(
                 div()
-                    .id("title-bar-app-icon")
+                    .relative()
                     .flex_none()
-                    .size(TITLE_BAR_CONTROL_SIZE)
-                    .debug_selector(|| "title-bar-app-icon".into())
-                    .accessible_control(gpui::accesskit::Role::Button, ABOUT_LABEL)
-                    .on_pointer_press(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::About), cx);
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(crate::app::constants::TITLE_BAR_APP_ICON_SIZE)
-                            .debug_selector(|| "title-bar-app-icon-glyph".into())
-                            .child(crate::device_svg::stretched_device_svg(
-                                APP_ICON,
-                                gpui::size(1., 1.),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(title_bar_toggle(
-                        "toggle-primary-sidebar",
-                        sidebar_tooltip,
-                        (
-                            "icons/sidebar.svg",
-                            crate::app::constants::SIDEBAR_HEADER_ICON_SIZE,
-                        ),
-                        header_button_size(),
-                        !self.sidebar_visible,
-                        ui.text_muted_color,
-                        move |cx| {
-                            if let Some(entity) = toggle_sidebar_handle.upgrade() {
-                                entity.update(cx, |_this, cx| {
-                                    cx.emit(TitleBarEvent::ToggleSidebar);
-                                });
-                            }
-                        },
-                    ))
-                    .child(self.render_main_menu_trigger(window, cx)),
+                    .w(tab_gap)
+                    .h(MENU_RULE_HEIGHT)
+                    .when(self.panes_beside_menu && hidden_share > 0., |gap| {
+                        gap.child(
+                            div()
+                                .debug_selector(|| "title-bar-menu-rule".into())
+                                .absolute()
+                                .top_0()
+                                .left(MENU_RULE_GAP)
+                                .w(px(1.))
+                                .h_full()
+                                .bg(crate::theme::active_palette().divider_color)
+                                .opacity(hidden_share),
+                        )
+                    }),
             );
         brand
             .child(position_probe(self.brand_extent.clone()))
             .into_any_element()
+    }
+
+    fn render_app_icon() -> impl IntoElement {
+        div()
+            .id("title-bar-app-icon")
+            .flex_none()
+            .size(TITLE_BAR_CONTROL_SIZE)
+            .debug_selector(|| "title-bar-app-icon".into())
+            .accessible_control(gpui::accesskit::Role::Button, ABOUT_LABEL)
+            .on_pointer_press(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::About), cx);
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex_none()
+                    .size(crate::app::constants::TITLE_BAR_APP_ICON_SIZE)
+                    .debug_selector(|| "title-bar-app-icon-glyph".into())
+                    .child(crate::device_svg::stretched_device_svg(
+                        APP_ICON,
+                        gpui::size(1., 1.),
+                    )),
+            )
     }
 
     pub(crate) fn render_trailing(
@@ -538,7 +544,6 @@ fn position_probe(position: Rc<Cell<f32>>) -> impl IntoElement {
 
 pub enum TitleBarEvent {
     CloseRequested,
-    ToggleSidebar,
     ToggleDiffDock,
     ToggleMainMenu {
         anchor: gpui::Point<gpui::Pixels>,
@@ -673,10 +678,17 @@ impl Render for TitleBar {
 }
 
 pub(crate) const MAIN_MENU_LABEL: &str = "Menu";
-pub(crate) const MAIN_MENU_ICON: &str = "icons/menu-01.svg";
+const MAIN_MENU_BAR_LENGTH: gpui::Pixels = px(12.);
+const MAIN_MENU_BAR_THICKNESS: gpui::Pixels = px(2.);
 pub(crate) const APP_ICON: &str = "icons/paneflow-app-icon.svg";
 pub(crate) const APP_ICON_LARGE: &str = "icons/paneflow-app-icon-large.svg";
 const ABOUT_LABEL: &str = "About Paneflow";
+const APP_ICON_SLOT_WIDTH: gpui::Pixels = px(24.);
+const LONE_MENU_EDGE_INSET: gpui::Pixels = px(16.);
+const MENU_TAB_GAP: gpui::Pixels = px(12.);
+const RULED_MENU_TAB_GAP: gpui::Pixels = px(13.);
+const MENU_RULE_GAP: gpui::Pixels = px(7.);
+const MENU_RULE_HEIGHT: gpui::Pixels = px(16.);
 
 const TRAFFIC_LIGHTS_EXTENT: gpui::Pixels = px(80.);
 
@@ -689,8 +701,10 @@ fn compact_menu_left(rail_width: f32, window: &Window) -> f32 {
     centered.max(traffic_lights_extent(window).map_or(0., f32::from))
 }
 
-pub(crate) fn compact_menu_right(rail_width: f32, window: &Window) -> f32 {
-    compact_menu_left(rail_width, window) + crate::app::constants::HEADER_BUTTON_WIDTH
+pub(crate) fn compact_menu_extent(rail_width: f32, window: &Window) -> f32 {
+    compact_menu_left(rail_width, window)
+        + crate::app::constants::HEADER_BUTTON_WIDTH
+        + f32::from(MENU_TAB_GAP)
 }
 
 fn title_bar_menu_trigger(
@@ -702,20 +716,13 @@ fn title_bar_menu_trigger(
     on_toggle: impl Fn(gpui::Point<gpui::Pixels>, &mut gpui::App) + 'static,
 ) -> crate::ui_primitives::AnimatedHover {
     let ui = crate::theme::active_palette();
-    let resting_text = if open {
-        ui.text_color
-    } else {
-        ui.text_muted_color
-    };
     let on_toggle = Rc::new(on_toggle);
     let pointer = on_toggle.clone();
     let probe = center_x.clone();
-    let glyph_group = gpui::SharedString::from(format!("{id}-glyph"));
     let frame = crate::ui_primitives::icon_button_frame(
         div()
             .id(id)
             .debug_selector(move || id.to_string())
-            .group(glyph_group.clone())
             .relative(),
         header_button_size(),
         crate::app::constants::icon_button_background(),
@@ -734,14 +741,23 @@ fn title_bar_menu_trigger(
             on_toggle(gpui::point(px(center_x.get()), anchor_y), cx);
         })
         .child(center_probe(probe))
-        .child(
-            gpui::svg()
-                .path(MAIN_MENU_ICON)
-                .size(px(crate::app::constants::SIDEBAR_HEADER_ICON_SIZE))
+        .child(main_menu_glyph(ui.text_muted_color))
+}
+
+fn main_menu_glyph(ink: gpui::Hsla) -> impl IntoElement {
+    div()
+        .debug_selector(|| "title-bar-main-menu-glyph".into())
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(MAIN_MENU_BAR_THICKNESS)
+        .children((0..3).map(|_| {
+            div()
                 .flex_none()
-                .text_color(resting_text)
-                .group_hover(glyph_group, move |style| style.text_color(ui.text_color)),
-        )
+                .w(MAIN_MENU_BAR_LENGTH)
+                .h(MAIN_MENU_BAR_THICKNESS)
+                .bg(ink)
+        }))
 }
 
 fn center_probe(center: Rc<Cell<f32>>) -> impl IntoElement {
@@ -792,31 +808,30 @@ mod tests {
     use gpui::{AvailableSpace, point, size};
 
     #[test]
-    fn the_sidebar_and_changes_dock_toggles_answer_an_accessibility_press() {
-        for (id, label) in [
-            ("toggle-primary-sidebar", "Hide sidebar"),
-            ("toggle-diff-dock", "Show Changes dock"),
-        ] {
-            let ui = crate::theme::active_palette();
-            let toggle = title_bar_toggle(
-                id,
-                label.into(),
-                ("icons/sidebar.svg", crate::app::constants::CHROME_ICON_SIZE),
-                header_button_size(),
-                false,
-                ui.text_muted_color,
-                |_| {},
-            );
-            let role = gpui::Element::a11y_role(&toggle);
-            assert_eq!(role, Some(gpui::accesskit::Role::Button), "{label}");
-            let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::Button);
-            gpui::Element::write_a11y_info(&toggle, &mut node);
-            assert_eq!(node.label(), Some(label));
-            assert!(
-                node.supports_action(gpui::accesskit::Action::Click),
-                "{label} must advertise an accessibility press"
-            );
-        }
+    fn the_changes_dock_toggle_answers_an_accessibility_press() {
+        let label = "Show Changes dock";
+        let ui = crate::theme::active_palette();
+        let toggle = title_bar_toggle(
+            "toggle-diff-dock",
+            label.into(),
+            (
+                "icons/layout-sidebar-right.svg",
+                crate::app::constants::PANE_ACTION_ICON_SIZE,
+            ),
+            header_button_size(),
+            false,
+            ui.text_muted_color,
+            |_| {},
+        );
+        let role = gpui::Element::a11y_role(&toggle);
+        assert_eq!(role, Some(gpui::accesskit::Role::Button));
+        let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::Button);
+        gpui::Element::write_a11y_info(&toggle, &mut node);
+        assert_eq!(node.label(), Some(label));
+        assert!(
+            node.supports_action(gpui::accesskit::Action::Click),
+            "the toggle must advertise an accessibility press"
+        );
     }
 
     #[gpui::test]

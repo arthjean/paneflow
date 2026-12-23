@@ -92,40 +92,6 @@ pub struct SyntaxPalette {
 }
 
 impl SyntaxPalette {
-    pub fn catppuccin_mocha() -> Self {
-        Self {
-            comment: h(0x989898),
-            comment_doc: h(0xa0a0a0),
-            keyword: h(0xb070ff),
-            function: h(0xa868e8),
-            r#type: h(0xf89850),
-            constructor: h(0xa868e8),
-            string: h(0x40c878),
-            string_escape: h(0x70c8f0),
-            string_special: h(0xf87878),
-            number: h(0xf8c060),
-            boolean: h(0xf0b858),
-            constant: h(0xf8d878),
-            constant_builtin: h(0x70c8f0),
-            property: h(0xf0a060),
-            variable: h(0xdddddd),
-            variable_builtin: h(0xf8a858),
-            operator: h(0x70c8f0),
-            punctuation: h(0xdddddd),
-            punctuation_special: h(0xf87878),
-            attribute: h(0x78d0f8),
-            tag: h(0xf87070),
-            label: h(0xf0c8b8),
-            namespace: h(0xdddddd),
-            title: h(0xff8080),
-            text_literal: h(0x48d080),
-            link_uri: h(0x70c8f0),
-            link_text: h(0xb070ff),
-            emphasis: h(0xf08090),
-            emphasis_strong: h(0xf0c8b8),
-        }
-    }
-
     pub fn catppuccin_latte() -> Self {
         Self {
             comment: h(0x9ca0b0),
@@ -424,80 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn default_dark_adjusts_four_reds_and_a_gray_for_contrast() {
-        let p = default_dark();
-        assert_eq!(p.name, "Default Dark");
-        assert_eq!(p.appearance, PaletteAppearance::Dark);
-        for (label, color, hex, alpha) in [
-            ("background", p.background, 0x14171e, 1.0),
-            ("foreground", p.foreground, 0xd8dee9, 1.0),
-            (
-                "terminal_selection_background",
-                p.terminal_selection_background,
-                0x3a588c,
-                1.0,
-            ),
-            ("surface_color", p.surface_color, 0x262626, 1.0),
-            ("surface_hover_color", p.surface_hover_color, 0x333333, 1.0),
-            ("divider_color", p.divider_color, 0x404040, 1.0),
-            ("text_color", p.text_color, 0xffffff, 1.0),
-            ("text_muted_color", p.text_muted_color, 0xd1d1db, 1.0),
-            ("overlay_tint_color", p.overlay_tint_color, 0xffffff, 1.0),
-            ("scrollbar_bar_color", p.scrollbar_bar_color, 0x474747, 1.0),
-            (
-                "scrollbar_active_color",
-                p.scrollbar_active_color,
-                0xa3a3a3,
-                1.0,
-            ),
-            (
-                "tooltip_background_color",
-                p.tooltip_background_color,
-                0x2b2b2b,
-                1.0,
-            ),
-            (
-                "tooltip_border_color",
-                p.tooltip_border_color,
-                0x454545,
-                1.0,
-            ),
-            ("tooltip_text_color", p.tooltip_text_color, 0xd0d0d0, 1.0),
-            (
-                "tooltip_alt_text_color",
-                p.tooltip_alt_text_color,
-                0x8a8a8a,
-                1.0,
-            ),
-            ("accent_color", p.accent_color, 0x5b9cff, 1.0),
-            ("danger_color", p.danger_color, 0xff6963, 1.0),
-            ("outline_color", p.outline_color, 0x2f6feb, 1.0),
-            ("highlight_color", p.highlight_color, 0xffd60a, 0.45),
-            (
-                "selection_background",
-                p.selection_background,
-                0x1b3fa2,
-                1.0,
-            ),
-            (
-                "selection_foreground",
-                p.selection_foreground,
-                0xffffff,
-                1.0,
-            ),
-        ] {
-            assert_hex(color, hex, alpha, label);
-        }
-        let ansi = [
-            0x1d1f21, 0xe17878, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
-            0x989898, 0xf46a6c, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
-        ];
-        for (index, hex) in ansi.into_iter().enumerate() {
-            assert_hex(p.colors[index], hex, 1.0, &format!("colors[{index}]"));
-        }
-    }
-
-    #[test]
     fn every_palette_is_named_after_its_entry_and_matches_its_appearance() {
         for (name, palette) in THEMES {
             let palette = palette();
@@ -520,13 +412,13 @@ mod tests {
     #[test]
     fn the_theme_list_holds_each_palette_once_with_default_first() {
         let names: Vec<&str> = THEMES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names[..2], ["Default Dark", "Default Light"]);
+        assert_eq!(names[..2], ["Tidepool", "Default Light"]);
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), names.len());
         let light = every_palette().iter().filter(|p| p.is_light()).count();
-        assert_eq!((names.len(), light), (33, 9));
+        assert_eq!((names.len(), light), (32, 9));
         let mut rest = names[2..].to_vec();
         rest.sort_unstable();
         assert_eq!(rest, names[2..], "the catalog is in alphabetical order");
@@ -657,7 +549,6 @@ mod tests {
         for base in [
             default_dark(),
             default_light(),
-            tidepool(),
             gesso(),
             pewter_dark(),
             pewter_light(),
@@ -1079,7 +970,6 @@ mod tests {
             ("Caldera", &["black"]),
             ("Celadon", &["bright_white"]),
             ("Dahlia", &["black"]),
-            ("Default Dark", &["black"]),
             ("Default Light", &[]),
             ("Dune", &["bright_white"]),
             ("Easel", &["black"]),

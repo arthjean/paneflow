@@ -259,7 +259,7 @@ impl PaneFlowApp {
                 welcome_row(
                     "welcome-shortcuts",
                     "icons/square-slash.svg",
-                    "Keyboard shortcuts",
+                    "Shortcuts",
                     None,
                     ui,
                 )
@@ -269,17 +269,11 @@ impl PaneFlowApp {
                 })),
             )
             .child(
-                welcome_row(
-                    "welcome-appearance",
-                    "icons/shadow.svg",
-                    "Appearance",
-                    None,
-                    ui,
-                )
-                .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_settings_at(SettingsSection::Appearance, window, cx);
-                    cx.stop_propagation();
-                })),
+                welcome_row("welcome-appearance", "icons/shadow.svg", "Themes", None, ui)
+                    .on_activate(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_settings_at(SettingsSection::Appearance, window, cx);
+                        cx.stop_propagation();
+                    })),
             )
             .into_any_element()
     }

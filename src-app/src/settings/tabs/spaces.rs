@@ -53,15 +53,9 @@ const EDIT_ICON: &str = "icons/settings/pencil-edit-02.svg";
 const DELETE_ICON: &str = "icons/settings/delete-02.svg";
 const ALERT_ICON: &str = "icons/settings/alert-02.svg";
 const CANCEL_ICON: &str = "icons/settings/cancel-circle.svg";
-const SPACES_INTRO: &str =
-    "Group workspaces by context, each with its own agent accounts and terminal environment.";
 const WELCOME_TITLE: &str = "Keep your contexts apart";
 const WELCOME_BODY: &str = "A space groups workspaces, such as work or personal projects, and can \
      sign their agents into a separate account.";
-const ENV_HINT: &str = "Variables every terminal in this space gets, for example \
-     AWS_PROFILE for a separate cloud profile.";
-const ENV_EDITOR_INTRO: &str = "Every terminal in this space gets these variables. ~ stands for \
-     your home folder, and $NAME reuses a variable from Paneflow's environment.";
 const ENV_NAME_EXAMPLE: &str = "AWS_PROFILE";
 const ENV_VALUE_EXAMPLE: &str = "work";
 const SPACE_PRESETS: [(&str, SpaceColor); 3] = [
@@ -770,15 +764,7 @@ impl PaneFlowApp {
         {
             return render_space_breadcrumb(space.name.clone(), ui, cx);
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(Ink::of(ui), SPACES_INTRO))
-            .into_any_element()
+        kit::page_heading(title)
     }
 
     pub(crate) fn open_space_detail(
@@ -1288,28 +1274,23 @@ impl PaneFlowApp {
         } else {
             Vec::new()
         };
-        kit::section(
-            ink,
-            "Environment",
-            editor.is_none().then_some(ENV_HINT),
-            body,
-        )
-        .when(!warnings.is_empty(), |section| {
-            section.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .pt(px(4.))
-                    .px(px(kit::TEXT_INSET))
-                    .children(
-                        warnings
-                            .into_iter()
-                            .map(|warning| self.render_space_warning(&space.id, warning, ink, cx)),
-                    ),
-            )
-        })
-        .into_any_element()
+        kit::section(ink, "Environment", None, body)
+            .when(!warnings.is_empty(), |section| {
+                section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .pt(px(4.))
+                        .px(px(kit::TEXT_INSET))
+                        .children(
+                            warnings.into_iter().map(|warning| {
+                                self.render_space_warning(&space.id, warning, ink, cx)
+                            }),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_space_env_editor(
@@ -1328,26 +1309,20 @@ impl PaneFlowApp {
                 .text_color(ink.secondary)
                 .child(label)
         };
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .w_full()
-            .child(kit::line(ink, ENV_EDITOR_INTRO))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.))
-                    .pt(px(6.))
-                    .child(
-                        div()
-                            .w(px(ENV_NAME_WIDTH))
-                            .flex_none()
-                            .child(column_label("Name")),
-                    )
-                    .child(div().flex_1().min_w_0().child(column_label("Value"))),
-            );
+        let mut rows = div().flex().flex_col().gap(px(6.)).w_full().child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.))
+                .pt(px(6.))
+                .child(
+                    div()
+                        .w(px(ENV_NAME_WIDTH))
+                        .flex_none()
+                        .child(column_label("Name")),
+                )
+                .child(div().flex_1().min_w_0().child(column_label("Value"))),
+        );
         let removable = editor.rows.len() > 1;
         for (row_idx, row) in editor.rows.iter().enumerate() {
             let hint = env_row_hint(

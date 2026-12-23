@@ -19,8 +19,6 @@ use crate::settings::tabs::spaces::{HintTone, hint_line};
 use crate::ui_primitives::AccessibleControlExt;
 
 const BLOCK: &str = "Workspace templates";
-const INTRO: &str = "Each template opens a project with its agents, dev servers, and shells \
-     already laid out.";
 const WELCOME_TITLE: &str = "Open your whole setup in one click";
 const WELCOME_BODY: &str = "Save the panes you start on every project, with their agents and \
      commands, and launch them together next time.";
@@ -221,15 +219,7 @@ impl PaneFlowApp {
                 .child(launch)
                 .into_any_element();
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(ink, INTRO))
-            .into_any_element()
+        kit::page_heading(title)
     }
 
     fn render_workspace_template_row(

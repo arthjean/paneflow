@@ -327,7 +327,7 @@ impl PaneFlowApp {
             owner = owner.child(kit::row(
                 ink,
                 None,
-                Text::new(copy.title).line(kit::line(ink, copy.description)),
+                Text::new(copy.title),
                 Some(
                     kit::button_with(
                         "open-pairing",
@@ -379,14 +379,12 @@ impl PaneFlowApp {
         let client = kit::row(
             ink,
             None,
-            Text::new(copy.title)
-                .line(kit::line(ink, copy.description))
-                .maybe_line(
-                    state
-                        .join_message
-                        .clone()
-                        .map(|m| kit::line_in(ink.primary, m).into_any_element()),
-                ),
+            Text::new(copy.title).maybe_line(
+                state
+                    .join_message
+                    .clone()
+                    .map(|m| kit::line_in(ink.primary, m).into_any_element()),
+            ),
             Some(
                 kit::button_with(
                     "paste-pairing",

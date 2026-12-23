@@ -418,7 +418,6 @@ impl PaneFlowApp {
             workspace_pane_prompt_input,
             agent_profile_editor: None,
             agent_account_namer: None,
-            app_icon_picker: Default::default(),
             integration_status: None,
             integration_busy: None,
             integration_errors: std::collections::HashMap::new(),

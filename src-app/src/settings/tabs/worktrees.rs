@@ -13,10 +13,6 @@ use crate::settings::search::{self, Block, SearchCard};
 use crate::ui_primitives::AccessibleControlExt as _;
 use crate::workspace::worktree::{self, ManagedWorktree, Snapshot};
 
-const WORKTREES_INTRO: &str =
-    "Where Paneflow creates worktrees, when it removes them, and the changes it saves first.";
-const MANAGED_HINT: &str = "Removing one asks first while a tab or a terminal uses it. Its branch is never deleted. Untracked files that Git ignores, such as a local .env, are deleted without a copy.";
-const SNAPSHOTS_HINT: &str = "Uncommitted changes saved when a worktree was removed.";
 const RESTRICTED_HINT: &str = "A sandboxed pane could write these folders, so Paneflow ignores the commands in their Git hooks, filters, and agent settings. Before you trust one, check that the pane added none.";
 const RESTRICTED_ICON: &str = "icons/shield-sandbox.svg";
 const BRANCH_ICON: &str = "icons/settings/git-branch.svg";
@@ -25,19 +21,6 @@ const ADD_ICON: &str = "icons/settings/add-01.svg";
 const REMOVE_ICON: &str = "icons/settings/remove-01.svg";
 
 impl PaneFlowApp {
-    pub(crate) fn render_worktrees_heading(&self, title: Div) -> AnyElement {
-        let ink = Ink::of(crate::theme::active_palette());
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(ink, WORKTREES_INTRO))
-            .into_any_element()
-    }
-
     pub(crate) fn render_worktrees_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let ink = Ink::of(crate::theme::active_palette());
         let mut first = true;
@@ -66,7 +49,7 @@ impl PaneFlowApp {
                 kit::row(
                     ink,
                     None,
-                    setting_text(&search::AUTO_REMOVE_WORKTREES, ink),
+                    Text::new(search::AUTO_REMOVE_WORKTREES.title),
                     Some(
                         kit::switch(
                             "worktrees-auto-remove",
@@ -140,7 +123,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_text(&search::WORKTREE_ROOT, ink).line(kit::mono_line(ink, shown)),
+            Text::new(search::WORKTREE_ROOT.title).line(kit::mono_line(ink, shown)),
             Some(controls.into_any_element()),
         )
     }
@@ -179,7 +162,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_text(&search::WORKTREE_KEEP_LIMIT, ink),
+            Text::new(search::WORKTREE_KEEP_LIMIT.title),
             Some(kit::stepper(ink, keep_limit.to_string(), decrease, increase).into_any_element()),
         )
     }
@@ -209,12 +192,7 @@ impl PaneFlowApp {
         };
         Block::new("Managed worktrees")
             .top_gap(top_gap)
-            .child(kit::section(
-                ink,
-                "Managed worktrees",
-                (!managed.is_empty()).then_some(MANAGED_HINT),
-                body,
-            ))
+            .child(kit::section(ink, "Managed worktrees", None, body))
             .finish()
     }
 
@@ -276,12 +254,7 @@ impl PaneFlowApp {
         };
         Block::new("Snapshots")
             .top_gap(top_gap)
-            .child(kit::section(
-                ink,
-                "Snapshots",
-                (!snapshots.is_empty()).then_some(SNAPSHOTS_HINT),
-                body,
-            ))
+            .child(kit::section(ink, "Snapshots", None, body))
             .finish()
     }
 
@@ -491,10 +464,6 @@ impl PaneFlowApp {
         )
         .detach();
     }
-}
-
-fn setting_text(copy: &search::SettingCopy, ink: Ink) -> Text {
-    Text::new(copy.title).line(kit::line(ink, copy.description))
 }
 
 fn empty_row(

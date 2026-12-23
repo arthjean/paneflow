@@ -85,7 +85,7 @@ pub(crate) fn leading_inset(reserved_until: f32, content_left: f32) -> f32 {
     if reserved_until <= 0. {
         return 0.;
     }
-    (reserved_until + CONTROL_GAP - content_left).max(0.)
+    (reserved_until - content_left).max(0.)
 }
 
 pub(crate) fn trailing_inset(reserved_from: f32, content_right: f32) -> f32 {
@@ -131,8 +131,8 @@ mod tests {
     }
 
     #[test]
-    fn content_under_the_window_controls_reserves_their_width_and_a_gap() {
-        assert_eq!(leading_inset(120., 0.), 128.);
+    fn content_under_the_window_controls_starts_where_they_end() {
+        assert_eq!(leading_inset(120., 6.), 114.);
         assert_eq!(trailing_inset(1700., 1849.), 157.);
     }
 

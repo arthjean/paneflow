@@ -30,7 +30,7 @@ mod probe {
     };
     use paneflow_dock_tile::{CLASS_NAME, contract, image_path, publish_to};
 
-    const SAMPLE_ICON: &str = "chip";
+    const SAMPLE_ICON: &str = "dusk";
     const NOTIFICATION_DEADLINE: Duration = Duration::from_secs(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.05;
 
@@ -92,7 +92,7 @@ mod probe {
         wait_for(mtm, &tile, true, "the chosen icon on attach")?;
 
         publish_to(&defaults, &host_id, None);
-        wait_for(mtm, &tile, false, "the installed icon after Duo")?;
+        wait_for(mtm, &tile, false, "the installed icon after Default")?;
 
         publish_to(&defaults, &host_id, Some(SAMPLE_ICON));
         wait_for(mtm, &tile, true, "the chosen icon after a change")?;

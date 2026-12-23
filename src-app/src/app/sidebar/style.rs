@@ -45,7 +45,6 @@ const SIDEBAR_LIGHT_EDGE: EdgeRamp = EdgeRamp {
 pub(crate) const SIDEBAR_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
 pub(super) const SIDEBAR_DRAG_THRESHOLD: f32 = 12.0;
 pub(crate) const SIDEBAR_FOLDER_SLOT_WIDTH: f32 = 20.0;
-pub(super) const SIDEBAR_FOLDER_DISCLOSURE: bool = false;
 pub(super) use crate::app::constants::rail_row_radius;
 pub(super) const SIDEBAR_ROW_CAPSULE_RADIUS: gpui::Pixels = px(SIDEBAR_ROW_MIN_HEIGHT / 2.);
 pub(super) const SIDEBAR_HEADER_BUTTON_WIDTH: f32 = crate::app::constants::HEADER_BUTTON_WIDTH;
@@ -64,7 +63,6 @@ pub(crate) const GEIST_X_HEIGHT_EM: f32 = 0.532;
 pub(crate) const GEIST_CAP_HEIGHT_EM: f32 = 0.710;
 pub(super) const SIDEBAR_ROW_SPACING: f32 = 2.0;
 pub(super) const SIDEBAR_HEADER_ICON_WIDTH: f32 = crate::app::constants::SIDEBAR_HEADER_ICON_SIZE;
-pub(super) const SIDEBAR_WORKSPACE_FOLDER_ICON_WIDTH: f32 = 15.0;
 pub(super) const SIDEBAR_TITLE_TOOLTIP_MIN_CHARS: usize = 13;
 
 pub(super) fn sidebar_row_radius() -> gpui::Pixels {
@@ -662,6 +660,25 @@ pub(super) fn sidebar_header_button(
         crate::app::constants::icon_button_background(),
         lit,
     )
+}
+
+pub(super) fn sidebar_header_soft_ink(ui: crate::theme::ColorPalette) -> gpui::Hsla {
+    ui.text_muted_color
+        .opacity(crate::app::constants::SIDEBAR_HEADER_ICON_OPACITY)
+}
+
+pub(super) fn sidebar_header_glyph(
+    path: &'static str,
+    group: &'static str,
+    ink: gpui::Hsla,
+    hovered_ink: gpui::Hsla,
+) -> gpui::Svg {
+    gpui::svg()
+        .path(path)
+        .size(px(SIDEBAR_HEADER_ICON_WIDTH))
+        .flex_none()
+        .text_color(ink)
+        .group_hover(group, move |style| style.text_color(hovered_ink))
 }
 
 pub(crate) fn sidebar_text_ink_axis(font_size: f32, ink_height_em: f32) -> f32 {

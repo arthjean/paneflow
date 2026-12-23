@@ -267,11 +267,6 @@ impl AnimatedStyle<'_> {
         self
     }
 
-    pub(crate) fn border_color(&mut self, color: impl Into<Hsla>) -> &mut Self {
-        *self.0 = std::mem::take(self.0).border_color(color);
-        self
-    }
-
     pub(crate) fn opacity(&mut self, opacity: f32) -> &mut Self {
         *self.0 = std::mem::take(self.0).opacity(opacity);
         self

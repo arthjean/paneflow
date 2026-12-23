@@ -1,4 +1,4 @@
-use super::builtin::{default_dark, default_light};
+use super::builtin::default_light;
 use super::model::{ColorPalette, PaletteAppearance, SyntaxPalette, h, ha};
 
 const LIGHT_DIFF_WASH: f32 = 0.16;
@@ -99,9 +99,9 @@ fn catalog_syntax(slots: [u32; 29]) -> SyntaxPalette {
 }
 
 fn catalog_palette(c: CatalogColors) -> ColorPalette {
-    let (base, wash) = match c.appearance {
-        PaletteAppearance::Light => (default_light(), LIGHT_DIFF_WASH),
-        PaletteAppearance::Dark => (default_dark(), DARK_DIFF_WASH),
+    let wash = match c.appearance {
+        PaletteAppearance::Light => LIGHT_DIFF_WASH,
+        PaletteAppearance::Dark => DARK_DIFF_WASH,
     };
     let colors = c.colors.map(h);
     let [added, modified, deleted, conflict] = c.diff;
@@ -146,7 +146,7 @@ fn catalog_palette(c: CatalogColors) -> ColorPalette {
         deleted_word_color: ha(deleted, c.word_alpha),
         own_diff_washes: true,
         syntax: catalog_syntax(c.syntax),
-        ..base
+        ..default_light()
     };
     palette.keep_selection_foreground_if_legible();
     palette

@@ -5,7 +5,7 @@ use gpui::{
     Role, StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px,
 };
 
-use super::sidebar_header_button;
+use super::{sidebar_header_button, sidebar_header_glyph, sidebar_header_soft_ink};
 use crate::PaneFlowApp;
 use crate::app::menu_icons as icon;
 use crate::ui_primitives::TooltipDelayExt;
@@ -223,7 +223,6 @@ const AGENT_ALL_SPACES_LINE: (&str, &str, SidebarShowLine) = (
 
 pub(super) fn render_customize_sidebar_button(
     state: CustomizeMenuState,
-    icon_size: f32,
     ui: crate::theme::ColorPalette,
     cx: &mut Context<PaneFlowApp>,
 ) -> AnyElement {
@@ -238,13 +237,16 @@ pub(super) fn render_customize_sidebar_button(
             this.sidebar_customize_menu_open = !open;
             cx.notify();
         }))
-        .child(
-            gpui::svg()
-                .path("icons/filter-2.svg")
-                .size(px(icon_size))
-                .flex_none()
-                .text_color(ui.text_muted_color),
-        )
+        .child(sidebar_header_glyph(
+            "icons/filter-2.svg",
+            "sidebar-customize-group",
+            if open {
+                ui.text_color
+            } else {
+                sidebar_header_soft_ink(ui)
+            },
+            ui.text_color,
+        ))
         .when(open, |trigger| trigger.child(render_menu(state, ui, cx)))
         .into_any_element()
 }

@@ -288,6 +288,14 @@ pub(crate) fn headline(ink: Ink, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+pub(crate) fn page_heading(title: impl IntoElement) -> AnyElement {
+    div()
+        .px(px(TEXT_INSET))
+        .pb(px(SECTION_GAP))
+        .child(title)
+        .into_any_element()
+}
+
 pub(crate) fn page_description(ink: Ink, text: &'static str) -> Div {
     div()
         .text_size(px(SIZE_MD))

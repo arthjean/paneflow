@@ -10,12 +10,8 @@ mod ico;
 #[cfg(target_os = "windows")]
 mod shortcut;
 
-const PREVIEW_MEDIUM_SCALE: f32 = 1.25;
-const PREVIEW_DENSE_SCALE: f32 = 1.75;
-const PREVIEW_SIZE: u32 = 64;
-const PREVIEW_MEDIUM_SIZE: u32 = 96;
-const PREVIEW_DENSE_SIZE: u32 = 128;
-const INSTALLED_PREVIEW_SLUG: &str = "duo";
+const PREVIEW_SIZES: [u32; 4] = [40, 64, 96, 128];
+const INSTALLED_PREVIEW_SLUG: &str = "default";
 const X11_ICON_SIZE: u32 = 128;
 #[cfg(any(target_os = "windows", test))]
 const BITMAP_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 96, 128];
@@ -25,8 +21,6 @@ const ICON_FILE_SMALL_SIZES: [u32; 2] = [16, 24];
 const ICON_FILE_SCALED_SIZES: [u32; 5] = [32, 40, 48, 64, 96];
 #[cfg(any(target_os = "windows", test))]
 const ICON_FILE_LARGEST_SIZE: u32 = 128;
-#[cfg(any(target_os = "windows", test))]
-const SLUGS_WITH_A_SCALED_DRAWING: [&str; 2] = ["black", "white"];
 #[cfg(any(target_os = "macos", test))]
 const MACOS_ICON_SIZE: u32 = 512;
 #[cfg(any(target_os = "linux", test))]
@@ -37,28 +31,10 @@ static SHORTCUTS_SYNCED: AtomicBool = AtomicBool::new(false);
 
 fn code(icon: AppIcon) -> u8 {
     match icon {
-        AppIcon::Duo => 0,
-        AppIcon::Black => 1,
-        AppIcon::White => 2,
-        AppIcon::BlackSolid => 3,
-        AppIcon::WhiteSolid => 4,
-        AppIcon::Aubergine => 5,
-        AppIcon::Paper => 6,
-        AppIcon::MidnightMatte => 7,
-        AppIcon::Polar => 8,
-        AppIcon::Melon => 9,
-        AppIcon::Honeydew => 10,
-        AppIcon::Berry => 11,
-        AppIcon::Rainbow => 12,
-        AppIcon::Solarwave => 13,
-        AppIcon::Neon => 14,
-        AppIcon::Phosphor => 15,
-        AppIcon::Holo => 16,
-        AppIcon::Amethyst => 17,
-        AppIcon::Blueprint => 18,
-        AppIcon::Chip => 19,
-        AppIcon::Nostalgia => 20,
-        AppIcon::Glass => 21,
+        AppIcon::Default => 0,
+        AppIcon::Dawn => 1,
+        AppIcon::Dusk => 2,
+        AppIcon::Gleam => 3,
     }
 }
 
@@ -74,28 +50,10 @@ fn applied() -> AppIcon {
 
 fn asset_slug(icon: AppIcon) -> Option<&'static str> {
     match icon {
-        AppIcon::Duo => None,
-        AppIcon::Glass => Some("glass"),
-        AppIcon::Black => Some("black"),
-        AppIcon::White => Some("white"),
-        AppIcon::BlackSolid => Some("black-solid"),
-        AppIcon::WhiteSolid => Some("white-solid"),
-        AppIcon::Aubergine => Some("aubergine"),
-        AppIcon::Paper => Some("paper"),
-        AppIcon::MidnightMatte => Some("midnight-matte"),
-        AppIcon::Polar => Some("polar"),
-        AppIcon::Melon => Some("melon"),
-        AppIcon::Honeydew => Some("honeydew"),
-        AppIcon::Berry => Some("berry"),
-        AppIcon::Rainbow => Some("rainbow"),
-        AppIcon::Solarwave => Some("solarwave"),
-        AppIcon::Neon => Some("neon"),
-        AppIcon::Phosphor => Some("phosphor"),
-        AppIcon::Holo => Some("holo"),
-        AppIcon::Amethyst => Some("amethyst"),
-        AppIcon::Blueprint => Some("blueprint"),
-        AppIcon::Chip => Some("chip"),
-        AppIcon::Nostalgia => Some("nostalgia"),
+        AppIcon::Default => None,
+        AppIcon::Dawn => Some("dawn"),
+        AppIcon::Dusk => Some("dusk"),
+        AppIcon::Gleam => Some("gleam"),
     }
 }
 
@@ -104,25 +62,12 @@ fn bitmap_asset(slug: &str, size: u32) -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn scaled_asset(slug: &str, size: u32) -> String {
-    if SLUGS_WITH_A_SCALED_DRAWING.contains(&slug) {
-        format!("icons/app/{slug}-shell-{size}.png")
-    } else {
-        bitmap_asset(slug, size)
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
 fn icon_file_assets(slug: &str) -> Vec<String> {
     ICON_FILE_SMALL_SIZES
         .iter()
+        .chain(&ICON_FILE_SCALED_SIZES)
+        .chain(std::iter::once(&ICON_FILE_LARGEST_SIZE))
         .map(|&size| bitmap_asset(slug, size))
-        .chain(
-            ICON_FILE_SCALED_SIZES
-                .iter()
-                .map(|&size| scaled_asset(slug, size)),
-        )
-        .chain(std::iter::once(bitmap_asset(slug, ICON_FILE_LARGEST_SIZE)))
         .collect()
 }
 
@@ -147,14 +92,11 @@ fn drawn_size(sizes: &[u32], logical: u32, dpi: u32) -> u32 {
         .unwrap_or(wanted)
 }
 
-pub(crate) fn preview_asset(icon: AppIcon, scale_factor: f32) -> String {
-    let size = if scale_factor > PREVIEW_DENSE_SCALE {
-        PREVIEW_DENSE_SIZE
-    } else if scale_factor > PREVIEW_MEDIUM_SCALE {
-        PREVIEW_MEDIUM_SIZE
-    } else {
-        PREVIEW_SIZE
-    };
+pub(crate) fn preview_asset(icon: AppIcon, device_pixels: f32) -> String {
+    let size = PREVIEW_SIZES
+        .into_iter()
+        .find(|&size| size as f32 >= device_pixels)
+        .unwrap_or(PREVIEW_SIZES[PREVIEW_SIZES.len() - 1]);
     bitmap_asset(asset_slug(icon).unwrap_or(INSTALLED_PREVIEW_SLUG), size)
 }
 
@@ -367,7 +309,7 @@ mod windows {
                     super::drawn_size(&super::ICON_FILE_SCALED_SIZES, LARGE_ICON_AT_96_DPI, dpi);
                 (
                     icon_handle(super::bitmap_asset(slug, small), small).unwrap_or_default(),
-                    icon_handle(super::scaled_asset(slug, big), big).unwrap_or_default(),
+                    icon_handle(super::bitmap_asset(slug, big), big).unwrap_or_default(),
                 )
             }
         };
@@ -566,9 +508,6 @@ mod tests {
             let Some(slug) = asset_slug(icon) else {
                 continue;
             };
-            for size in ICON_FILE_SCALED_SIZES {
-                assert_eq!(png_side(&scaled_asset(slug, size)), size);
-            }
             let sides: Vec<u32> = icon_file_assets(slug)
                 .iter()
                 .map(|asset| png_side(asset))
@@ -580,21 +519,11 @@ mod tests {
     #[test]
     fn every_icon_has_a_preview_drawn_for_each_display_density() {
         for &icon in AppIcon::ALL {
-            assert_eq!(png_side(&preview_asset(icon, 1.0)), 64);
-            assert_eq!(png_side(&preview_asset(icon, 1.5)), 96);
-            assert_eq!(png_side(&preview_asset(icon, 2.0)), 128);
+            assert_eq!(png_side(&preview_asset(icon, 40.)), 40);
+            assert_eq!(png_side(&preview_asset(icon, 60.)), 64);
+            assert_eq!(png_side(&preview_asset(icon, 80.)), 96);
+            assert_eq!(png_side(&preview_asset(icon, 200.)), 128);
         }
-    }
-
-    #[test]
-    fn only_the_bar_icons_carry_a_separate_scaled_drawing() {
-        assert_eq!(scaled_asset("black", 32), "icons/app/black-shell-32.png");
-        assert_eq!(scaled_asset("white", 96), "icons/app/white-shell-96.png");
-        assert_eq!(
-            scaled_asset("black-solid", 40),
-            "icons/app/black-solid-40.png"
-        );
-        assert_eq!(scaled_asset("aubergine", 32), "icons/app/aubergine-32.png");
     }
 
     #[test]
@@ -613,9 +542,9 @@ mod tests {
     }
 
     #[test]
-    fn duo_keeps_the_installed_icon() {
-        assert_eq!(asset_slug(AppIcon::Duo), None);
-        assert!(window_icon(AppIcon::Duo).is_none());
+    fn default_keeps_the_installed_icon() {
+        assert_eq!(asset_slug(AppIcon::Default), None);
+        assert!(window_icon(AppIcon::Default).is_none());
     }
 
     #[test]

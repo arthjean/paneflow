@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div,
 };
 use paneflow_config::schema::PaneFlowConfig;
 
@@ -11,22 +11,7 @@ use crate::settings::kit::{self, Ink, Size, Text, Tone};
 use crate::settings::search::{self, Block, SearchCard};
 use crate::ui_primitives::AccessibleControlExt as _;
 
-const EDITOR_INTRO: &str = "How the Files dock editor colors code.";
-
 impl PaneFlowApp {
-    pub(crate) fn render_editor_heading(&self, title: Div) -> AnyElement {
-        let ink = Ink::of(crate::theme::active_palette());
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(ink, EDITOR_INTRO))
-            .into_any_element()
-    }
-
     pub(crate) fn render_editor_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.cached_config.editor.semantic_tokens_enabled();
         editor_section(
@@ -98,7 +83,7 @@ pub(crate) fn editor_section(
             kit::row(
                 ink,
                 None,
-                setting_text(&search::SEMANTIC_HIGHLIGHTING, ink),
+                Text::new(search::SEMANTIC_HIGHLIGHTING.title),
                 Some(
                     kit::switch(
                         SEMANTIC_TOKENS_SWITCH,
@@ -117,7 +102,7 @@ pub(crate) fn editor_section(
             kit::row(
                 ink,
                 None,
-                setting_text(&search::LANGUAGE_SERVER_PERMISSIONS, ink),
+                Text::new(search::LANGUAGE_SERVER_PERMISSIONS.title),
                 Some(
                     kit::button(
                         FORGET_PERMISSIONS_BUTTON,
@@ -151,13 +136,9 @@ pub(crate) fn editor_section(
         .into_any_element()
 }
 
-fn setting_text(copy: &search::SettingCopy, ink: Ink) -> Text {
-    Text::new(copy.title).line(kit::line(ink, copy.description))
-}
-
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, IntoElement, Render, TestAppContext, Window, size};
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, px, size};
 
     use super::*;
 

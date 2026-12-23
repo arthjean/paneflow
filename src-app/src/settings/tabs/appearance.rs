@@ -1,21 +1,21 @@
 use gpui::{
     ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, img, prelude::*, px, svg,
+    Styled, div, img, prelude::*, px,
 };
 
 use paneflow_config::schema::{AppIcon, BackgroundStyle, InterfaceStyle};
 
-use paneflow_config::schema::WorkspaceIcon;
-
 use crate::GeneralDropdown;
 use crate::PaneFlowApp;
 use crate::settings::components::{
-    deferred_select_menu, select_chevron, select_menu, select_option, select_trigger, with_alpha,
+    deferred_select_menu, select_chevron, select_menu, select_option, select_trigger,
 };
 use crate::settings::kit::{self, Ink, Size, Text, Tone};
 use crate::settings::search::{self, Block, SearchCard};
 use crate::theme::PaletteAppearance;
-use crate::ui_primitives::{AccessibleControlExt, AnimatedHover, AnimatedHoverExt, lerp_color};
+use crate::ui_primitives::interface_style::with_rounded_shape;
+use crate::ui_primitives::squircle::{squircle_path, squircle_stroke_path};
+use crate::ui_primitives::{AccessibleControlExt, AnimatedHoverExt};
 
 const THEME_TILE_WIDTH: f32 = 120.;
 const THEME_STRIP_NOTCH: f32 = 40.;
@@ -24,63 +24,50 @@ const THEME_STRIP_GLIDE_SECONDS: f32 = 0.2;
 const THEME_STRIP_GLIDE_RATE: f32 = 5.;
 const THEME_STRIP_GLIDE_SNAP: f32 = 0.05;
 const THEME_STRIP_MOVED_ELSEWHERE: f32 = 0.5;
-const THEME_TILE_HEIGHT: f32 = 68.;
-const THEME_TILE_RADIUS: f32 = 6.;
+const THEME_TILE_HEIGHT: f32 = 72.;
+const THEME_TILE_RADIUS: f32 = 16.;
+const THEME_TILE_RING_GAP: f32 = 2.;
+const THEME_TILE_RING_WIDTH: f32 = 3.;
+const THEME_TILE_RING_OUTSET: f32 = THEME_TILE_RING_GAP + THEME_TILE_RING_WIDTH;
 const THEME_TILE_GAP: f32 = 12.;
-const THEME_TILE_INSET: f32 = 9.;
-const THEME_TILE_HEAD_TOP: f32 = 11.;
-const THEME_TILE_HEAD_HEIGHT: f32 = 18.;
-const THEME_TILE_SAMPLE_SIZE: f32 = 17.;
-const THEME_TILE_CHIP_WIDTH: f32 = 23.;
-const THEME_TILE_CHIP_TEXT: f32 = 12.;
-const THEME_TILE_CHIP_RADIUS: f32 = 3.;
-const THEME_TILE_CURSOR_WIDTH: f32 = 8.;
-const THEME_TILE_CURSOR_HEIGHT: f32 = 16.;
-const THEME_TILE_CURSOR_GAP: f32 = 6.;
-const THEME_TILE_DOTS_TOP: f32 = 40.;
-const THEME_TILE_DOT: f32 = 10.;
-const THEME_TILE_DOT_GAP: f32 = 2.;
+const THEME_TILE_HEAD_LEFT: f32 = 13.;
+const THEME_TILE_HEAD_RIGHT: f32 = 17.;
+const THEME_TILE_HEAD_TOP: f32 = 13.;
+const THEME_TILE_HEAD_HEIGHT: f32 = 24.;
+const THEME_TILE_SAMPLE_SIZE: f32 = 20.;
+const THEME_TILE_CHIP_WIDTH: f32 = 26.;
+const THEME_TILE_CHIP_TEXT: f32 = 15.;
+const THEME_TILE_CHIP_RADIUS: f32 = 5.;
+const THEME_TILE_CURSOR_WIDTH: f32 = 13.;
+const THEME_TILE_CURSOR_RADIUS: f32 = 4.;
+const THEME_TILE_CURSOR_GAP: f32 = 7.;
+const THEME_TILE_CURSOR_MARK_WIDTH: f32 = 7.;
+const THEME_TILE_CURSOR_MARK_HEIGHT: f32 = 2.;
+const THEME_TILE_CURSOR_MARK_BOTTOM: f32 = 3.;
+const THEME_TILE_DOTS_TOP: f32 = 50.;
+const THEME_TILE_DOT: f32 = 15.;
+const THEME_TILE_DOT_PITCH: f32 = 13.;
+const THEME_TILE_DOT_HALO: f32 = 2.;
 const THEME_TILE_DOT_COUNT: usize = 8;
-const THEME_TILE_NAME_GAP: f32 = 5.;
+const THEME_TILE_DOTS_LEFT: f32 =
+    (THEME_TILE_WIDTH - THEME_TILE_DOT - THEME_TILE_DOT_PITCH * (THEME_TILE_DOT_COUNT - 1) as f32)
+        / 2.;
+const THEME_TILE_NAME_GAP: f32 = 8.;
 const THEME_STRIP_PADDING: f32 = 16.;
 const THEME_STRIP_PADDING_BOTTOM: f32 = 12.;
 const THEME_STRIP_TITLE_SIZE: f32 = 14.;
 const THEME_STRIP_TITLE_LINE: f32 = 20.;
-const THEME_STRIP_TITLE_GAP: f32 = 20.;
+const THEME_STRIP_TITLE_GAP: f32 = 20. - THEME_TILE_RING_OUTSET;
 const THEME_STRIP_BAR_GAP: f32 = 15.;
 const THEME_STRIP_BAR: f32 = 6.;
 const THEME_STRIP_TERMS: &[&str] = &["Light Mode", "Dark Mode", "Palette", "Color palette"];
-const APPEARANCE_INTRO: &str = "The theme, interface style, icons and motion of the whole app.";
 
-const APP_ICON_TILE: f32 = 44.;
-const APP_ICON_RING_GAP: f32 = 2.;
-const APP_ICON_RING_RADIUS: f32 = 14.;
-const APP_ICON_TRIGGER_ICON: f32 = 20.;
-const APP_ICON_TRIGGER_CHEVRON: f32 = 12.;
-const APP_ICON_CELL_WIDTH: f32 = 76.;
-const APP_ICON_CELL_LABEL_GAP: f32 = 6.;
-const APP_ICON_GRID_ROW_GAP: f32 = 14.;
-const APP_ICON_GALLERY_PADDING: f32 = 12.;
-const APP_ICON_GALLERY_RADIUS: f32 = 10.;
-const APP_ICON_GALLERY_DROP: f32 = 6.;
-const APP_ICON_PICKER_SECONDS: f32 = 0.2;
+const APP_ICON_CARD_WIDTH: f32 = 88.;
+const APP_ICON_CARD_HEIGHT: f32 = 64.;
+const APP_ICON_CARD_GAP: f32 = 16.;
+const APP_ICON_SIZE: f32 = 40.;
 
 impl PaneFlowApp {
-    pub(crate) fn render_appearance_heading(&self, title: gpui::Div) -> gpui::AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(kit::TEXT_INSET))
-            .pb(px(kit::SECTION_GAP))
-            .child(title)
-            .child(kit::page_description(
-                Ink::of(crate::theme::active_palette()),
-                APPEARANCE_INTRO,
-            ))
-            .into_any_element()
-    }
-
     pub(crate) fn render_appearance_content(
         &self,
         window: &gpui::Window,
@@ -118,10 +105,6 @@ impl PaneFlowApp {
             .row(
                 &search::BACKGROUND_STYLE,
                 self.render_background_style_select(ink, ui, cx),
-            )
-            .row(
-                &search::WORKSPACE_ICON,
-                self.render_workspace_icon_select(window.scale_factor(), ink, ui, cx),
             )
             .row(
                 &search::APP_ICON,
@@ -215,7 +198,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(copy, ink),
+            Text::new(copy.title),
             Some(
                 kit::switch(id, copy.title, on, ink)
                     .on_activate(cx.listener(move |this, _: &ClickEvent, _window, cx| {
@@ -294,7 +277,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::THEME_APPEARANCE, ink),
+            Text::new(search::THEME_APPEARANCE.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
@@ -470,7 +453,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::INTERFACE_STYLE, ink),
+            Text::new(search::INTERFACE_STYLE.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
@@ -485,103 +468,6 @@ impl PaneFlowApp {
         );
     }
 
-    fn render_workspace_icon_select(
-        &self,
-        scale_factor: f32,
-        ink: Ink,
-        ui: crate::theme::ColorPalette,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let is_open = self.general_dropdown == Some(GeneralDropdown::WorkspaceIcon);
-        let current = self.cached_config.resolved_workspace_icon();
-        let preview = move |icon: WorkspaceIcon| {
-            let glyphs = crate::app::sidebar::folder_glyphs(icon, scale_factor);
-            div()
-                .flex_none()
-                .size(px(crate::app::sidebar::SIDEBAR_FOLDER_SLOT_WIDTH))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(glyphs.render(glyphs.closed, ui))
-        };
-
-        let mut trigger = select_trigger(
-            "workspace-icon-select",
-            search::WORKSPACE_ICON.title,
-            is_open,
-            ui,
-        )
-        .on_press(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.general_dropdown = if is_open {
-                None
-            } else {
-                Some(GeneralDropdown::WorkspaceIcon)
-            };
-            this.settings_focus.focus(window, cx);
-            cx.notify();
-        }))
-        .child(preview(current))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(crate::ui_primitives::BODY)
-                .text_color(ui.text_color)
-                .truncate()
-                .child(current.label()),
-        )
-        .child(select_chevron(ui));
-
-        if is_open {
-            let mut menu = select_menu("workspace-icon-list", ui).on_mouse_down_out(cx.listener(
-                |this, _, _w, cx| {
-                    if this.general_dropdown == Some(GeneralDropdown::WorkspaceIcon) {
-                        this.general_dropdown = None;
-                        cx.notify();
-                    }
-                },
-            ));
-            for (idx, &icon) in WorkspaceIcon::ALL.iter().enumerate() {
-                menu = menu.option(
-                    select_option(("workspace-icon", idx), icon.label(), current == icon, ui)
-                        .cursor(CursorStyle::Arrow)
-                        .child(preview(icon))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(ui.text_color)
-                                .child(icon.label()),
-                        ),
-                    cx.listener(move |this, _: &(), _window, cx| {
-                        this.general_dropdown = None;
-                        this.apply_workspace_icon(icon, cx);
-                    }),
-                );
-            }
-            trigger = trigger.child(deferred_select_menu(menu));
-        }
-
-        kit::row(
-            ink,
-            None,
-            setting_copy(&search::WORKSPACE_ICON, ink),
-            Some(trigger.into_any_element()),
-        )
-        .into_any_element()
-    }
-
-    pub(crate) fn apply_workspace_icon(&mut self, icon: WorkspaceIcon, cx: &mut Context<Self>) {
-        self.persist_setting(
-            false,
-            "workspace_icon",
-            serde_json::Value::String(icon.wire_str().to_string()),
-            cx,
-        );
-    }
-
     fn render_app_icon_row(
         &self,
         window: &gpui::Window,
@@ -591,113 +477,32 @@ impl PaneFlowApp {
     ) -> gpui::AnyElement {
         let scale_factor = window.scale_factor();
         let current = self.cached_config.resolved_app_icon();
-        let now = std::time::Instant::now();
-        if self.app_icon_picker.is_animating(now) {
-            window.request_animation_frame();
-        }
-        let amount = self.app_icon_picker.amount(now);
-        let open = self.app_icon_picker.is_open();
-
-        let chevron = svg()
-            .size(px(APP_ICON_TRIGGER_CHEVRON))
-            .flex_none()
-            .path("icons/settings/arrow-down-01.svg")
-            .text_color(ink.secondary)
-            .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                std::f32::consts::PI * amount,
-            )));
-        let trigger = select_trigger("app-icon-select", search::APP_ICON.title, open, ui)
-            .on_press(cx.listener(|this, _, _window, cx| {
-                this.app_icon_picker.toggle(std::time::Instant::now());
-                cx.notify();
-            }))
-            .child(
-                img(crate::app_icon::preview_asset(current, scale_factor))
-                    .size(px(APP_ICON_TRIGGER_ICON))
-                    .flex_none(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(crate::ui_primitives::BODY)
-                    .text_color(ui.text_color)
-                    .truncate()
-                    .child(current.label()),
-            )
-            .child(chevron);
-
-        let header = kit::row(
-            ink,
-            None,
-            setting_copy(&search::APP_ICON, ink),
-            Some(trigger.into_any_element()),
-        );
-
-        let gallery = (amount > 0.).then(|| {
-            let mut grid = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_y(px(APP_ICON_GRID_ROW_GAP));
-            for (idx, &icon) in AppIcon::ALL.iter().enumerate() {
-                let is_active = current == icon;
-                let tile = app_icon_tile(idx, icon, is_active, scale_factor, ink).on_activate(
-                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.apply_app_icon(icon, cx);
-                    }),
-                );
-                grid = grid.child(app_icon_cell(tile, icon, is_active, ink));
-            }
-            let measure_into = self.app_icon_picker.height.clone();
-            let natural = div()
-                .relative()
-                .top(px(-APP_ICON_GALLERY_DROP * (1. - amount)))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w_full()
-                .px(px(kit::ROW_INSET))
-                .pb(px(kit::ROW_INSET))
-                .child(
-                    div()
-                        .w_full()
-                        .p(px(APP_ICON_GALLERY_PADDING))
-                        .rounded(px(APP_ICON_GALLERY_RADIUS))
-                        .bg(ink.hover)
-                        .child(grid),
-                )
-                .child(
-                    gpui::canvas(
-                        move |bounds, _, _| {
-                            measure_into.set(Some(f32::from(bounds.size.height)));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                );
-            let measured = self.app_icon_picker.height.get();
-            div()
-                .id("app-icon-gallery")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w_full()
-                .overflow_hidden()
-                .opacity(amount)
-                .when(amount < 1., |wrapper| {
-                    wrapper.h(px(measured.unwrap_or(0.) * amount))
-                })
-                .child(natural)
+        let cards = AppIcon::ALL.iter().map(|&icon| {
+            app_icon_card(icon, current == icon, scale_factor, ui, ink).on_activate(cx.listener(
+                move |this, _: &ClickEvent, _window, cx| {
+                    this.apply_app_icon(icon, cx);
+                },
+            ))
         });
-
         div()
             .id("row-app-icon")
             .flex()
             .flex_col()
-            .child(header)
-            .children(gallery)
+            .child(kit::row(ink, None, Text::new(search::APP_ICON.title), None))
+            .child(
+                div()
+                    .id("app-icon-cards")
+                    .role(gpui::accesskit::Role::RadioGroup)
+                    .aria_label(search::APP_ICON.title)
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(APP_ICON_CARD_GAP))
+                    .px(px(kit::ROW_INSET))
+                    .pt(px(THEME_TILE_RING_OUTSET))
+                    .pb(px(kit::ROW_INSET))
+                    .children(cards),
+            )
             .into_any_element()
     }
 
@@ -776,7 +581,7 @@ impl PaneFlowApp {
         kit::row(
             ink,
             None,
-            setting_copy(&search::BACKGROUND_STYLE, ink),
+            Text::new(search::BACKGROUND_STYLE.title),
             Some(trigger.into_any_element()),
         )
         .into_any_element()
@@ -789,10 +594,6 @@ impl PaneFlowApp {
     ) {
         self.persist_background_style(style, cx);
     }
-}
-
-fn setting_copy(copy: &search::SettingCopy, ink: Ink) -> Text {
-    Text::new(copy.title).line(kit::line(ink, copy.description))
 }
 
 const THEME_MODES: [crate::ThemeMode; 3] = [
@@ -831,7 +632,7 @@ fn theme_strip_scroller(
 ) -> gpui::Div {
     div()
         .relative()
-        .w_full()
+        .mx(px(-THEME_TILE_RING_OUTSET))
         .child(theme_strip_wheel_layer(handle.clone(), glide.clone()))
         .child(
             div()
@@ -840,7 +641,11 @@ fn theme_strip_scroller(
                 .flex()
                 .overflow_x_scroll()
                 .track_scroll(handle)
-                .child(row.flex_none()),
+                .child(
+                    row.flex_none()
+                        .px(px(THEME_TILE_RING_OUTSET))
+                        .pt(px(THEME_TILE_RING_OUTSET)),
+                ),
         )
 }
 
@@ -894,6 +699,10 @@ pub(crate) struct StripGlide(std::rc::Rc<std::cell::RefCell<Option<StripFlight>>
 
 fn strip_scrolled(handle: &gpui::ScrollHandle) -> f32 {
     -f32::from(handle.offset().x)
+}
+
+fn strip_track_width(handle: &gpui::ScrollHandle) -> f32 {
+    f32::from(handle.bounds().size.width) - 2. * THEME_TILE_RING_OUTSET
 }
 
 fn strip_reach(handle: &gpui::ScrollHandle) -> f32 {
@@ -989,6 +798,67 @@ impl StripGlide {
     }
 }
 
+fn tile_plate(background: gpui::Hsla, border: gpui::Hsla, ring: Option<gpui::Hsla>) -> gpui::Div {
+    div().absolute().inset_0().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                with_rounded_shape(|| {
+                    let radius = px(THEME_TILE_RADIUS);
+                    if let Some(plate) = squircle_path(bounds, radius) {
+                        window.paint_path(plate, background);
+                    }
+                    if let Some(edge) = squircle_stroke_path(bounds, radius, px(1.)) {
+                        window.paint_path(edge, border);
+                    }
+                    let Some(ring) = ring else {
+                        return;
+                    };
+                    let outset = px(THEME_TILE_RING_OUTSET);
+                    if let Some(halo) = squircle_stroke_path(
+                        bounds.dilate(outset),
+                        radius + outset,
+                        px(THEME_TILE_RING_WIDTH),
+                    ) {
+                        window.paint_path(halo, ring);
+                    }
+                })
+            },
+        )
+        .size_full(),
+    )
+}
+
+fn theme_tile_dots(palette: &crate::theme::ColorPalette) -> gpui::Div {
+    let background = palette.background;
+    div()
+        .absolute()
+        .top(px(THEME_TILE_DOTS_TOP - THEME_TILE_DOT_HALO))
+        .left(px(THEME_TILE_DOTS_LEFT - THEME_TILE_DOT_HALO))
+        .children(
+            palette.colors[..THEME_TILE_DOT_COUNT]
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, &color)| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(THEME_TILE_DOT_PITCH * index as f32))
+                        .p(px(THEME_TILE_DOT_HALO))
+                        .rounded_full()
+                        .bg(background)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(THEME_TILE_DOT))
+                                .rounded_full()
+                                .bg(color),
+                        )
+                }),
+        )
+}
+
 fn theme_tile(
     palette: crate::theme::ColorPalette,
     selected: bool,
@@ -1018,15 +888,29 @@ fn theme_tile(
         .child("~/");
     let cursor = div()
         .flex_none()
+        .relative()
         .ml(px(THEME_TILE_CURSOR_GAP))
         .w(px(THEME_TILE_CURSOR_WIDTH))
-        .h(px(THEME_TILE_CURSOR_HEIGHT))
-        .bg(palette.cursor);
+        .h(px(THEME_TILE_HEAD_HEIGHT))
+        .rounded(px(THEME_TILE_CURSOR_RADIUS))
+        .bg(palette.cursor)
+        .child(
+            div()
+                .absolute()
+                .bottom(px(THEME_TILE_CURSOR_MARK_BOTTOM))
+                .left(px(
+                    (THEME_TILE_CURSOR_WIDTH - THEME_TILE_CURSOR_MARK_WIDTH) / 2.
+                ))
+                .w(px(THEME_TILE_CURSOR_MARK_WIDTH))
+                .h(px(THEME_TILE_CURSOR_MARK_HEIGHT))
+                .rounded(px(THEME_TILE_CURSOR_MARK_HEIGHT / 2.))
+                .bg(palette.cursor_text),
+        );
     let head = div()
         .absolute()
         .top(px(THEME_TILE_HEAD_TOP))
-        .left(px(THEME_TILE_INSET))
-        .right(px(THEME_TILE_INSET))
+        .left(px(THEME_TILE_HEAD_LEFT))
+        .right(px(THEME_TILE_HEAD_RIGHT))
         .h(px(THEME_TILE_HEAD_HEIGHT))
         .flex()
         .flex_row()
@@ -1034,39 +918,40 @@ fn theme_tile(
         .child(sample)
         .child(chip)
         .child(cursor);
-    let dots = div()
-        .absolute()
-        .top(px(THEME_TILE_DOTS_TOP))
-        .left(px(THEME_TILE_INSET))
-        .flex()
-        .flex_row()
-        .gap(px(THEME_TILE_DOT_GAP))
-        .children(palette.colors[..THEME_TILE_DOT_COUNT].iter().map(|&color| {
-            div()
-                .flex_none()
-                .size(px(THEME_TILE_DOT))
-                .rounded_full()
-                .bg(color)
-        }));
-    let border = if selected { 2. } else { 1. };
     let frame = div()
+        .debug_selector(move || format!("theme-tile-card-{name}"))
         .relative()
         .flex_none()
         .w(px(THEME_TILE_WIDTH))
         .h(px(THEME_TILE_HEIGHT))
-        .rounded(px(THEME_TILE_RADIUS))
-        .overflow_hidden()
-        .bg(palette.background)
-        .border(px(border))
-        .border_color(if selected {
-            palette.accent_color
-        } else {
-            ui.divider_color
-        })
+        .child(tile_plate(
+            palette.background,
+            ui.divider_color,
+            selected.then_some(ui.accent_color),
+        ))
         .child(head)
-        .child(dots);
+        .child(theme_tile_dots(&palette));
+    named_tile(
+        SharedString::from(format!("theme-tile-{name}")),
+        name,
+        selected,
+        THEME_TILE_WIDTH,
+        frame,
+        ink,
+    )
+}
+
+fn named_tile(
+    id: SharedString,
+    name: &'static str,
+    selected: bool,
+    width: f32,
+    frame: gpui::Div,
+    ink: Ink,
+) -> gpui::Stateful<gpui::Div> {
     let label = div()
         .w_full()
+        .text_center()
         .text_size(px(kit::SIZE_SM))
         .line_height(px(kit::LINE_SM))
         .truncate()
@@ -1078,9 +963,9 @@ fn theme_tile(
         .text_color(if selected { ink.primary } else { ink.secondary })
         .child(name);
     div()
-        .id(SharedString::from(format!("theme-tile-{name}")))
+        .id(id)
         .flex_none()
-        .w(px(THEME_TILE_WIDTH))
+        .w(px(width))
         .flex()
         .flex_col()
         .gap(px(THEME_TILE_NAME_GAP))
@@ -1144,7 +1029,7 @@ impl ThemeStrips {
     fn thumb(&self, appearance: PaletteAppearance) -> Option<ThemeStripThumbBox> {
         let handle = self.handle(appearance);
         let metrics = crate::widgets::scrollbar::metrics_from(
-            f32::from(handle.bounds().size.width),
+            strip_track_width(handle),
             f32::from(handle.max_offset().x),
             f32::from(handle.offset().x),
         )?;
@@ -1175,7 +1060,7 @@ impl ThemeStrips {
         let Some(thumb) = self.thumb(appearance) else {
             return false;
         };
-        let viewport = f32::from(handle.bounds().size.width);
+        let viewport = strip_track_width(handle);
         let max_offset = f32::from(handle.max_offset().x);
         let travel = (viewport - thumb.width).max(1.);
         let moved = f32::from(mouse_x - drag.start_mouse_x);
@@ -1185,111 +1070,44 @@ impl ThemeStrips {
     }
 }
 
-fn app_icon_tile(
-    idx: usize,
+fn app_icon_card(
     icon: AppIcon,
-    is_active: bool,
+    selected: bool,
     scale_factor: f32,
+    ui: crate::theme::ColorPalette,
     ink: Ink,
-) -> AnimatedHover {
-    let resting = if is_active {
-        ink.primary
-    } else {
-        with_alpha(ink.primary, 0.)
-    };
-    let hovered = if is_active { ink.primary } else { ink.tertiary };
-    div()
-        .id(("app-icon", idx))
+) -> gpui::Stateful<gpui::Div> {
+    let name = icon.label();
+    let frame = div()
+        .debug_selector(move || format!("app-icon-card-{name}"))
+        .relative()
         .flex_none()
-        .p(px(APP_ICON_RING_GAP))
-        .rounded(px(APP_ICON_RING_RADIUS))
-        .border_2()
-        .border_color(resting)
-        .focusable()
-        .accessible_control(gpui::accesskit::Role::Button, icon.label())
-        .animated_hover(move |style, delta| {
-            style.border_color(lerp_color(resting, hovered, delta));
-        })
-        .child(
-            img(crate::app_icon::preview_asset(icon, scale_factor))
-                .size(px(APP_ICON_TILE))
-                .flex_none(),
-        )
-}
-
-fn app_icon_cell(tile: AnimatedHover, icon: AppIcon, is_active: bool, ink: Ink) -> gpui::Div {
-    div()
-        .w(px(APP_ICON_CELL_WIDTH))
-        .flex_none()
+        .w_full()
+        .h(px(APP_ICON_CARD_HEIGHT))
         .flex()
-        .flex_col()
         .items_center()
-        .gap(px(APP_ICON_CELL_LABEL_GAP))
-        .child(tile)
+        .justify_center()
+        .child(tile_plate(
+            ink.hover,
+            ui.divider_color,
+            selected.then_some(ui.accent_color),
+        ))
         .child(
-            div()
-                .w_full()
-                .text_center()
-                .truncate()
-                .text_size(px(kit::SIZE_SM))
-                .line_height(px(kit::LINE_SM))
-                .text_color(if is_active {
-                    ink.primary
-                } else {
-                    ink.secondary
-                })
-                .when(is_active, |label| {
-                    label.font_weight(gpui::FontWeight::MEDIUM)
-                })
-                .child(icon.label()),
-        )
-}
-
-#[derive(Default)]
-pub(crate) struct AppIconPicker {
-    open: bool,
-    from: f32,
-    started_at: Option<std::time::Instant>,
-    height: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-}
-
-impl AppIconPicker {
-    pub(crate) fn is_open(&self) -> bool {
-        self.open
-    }
-
-    fn progress(&self, now: std::time::Instant) -> Option<f32> {
-        self.started_at.map(|started_at| {
-            (now.saturating_duration_since(started_at).as_secs_f32() / APP_ICON_PICKER_SECONDS)
-                .clamp(0., 1.)
-        })
-    }
-
-    pub(crate) fn is_animating(&self, now: std::time::Instant) -> bool {
-        self.progress(now).is_some_and(|progress| progress < 1.)
-    }
-
-    pub(crate) fn amount(&self, now: std::time::Instant) -> f32 {
-        let to = if self.open { 1. } else { 0. };
-        match self.progress(now) {
-            Some(progress) => {
-                self.from + (to - self.from) * crate::ui_primitives::ease_out_cubic(progress)
-            }
-            None => to,
-        }
-    }
-
-    pub(crate) fn toggle(&mut self, now: std::time::Instant) {
-        self.from = self.amount(now);
-        self.open = !self.open;
-        self.started_at = (!crate::ui_primitives::reduce_motion()).then_some(now);
-    }
-
-    pub(crate) fn close(&mut self) {
-        self.open = false;
-        self.from = 0.;
-        self.started_at = None;
-    }
+            img(crate::app_icon::preview_asset(
+                icon,
+                APP_ICON_SIZE * scale_factor,
+            ))
+            .size(px(APP_ICON_SIZE))
+            .flex_none(),
+        );
+    named_tile(
+        SharedString::from(format!("app-icon-{name}")),
+        name,
+        selected,
+        APP_ICON_CARD_WIDTH,
+        frame,
+        ink,
+    )
 }
 
 #[cfg(test)]
@@ -1308,8 +1126,10 @@ mod tests {
             let ui = crate::theme::active_palette();
             let ink = Ink::of(ui);
             let mut row = div().flex().flex_row().gap(px(THEME_TILE_GAP));
-            for palette in crate::theme::palettes_with_appearance(PaletteAppearance::Dark) {
-                row = row.child(theme_tile(*palette, false, ui, ink));
+            for (index, palette) in
+                crate::theme::palettes_with_appearance(PaletteAppearance::Dark).enumerate()
+            {
+                row = row.child(theme_tile(*palette, index == 0, ui, ink));
             }
             div()
                 .size_full()
@@ -1372,6 +1192,38 @@ mod tests {
             touch_phase: gpui::TouchPhase::Moved,
             ..Default::default()
         });
+    }
+
+    #[gpui::test]
+    fn the_chosen_theme_wears_a_ring_the_strip_does_not_clip(cx: &mut gpui::TestAppContext) {
+        let builds = crate::ui_primitives::squircle::squircle_builds();
+        let (_page, strip, _glide, cx) = strip_harness(cx);
+        let mut names = crate::theme::palettes_with_appearance(PaletteAppearance::Dark)
+            .map(|palette| palette.name);
+        let mut card = |name: Option<&str>| {
+            let selector = format!("theme-tile-card-{}", name.expect("a dark theme"));
+            cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+                .expect("the card is painted")
+        };
+        let (chosen, other) = (card(names.next()), card(names.next()));
+        assert_eq!(chosen.size, gpui::size(px(120.), px(72.)));
+        let painted = crate::ui_primitives::squircle::squircle_builds_since(builds);
+        let ring = chosen.dilate(px(THEME_TILE_RING_OUTSET));
+        assert!(painted.contains(&chosen) && painted.contains(&other));
+        assert!(painted.contains(&ring), "the chosen card wears its ring");
+        assert!(
+            !painted.contains(&other.dilate(px(THEME_TILE_RING_OUTSET))),
+            "only the chosen card wears a ring"
+        );
+        let view = strip.bounds();
+        assert!(
+            ring.left() >= view.left() && ring.top() >= view.top(),
+            "the strip leaves room for the ring: {ring:?} in {view:?}"
+        );
+        assert!(
+            ring.right() < other.left(),
+            "the ring stays off the next card"
+        );
     }
 
     #[gpui::test]
@@ -1469,62 +1321,44 @@ mod tests {
         assert_eq!(page.offset().y, px(0.));
     }
 
-    #[test]
-    fn every_app_icon_tile_builds_with_a_single_tooltip() {
-        for (idx, &icon) in AppIcon::ALL.iter().enumerate() {
-            let _ = app_icon_tile(
-                idx,
-                icon,
-                idx == 0,
-                1.0,
-                Ink::of(crate::theme::active_palette()),
-            );
+    struct AppIconCardsHarness;
+
+    impl Render for AppIconCardsHarness {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ui = crate::theme::active_palette();
+            div()
+                .p(px(20.))
+                .flex()
+                .flex_row()
+                .gap(px(APP_ICON_CARD_GAP))
+                .children(
+                    AppIcon::ALL.iter().map(|&icon| {
+                        app_icon_card(icon, icon == AppIcon::Dusk, 1., ui, Ink::of(ui))
+                    }),
+                )
         }
     }
 
-    #[test]
-    fn app_icon_picker_starts_folded() {
-        let picker = AppIconPicker::default();
-        let now = std::time::Instant::now();
-        assert!(!picker.is_open());
-        assert_eq!(picker.amount(now), 0.);
-        assert!(!picker.is_animating(now));
-    }
-
-    #[test]
-    fn app_icon_picker_unfolds_and_settles_open() {
-        let mut picker = AppIconPicker::default();
-        let start = std::time::Instant::now();
-        picker.toggle(start);
-        let midway = start + std::time::Duration::from_millis(100);
-        let settled = start + std::time::Duration::from_secs(1);
-        assert!(picker.is_open());
-        assert!(picker.amount(midway) > 0. && picker.amount(midway) < 1.);
-        assert!(picker.is_animating(midway));
-        assert_eq!(picker.amount(settled), 1.);
-        assert!(!picker.is_animating(settled));
-    }
-
-    #[test]
-    fn app_icon_picker_folds_back_from_where_it_was() {
-        let mut picker = AppIconPicker::default();
-        let start = std::time::Instant::now();
-        picker.toggle(start);
-        let midway = start + std::time::Duration::from_millis(60);
-        let reached = picker.amount(midway);
-        picker.toggle(midway);
-        assert!((picker.amount(midway) - reached).abs() < f32::EPSILON);
-        let settled = midway + std::time::Duration::from_secs(1);
-        assert_eq!(picker.amount(settled), 0.);
-    }
-
-    #[test]
-    fn closing_the_app_icon_picker_folds_it_at_once() {
-        let mut picker = AppIconPicker::default();
-        let start = std::time::Instant::now();
-        picker.toggle(start);
-        picker.close();
-        assert!(!picker.is_open());
-        assert_eq!(picker.amount(start), 0.);
+    #[gpui::test]
+    fn only_the_chosen_app_icon_wears_the_ring_of_a_theme_tile(cx: &mut gpui::TestAppContext) {
+        let builds = crate::ui_primitives::squircle::squircle_builds();
+        let (_, cx) = cx.add_window_view(|_, _| AppIconCardsHarness);
+        cx.run_until_parked();
+        let painted = crate::ui_primitives::squircle::squircle_builds_since(builds);
+        for (selector, chosen) in [
+            ("app-icon-card-Default", false),
+            ("app-icon-card-Dawn", false),
+            ("app-icon-card-Dusk", true),
+            ("app-icon-card-Gleam", false),
+        ] {
+            let card = cx.debug_bounds(selector).expect("the card is painted");
+            assert_eq!(card.size, gpui::size(px(88.), px(64.)));
+            assert!(painted.contains(&card), "{selector} is a squircle");
+            assert_eq!(
+                painted.contains(&card.dilate(px(THEME_TILE_RING_OUTSET))),
+                chosen,
+                "{selector}"
+            );
+        }
     }
 }

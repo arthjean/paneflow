@@ -17,8 +17,6 @@ use crate::ui_primitives::AccessibleControlExt as _;
 use crate::ui_primitives::{TooltipDelayExt, text_tooltip};
 use crate::{PaneFlowApp, SettingsSection};
 
-pub(crate) const INTRO: &str =
-    "Plan limits come from Claude Code and Codex while they run in Paneflow.";
 pub(crate) const NO_ACCOUNT: &str =
     "No Claude Code or Codex account found. Install an agent in Settings › Agents.";
 const OPEN_AGENTS_LABEL: &str = "Open agent settings";
@@ -217,7 +215,6 @@ impl PaneFlowApp {
                     })
                     .child(refresh),
             )
-            .child(kit::page_description(ink, INTRO))
             .into_any_element()
     }
 
@@ -330,7 +327,7 @@ impl PaneFlowApp {
                 kit::row(
                     ink,
                     lead,
-                    Text::new(copy.title).line(kit::line(ink, copy.description)),
+                    Text::new(copy.title),
                     Some(switch.into_any_element()),
                 ),
             );

@@ -29,9 +29,8 @@ const NOTE_GAP: Pixels = px(4.);
 const NOTE_TEXT: Pixels = px(kit::SIZE_MD);
 const NOTE_LINE: Pixels = px(20.);
 const SECTION_TITLE_LINE: Pixels = px(kit::LINE_XS);
-const SECTION_HINT_LINE: Pixels = px(kit::LINE_SM);
-const SECTION_HINT_GAP: Pixels = px(4.);
 const SECTION_TITLE_GAP: Pixels = px(8.);
+const SECTION_HEADER_HEIGHT: Pixels = px(kit::LINE_XS + 8.);
 const ROW_HEIGHT: Pixels = px(44.);
 const ROW_GAP: Pixels = px(16.);
 const RULE: Pixels = px(1.);
@@ -56,7 +55,6 @@ const KEY_TOGGLE_ARMED_ALPHA: f32 = 0.15;
 const KEY_TOGGLE_HOVER_ALPHA: f32 = 0.08;
 const KEY_TOGGLE_ICON: &str = "icons/settings/keyboard-keys.svg";
 
-const RESTING_NOTE: &str = "The keys for what you do most. Click one to change it.";
 const LISTENING_NOTE: &str = if cfg!(target_os = "macos") {
     "Press the new shortcut. Escape cancels, Delete removes it."
 } else {
@@ -101,7 +99,7 @@ pub(crate) enum PageNote<'a> {
 impl PageNote<'_> {
     pub(crate) fn text(self) -> String {
         match self {
-            PageNote::Resting => RESTING_NOTE.to_string(),
+            PageNote::Resting => String::new(),
             PageNote::Listening => LISTENING_NOTE.to_string(),
             PageNote::FindingKeys => FINDING_NOTE.to_string(),
             PageNote::Filtered {
@@ -175,33 +173,13 @@ pub(crate) fn any_shortcut_matches(entries: &[ShortcutEntry], query: &str) -> bo
         .any(|(index, entry)| filter.hit(index, entry).is_some())
 }
 
-fn section_hint(group: ShortcutGroup) -> Option<String> {
-    group.context_hint().map(|hint| {
-        let mut chars = hint.chars();
-        let first = chars
-            .next()
-            .map(|c| c.to_uppercase().collect::<String>())
-            .unwrap_or_default();
-        format!("{first}{}.", chars.as_str())
-    })
-}
-
-fn section_header_height(group: ShortcutGroup) -> Pixels {
-    let hint = if group.context_hint().is_some() {
-        SECTION_HINT_GAP + SECTION_HINT_LINE
-    } else {
-        px(0.)
-    };
-    SECTION_TITLE_LINE + hint + SECTION_TITLE_GAP
-}
-
 fn section_top_gap(first: bool) -> Pixels {
     if first { px(0.) } else { SECTION_GAP }
 }
 
-fn row_top_in_section(group: ShortcutGroup, first: bool, position: usize) -> Pixels {
+fn row_top_in_section(first: bool, position: usize) -> Pixels {
     section_top_gap(first)
-        + section_header_height(group)
+        + SECTION_HEADER_HEIGHT
         + px(kit::CARD_BORDER)
         + (ROW_HEIGHT + RULE) * position as f32
 }
@@ -501,17 +479,17 @@ impl PaneFlowApp {
     }
 
     fn jump_to_shortcut_row(&self, group_ix: usize, position: usize) {
-        let Some(group) = self
+        if self
             .shortcut_motion
             .borrow()
             .sections()
             .get(group_ix)
-            .map(|section| section.group)
-        else {
+            .is_none()
+        {
             return;
-        };
+        }
         let first = group_ix == 0;
-        let row_top = row_top_in_section(group, first, position);
+        let row_top = row_top_in_section(first, position);
         let reveal_top = if position == 0 {
             section_top_gap(first)
         } else {
@@ -593,16 +571,18 @@ impl PaneFlowApp {
                     .flex_col()
                     .gap(NOTE_GAP)
                     .child(title.min_w_0())
-                    .child(
-                        div()
-                            .id("shortcut-page-note")
-                            .text_size(NOTE_TEXT)
-                            .line_height(NOTE_LINE)
-                            .text_color(note_color)
-                            .truncate()
-                            .role(gpui::accesskit::Role::Status)
-                            .child(note.text()),
-                    ),
+                    .when(!matches!(note, PageNote::Resting), |heading| {
+                        heading.child(
+                            div()
+                                .id("shortcut-page-note")
+                                .text_size(NOTE_TEXT)
+                                .line_height(NOTE_LINE)
+                                .text_color(note_color)
+                                .truncate()
+                                .role(gpui::accesskit::Role::Status)
+                                .child(note.text()),
+                        )
+                    }),
             )
             .children(restore.map(|button| div().flex_none().pt(px(6.)).child(button)))
             .into_any_element()
@@ -1151,12 +1131,11 @@ fn shortcut_section(
 ) -> Div {
     let header = div()
         .flex_none()
-        .h(section_header_height(group))
+        .h(SECTION_HEADER_HEIGHT)
         .px(px(kit::TEXT_INSET))
         .pb(SECTION_TITLE_GAP)
         .flex()
         .flex_col()
-        .gap(SECTION_HINT_GAP)
         .min_w_0()
         .child(
             div()
@@ -1167,23 +1146,14 @@ fn shortcut_section(
                 .text_color(ink.tertiary)
                 .truncate()
                 .child(highlight_ranges(group.label().to_string(), title.to_vec())),
-        )
-        .children(section_hint(group).map(|hint| {
-            div()
-                .h(SECTION_HINT_LINE)
-                .text_size(px(kit::SIZE_SM))
-                .line_height(SECTION_HINT_LINE)
-                .text_color(ink.tertiary)
-                .truncate()
-                .child(hint)
-        }));
+        );
 
     let amount = motion.amount;
     div()
         .pt(motion.gap)
         .when(last, |d| d.pb(LIST_BOTTOM))
         .when(amount < 1., |section| section.opacity(amount))
-        .child(folded(header, section_header_height(group), amount, false))
+        .child(folded(header, SECTION_HEADER_HEIGHT, amount, false))
         .child(shortcut_card(ink, rows, amount))
 }
 
@@ -1233,7 +1203,7 @@ mod tests {
 
     #[test]
     fn the_page_note_follows_the_page_state() {
-        assert_eq!(PageNote::Resting.text(), RESTING_NOTE);
+        assert!(PageNote::Resting.text().is_empty());
         assert_eq!(PageNote::Listening.text(), LISTENING_NOTE);
         assert_eq!(PageNote::FindingKeys.text(), FINDING_NOTE);
         assert_eq!(
@@ -1274,15 +1244,6 @@ mod tests {
         };
         assert_eq!(radius + inset, field_radius);
         assert!(crate::assets::Assets::get(KEY_TOGGLE_ICON).is_some());
-    }
-
-    #[test]
-    fn a_context_hint_reads_as_a_sentence() {
-        assert_eq!(
-            section_hint(ShortcutGroup::Terminal).as_deref(),
-            Some("While a pane has focus.")
-        );
-        assert_eq!(section_hint(ShortcutGroup::Panes), None);
     }
 
     #[test]
@@ -1410,7 +1371,7 @@ mod tests {
     #[gpui::test]
     fn the_reveal_offsets_match_the_painted_rows(cx: &mut gpui::TestAppContext) {
         let (_view, cx) = mount_probe(cx);
-        for (index, group) in PROBE_GROUPS.iter().enumerate() {
+        for index in 0..PROBE_GROUPS.len() {
             let item = cx
                 .debug_bounds(Box::leak(format!("probe-item-{index}").into_boxed_str()))
                 .expect("every probe item must be painted");
@@ -1422,7 +1383,7 @@ mod tests {
                     .expect("every probe row must be painted");
                 assert_eq!(
                     row.origin.y - item.origin.y,
-                    row_top_in_section(*group, index == 0, position),
+                    row_top_in_section(index == 0, position),
                     "row {position} of section {index} is not where the keyboard reveal scrolls to"
                 );
                 assert_eq!(row.size.height, ROW_HEIGHT);
