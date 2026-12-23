@@ -106,15 +106,21 @@ impl TerminalView {
             HostLinkState::Attaching
             | HostLinkState::WaitingForAnotherPane
             | HostLinkState::Unavailable(_) => self.attach_remote_again(cx),
-            HostLinkState::Ended(_) => self.attach_remote_again_if_it_runs(None, cx),
+            HostLinkState::Ended(_) => {
+                let shown = self.launches.shown;
+                self.attach_remote_again_if(
+                    move |launched| launched.runs || Some(launched.generation) > shown,
+                    cx,
+                );
+            }
             HostLinkState::Attached | HostLinkState::CatchingUp | HostLinkState::Reconnecting => {}
         }
         cx.notify();
     }
 
-    fn attach_remote_again_if_it_runs(
+    fn attach_remote_again_if(
         &mut self,
-        after: Option<paneflow_config::schema::SessionGeneration>,
+        worth_a_look: impl FnOnce(host_link::LaunchedProgram) -> bool + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(link) = self.remote_link.clone() else {
@@ -123,12 +129,9 @@ impl TerminalView {
         let (epoch, session) = (self.attach_epoch, self.terminal.session_id.clone());
         let asked = cx
             .background_executor()
-            .spawn(async move { host_link::generation_running_at(link, &session) });
+            .spawn(async move { host_link::launched_at(link, &session) });
         cx.spawn(async move |view, cx| {
-            if asked
-                .await
-                .is_some_and(|running| after.is_none_or(|shown| running > shown))
-            {
+            if asked.await.is_some_and(worth_a_look) {
                 let _ = view.update(cx, |view, cx| {
                     if view.attach_epoch == epoch {
                         view.attach_remote_again(cx);
@@ -140,7 +143,11 @@ impl TerminalView {
     }
 
     pub(super) fn follow_remote_restart(&mut self, cx: &mut Context<Self>) {
-        self.attach_remote_again_if_it_runs(self.remote_generation, cx);
+        let shown = self.launches.shown;
+        self.attach_remote_again_if(
+            move |launched| launched.runs && Some(launched.generation) > shown,
+            cx,
+        );
     }
 
     pub(super) fn remote_ended(&self) -> bool {
@@ -240,6 +247,9 @@ impl TerminalView {
                                 Ok(ResolveOutcome::Ended(end, text)) => {
                                     AttachOutcome::Ended(end, text)
                                 }
+                                Ok(ResolveOutcome::Starting) => {
+                                    AttachOutcome::Ended(HostLinkEnd::starting(), None)
+                                }
                                 Err(error) => AttachOutcome::Unavailable(format!(
                                     "Could not attach to the remote terminal: {error}"
                                 )),
@@ -256,7 +266,7 @@ impl TerminalView {
                 }
                 match outcome {
                     AttachOutcome::Attached(hosted) => {
-                        view.remote_generation = Some(hosted.attachment.generation);
+                        view.launches.shown = Some(hosted.attachment.generation);
                         view.terminal.promote_hosted(*hosted);
                         if let Some(size) = view.recorded_window_size() {
                             view.terminal.notify_window_size(size);
@@ -268,6 +278,7 @@ impl TerminalView {
                         {
                             view.terminal.write_output(text.text.as_bytes());
                         }
+                        view.launches.shown = view.launches.shown.max(end.ended_generation());
                         view.terminal.mark_host_link(HostLinkState::Ended(end));
                         if view.remote_missing() {
                             cx.emit(TerminalEvent::RemoteSessionMissing);
@@ -282,6 +293,8 @@ impl TerminalView {
                         ));
                     }
                 }
+                view.follow_restart(cx);
+                view.follow_again_later(cx);
                 cx.notify();
             });
         })
@@ -704,11 +717,11 @@ impl TerminalView {
     }
 
     pub(super) fn follow_restart(&mut self, cx: &mut Context<Self>) {
-        if self.terminal.remote || self.relaunch_pending {
+        if self.relaunch_pending {
             return;
         }
         #[cfg(test)]
-        if cx.has_global::<DisplayOnlyTerminals>() {
+        if !self.terminal.remote && cx.has_global::<DisplayOnlyTerminals>() {
             return;
         }
         let known = self.launches.known;
@@ -730,7 +743,11 @@ impl TerminalView {
         self.launches.followed = launched;
         self.pending_resume = None;
         self.drop_pointer_gestures();
-        self.start_hosted_session(SessionIntent::Reattach, false, cx);
+        if self.terminal.remote {
+            self.attach_remote_again(cx);
+        } else {
+            self.start_hosted_session(SessionIntent::Reattach, false, cx);
+        }
     }
 
     fn follow_again_later(&mut self, cx: &mut Context<Self>) {
@@ -1317,6 +1334,131 @@ mod tests {
                 [HostLinkState::Attached, HostLinkState::Attached]
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_remote_pane_told_of_a_launch_while_it_asks_looks_again_then_waits_for_news(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let server = crate::test_server::TestServer::start(home.path());
+        let session = paneflow_config::schema::SessionId::new();
+        let link = relayed_link(&server.endpoint, Arc::new(AtomicBool::new(false)));
+        let started = host_link::LaunchedProgram {
+            generation: paneflow_config::schema::SessionGeneration::FIRST,
+            runs: true,
+        };
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::attach_existing(
+                1,
+                None,
+                None,
+                session.clone(),
+                Some((1, link.clone())),
+                cx,
+            );
+            view.note_launch(started, true, cx);
+            assert_eq!(view.terminal.host_link, HostLinkState::Attaching);
+            view
+        });
+        let quiet = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..25 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(FOLLOW_AGAIN_AFTER);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                (view.attaches_for_test(), view.terminal.host_link.clone())
+            })
+        };
+        let (attaches, shown) = quiet(cx);
+        assert!(matches!(shown, HostLinkState::Ended(_)), "{shown:?}");
+        assert_eq!(
+            attaches, 3,
+            "one attach, one for the news, and one five seconds later"
+        );
+        assert_eq!(quiet(cx).0, attaches, "it asks again without news");
+
+        server
+            .host()
+            .create(paneflow_host::CreateSession {
+                session: Some(session),
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+                cwd: Some(home.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        view.update(cx, |view, cx| view.note_launch(started, true, cx));
+        assert_eq!(quiet(cx), (attaches + 1, HostLinkState::Attached));
+        view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        link.close();
+        let _ = server.host().request_shutdown(true);
+        server.stop();
+    }
+
+    #[gpui::test]
+    fn a_remote_pane_opened_while_its_program_starts_attaches_once_it_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let server = crate::test_server::TestServer::start(home.path());
+        let session = paneflow_config::schema::SessionId::new();
+        let link = relayed_link(&server.endpoint, Arc::new(AtomicBool::new(false)));
+        let request = paneflow_host::CreateSession {
+            session: Some(session.clone()),
+            shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+            cwd: Some(home.path().display().to_string()),
+            env: [("PANEFLOW_TEST_SPAWN_DELAY_MS".into(), "1500".into())].into(),
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let view = std::thread::scope(|scope| {
+            let starting = scope.spawn(|| server.host().create(request));
+            while !server
+                .host()
+                .inspect(&session)
+                .is_ok_and(|known| known.pending_launch)
+            {
+                assert!(Instant::now() < deadline, "the launch never began");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let view = cx.new(|cx| {
+                TerminalView::attach_existing(
+                    1,
+                    None,
+                    None,
+                    session.clone(),
+                    Some((1, link.clone())),
+                    cx,
+                )
+            });
+            loop {
+                cx.run_until_parked();
+                let shown = view.read_with(cx, |view, _| view.terminal.host_link.clone());
+                assert!(!matches!(shown, HostLinkState::Ended(_)), "{shown:?}");
+                if shown == HostLinkState::Attached {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{shown:?}");
+                std::thread::sleep(Duration::from_millis(20));
+                cx.executor().advance_clock(Duration::from_millis(20));
+            }
+            starting.join().unwrap().unwrap();
+            view
+        });
+        view.update(cx, |view, _| view.terminal.ghostty_session().shutdown());
+        link.close();
+        let _ = server.host().request_shutdown(true);
+        server.stop();
     }
 
     #[gpui::test]

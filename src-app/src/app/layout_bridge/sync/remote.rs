@@ -217,6 +217,7 @@ impl RemoteHost {
                     }
                 }
             }
+            Incoming::Surface(event) => self.page.note_launch(&event),
             Incoming::RemoteAction { target, action } if sync.phase == Phase::Live => {
                 self.page.action(target, &action, sync)
             }

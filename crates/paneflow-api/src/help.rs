@@ -40,7 +40,7 @@ pub const EVENTS: &[EventSpec] = &[
     },
     EventSpec {
         name: "surface_event",
-        summary: "Sent to attached clients when a terminal's title, working directory, foreground process, program status, resume record or bell changes, when it exits, or when its session runs again under the same id. The payload carries surface_id, session, type (the terminal.* event) and payload (its newest value); several changes of one kind in one flush send only the newest.",
+        summary: "Sent to attached clients when a terminal's title, working directory, foreground process, program status, resume record or bell changes, when it exits, or when its session starts or runs again under the same id. A window can name a session in the layout before it starts it: terminal.started tells when to attach. The payload carries surface_id, session, type (the terminal.* event) and payload (its newest value); several changes of one kind in one flush send only the newest.",
     },
     EventSpec {
         name: "agent_changed",

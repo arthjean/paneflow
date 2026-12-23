@@ -18,6 +18,7 @@ use crate::app::layout_bridge::{gestures::terminal_definition, sync::PLACEHOLDER
 use crate::app::window::FocusReturn;
 use crate::keybindings::ShortcutTable;
 use crate::settings::components::KeyboardStopExt as _;
+use crate::terminal::host_link::LaunchedProgram;
 use crate::terminal::{TerminalEvent, TerminalView};
 use crate::ui_primitives::AccessibleControlExt as _;
 
@@ -51,6 +52,7 @@ pub(super) struct Page {
     back: Option<Return>,
     workspace: Option<(u64, Workspace)>,
     terminals: HashMap<SurfaceId, (SessionId, Entity<TerminalView>)>,
+    launched: HashMap<SessionId, LaunchedProgram>,
     focus: Option<SurfaceId>,
     focus_asked: Option<PaneId>,
     notice: bool,
@@ -69,6 +71,23 @@ impl Page {
             } else {
                 Return::AnotherServer
             });
+        }
+    }
+
+    pub(super) fn note_launch(&mut self, event: &serde_json::Value) {
+        if let Some((session, launched)) = LaunchedProgram::from_event(event)
+            && self.terminals.values().any(|(shown, _)| *shown == session)
+        {
+            self.launched.insert(session, launched);
+        }
+    }
+
+    fn show_launched_programs(&mut self, cx: &mut Context<PaneFlowApp>) {
+        let launched = std::mem::take(&mut self.launched);
+        for (session, terminal) in self.terminals.values() {
+            if let Some(launched) = launched.get(session).copied() {
+                terminal.update(cx, |view, cx| view.note_launch(launched, true, cx));
+            }
         }
     }
 
@@ -505,6 +524,7 @@ impl RemoteHosts {
         if !reconnecting {
             page.follow_the_pane_in_use(&mut item.sync, window, cx);
         }
+        page.show_launched_programs(cx);
         let Some((_, ws)) = page.workspace.as_ref() else {
             return Some(body.child("Reconnecting").into_any_element());
         };

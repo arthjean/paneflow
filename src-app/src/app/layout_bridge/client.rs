@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::app::wake::AppWake;
 use crate::control_link::StreamFrame;
+use crate::terminal::host_link::LaunchedProgram;
 
 const RETRY: Duration = Duration::from_millis(500);
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
@@ -287,6 +288,14 @@ impl LayoutLink {
                             {
                                 events.send(change);
                             }
+                        }
+                        LinkEvent::Event {
+                            event_type,
+                            payload,
+                        } if event_type == "surface_event"
+                            && LaunchedProgram::from_event(&payload).is_some() =>
+                        {
+                            events.send(Incoming::Surface(payload));
                         }
                         LinkEvent::Event {
                             event_type,

@@ -40,6 +40,11 @@
       "method": "events.follow"
     },
     {
+      "id": "terminal_started_from_the_host_stream",
+      "summary": "A session created on a real host appends one terminal.started with its generation and the lifecycle label of its program, carrying the session id.",
+      "method": "events.follow"
+    },
+    {
       "id": "terminal_restarted_from_the_host_stream",
       "summary": "A session that ended and runs again under the same id appends one terminal.restarted with its new generation and the lifecycle label of the new program, carrying the session id.",
       "method": "events.follow"

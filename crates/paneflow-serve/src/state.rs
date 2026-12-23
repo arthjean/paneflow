@@ -162,6 +162,7 @@ pub const TERMINAL_CWD_CHANGED: &str = "terminal.cwd_changed";
 pub const TERMINAL_TITLE_CHANGED: &str = "terminal.title_changed";
 pub const TERMINAL_BELL: &str = "terminal.bell";
 pub const TERMINAL_EXITED: &str = "terminal.exited";
+pub const TERMINAL_STARTED: &str = "terminal.started";
 pub const TERMINAL_RESTARTED: &str = "terminal.restarted";
 pub const TERMINAL_FOREGROUND_CHANGED: &str = "terminal.foreground_changed";
 pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
@@ -218,32 +219,40 @@ fn terminal_events(
     events
 }
 
-fn unsettled_restart(
-    generation: SessionGeneration,
-    lifecycle: &SessionLifecycle,
-) -> Option<&'static str> {
-    let unsettled = matches!(
+fn unsettled_launch(lifecycle: &SessionLifecycle) -> Option<&'static str> {
+    matches!(
         lifecycle,
         SessionLifecycle::Starting | SessionLifecycle::Unverified { .. }
-    );
-    (generation > SessionGeneration::FIRST && unsettled).then(|| lifecycle.label())
+    )
+    .then(|| lifecycle.label())
 }
 
-fn restart_event(
-    held: &SessionEntry,
+fn launch_event(
+    session: &SessionId,
+    held: Option<&SessionEntry>,
     raw: &Value,
     lifecycle: Option<&SessionLifecycle>,
 ) -> Option<StateEvent> {
     let lifecycle = lifecycle.filter(|lifecycle| **lifecycle != SessionLifecycle::Starting)?;
     let generation: SessionGeneration = serde_json::from_value(raw["generation"].clone()).ok()?;
-    let moved_on = generation == held.generation
-        && held
-            .unsettled_restart
-            .is_some_and(|state| state != lifecycle.label());
-    (generation > held.generation || moved_on).then(|| {
+    let launched = held.is_none_or(|held| {
+        let moved_on = generation == held.generation
+            && held
+                .unsettled_launch
+                .is_some_and(|state| state != lifecycle.label());
+        generation > held.generation || moved_on
+    });
+    let kind = if held.is_none() || generation == SessionGeneration::FIRST {
+        TERMINAL_STARTED
+    } else {
+        TERMINAL_RESTARTED
+    };
+    let unsure =
+        kind == TERMINAL_STARTED && matches!(lifecycle, SessionLifecycle::Unverified { .. });
+    (launched && !unsure).then(|| {
         StateEvent::new(
-            TERMINAL_RESTARTED,
-            &held.session,
+            kind,
+            session,
             json!({"generation": generation, "lifecycle": lifecycle.label()}),
         )
     })
@@ -270,7 +279,7 @@ pub struct SessionEntry {
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub lifecycle: SessionLifecycle,
-    unsettled_restart: Option<&'static str>,
+    unsettled_launch: Option<&'static str>,
     pub process: Option<ProcessIdentity>,
     pub core_protocol: u32,
     pub core_build_id: String,
@@ -357,7 +366,7 @@ impl SessionEntry {
             hook_revision: 0,
             session: manifest.session,
             generation: manifest.generation,
-            unsettled_restart: unsettled_restart(manifest.generation, &manifest.lifecycle),
+            unsettled_launch: unsettled_launch(&manifest.lifecycle),
             workspace: manifest.workspace,
             title: manifest.title,
             cwd: Some(manifest.current_cwd.unwrap_or(manifest.cwd)),
@@ -743,6 +752,7 @@ pub struct WorkerState {
     log: ActivityLog,
     turn_signals: Vec<TurnSignal>,
     events: Vec<StateEvent>,
+    knows_the_running_sessions: bool,
 }
 
 impl WorkerState {
@@ -753,6 +763,7 @@ impl WorkerState {
             log: ActivityLog::default(),
             turn_signals: Vec::new(),
             events: Vec::new(),
+            knows_the_running_sessions: false,
         }
     }
 
@@ -986,10 +997,14 @@ impl WorkerState {
                 .unwrap_or_default();
             let facts_before = held.as_ref().map(|entry| entry.terminal.clone());
             let (facts_after, lifecycle) = TerminalFacts::from_core_row(raw, facts_before.as_ref());
-            self.events.extend(
-                held.as_ref()
-                    .and_then(|held| restart_event(held, raw, lifecycle.as_ref())),
-            );
+            if held.is_some() || source == CoreRows::Streamed || self.knows_the_running_sessions {
+                self.events.extend(launch_event(
+                    &session,
+                    held.as_ref(),
+                    raw,
+                    lifecycle.as_ref(),
+                ));
+            }
             if let Some(before) = &facts_before {
                 self.events.extend(terminal_events(
                     &session,
@@ -1051,6 +1066,7 @@ impl WorkerState {
         }
         if source.lists_every_session() {
             self.sessions.retain(|session, _| seen.contains(session));
+            self.knows_the_running_sessions = true;
         }
         self.reconcile_adopted_activity();
         let now = now_ms();
@@ -1285,7 +1301,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         .as_ref()
         .filter(|entry| entry.generation == generation)
         .is_some();
-    let unsettled_restart = unsettled_restart(generation, &lifecycle);
+    let unsettled_launch = unsettled_launch(&lifecycle);
     let held_activity = same_generation
         .then(|| held.as_ref().and_then(|entry| entry.activity.clone()))
         .flatten();
@@ -1315,7 +1331,7 @@ fn merge_core_row(session: SessionId, raw: &Value, held: Option<SessionEntry>) -
         title: raw["title"].as_str().map(str::to_owned),
         cwd: raw["cwd"].as_str().map(str::to_owned),
         lifecycle,
-        unsettled_restart,
+        unsettled_launch,
         process,
         core_protocol: raw["host_protocol_version"]
             .as_u64()
@@ -2747,6 +2763,67 @@ mod tests {
 
         state.apply_core_session(&gone);
         assert!(state.drain_events().is_empty(), "an exit is announced once");
+    }
+
+    #[test]
+    fn a_new_session_announces_its_first_program_once() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = WorkerState::new(home.path());
+        state.apply_core_snapshot(&[]);
+        let row = |session: &SessionId, lifecycle: SessionLifecycle| {
+            let mut row = shell_row(session, "/a", "sh", None);
+            row["live"] = json!(lifecycle.is_running());
+            row["lifecycle"] = json!(lifecycle);
+            row
+        };
+        let slow = SessionId::new();
+        let mut announced = |row: Value| {
+            state.apply_core_session(&row);
+            let events = state.drain_events();
+            events
+                .into_iter()
+                .filter(|event| [TERMINAL_STARTED, TERMINAL_RESTARTED].contains(&event.kind))
+                .map(|event| (event.kind, event.session, Value::Object(event.data)))
+                .collect::<Vec<_>>()
+        };
+        let running = json!({"generation": 1, "lifecycle": "running"});
+        assert!(announced(row(&slow, SessionLifecycle::Starting)).is_empty());
+        assert_eq!(
+            announced(row(&slow, SessionLifecycle::Running)),
+            [(TERMINAL_STARTED, slow.clone(), running.clone())]
+        );
+        assert!(announced(row(&slow, SessionLifecycle::Running)).is_empty());
+        let quick = SessionId::new();
+        assert_eq!(
+            announced(row(&quick, SessionLifecycle::Running)),
+            [(TERMINAL_STARTED, quick.clone(), running.clone())]
+        );
+
+        let unsure = SessionId::new();
+        let unverified = SessionLifecycle::Unverified {
+            reason: "unknown".to_string(),
+        };
+        assert!(announced(row(&unsure, unverified)).is_empty());
+        assert_eq!(
+            announced(row(&unsure, SessionLifecycle::Running)),
+            [(TERMINAL_STARTED, unsure.clone(), running.clone())],
+            "one start for one program"
+        );
+
+        let missed = SessionId::new();
+        state.apply_core_snapshot(&[
+            row(&slow, SessionLifecycle::Running),
+            row(&quick, SessionLifecycle::Running),
+            row(&unsure, SessionLifecycle::Running),
+            row(&missed, SessionLifecycle::Running),
+        ]);
+        let events = state.drain_events();
+        assert_eq!(
+            kinds(&events),
+            [TERMINAL_STARTED],
+            "a session created while the stream was down is announced by the next snapshot"
+        );
+        assert_eq!(events[0].session, missed);
     }
 
     #[test]

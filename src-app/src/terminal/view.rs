@@ -401,7 +401,6 @@ pub struct TerminalView {
     launch: HostedLaunch,
     session_intent: SessionIntent,
     remote_link: Option<paneflow_wire::link::Link>,
-    remote_generation: Option<paneflow_config::schema::SessionGeneration>,
     attach_epoch: u64,
     saved_scrollback: Option<String>,
     pump_epoch: u64,
@@ -731,6 +730,11 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn all_text_for_test(&self) -> Option<String> {
         self.terminal.session_backend().select_all_text()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attaches_for_test(&self) -> u64 {
+        self.attach_epoch
     }
 
     #[cfg(test)]
@@ -1090,7 +1094,6 @@ impl TerminalView {
             launch,
             session_intent: SessionIntent::Create,
             remote_link: None,
-            remote_generation: None,
             attach_epoch: 0,
             saved_scrollback: None,
             pump_epoch: 0,

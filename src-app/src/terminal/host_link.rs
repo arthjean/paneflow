@@ -181,6 +181,18 @@ impl LaunchedProgram {
             runs: state == "running",
         })
     }
+
+    pub(crate) fn from_event(event: &serde_json::Value) -> Option<(SessionId, Self)> {
+        use paneflow_serve::state::{TERMINAL_RESTARTED, TERMINAL_STARTED};
+        if !matches!(
+            event["type"].as_str(),
+            Some(TERMINAL_STARTED | TERMINAL_RESTARTED)
+        ) {
+            return None;
+        }
+        let session = SessionId::parse(event["session"].as_str()?).ok()?;
+        Some((session, Self::from_report(&event["payload"])?))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -951,13 +963,15 @@ pub(crate) fn server_at(link: &Link) -> Option<HostInstanceToken> {
         .map(|client| client.identity().host_instance.clone())
 }
 
-pub(super) fn generation_running_at(link: Link, session: &SessionId) -> Option<SessionGeneration> {
+pub(super) fn launched_at(link: Link, session: &SessionId) -> Option<LaunchedProgram> {
     HostRoute::Remote(link)
         .client(&hello())
         .ok()
         .and_then(|mut client| inspect_optional(&mut client, session).ok().flatten())
-        .filter(|summary| summary.live && summary.owned)
-        .map(|summary| summary.manifest.generation)
+        .map(|summary| LaunchedProgram {
+            generation: summary.manifest.generation,
+            runs: summary.live && summary.owned,
+        })
 }
 
 pub(super) fn resolve_remote(
@@ -977,6 +991,9 @@ fn resolve_on(route: HostRoute, session: SessionId) -> Result<ResolveOutcome, Ho
     let mut client = route.client(&hello())?;
     match inspect_optional(&mut client, &session) {
         Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &mut client, live),
+        Ok(Some(summary)) if summary.owned && summary.pending_launch => {
+            Ok(ResolveOutcome::Starting)
+        }
         Ok(Some(summary)) => {
             let end = end_of(&client, &summary);
             Ok(ended_with_final_text(&mut client, &session, end))

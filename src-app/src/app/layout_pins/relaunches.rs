@@ -11,6 +11,7 @@ use serde_json::json;
 use super::Rig;
 use crate::PaneFlowApp;
 use crate::app::bootstrap::Startup;
+use crate::app::layout_bridge::sync::PLACEHOLDER_FLOOR;
 use crate::app::workspace_ops::SurfaceLaunch;
 use crate::pane::PaneSurface;
 use crate::terminal::TerminalView;
@@ -689,6 +690,126 @@ fn a_program_restarted_in_one_window_shows_in_the_others_without_a_click(cx: &mu
         "a selection held over the old text does not go on in the new program"
     );
     assert_eq!(bench.running(), [session]);
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_terminal_split_in_one_window_shows_alive_in_the_other(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(a_terminal_split_in_one_window_shows_alive_in_the_other) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let first = bench.first_window();
+    let second = bench.another_window();
+    let windows = vec![first.clone(), second.clone()];
+    let beside = bench.attached(&windows);
+    let known = bench.surface;
+    bench.act(&first, |app, cx| {
+        let pane = app.workspaces[0]
+            .active_tab()
+            .root
+            .as_ref()
+            .and_then(|root| root.first_leaf())
+            .expect("a pane");
+        app.split_pane_through_model(
+            &pane,
+            crate::layout::SplitDirection::Vertical,
+            TerminalSurfaceProfile::Normal,
+            SurfaceLaunch::default(),
+            cx,
+        )
+        .expect("the pane splits");
+    });
+    let deadline = Instant::now() + PATIENCE;
+    bench.surface = loop {
+        let state = bench.layout_of_the_server().state;
+        let opened = state.workspaces[0]
+            .panes()
+            .map(|pane| pane.surfaces[0].id)
+            .find(|surface| *surface != known);
+        if let Some(opened) = opened {
+            break opened;
+        }
+        assert!(Instant::now() < deadline, "the server never split the pane");
+        std::thread::sleep(PAUSE);
+    };
+    bench.until(&windows, "both windows show the new program", |bench| {
+        windows.iter().all(|window| {
+            bench.view_in(window).is_some() && bench.shown_in(window).1 == HostLinkState::Attached
+        })
+    });
+    let opened = bench.shown_in(&first).0;
+    assert_eq!(bench.shown_in(&second).0, opened);
+    assert_ne!(opened, beside);
+    bench.print(&opened, "new-program");
+    bench.until(&windows, "both windows show its text", |bench| {
+        windows
+            .iter()
+            .all(|window| bench.text_in(window).matches("new-program").count() > 1)
+    });
+    bench.close(windows);
+}
+
+#[gpui::test]
+fn a_terminal_announced_before_its_program_starts_comes_alive_in_every_window(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_terminal_announced_before_its_program_starts_comes_alive_in_every_window,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let windows = vec![bench.first_window(), bench.another_window()];
+    bench.attached(&windows);
+    let known = bench.surface;
+    let panes = |bench: &Bench| {
+        bench.layout_of_the_server().state.workspaces[0]
+            .panes()
+            .map(|pane| (pane.id, pane.surfaces[0].id))
+            .collect::<Vec<_>>()
+    };
+    let session = SessionId::new();
+    call(
+        &bench.server().endpoint,
+        "layout.apply",
+        json!({"ops": [{
+            "op": "split", "target": panes(&bench)[0].0, "direction": "horizontal",
+            "edge": "after", "focus": false,
+            "pane": {"id": PLACEHOLDER_FLOOR, "active": 0, "surfaces": [{
+                "id": PLACEHOLDER_FLOOR + 1,
+                "definition": {"surface_type": "terminal", "session": session},
+            }]},
+        }]}),
+        PATIENCE,
+    );
+    bench.surface = panes(&bench)
+        .into_iter()
+        .map(|(_, surface)| surface)
+        .find(|surface| *surface != known)
+        .expect("the announced pane");
+    bench.until(&windows, "every window looks too early", |bench| {
+        windows.iter().all(|window| {
+            bench.view_in(window).is_some()
+                && matches!(bench.shown_in(window).1, HostLinkState::Ended(_))
+        })
+    });
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    bench
+        .server()
+        .host()
+        .create(paneflow_host::CreateSession {
+            session: Some(session.clone()),
+            shell: Some(shell.into()),
+            cwd: Some(bench.folder.path().display().to_string()),
+            ..Default::default()
+        })
+        .expect("the program starts");
+    bench.until(&windows, "every window shows the program", |bench| {
+        windows
+            .iter()
+            .all(|window| bench.shown_in(window) == (session.clone(), HostLinkState::Attached))
+    });
     bench.close(windows);
 }
 

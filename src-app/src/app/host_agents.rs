@@ -565,6 +565,10 @@ impl PaneFlowApp {
     }
 
     pub(crate) fn apply_surface_event(&mut self, event: &Value, cx: &mut Context<Self>) {
+        if let Some((session, launched)) = LaunchedProgram::from_event(event) {
+            self.show_launched_programs(&[(session, launched)].into(), true, cx);
+            return;
+        }
         let kind = event.get("type").and_then(Value::as_str);
         let Some(session) = event
             .get("session")
@@ -573,12 +577,6 @@ impl PaneFlowApp {
         else {
             return;
         };
-        if kind == Some(paneflow_serve::state::TERMINAL_RESTARTED) {
-            if let Some(launched) = LaunchedProgram::from_report(&event["payload"]) {
-                self.show_launched_programs(&[(session, launched)].into(), true, cx);
-            }
-            return;
-        }
         if kind != Some(paneflow_serve::state::TERMINAL_PROGRAM_STATUS_CHANGED) {
             return;
         }

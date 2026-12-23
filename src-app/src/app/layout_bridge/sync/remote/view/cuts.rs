@@ -12,7 +12,7 @@ use super::*;
 use crate::app::bootstrap::Startup;
 use crate::app::fake_host::FakeHost;
 use crate::app::layout_pins::ran_in_its_own_home;
-use crate::terminal::host_link::HostLinkState;
+use crate::terminal::host_link::{HostLinkEndKind, HostLinkState};
 use crate::terminal::view::DisplayOnlyTerminals;
 use crate::test_server::{TestServer, call};
 use crate::workspace::{Workspace as Local, next_workspace_id_in};
@@ -362,7 +362,7 @@ impl<'a> Lab<'a> {
             .update(|_, cx| terminal.read(cx).terminal.session_id.clone())
     }
 
-    fn end_and_restart_the_program_of(&mut self, session: &SessionId) {
+    fn end_the_program_of(&self, session: &SessionId) {
         let server = self.server.as_ref().unwrap();
         let killed = if cfg!(windows) {
             "exit -1073741510\r"
@@ -378,12 +378,56 @@ impl<'a> Lab<'a> {
             assert!(Instant::now() < deadline, "the program never ended");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn end_and_restart_the_program_of(&mut self, session: &SessionId) {
+        self.end_the_program_of(session);
         call(
-            &server.endpoint,
+            &self.server.as_ref().unwrap().endpoint,
             "session.restart",
             json!({"session": session}),
             PATIENCE,
         );
+    }
+
+    fn announce_beside(&mut self, target: u64, session: &SessionId) -> u64 {
+        let before = self.shown_panes();
+        self.at_the_server(json!({
+            "op": "split", "target": target, "direction": "horizontal", "edge": "after",
+            "focus": false, "pane": {"id": PLACEHOLDER_FLOOR, "active": 0, "surfaces": [{
+                "id": PLACEHOLDER_FLOOR + 1,
+                "definition": {"surface_type": "terminal", "session": session},
+            }]},
+        }));
+        self.pump("the announced pane is shown", |app, _| {
+            app.remote_hosts.hosts[0].page.terminals.len() == before.len() + 1
+        });
+        self.shown_panes()
+            .into_iter()
+            .find(|pane| !before.contains(pane))
+            .unwrap()
+    }
+
+    fn start_the_program_of(&self, session: &SessionId) {
+        self.server
+            .as_ref()
+            .unwrap()
+            .host()
+            .create(paneflow_host::CreateSession {
+                session: Some(session.clone()),
+                shell: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
+                cwd: Some(self.home.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn wait_for_the_end_of(&mut self, pane: u64) {
+        let terminal = self.terminal_of(pane);
+        self.pump("the pane shows its session as ended", |_, cx| {
+            matches!(&terminal.read(cx).terminal.host_link, HostLinkState::Ended(end)
+                if end.kind == HostLinkEndKind::Missing)
+        });
     }
 
     fn cut_the_control_link(&mut self) {
@@ -952,5 +996,103 @@ fn a_server_restart_does_not_move_a_terminal_search_into_the_pane(cx: &mut TestA
         None,
         "the text of the search goes on in the pane"
     );
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_terminal_announced_before_it_starts_comes_alive_and_its_removal_stays_shown(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(
+        a_terminal_announced_before_it_starts_comes_alive_and_its_removal_stays_shown,
+    ) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let [first, second] = lab.shown_panes()[..] else {
+        panic!("two panes");
+    };
+    let session = SessionId::new();
+    let opened = lab.announce_beside(second, &session);
+    lab.wait_for_the_end_of(opened);
+
+    lab.start_the_program_of(&session);
+    lab.wait_for_panes(3);
+    assert_eq!(
+        lab.pane_with_the_focus(),
+        Some(first),
+        "a terminal opened in another window took the keyboard"
+    );
+    lab.click_into(opened);
+    lab.run_in(opened, "alive");
+
+    for removed in lab
+        .server
+        .as_ref()
+        .unwrap()
+        .host()
+        .stop_and_remove_all(&[(session, None)])
+    {
+        removed.unwrap();
+    }
+    let terminal = lab.terminal_of(opened);
+    lab.pump("the pane shows the end", |_, cx| {
+        matches!(
+            terminal.read(cx).terminal.host_link,
+            HostLinkState::Ended(_)
+        )
+    });
+    lab.pump_a_moment();
+    let asked = lab.cx.update(|_, cx| terminal.read(cx).attaches_for_test());
+    lab.pump_a_moment();
+    assert!(matches!(
+        lab.cx
+            .update(|_, cx| terminal.read(cx).terminal.host_link.clone()),
+        HostLinkState::Ended(_)
+    ));
+    assert_eq!(
+        lab.cx.update(|_, cx| terminal.read(cx).attaches_for_test()),
+        asked,
+        "the pane keeps asking for a removed session"
+    );
+    lab.leave();
+}
+
+#[gpui::test]
+fn a_program_that_starts_and_ends_during_a_cut_leaves_its_last_text(cx: &mut TestAppContext) {
+    if ran_in_its_own_home(a_program_that_starts_and_ends_during_a_cut_leaves_its_last_text) {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let first = lab.shown_panes()[0];
+    let session = SessionId::new();
+    let opened = lab.announce_beside(first, &session);
+    lab.wait_for_the_end_of(opened);
+
+    lab.cut_the_control_link();
+    lab.start_the_program_of(&session);
+    let host = lab.server.as_ref().unwrap().host();
+    host.input(&session, None, "echo farewell\r".into())
+        .expect("the program reads");
+    let deadline = Instant::now() + PATIENCE;
+    while !host
+        .text(&session)
+        .is_ok_and(|shown| shown.text.matches("farewell").count() > 1)
+    {
+        assert!(Instant::now() < deadline, "the program never printed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lab.end_the_program_of(&session);
+    lab.come_back();
+
+    let terminal = lab.terminal_of(opened);
+    lab.pump("the pane shows how its program ended", |_, cx| {
+        let view = terminal.read(cx);
+        matches!(&view.terminal.host_link, HostLinkState::Ended(end)
+            if end.kind != HostLinkEndKind::Missing)
+            && view
+                .all_text_for_test()
+                .is_some_and(|text| text.contains("farewell"))
+    });
     lab.leave();
 }
