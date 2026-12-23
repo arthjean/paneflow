@@ -828,6 +828,65 @@ fn a_rollback_beside_a_pane_names_what_it_leaves_and_works_once_the_pane_is_clos
 }
 
 #[test]
+fn a_worktree_made_beside_a_pane_is_removed_like_any_other() {
+    for (kind, create) in CREATIONS {
+        let bench = Bench::new();
+        let _root = scoped_root(bench.at("worktrees"));
+        let repo = bench.repo("repo");
+        std::fs::write(repo.join(".gitignore"), "deps/\n").unwrap();
+        fixture::commit_all(&repo, "ignore");
+        fixture::run(&repo, &["branch", "-f", "other"]);
+        let pane = open_a_pane_in(&bench, &repo);
+        let made = create(&repo, "feat/x").unwrap().path;
+        drop(pane);
+        let clone = made.join("deps/tool");
+        fixture::committed_repo(&clone, &[("work.txt", "work\n")]);
+
+        let refused = worktree::snapshot_and_remove(&repo, &made).unwrap_err();
+        assert!(
+            refused.contains("deps/tool has commits"),
+            "{kind}: {refused}"
+        );
+        std::fs::remove_dir_all(&clone).unwrap();
+        fixture::run(&made, &["update-index", "--skip-worktree", "a.txt"]);
+        std::fs::write(made.join("a.txt"), "hidden edit\n").unwrap();
+        let snapshot = worktree::snapshot_and_remove(&repo, &made).unwrap();
+        assert!(!made.exists(), "{kind}");
+        let restored = worktree::restore_snapshot(&repo, &snapshot.expect(kind)).unwrap();
+
+        let edit = std::fs::read_to_string(restored.join("a.txt")).unwrap();
+        assert_eq!(edit, "hidden edit\n", "{kind}");
+    }
+}
+
+#[test]
+fn a_rollback_of_a_worktree_made_beside_a_pane_keeps_an_edit_git_does_not_show() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let pane = open_a_pane_in(&bench, &repo);
+    let plan = planned(&repo, "feat/x", None).unwrap();
+    worktree_plan::execute(&plan).unwrap();
+    drop(pane);
+    let edited = plan.path.join("a.txt");
+    let committed = std::fs::read(&edited).unwrap();
+    fixture::run(&plan.path, &["update-index", "--skip-worktree", "a.txt"]);
+    std::fs::write(&edited, "hidden edit\n").unwrap();
+
+    let notices = worktree_plan::rollback(&[&plan]).join("; ");
+
+    assert!(notices.contains("only a snapshot would keep"), "{notices}");
+    assert!(notices.contains("'feat/x' is left"), "{notices}");
+    assert_eq!(std::fs::read(&edited).unwrap(), b"hidden edit\n");
+    assert!(has_branch(&repo, "feat/x"));
+    std::fs::write(&edited, committed).unwrap();
+    fixture::run(&plan.path, &["update-index", "--no-skip-worktree", "a.txt"]);
+    assert_eq!(worktree_plan::rollback(&[&plan]), Vec::<String>::new());
+    assert!(!plan.path.exists());
+    assert!(!has_branch(&repo, "feat/x"));
+}
+
+#[test]
 fn a_plan_never_follows_a_pointer_the_repository_does_not_name_back() {
     let bench = Bench::new();
     let _root = scoped_root(bench.at("worktrees"));

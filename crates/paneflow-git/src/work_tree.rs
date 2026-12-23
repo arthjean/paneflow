@@ -116,9 +116,13 @@ impl Way {
     pub(crate) fn to(path: &Path) -> Self {
         let named = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let (links, end) = followed(&named);
+        let is_planted = links
+            .last()
+            .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, &end));
+        let real = if is_planted { end } else { real_path_to(&end) };
         Self {
             links,
-            real: crate::repo::strip_verbatim_prefix(real_path_to(&end)),
+            real: crate::repo::strip_verbatim_prefix(real),
         }
     }
 
@@ -346,7 +350,13 @@ fn followed(path: &Path) -> (Vec<PathBuf>, PathBuf) {
         links.push(crate::repo::strip_verbatim_prefix(
             real_path_to(parent).join(name),
         ));
+        let is_planted = target.as_ref().is_ok_and(|target| {
+            links
+                .last()
+                .is_some_and(|link| crate::pointers::leads_to_a_planted_share(link, target))
+        });
         match target {
+            Ok(target) if is_planted => return (links, target.join(below)),
             Ok(target) => way = without_substituted_drives(target.join(below)),
             Err(_) => break,
         }
@@ -397,7 +407,7 @@ fn behind_its_substituted_drive(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(folder).join(below.strip_prefix(r"\").unwrap_or(below)))
 }
 
-fn first_link_in(path: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn first_link_in(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut components = path.components();
     let mut at = PathBuf::new();
     while let Some(component) = components.next() {
@@ -454,6 +464,10 @@ pub(crate) fn shown(path: &Path) -> String {
     crate::repo::strip_verbatim_prefix(path.to_path_buf())
         .display()
         .to_string()
+}
+
+pub(crate) fn readable(name: &str) -> String {
+    name.replace(char::is_control, "\u{fffd}")
 }
 
 fn leads_out(link: &Path, folder: &Path) -> String {

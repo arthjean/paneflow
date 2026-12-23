@@ -11,6 +11,7 @@ use crate::command::{
     GitProfile, NEUTRALIZED_FILTER_SETTINGS, REFUSING_FILTER_SETTINGS, REPOSITORY_CONFIG_SCOPES,
     git, is_probe,
 };
+use crate::pointers::{place_named_in, refuse_shares_git_would_read, without_line_end};
 use crate::private_config::{Layout, PrivateConfig, Setting};
 
 const CONFIG_QUERY_DEADLINE: Duration = Duration::from_secs(5);
@@ -27,7 +28,7 @@ const CHECK_IGNORE: &str = "check-ignore";
 
 const LFS_DRIVER: &str = "lfs";
 
-const POINTER_FILE_CAP: u64 = 64 * 1024;
+const EVERY_FILTER: &str = "*";
 
 pub(crate) const SETTINGS_PANEFLOW_DECIDES: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
@@ -323,7 +324,7 @@ pub(crate) struct Located {
 impl Located {
     fn at(git_dir: &Path, root: Option<&Path>) -> Result<Self, String> {
         let real = |path: &Path| {
-            std::fs::canonicalize(path).map_err(|error| {
+            crate::pointers::canonical(path).map_err(|error| {
                 format!(
                     "its git directory {} cannot be found: {error}",
                     path.display()
@@ -340,10 +341,9 @@ impl Located {
         };
         let pointer = git_dir.join("commondir");
         let mut named_back = NamedBack::ByItsPlace;
-        let common_dir = if pointer.symlink_metadata().is_ok() {
-            let named = paneflow_home::read_regular_string_capped(&pointer, POINTER_FILE_CAP)
-                .map_err(|error| format!("{} cannot be read: {error}", pointer.display()))?;
-            let common_dir = real(&git_dir.join(named.trim_end_matches(['\r', '\n'])))?;
+        let common_dir = if let Some(named) = crate::pointers::read(&pointer)? {
+            let named = without_line_end(&named);
+            let common_dir = real(&place_named_in(&pointer, &git_dir, named)?)?;
             if git_dir.parent() != Some(&common_dir.join("worktrees"))
                 || root
                     .as_ref()
@@ -377,10 +377,10 @@ impl Located {
 
     fn folder_git_starts_in(&self) -> Option<PathBuf> {
         let listed = || {
-            let named = crate::repo::read_capped(&self.git_dir.join("gitdir"), POINTER_FILE_CAP);
-            let pointer = named.ok()?;
-            let pointer = self.git_dir.join(pointer.trim_end_matches(['\r', '\n']));
-            Some(pointer.parent()?.to_path_buf())
+            let file = self.git_dir.join("gitdir");
+            let named = crate::pointers::read(&file).ok()??;
+            let pointer = place_named_in(&file, &self.git_dir, without_line_end(&named));
+            Some(pointer.ok()?.parent()?.to_path_buf())
         };
         let beside = || {
             (self.git_dir.file_name() == Some(OsStr::new(".git")))
@@ -394,14 +394,19 @@ impl Located {
         let Some(root) = &self.root else {
             return Ok(());
         };
-        match &configured.work_tree {
-            Some(named) if real_path(&self.git_dir.join(named)) != real_path(root) => {
+        let config = self.git_dir.join("config");
+        let named = configured.work_tree.as_ref();
+        let place = named
+            .map(|named| place_named_in(&config, &self.git_dir, named))
+            .transpose()?;
+        match place.zip(named) {
+            Some((place, named)) if real_path(&place) != real_path(root) => {
                 Err(format!("its core.worktree names another folder: {named}"))
             }
             None if self.named_back == NamedBack::OnlyByItsConfiguration => Err(format!(
-                "its git directory {0} does not name this folder back. If you put it there yourself, \
-                 trust the folder in Settings, Worktrees, or run: git --git-dir=\"{0}\" config \
-                 core.worktree \"{1}\"",
+                "its git directory {} does not name this folder back: {}. If you put it there \
+                 yourself, trust the folder in Settings, Worktrees, or run: git \
+                 --git-dir=\"<git directory>\" config core.worktree \"<folder>\"",
                 self.git_dir.display(),
                 root.display()
             )),
@@ -421,6 +426,7 @@ fn accepted(
     let Some(located) = located else {
         return Ok(None);
     };
+    refuse_shares_git_would_read(&located).map_err(|reason| reached.refusal(reason))?;
     let configured = Configured::read(&located, reached)?;
     located
         .accepts(&configured)
@@ -474,7 +480,7 @@ fn with_common_dir(git_dir: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 fn real_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    crate::pointers::canonical(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 struct Reached {
@@ -489,6 +495,10 @@ impl Reached {
 
 pub fn is_restricted(cwd: &Path, folders: &[PathBuf]) -> bool {
     !folders.is_empty() && Repository::at(cwd).is_within_reach_of(folders)
+}
+
+pub(crate) fn a_sandbox_reaches(folder: &Path) -> bool {
+    reached_from_a_sandbox(&Repository::at(folder)).is_some()
 }
 
 fn reached_from_a_sandbox(repository: &Repository) -> Option<Reached> {
@@ -599,7 +609,7 @@ pub(crate) fn withhold_repository_commands(
         }
     }
     crate::command::push_config(command, settings);
-    command.env("GIT_NO_LAZY_FETCH", "1");
+    crate::command::withhold_lazy_fetch(command);
     Ok(Some(Withheld {
         private: Some(private),
         _claim: claim,
@@ -719,6 +729,10 @@ fn files_of_a_filter(
     if listed.is_empty() {
         return Ok(None);
     }
+    let mut names = listed.split(|byte| *byte == 0);
+    if names.any(|name| !name.is_empty() && crate::snapshot::names_a_place_outside(name)) {
+        return Err("it names a file outside of its folder".to_string());
+    }
     for source in attribute_sources {
         let source = source.map(|commit| format!("--source={commit}"));
         let query = ["check-attr", "-z", "--stdin"]
@@ -728,7 +742,11 @@ fn files_of_a_filter(
         let attributes = ask(repository, query, Some(listed.clone()))?;
         let fields: Vec<&[u8]> = attributes.split(|byte| *byte == 0).collect();
         let named = fields.as_chunks::<3>().0.iter().find(|[_, _, driver]| {
-            std::str::from_utf8(driver).is_ok_and(|driver| drivers.contains(driver))
+            std::str::from_utf8(driver).is_ok_and(|driver| {
+                drivers.contains(driver)
+                    || drivers.contains(EVERY_FILTER)
+                        && !["set", "unset", "unspecified"].contains(&driver)
+            })
         });
         if let Some([file, _, driver]) = named {
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -873,11 +891,18 @@ fn ask<'a>(
     Ok(output.stdout)
 }
 
-#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrackedNames {
+    #[cfg(windows)]
+    MayBeIgnored,
+    AreNotIgnored,
+}
+
 pub(crate) fn ignored_among(
     checkout: &Path,
     git_dir: &Path,
     names: &[String],
+    tracked: TrackedNames,
 ) -> Result<BTreeSet<String>, String> {
     if names.is_empty() {
         return Ok(BTreeSet::new());
@@ -887,7 +912,9 @@ pub(crate) fn ignored_among(
         git_dir: Some(git_dir.to_path_buf()),
         work_tree: Some(checkout.to_path_buf()),
     };
-    let query = [CHECK_IGNORE, "--no-index", "-z", "--stdin"];
+    let whatever_is_tracked = (tracked != TrackedNames::AreNotIgnored).then_some("--no-index");
+    let query = [CHECK_IGNORE, "-z", "--stdin"];
+    let query = query.into_iter().chain(whatever_is_tracked);
     let ignored = ask(&repository, query, Some(names.join("\0").into_bytes()))?;
     let ignored = String::from_utf8_lossy(&ignored);
     Ok(ignored.split('\0').map(str::to_string).collect())
@@ -899,7 +926,6 @@ struct Configured {
     work_tree: Option<String>,
     bare: bool,
     settings: Vec<Setting>,
-    settings_of_the_user: Vec<Setting>,
     rules: BTreeMap<&'static str, String>,
 }
 
@@ -920,9 +946,10 @@ pub(crate) fn known_repository(folder: &Path) -> Result<KnownRepository, String>
         .ok_or_else(|| format!("{} is not a git repository", folder.display()))?;
     let rules = read_rules(&configured, &located, &reached).map_err(|error| error.to_string())?;
     Ok(KnownRepository {
+        settings_of_the_user: settings_of_the_user(&located, &reached)
+            .map_err(|error| error.to_string())?,
         located,
         settings: configured.settings,
-        settings_of_the_user: configured.settings_of_the_user,
         rules,
         withheld_filters: configured.filters,
     })
@@ -994,11 +1021,23 @@ impl Configured {
         act_as_a_live_pane(Moment::BeforeTheCheck);
         let mut query = git(
             GitProfile::Probe,
-            ["config", "--list", "--show-scope", "-z"],
+            [
+                "--no-pager",
+                "config",
+                "--list",
+                "--show-scope",
+                "-z",
+                "--no-includes",
+            ],
         );
         query
             .current_dir(&located.git_dir)
-            .env("GIT_DIR", &located.git_dir);
+            .env("GIT_DIR", &located.git_dir)
+            .env("GIT_WORK_TREE", &located.git_dir);
+        Self::parse(&Self::listed_by(query, reached)?).map_err(|reason| reached.refusal(reason))
+    }
+
+    fn listed_by(mut query: Command, reached: &Reached) -> Result<Vec<u8>, ProcError> {
         crate::directory_env::apply(&mut query);
         crate::command::record_spawn(&query);
         let output = paneflow_process::run_with_timeout(
@@ -1012,18 +1051,13 @@ impl Configured {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        Self::parse(&output.stdout).map_err(|reason| reached.refusal(reason))
+        Ok(output.stdout)
     }
 
     fn parse(listing: &[u8]) -> Result<Self, String> {
         let mut configured = Self::default();
         let fields: Vec<&[u8]> = listing.split(|byte| *byte == 0).collect();
         for [scope, entry] in fields.as_chunks::<2>().0 {
-            if SCOPES_OF_THE_USER.contains(scope) {
-                configured
-                    .settings_of_the_user
-                    .extend(setting_of_the_user(entry));
-            }
             if !REPOSITORY_CONFIG_SCOPES
                 .iter()
                 .any(|repository| repository.as_bytes() == *scope)
@@ -1037,6 +1071,9 @@ impl Configured {
             };
             if key.starts_with("includeif.") {
                 return Err("its configuration includes another file on a condition".to_string());
+            }
+            if key == "include.path" {
+                configured.filters.insert(EVERY_FILTER.to_string());
             }
             if key == "core.worktree" {
                 configured.work_tree = Some(value.unwrap_or_default().to_string());
@@ -1080,6 +1117,34 @@ impl Configured {
 }
 
 const SCOPES_OF_THE_USER: &[&[u8]] = &[b"system", b"global"];
+
+fn settings_of_the_user(located: &Located, reached: &Reached) -> Result<Vec<Setting>, ProcError> {
+    let cannot = |error: std::io::Error| {
+        reached.refusal(format!("Paneflow cannot read your Git settings: {error}"))
+    };
+    let apart = crate::snapshot::private_scratch_folder("settings").map_err(cannot)?;
+    let listed = ["objects", "refs"]
+        .iter()
+        .try_for_each(|folder| std::fs::create_dir(apart.join(folder)))
+        .map_err(cannot)
+        .and_then(|()| {
+            let list = ["config", "--list", "--show-scope", "-z"];
+            let mut query = git(GitProfile::Probe, list);
+            query
+                .current_dir(&located.git_dir)
+                .env("GIT_DIR", &located.git_dir)
+                .env("GIT_COMMON_DIR", &apart);
+            Configured::listed_by(query, reached)
+        });
+    let _ = std::fs::remove_dir_all(&apart);
+    let listed = listed?;
+    let fields: Vec<&[u8]> = listed.split(|byte| *byte == 0).collect();
+    let entries = fields.as_chunks::<2>().0.iter();
+    Ok(entries
+        .filter(|[scope, _]| SCOPES_OF_THE_USER.contains(scope))
+        .filter_map(|[_, entry]| setting_of_the_user(entry))
+        .collect())
+}
 
 fn setting_of_the_user(entry: &[u8]) -> Option<Setting> {
     let entry = std::str::from_utf8(entry).ok()?;

@@ -216,7 +216,8 @@ pub(crate) fn git_stdout_head(
     deadline: std::time::Duration,
     stdout_cap: u64,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let mut cmd = crate::git_command::fetching_missing_objects(cmd);
     cmd.current_dir(cwd);
     let (output, truncated) =
         crate::git_command::run_keeping_stdout_head(cmd, deadline, stdout_cap).ok()?;
@@ -229,7 +230,8 @@ pub(crate) fn git_stdout(
     deadline: std::time::Duration,
     stdout_cap: u64,
 ) -> Option<Vec<u8>> {
-    let mut cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let mut cmd = crate::git_command::fetching_missing_objects(cmd);
     cmd.current_dir(cwd);
     let output = crate::git_command::run(cmd, deadline, stdout_cap).ok()?;
     output.status.success().then_some(output.stdout)
@@ -442,10 +444,11 @@ fn read_blobs(
         .iter()
         .flat_map(|oid| oid.bytes().chain(std::iter::once(b'\n')))
         .collect();
-    let mut cmd = crate::git_command::git(
+    let cmd = crate::git_command::git(
         crate::git_command::GitProfile::Probe,
         ["cat-file", "--batch"],
     );
+    let mut cmd = crate::git_command::fetching_missing_objects(cmd);
     cmd.current_dir(cwd);
     let (output, _) = crate::git_command::run_feeding_stdin_keeping_stdout_head(
         cmd,

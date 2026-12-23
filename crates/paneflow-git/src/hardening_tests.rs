@@ -402,6 +402,30 @@ fn a_configuration_rewritten_after_the_check_runs_nothing() {
 }
 
 #[test]
+fn a_file_a_sandboxed_repository_includes_is_never_opened() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    std::fs::write(repo.join(".git/planted"), "no Git configuration [\n").unwrap();
+    let config = repo.join(".git/config");
+    let clean = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{clean}[include]\n\tpath = planted\n")).unwrap();
+    std::fs::write(repo.join(".git/info/attributes"), "a.txt !filter\n").unwrap();
+    bench.give_to_a_sandbox(&repo);
+
+    use_the_repository(&repo);
+
+    let checkout = worktree::create_branch_checkout(&repo, "feat/z", None)
+        .unwrap()
+        .path;
+    std::fs::write(repo.join(".git/info/attributes"), "a.txt filter=unknown\n").unwrap();
+    std::fs::write(checkout.join("a.txt"), "changed\n").unwrap();
+    let refused = worktree::snapshot_and_remove(&repo, &checkout).unwrap_err();
+    assert!(refused.contains("\"unknown\""), "{refused}");
+    assert!(checkout.join("a.txt").exists());
+}
+
+#[test]
 fn a_file_included_after_the_check_runs_nothing() {
     a_live_pane_rewrites_the_configuration_after_every_check(Planted::IncludedFile);
 }
@@ -640,9 +664,24 @@ fn a_teardown_runs_nothing_for_a_submodule_the_pane_planted() {
         &nested,
         &[(".gitattributes", "* filter=planted\n"), ("a.txt", "a\n")],
     );
+    let pushed = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    fixture::run(&nested, &pushed);
     bench.plant_commands_in(&nested.join(".git"));
     std::fs::write(nested.join("a.txt"), "b\n").unwrap();
 
+    let refused = worktree::snapshot_and_remove(&repo, &checkout).unwrap_err();
+
+    assert!(
+        refused.contains("nested has uncommitted changes"),
+        "{refused}"
+    );
+    assert_eq!(bench.ran(), Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_to_string(nested.join("a.txt")).unwrap(),
+        "b\n"
+    );
+
+    std::fs::write(nested.join("a.txt"), "a\n").unwrap();
     let snapshot = worktree::snapshot_and_remove(&repo, &checkout)
         .unwrap()
         .unwrap();
@@ -702,7 +741,7 @@ fn a_repository_that_redirects_its_files_or_hides_its_configuration_is_refused()
 }
 
 #[test]
-fn a_probe_never_fetches_a_missing_object_for_a_repository_a_sandbox_can_write() {
+fn a_probe_fetches_a_missing_object_only_when_asked_and_outside_a_sandbox() {
     let bench = Bench::new();
     let repo = bench.repo("repo");
     let missing = "1111111111111111111111111111111111111111";
@@ -718,17 +757,22 @@ fn a_probe_never_fetches_a_missing_object_for_a_repository_a_sandbox_can_write()
     ] {
         fixture::run(&repo, &["config", key, &value]);
     }
-    let probe = || {
+    let probe = |may_fetch: bool| {
         let mut command = git(GitProfile::Probe, ["cat-file", "-e", missing]);
+        if may_fetch {
+            command = crate::command::fetching_missing_objects(command);
+        }
         command.current_dir(&repo);
         let _ = crate::command::run(command, Duration::from_secs(30), 4096).unwrap();
     };
-    probe();
+    probe(false);
+    assert_eq!(bench.ran(), Vec::<String>::new());
+    probe(true);
     assert_eq!(bench.ran(), ["fetched"], "git fetches it by itself");
     std::fs::remove_file(bench.at("ran")).unwrap();
 
     bench.give_to_a_sandbox(&repo);
-    probe();
+    probe(true);
 
     assert_eq!(bench.ran(), Vec::<String>::new());
 }
@@ -789,7 +833,8 @@ fn only_the_repositorys_own_commands_are_withheld() {
         ("worktree", "diff.c.binary"),
     ]))
     .unwrap();
-    assert_eq!(configured.filters, BTreeSet::from(["a.b".to_string()]));
+    let withheld = ["*", "a.b"].map(str::to_string);
+    assert_eq!(configured.filters, BTreeSet::from(withheld));
     let kept: Vec<&str> = configured
         .settings
         .iter()
@@ -1785,7 +1830,7 @@ fn a_link_out_of_a_sandboxed_folder_is_seen_through_a_substituted_drive() {
 fn a_git_directory_kept_apart_is_refused_with_a_way_out() {
     let bench = Bench::new();
     let repo = bench.repo("repo");
-    let apart = bench.at("apart");
+    let apart = bench.at("a$(planted);\u{2019}part");
     std::fs::rename(repo.join(".git"), &apart).unwrap();
     std::fs::write(repo.join(".git"), format!("gitdir: {}\n", apart.display())).unwrap();
     bench.give_to_a_sandbox(&repo);
@@ -1797,7 +1842,12 @@ fn a_git_directory_kept_apart_is_refused_with_a_way_out() {
         refused.contains("trust the folder in Settings"),
         "{refused}"
     );
-    assert!(refused.contains("core.worktree"), "{refused}");
+    let (names, command) = refused.split_once("or run: ").unwrap();
+    assert!(names.contains(&apart.display().to_string()), "{refused}");
+    assert_eq!(
+        command,
+        "git --git-dir=\"<git directory>\" config core.worktree \"<folder>\""
+    );
     let git_dir = format!("--git-dir={}", apart.display());
     let root = repo.display().to_string();
     fixture::run(

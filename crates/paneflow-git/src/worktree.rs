@@ -1,20 +1,26 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 use crate::beside::CheckedOut;
-use crate::command::{GitProfile, git};
+use crate::command::{ANSWER_IN_ENGLISH, GitProfile, REACH_DEEP_FOLDERS, git};
 use crate::confinement::{links_that_lead_out, refuse_a_way_out};
 use crate::hardening::{
     FilteredFiles, give_the_sparse_checkout_of, refuse_files_of_withheld_filters,
 };
+use crate::pointers::{self, place_named_in, without_line_end};
+use crate::saved_files::{Files, Seed, hides_files_from_status, index_records, parse_listing};
+use crate::snapshot::{IndexSnapshot, names_a_place_outside, private_scratch_folder};
+use crate::unsaved::{Removed, refuse_what_no_snapshot_saves};
 use crate::work_tree::{self, WorkTreeHold};
+use crate::worktree_content::path_from_bytes;
 
 pub(crate) const GIT_DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const ADD_DEADLINE: Duration = Duration::from_secs(120);
 pub(crate) const STDOUT_CAP: u64 = 256 * 1024;
+const LISTING_STDOUT_CAP: u64 = 512 * 1024 * 1024;
 const REMOVE_ATTEMPTS: usize = 6;
 const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -258,7 +264,14 @@ pub fn created_at(worktree_path: &Path) -> Option<SystemTime> {
         .and_then(|meta| meta.modified().ok())
 }
 
+const SNAPSHOT_NAMES_TO_TRY: usize = 50;
+
+const PARENTS_AT_ONCE: usize = 100;
+
 const SNAPSHOT_REF_PREFIX: &str = "refs/paneflow/snapshots/";
+const STAGED_CHANGES: &str = "Paneflow snapshot of the staged changes";
+
+const LEFT_BEHIND: &str = "Commits left behind on a detached HEAD";
 const SNAPSHOT_IDENTITY: &[&str] = &[
     "-c",
     "user.name=Paneflow",
@@ -314,6 +327,93 @@ impl Checkout<'_> {
         answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
     }
 
+    fn head_to_save(&self) -> Result<String, String> {
+        self.head().map_err(|error| match self.branch() {
+            Some(branch) => format!(
+                "its branch {branch} has no commit, or was deleted, so a snapshot has nothing to \
+                 build on. Commit the files in a terminal, or bring the branch back with: git \
+                 update-ref refs/heads/<branch> <commit>, then try again"
+            ),
+            None => error,
+        })
+    }
+
+    fn edits_set_aside(&self) -> Result<Vec<String>, String> {
+        let mut commits = Vec::new();
+        for file in ["rebase-merge/autostash", "rebase-apply/autostash"] {
+            let path = self.git_dir.join(file);
+            if let Some(commit) = pointers::read(&path)? {
+                commits.push(commit.trim().to_string());
+            }
+        }
+        let names_a_commit =
+            |name: &str| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if let Some(other) = commits.iter().find(|commit| !names_a_commit(commit)) {
+            return Err(format!(
+                "Git set edits aside in {other:?}, which is not a commit"
+            ));
+        }
+        let find = ["rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH"];
+        let found =
+            crate::command::run(self.git(GitProfile::Probe, &find), GIT_DEADLINE, STDOUT_CAP)
+                .map_err(|error| error.of("git rev-parse"))?;
+        if found.status.success() {
+            commits.push(String::from_utf8_lossy(&found.stdout).trim().to_string());
+        } else if found.status.code() != Some(1) {
+            succeeded(&found, "git rev-parse MERGE_AUTOSTASH")?;
+        }
+        Ok(commits)
+    }
+
+    fn commits_left_behind(&self) -> Result<Vec<String>, String> {
+        let is_recorded = pointers::is_there(&self.git_dir.join("logs").join("HEAD"))?
+            || pointers::is_there(&self.git_dir.join("reftable"))?;
+        if !is_recorded {
+            return Ok(Vec::new());
+        }
+        let recorded_of = |references: &str| {
+            let list = ["log", "--walk-reflogs", "--format=%H", references, "--"];
+            let command = self.git(GitProfile::Probe, &list);
+            let listed = crate::command::run(command, ADD_DEADLINE, LISTING_STDOUT_CAP)
+                .map_err(|error| error.of("git log"))?;
+            succeeded(&listed, "git log --walk-reflogs")?;
+            let listed = String::from_utf8_lossy(&listed.stdout);
+            Ok::<BTreeSet<String>, String>(listed.lines().map(str::to_string).collect())
+        };
+        let held_by_none = |commits: String| {
+            let list = ["rev-list", "--parents", "--ignore-missing", "--stdin"];
+            let held = ["--not", "HEAD", "--branches", "--remotes", "--tags"];
+            let (listed, truncated) = crate::command::run_feeding_stdin_keeping_stdout_head(
+                self.git(GitProfile::Probe, &[&list[..], &held].concat()),
+                commits.into_bytes(),
+                ADD_DEADLINE,
+                LISTING_STDOUT_CAP,
+            )
+            .map_err(|error| error.of("git rev-list"))?;
+            succeeded(&listed, "git rev-list")?;
+            if truncated {
+                return Err("git rev-list listed too many commits".to_string());
+            }
+            Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
+        };
+        let of_head = recorded_of("HEAD")?;
+        let mut commits: String = of_head.iter().map(|commit| format!("{commit}\n")).collect();
+        if commits.is_empty() || held_by_none(commits.clone())?.is_empty() {
+            return Ok(Vec::new());
+        }
+        for commit in recorded_of("--branches")? {
+            commits.push_str(&format!("^{commit}\n"));
+        }
+        let listed = held_by_none(commits)?;
+        let lines = || listed.lines().map(|line| line.split(' '));
+        let parents: HashSet<&str> = lines().flat_map(|commits| commits.skip(1)).collect();
+        Ok(lines()
+            .filter_map(|mut commits| commits.next())
+            .filter(|commit| !parents.contains(commit))
+            .map(str::to_string)
+            .collect())
+    }
+
     fn branch(&self) -> Option<String> {
         let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
         answer(self.git(GitProfile::Probe, &args), &args, GIT_DEADLINE)
@@ -322,18 +422,171 @@ impl Checkout<'_> {
     }
 }
 
+struct SnapshotIndex<'a> {
+    checkout: &'a Checkout<'a>,
+    folder: PathBuf,
+    files: HashSet<Vec<u8>>,
+}
+
+impl Drop for SnapshotIndex<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl<'a> SnapshotIndex<'a> {
+    fn holding(checkout: &'a Checkout<'a>, files: &Files) -> Result<Self, String> {
+        let folder = private_scratch_folder("saved")
+            .map_err(|error| format!("Paneflow cannot prepare a private index: {error}"))?;
+        let index = Self {
+            checkout,
+            folder,
+            files: files.keys().cloned().collect(),
+        };
+        index.feed(&["-z", "--index-info"], index_records(files))?;
+        Ok(index)
+    }
+
+    fn git(&self, args: &[&str]) -> std::process::Command {
+        let whole_tree = [
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            REACH_DEEP_FOLDERS,
+        ];
+        let mut command = self
+            .checkout
+            .git(GitProfile::UserAction, &[&whole_tree, args].concat());
+        command
+            .env("GIT_INDEX_FILE", self.folder.join("index"))
+            .envs(ANSWER_IN_ENGLISH.iter().copied());
+        command
+    }
+
+    fn feed(&self, options: &[&str], stdin: Vec<u8>) -> Result<(), String> {
+        let command = self.git(&[&["update-index"], options].concat());
+        let (out, _) = crate::command::run_feeding_stdin_keeping_stdout_head(
+            command,
+            stdin,
+            ADD_DEADLINE,
+            STDOUT_CAP,
+        )
+        .map_err(|error| error.of("git update-index"))?;
+        succeeded(&out, "git update-index")
+    }
+
+    fn leave_absent(&self, paths: &[Vec<u8>]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut names = paths.join(&0);
+        names.push(0);
+        self.feed(&["-z", "--skip-worktree", "--stdin"], names)
+    }
+
+    fn add_everything_but(&self, kept_out: &[Vec<u8>]) -> Result<(), String> {
+        let from_stdin = ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"];
+        let mut stored = b".\0".to_vec();
+        for path in kept_out {
+            stored.extend_from_slice(b":(exclude,literal)");
+            stored.extend_from_slice(path);
+            stored.push(0);
+        }
+        let (out, _) = crate::command::run_feeding_stdin_keeping_stdout_head(
+            self.git(&from_stdin),
+            stored,
+            ADD_DEADLINE,
+            STDOUT_CAP,
+        )
+        .map_err(|error| error.of("git add -A"))?;
+        succeeded(&out, "git add -A")?;
+        let is_a_file = |name: &[u8]| self.files.contains(name);
+        match crate::command::what_git_could_not_read(&out.stderr, is_a_file) {
+            Some(unread) => Err(format!("git add -A could not read everything: {unread}")),
+            None => Ok(()),
+        }
+    }
+
+    fn files(&self) -> Result<Files, String> {
+        let list = self.git(&["ls-files", "--stage", "-z"]);
+        let out = crate::command::run(list, ADD_DEADLINE, LISTING_STDOUT_CAP)
+            .map_err(|error| error.of("git ls-files"))?;
+        succeeded(&out, "git ls-files")?;
+        let files = parse_listing(&out.stdout)?;
+        match files.keys().find(|path| names_a_place_outside(path)) {
+            Some(path) => Err(format!(
+                "a snapshot would hold a file outside of the worktree: {:?}",
+                String::from_utf8_lossy(path)
+            )),
+            None => Ok(files),
+        }
+    }
+
+    fn tree(&self) -> Result<String, String> {
+        let args = ["write-tree"];
+        answer(self.git(&args), &args, ADD_DEADLINE)
+    }
+}
+
+fn succeeded(out: &paneflow_process::BoundedOutput, what: &str) -> Result<(), String> {
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+fn is_held_by_a_reference(repo_root: &Path, commit: &str) -> bool {
+    let list = [
+        "for-each-ref",
+        "--count=1",
+        "--contains",
+        commit,
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+    ];
+    probe_git(repo_root, &list, GIT_DEADLINE).is_ok_and(|found| !found.is_empty())
+}
+
+fn holds_nothing_to_save(
+    repo_root: &Path,
+    worktree_path: &Path,
+    left_out: &[String],
+) -> Result<bool, String> {
+    let checkout = Checkout {
+        path: worktree_path,
+        git_dir: registered_git_dir(repo_root, worktree_path)?,
+    };
+    Ok(left_out.is_empty()
+        && is_clean(worktree_path)?
+        && !hides_files_from_status(worktree_path, GIT_DEADLINE)?
+        && checkout.edits_set_aside()?.is_empty()
+        && checkout.commits_left_behind()?.is_empty()
+        && (checkout.branch().is_some() || is_held_by_a_reference(repo_root, &checkout.head()?)))
+}
+
 fn snapshot_worktree(
     repo_root: &Path,
     worktree_path: &Path,
     recorded_path: &Path,
     ways_out: &[String],
-) -> Result<Snapshot, String> {
+    restricted: bool,
+) -> Result<Option<Snapshot>, String> {
     let checkout = Checkout {
         path: worktree_path,
         git_dir: registered_git_dir(repo_root, worktree_path)?,
     };
-    let head = checkout.head()?;
+    let head = checkout.head_to_save()?;
     let branch = checkout.branch();
+    let set_aside = checkout.edits_set_aside()?;
+    let left_behind = checkout.commits_left_behind()?;
     let kept_out: Vec<String> = ways_out
         .iter()
         .map(|link| format!(":(exclude,literal){link}"))
@@ -345,40 +598,81 @@ fn snapshot_worktree(
             kept_out: &kept_out,
         },
     )?;
-    let index = checkout.git_dir.join("paneflow-snapshot-index");
-    let _ = std::fs::remove_file(&index);
-    let index_s = index.to_string_lossy().into_owned();
-    let stored = ["add", "-A", "--", "."];
-    let stored = stored
-        .into_iter()
-        .chain(kept_out.iter().map(String::as_str));
-    let mut add = checkout.git(GitProfile::UserAction, &stored.collect::<Vec<_>>());
-    add.env("GIT_INDEX_FILE", &index_s);
-    let out = crate::command::run(add, ADD_DEADLINE, STDOUT_CAP)
-        .map_err(|error| error.of("git add -A"))?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&index);
+    let list = ["ls-tree", "-r", "--full-tree", "-z", &head];
+    let committed = crate::command::run(
+        checkout.git(GitProfile::Probe, &list),
+        ADD_DEADLINE,
+        LISTING_STDOUT_CAP,
+    )
+    .map_err(|error| error.of("git ls-tree"))?;
+    succeeded(&committed, "git ls-tree")?;
+    let committed = parse_listing(&committed.stdout)?;
+    let read_index =
+        || IndexSnapshot::take(worktree_path, std::time::Instant::now() + ADD_DEADLINE);
+    let indexed = read_index()?;
+    let read_seed = || {
+        Seed::read(
+            worktree_path,
+            &committed,
+            ways_out,
+            restricted,
+            ADD_DEADLINE,
+        )
+    };
+    let seed = read_seed()?;
+    let deadline = std::time::Instant::now() + ADD_DEADLINE;
+    let followed = seed.with_submodules_at_their_commit(worktree_path, deadline)?;
+    let submodules = followed.iter().filter(|(_, listed)| listed.is_gitlink());
+    let links = ways_out.iter().map(|link| link.as_bytes().to_vec());
+    let left_alone: Vec<Vec<u8>> = links
+        .chain(submodules.map(|(path, _)| path.clone()))
+        .collect();
+    let index = SnapshotIndex::holding(&checkout, &followed)?;
+    index.leave_absent(&seed.absent_by_choice)?;
+    index.add_everything_but(&left_alone)?;
+    let stored = index.files()?;
+    seed.refuse_new_repositories_in(worktree_path, &stored)?;
+    let tree = index.tree()?;
+    drop(index);
+    let tracks = |index: &IndexSnapshot| -> Vec<_> {
+        let tracked = index.entries().iter();
+        tracked
+            .map(|entry| {
+                (
+                    entry.path.clone(),
+                    entry.oid.clone(),
+                    entry.mode,
+                    entry.stage,
+                )
+            })
+            .collect()
+    };
+    if tracks(&read_index()?) != tracks(&indexed) || (restricted && read_seed()? != seed) {
         return Err(format!(
-            "git add -A failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "the files in {} changed while Paneflow saved it",
+            recorded_path.display()
         ));
     }
-    let mut write_tree = checkout.git(GitProfile::UserAction, &["write-tree"]);
-    write_tree.env("GIT_INDEX_FILE", &index_s);
-    let tree = crate::command::run(write_tree, ADD_DEADLINE, STDOUT_CAP)
-        .map_err(|error| error.of("git write-tree"))
-        .and_then(|out| {
-            if out.status.success() {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            } else {
-                Err(format!(
-                    "git write-tree failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ))
-            }
-        });
-    let _ = std::fs::remove_file(&index);
-    let tree = tree?;
+    let staged = seed.staged_with_the_submodule_commits_of(&stored);
+    let head_tree = run_git(
+        repo_root,
+        &["rev-parse", "--verify", &format!("{head}^{{tree}}")],
+        GIT_DEADLINE,
+    )?;
+    let staged = if staged == committed {
+        head_tree.clone()
+    } else {
+        SnapshotIndex::holding(&checkout, &staged)?.tree()?
+    };
+    let nothing_to_save = tree == head_tree
+        && set_aside.is_empty()
+        && left_behind.is_empty()
+        && staged == head_tree
+        && ways_out.is_empty()
+        && (branch.is_some() || is_held_by_a_reference(repo_root, &head));
+    if nothing_to_save {
+        return Ok(None);
+    }
     let taken_at = unix_now();
     let label = branch
         .as_deref()
@@ -390,23 +684,61 @@ fn snapshot_worktree(
         recorded_path.display(),
         branch.as_deref().unwrap_or(""),
     );
-    let mut args: Vec<&str> = SNAPSHOT_IDENTITY.to_vec();
-    args.extend(["commit-tree", &tree, "-p", &head, "-m", &message]);
-    let commit = run_git(repo_root, &args, GIT_DEADLINE)?;
-    let reference = format!("{SNAPSHOT_REF_PREFIX}{label}-{taken_at}");
-    run_git(
-        repo_root,
-        &["update-ref", &reference, &commit],
-        GIT_DEADLINE,
-    )?;
-    Ok(Snapshot {
+    let commit_tree = |args: &[&str]| {
+        let args = [SNAPSHOT_IDENTITY, &["commit-tree"], args].concat();
+        run_git(repo_root, &args, GIT_DEADLINE)
+    };
+    let holding = |tree: &str, parents: &[String], message: &str| {
+        let parents = parents.iter().flat_map(|parent| ["-p", parent]);
+        let args: Vec<&str> = [tree].into_iter().chain(parents).collect();
+        commit_tree(&[&args[..], &["-m", message]].concat())
+    };
+    let staged_commit = if staged == head_tree && set_aside.is_empty() && left_behind.is_empty() {
+        None
+    } else {
+        let mut kept = left_behind;
+        while kept.len() > PARENTS_AT_ONCE {
+            let together: Vec<String> = kept.drain(..PARENTS_AT_ONCE).collect();
+            kept.push(holding(&head_tree, &together, LEFT_BEHIND)?);
+        }
+        kept.insert(0, head.clone());
+        Some(holding(&staged, &kept, STAGED_CHANGES)?)
+    };
+    let mut args = vec![tree.as_str(), "-p", &head];
+    if let Some(staged_commit) = &staged_commit {
+        args.extend(["-p", staged_commit]);
+    }
+    for commit in &set_aside {
+        args.extend(["-p", commit]);
+    }
+    args.extend(["-m", &message]);
+    let commit = commit_tree(&args)?;
+    let reference = record_snapshot(repo_root, &format!("{label}-{taken_at}"), &commit)?;
+    Ok(Some(Snapshot {
         reference,
         commit,
         head,
         branch,
         path: recorded_path.to_path_buf(),
         taken_at,
-    })
+    }))
+}
+
+fn record_snapshot(repo_root: &Path, name: &str, commit: &str) -> Result<String, String> {
+    const ONLY_IF_ABSENT: &str = "";
+    let mut attempt = 1;
+    loop {
+        let reference = match attempt {
+            1 => format!("{SNAPSHOT_REF_PREFIX}{name}"),
+            _ => format!("{SNAPSHOT_REF_PREFIX}{name}-{attempt}"),
+        };
+        let create = ["update-ref", &reference, commit, ONLY_IF_ABSENT];
+        match run_git(repo_root, &create, GIT_DEADLINE) {
+            Ok(_) => return Ok(reference),
+            Err(error) if attempt == SNAPSHOT_NAMES_TO_TRY => return Err(error),
+            Err(_) => attempt += 1,
+        }
+    }
 }
 
 pub fn list_snapshots(repo_root: &Path) -> Result<Vec<Snapshot>, String> {
@@ -467,12 +799,17 @@ pub fn parse_snapshot_refs(stdout: &str) -> Vec<Snapshot> {
 
 pub fn delete_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<(), String> {
     let hold = work_tree::hold_git_directory(repo_root)?;
-    run_git(
-        hold.repository(),
-        &["update-ref", "-d", &snapshot.reference],
-        GIT_DEADLINE,
-    )
-    .map(|_| ())
+    let repo_root = hold.repository();
+    let delete = ["update-ref", "-d", &snapshot.reference, &snapshot.commit];
+    run_git(repo_root, &delete, GIT_DEADLINE)
+        .map(|_| ())
+        .or_else(|error| {
+            let find = ["for-each-ref", "--format=%(refname)", &snapshot.reference];
+            match probe_git(repo_root, &find, GIT_DEADLINE) {
+                Ok(found) if found.is_empty() => Ok(()),
+                _ => Err(error),
+            }
+        })
 }
 
 pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf, String> {
@@ -506,13 +843,14 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     let path_s = held_path.to_string_lossy().into_owned();
-    run_git(
+    run_deep_git(
         held_repo,
         &["worktree", "add", "--detach", &path_s, &snapshot.head],
         ADD_DEADLINE,
     )?;
     keep_sparse_checkout(&hold, held_repo, held_path);
     let finish = || -> Result<(), String> {
+        log_commits_left_behind(held_path, snapshot)?;
         if let Some(branch) = snapshot.branch.as_deref()
             && !entries
                 .iter()
@@ -529,16 +867,22 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
             )
             .is_ok_and(|sha| sha == snapshot.head)
         {
-            run_git(held_path, &["switch", "--quiet", branch], ADD_DEADLINE)?;
+            run_deep_git(held_path, &["switch", "--quiet", branch], ADD_DEADLINE)?;
         }
         let tree = format!("{}^{{tree}}", snapshot.commit);
-        run_git(held_path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
-        run_git(held_path, &["reset", "--quiet", "--", "."], ADD_DEADLINE)?;
+        run_deep_git(held_path, &["read-tree", "-m", "-u", &tree], ADD_DEADLINE)?;
+        write_files_a_sparse_checkout_skips(held_path, snapshot)?;
+        let staged = format!("{}^2^{{tree}}", snapshot.commit);
+        let find = ["rev-parse", "--verify", "--quiet", &staged];
+        let staged = probe_git(held_repo, &find, GIT_DEADLINE).ok();
+        let reset = ["reset", "--quiet"].into_iter();
+        let reset = reset.chain(staged.as_deref()).chain(["--", "."]);
+        run_deep_git(held_path, &reset.collect::<Vec<_>>(), ADD_DEADLINE)?;
         write_owner_marker(held_path, repo_root, &label)?;
         for failure in copy_include_files(held_repo, held_path).failures {
             log::warn!("snapshot restore: {failure}");
         }
-        Ok(())
+        give_back_edits_set_aside(held_repo, snapshot)
     };
     if let Err(e) = finish() {
         let _ = remove_held_checkout(&hold, held_repo, held_path, Removal::Forced);
@@ -546,6 +890,101 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
     }
     let _ = delete_snapshot(held_repo, snapshot);
     Ok(path)
+}
+
+fn log_commits_left_behind(checkout: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let parents_of = |commit: &str| {
+        let list = ["rev-list", "--parents", "--max-count=1", commit];
+        probe_git(checkout, &list, GIT_DEADLINE)
+    };
+    let parents = parents_of(&snapshot.commit)?;
+    let Some(staged) = parents.split(' ').nth(2) else {
+        return Ok(());
+    };
+    let parents = parents_of(staged)?;
+    let left_behind: Vec<&str> = parents.split(' ').skip(2).collect();
+    if left_behind.is_empty() {
+        return Ok(());
+    }
+    for commit in left_behind.into_iter().chain([snapshot.head.as_str()]) {
+        let log = [
+            "update-ref",
+            "--no-deref",
+            "-m",
+            LEFT_BEHIND,
+            "HEAD",
+            commit,
+        ];
+        run_git(checkout, &log, GIT_DEADLINE)?;
+    }
+    Ok(())
+}
+
+fn give_back_edits_set_aside(repo_root: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let list = ["rev-list", "--parents", "--max-count=1", &snapshot.commit];
+    let parents = probe_git(repo_root, &list, GIT_DEADLINE)?;
+    for commit in parents.split(' ').skip(3) {
+        let message = format!("autostash of {}", snapshot.label());
+        let store = ["stash", "store", "--quiet", "-m", &message, commit];
+        run_git(
+            repo_root,
+            &[SNAPSHOT_IDENTITY, &store].concat(),
+            GIT_DEADLINE,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_files_a_sparse_checkout_skips(checkout: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let changed = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=d",
+        &snapshot.head,
+        &snapshot.commit,
+    ];
+    let mut changed = git(GitProfile::Probe, changed);
+    changed.current_dir(checkout);
+    let changed = crate::command::run(changed, ADD_DEADLINE, LISTING_STDOUT_CAP)
+        .map_err(|error| error.of("git diff-tree"))?;
+    succeeded(&changed, "git diff-tree")?;
+    let missing: Vec<&[u8]> = changed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty() && !names_a_place_outside(path))
+        .filter(|path| {
+            checkout
+                .join(path_from_bytes(path))
+                .symlink_metadata()
+                .is_err()
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let write = [
+        "-c",
+        REACH_DEEP_FOLDERS,
+        "checkout-index",
+        "--ignore-skip-worktree-bits",
+        "-z",
+        "--stdin",
+    ];
+    let mut write = git(GitProfile::UserAction, write);
+    write.current_dir(checkout);
+    let mut names = missing.join(&0);
+    names.push(0);
+    let (out, _) = crate::command::run_feeding_stdin_keeping_stdout_head(
+        write,
+        names,
+        ADD_DEADLINE,
+        STDOUT_CAP,
+    )
+    .map_err(|error| error.of("git checkout-index"))?;
+    succeeded(&out, "git checkout-index")
 }
 
 pub fn retry_while_held(
@@ -565,6 +1004,27 @@ pub fn retry_while_held(
     outcome
 }
 
+fn links_out_of(hold: &WorkTreeHold) -> Result<Vec<String>, String> {
+    if !hold.is_restricted() {
+        return Ok(Vec::new());
+    }
+    let git_dir = registered_git_dir(hold.repository(), hold.work_tree())?;
+    links_that_lead_out(hold.work_tree(), &git_dir)
+}
+
+fn refuse_a_removal_that_loses_work(
+    hold: &WorkTreeHold,
+    left_out: &[String],
+) -> Result<(), String> {
+    let removed = Removed {
+        checkout: hold.work_tree(),
+        git_dir: &registered_git_dir(hold.repository(), hold.work_tree())?,
+        left_out,
+        restricted: hold.is_restricted(),
+    };
+    refuse_what_no_snapshot_saves(&removed, ADD_DEADLINE)
+}
+
 pub fn snapshot_and_remove(
     repo_root: &Path,
     worktree_path: &Path,
@@ -579,26 +1039,28 @@ pub fn snapshot_and_remove(
             worktree_path.display()
         ));
     }
-    let ways_out = || {
-        if !hold.is_restricted() {
-            return Ok(Vec::new());
-        }
-        let git_dir = registered_git_dir(held_repo, held_path)?;
-        links_that_lead_out(held_path, &git_dir)
-    };
-    let left_out = ways_out()?;
-    let snapshot = if left_out.is_empty() && is_clean(held_path)? {
+    let left_out = links_out_of(&hold)?;
+    refuse_a_removal_that_loses_work(&hold, &left_out)?;
+    let snapshot = if holds_nothing_to_save(held_repo, held_path, &left_out)? {
         None
     } else {
-        let snapshot = snapshot_worktree(held_repo, held_path, worktree_path, &left_out)?;
-        if ways_out()? != left_out {
-            let _ = delete_snapshot(held_repo, &snapshot);
+        let snapshot = snapshot_worktree(
+            held_repo,
+            held_path,
+            worktree_path,
+            &left_out,
+            hold.is_restricted(),
+        )?;
+        if links_out_of(&hold)? != left_out {
+            if let Some(snapshot) = &snapshot {
+                let _ = delete_snapshot(held_repo, snapshot);
+            }
             return Err(format!(
                 "the links in {} changed while Paneflow saved it",
                 worktree_path.display()
             ));
         }
-        Some(snapshot)
+        snapshot
     };
     if !left_out.is_empty() {
         log::warn!(
@@ -633,7 +1095,8 @@ fn remove_held_checkout(
             .chain(force)
             .chain([path.as_ref()])
             .collect();
-        return run_git(repo_root, &args, GIT_DEADLINE).map(|_| ());
+        run_deep_git(repo_root, &args, GIT_DEADLINE)?;
+        return delete_dropped_checkout(worktree_path);
     }
     let git_dir = restricted_checkout_to_delete(hold, repo_root, worktree_path, removal)?;
     delete_restricted_checkout(hold, worktree_path, &git_dir)
@@ -808,6 +1271,13 @@ pub(crate) fn run_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<
     git_in(GitProfile::UserAction, repo, args, deadline)
 }
 
+fn run_deep_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
+    let deep = [&["-c", REACH_DEEP_FOLDERS], args].concat();
+    let mut command = git(GitProfile::UserAction, &deep);
+    command.current_dir(repo);
+    answer(command, args, deadline)
+}
+
 pub(crate) fn probe_git(repo: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
     git_in(GitProfile::Probe, repo, args, deadline)
 }
@@ -823,18 +1293,34 @@ fn git_in(
     answer(cmd, args, deadline)
 }
 
+fn what_git_was_asked(args: &[&str]) -> String {
+    const WITH_AN_ACTION: [&str; 3] = ["sparse-checkout", "stash", "worktree"];
+    let mut words = args
+        .iter()
+        .skip_while(|arg| arg.starts_with('-') || arg.contains('='));
+    let subcommand = words.next().copied().unwrap_or_default();
+    let action = words
+        .next()
+        .filter(|_| WITH_AN_ACTION.contains(&subcommand));
+    ["git", subcommand]
+        .into_iter()
+        .chain(action.copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn answer(
     command: std::process::Command,
     args: &[&str],
     deadline: Duration,
 ) -> Result<String, String> {
-    let out = crate::command::run(command, deadline, STDOUT_CAP)
-        .map_err(|error| error.of(&format!("git {}", args.join(" "))))?;
+    let what = what_git_was_asked(args);
+    let out =
+        crate::command::run(command, deadline, STDOUT_CAP).map_err(|error| error.of(&what))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
+            "{what} failed: {}",
             stderr.trim().lines().last().unwrap_or("non-zero exit")
         ));
     }
@@ -1266,7 +1752,10 @@ pub(crate) fn is_clean_with_cap(worktree_path: &Path, output_cap: u64) -> Result
         &options,
         std::time::Instant::now() + ADD_DEADLINE,
     )
-    .map(|status| !status.truncated && status.entries.is_empty())
+    .and_then(|status| match status.unread {
+        Some(unread) => Err(format!("Git could not read everything: {unread}")),
+        None => Ok(!status.truncated && status.entries.is_empty()),
+    })
     .map_err(|reason| {
         format!(
             "git status could not check {} for uncommitted work: {reason}",
@@ -1277,6 +1766,14 @@ pub(crate) fn is_clean_with_cap(worktree_path: &Path, output_cap: u64) -> Result
 
 pub fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), String> {
     let hold = work_tree::hold(repo_root, path)?;
+    let left_out = links_out_of(&hold)?;
+    refuse_a_removal_that_loses_work(&hold, &left_out)?;
+    if !holds_nothing_to_save(hold.repository(), hold.work_tree(), &left_out)? {
+        return Err(format!(
+            "{} contains work that only a snapshot would keep",
+            path.display()
+        ));
+    }
     remove_held_checkout(
         &hold,
         hold.repository(),
@@ -1300,6 +1797,8 @@ pub fn prune(repo_root: &Path) -> Result<(), String> {
 }
 
 pub(crate) const INCLUDE_FILE: &str = ".worktreeinclude";
+
+const INCLUDE_CAP: u64 = 16 * 1024 * 1024;
 const DEFAULT_INCLUDES: &[&str] = &["AGENTS.override.md"];
 
 pub fn parse_worktree_include(contents: &str) -> Vec<String> {
@@ -1459,8 +1958,9 @@ pub struct IncludeCopy {
 }
 
 pub fn copy_include_files(src_root: &Path, dst_root: &Path) -> IncludeCopy {
-    let listed = std::fs::read_to_string(src_root.join(INCLUDE_FILE))
+    let listed = pointers::read_up_to(INCLUDE_CAP, &src_root.join(INCLUDE_FILE))
         .ok()
+        .flatten()
         .map(|contents| parse_worktree_include(&contents));
     let mut entries = match listed {
         Some(listed) => listed,
@@ -1643,7 +2143,6 @@ pub fn close_teardown(
 
 pub(crate) const HOW_TO_CLEAR_IT: &str = "To clear it, save what you need from that folder and delete the folder. If 'git worktree list' still shows it, run 'git worktree unlock <path>' with that path if it is locked, then 'git worktree prune'";
 pub(crate) const OWNER_MARKER_FILE: &str = "paneflow-owner";
-const GITDIR_FILE_CAP: u64 = 64 * 1024;
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1656,34 +2155,28 @@ pub struct Record {
 
 pub fn worktree_git_dir(worktree_path: &Path) -> Option<PathBuf> {
     let dot_git = worktree_path.join(".git");
-    if !dot_git.is_file() {
-        return None;
-    }
-    let contents = std::fs::read_to_string(&dot_git).ok()?;
+    let contents = pointers::read(&dot_git).ok()??;
     let target = contents.lines().next()?.strip_prefix("gitdir:")?.trim();
     if target.is_empty() {
         return None;
     }
-    let git_dir = PathBuf::from(target);
-    Some(if git_dir.is_absolute() {
-        git_dir
-    } else {
-        worktree_path.join(git_dir)
-    })
+    place_named_in(&dot_git, worktree_path, target).ok()
 }
 
 pub(crate) fn is_the_git_dir_of(git_dir: &Path, worktree_path: &Path) -> bool {
-    let Ok(contents) = crate::repo::read_capped(&git_dir.join("gitdir"), GITDIR_FILE_CAP) else {
+    let file = git_dir.join("gitdir");
+    let Ok(Some(contents)) = pointers::read(&file) else {
         return false;
     };
-    let pointer = git_dir.join(contents.trim_end_matches(['\r', '\n']));
-    pointer
-        .parent()
-        .is_some_and(|named| same_directory(named, worktree_path))
+    place_named_in(&file, git_dir, without_line_end(&contents)).is_ok_and(|pointer| {
+        pointer
+            .parent()
+            .is_some_and(|named| same_directory(named, worktree_path))
+    })
 }
 
 fn same_directory(left: &Path, right: &Path) -> bool {
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+    match (pointers::canonical(left), pointers::canonical(right)) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
@@ -1727,7 +2220,10 @@ pub fn legacy_owner_marker_path(worktree_path: &Path) -> PathBuf {
 
 pub fn has_owner_marker(worktree_path: &Path) -> bool {
     owner_marker_path(worktree_path).is_some_and(|marker| marker.is_file())
-        || legacy_owner_marker_path(worktree_path).is_file()
+        || matches!(
+            pointers::read(&legacy_owner_marker_path(worktree_path)),
+            Ok(Some(_))
+        )
 }
 
 pub fn migrate_owner_marker(worktree_path: &Path) -> bool {
@@ -1754,7 +2250,7 @@ pub fn migrate_owner_marker(worktree_path: &Path) -> bool {
     };
     let marker = git_dir.join(OWNER_MARKER_FILE);
     if !marker.is_file() {
-        let Ok(contents) = std::fs::read(&legacy) else {
+        let Ok(Some(contents)) = pointers::read(&legacy) else {
             return false;
         };
         if let Err(e) = std::fs::write(&marker, contents) {
@@ -1798,6 +2294,7 @@ pub fn branch_slug(branch: &str) -> String {
 
 pub fn repo_git_dir(repo_root: &Path) -> Option<PathBuf> {
     let dot_git = repo_root.join(".git");
+    pointers::refuse_a_way_to_a_share(&dot_git).ok()?;
     if dot_git.is_dir() {
         return Some(dot_git);
     }
@@ -3076,8 +3573,9 @@ mod tests {
                 .expect("untracked file");
         }
 
-        let snapshot = snapshot_worktree(&repo_root, &path, &path, &[])
-            .expect("stderr warnings past 64 KiB must not fail the snapshot");
+        let snapshot = snapshot_worktree(&repo_root, &path, &path, &[], false)
+            .expect("stderr warnings past 64 KiB must not fail the snapshot")
+            .expect("the untracked files are saved");
 
         assert_eq!(
             probe_git(

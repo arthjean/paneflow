@@ -155,6 +155,7 @@ struct SnapshotState {
     private_index: PrivateFile,
     entries: Vec<IndexEntry>,
     racy: Vec<usize>,
+    outside: Option<String>,
 }
 
 #[derive(Clone)]
@@ -200,6 +201,14 @@ impl IndexSnapshot {
             resolved: OnceLock::new(),
         });
         let state = snapshot_state(cwd, &location, &filters, deadline)?;
+        if let Some(name) = &state.outside
+            && crate::hardening::a_sandbox_reaches(cwd)
+        {
+            return Err(format!(
+                "{}, and its index names a file outside of it: {name:?}",
+                crate::hardening::SANDBOX_REACHES_IT
+            ));
+        }
         Ok(Self {
             cwd: cwd.to_path_buf(),
             location,
@@ -412,11 +421,16 @@ fn snapshot_state(
         .filter(|(_, entry)| entry.racy_against(index_seconds))
         .map(|(index, _)| index)
         .collect();
+    let outside = entries
+        .iter()
+        .find(|entry| names_a_place_outside(&entry.path))
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned());
     let state = Arc::new(SnapshotState {
         stamp,
         private_index,
         entries,
         racy,
+        outside,
     });
     let mut cache = state_cache().lock().unwrap_or_else(PoisonError::into_inner);
     if cache.len() >= CACHE_CAPACITY {
@@ -426,10 +440,18 @@ fn snapshot_state(
     Ok(state)
 }
 
+pub(crate) fn names_a_place_outside(path: &[u8]) -> bool {
+    let separates = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    path.split(separates)
+        .any(|name| matches!(name, b"" | b"." | b".."))
+        || (cfg!(windows) && path.get(1) == Some(&b':'))
+}
+
 fn read_index(index: &Path) -> Result<(Option<Stamp>, Option<Vec<u8>>), String> {
     for _ in 0..READ_ATTEMPTS {
-        let mut file = match std::fs::File::open(index) {
-            Ok(file) => file,
+        let mut file = match paneflow_home::open_regular_for_reading(index) {
+            Ok((file, _)) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
             Err(error) => return Err(format!("cannot open {}: {error}", index.display())),
         };
@@ -554,11 +576,12 @@ fn a_checkout_names(git_dir: &Path, folder: &Path) -> bool {
                 .to_string_lossy()
                 .starts_with(COPIED_ENTRY)
         })
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("gitdir")).ok())
-        .filter_map(|pointer| {
-            Path::new(pointer.trim_end())
-                .parent()
-                .map(Path::to_path_buf)
+        .filter_map(|entry| {
+            let pointer = entry.path().join("gitdir");
+            let named = crate::pointers::read(&pointer).ok()??;
+            let named =
+                crate::pointers::place_named_in(&pointer, &entry.path(), named.trim_end()).ok()?;
+            named.parent().map(Path::to_path_buf)
         })
         .filter(|checkout| !crate::worktree::path_starts_with(checkout, folder))
         .filter_map(|checkout| crate::worktree::worktree_git_dir(&checkout))

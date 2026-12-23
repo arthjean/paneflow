@@ -15,8 +15,7 @@ use crate::workspace::worktree::{self, ManagedWorktree, Snapshot};
 
 const WORKTREES_INTRO: &str =
     "Where Paneflow creates worktrees, when it removes them, and the changes it saves first.";
-const MANAGED_HINT: &str =
-    "Removing one asks first while a tab or a terminal uses it. Its branch is never deleted.";
+const MANAGED_HINT: &str = "Removing one asks first while a tab or a terminal uses it. Its branch is never deleted. Untracked files that Git ignores, such as a local .env, are deleted without a copy.";
 const SNAPSHOTS_HINT: &str = "Uncommitted changes saved when a worktree was removed.";
 const RESTRICTED_HINT: &str = "A sandboxed pane could write these folders, so Paneflow ignores the commands in their Git hooks, filters, and agent settings. Before you trust one, check that the pane added none.";
 const RESTRICTED_ICON: &str = "icons/shield-sandbox.svg";

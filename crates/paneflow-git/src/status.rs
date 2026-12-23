@@ -42,6 +42,7 @@ pub struct Status {
     pub prefix: Vec<u8>,
     pub entries: Vec<StatusEntry>,
     pub truncated: bool,
+    pub unread: Option<String>,
 }
 
 impl Status {
@@ -50,6 +51,7 @@ impl Status {
             prefix,
             entries: Vec::new(),
             truncated: true,
+            unread: None,
         }
     }
 
@@ -107,8 +109,15 @@ fn raw_listing_cap(options: &StatusOptions) -> u64 {
     options.output_cap.saturating_mul(RAW_RECORD_SIZE_FACTOR)
 }
 
+type Partial<T> = (Option<T>, Option<String>);
+
 fn within_cap<T>(listing: Listing, parse: impl FnOnce(&[u8]) -> T) -> Option<T> {
     (!listing.truncated).then(|| parse(&listing.stdout))
+}
+
+fn unread_in(snapshot: &IndexSnapshot, listing: &Listing) -> Option<String> {
+    let is_a_file = |name: &[u8]| !snapshot.stages(name).is_empty();
+    crate::command::what_git_could_not_read(&listing.stderr, is_a_file)
 }
 
 fn staged_records(
@@ -154,7 +163,7 @@ fn worktree_records(
     options: &StatusOptions,
     pathspec: Option<&OsString>,
     deadline: Instant,
-) -> Result<Option<Vec<RawRecord>>, String> {
+) -> Result<Partial<Vec<RawRecord>>, String> {
     let args = listing_args(
         &[
             "diff-files",
@@ -166,7 +175,8 @@ fn worktree_records(
         pathspec,
     );
     let listing = run_listing(snapshot.git(&args)?, deadline, raw_listing_cap(options))?;
-    Ok(within_cap(listing, |raw| parse_raw_z(raw, false)))
+    let unread = unread_in(snapshot, &listing);
+    Ok((within_cap(listing, |raw| parse_raw_z(raw, false)), unread))
 }
 
 fn untracked_paths(
@@ -174,7 +184,7 @@ fn untracked_paths(
     options: &StatusOptions,
     pathspec: Option<&OsString>,
     deadline: Instant,
-) -> Result<Option<Vec<Vec<u8>>>, String> {
+) -> Result<Partial<Vec<Vec<u8>>>, String> {
     let args = listing_args(
         &[
             "ls-files",
@@ -186,13 +196,15 @@ fn untracked_paths(
         pathspec,
     );
     let listing = run_listing(snapshot.git(&args)?, deadline, options.output_cap)?;
-    Ok(within_cap(listing, |stdout| {
+    let unread = unread_in(snapshot, &listing);
+    let paths = within_cap(listing, |stdout| {
         stdout
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
             .map(<[u8]>::to_vec)
             .collect()
-    }))
+    });
+    Ok((paths, unread))
 }
 
 fn worktree_length(snapshot: &IndexSnapshot, path: &[u8]) -> Option<u64> {
@@ -229,11 +241,11 @@ pub(crate) fn status_nested(
         let worktree = worktree_records(&snapshot, options, pathspec.as_ref(), deadline);
         (joined(staged), worktree, untracked.map(joined))
     });
-    let (Some(staged), Some(worktree), Some(untracked)) = (
-        staged?,
-        worktree?,
-        untracked.transpose()?.unwrap_or(Some(Vec::new())),
-    ) else {
+    let (worktree, unread_files) = worktree?;
+    let (untracked, unread_folders) = untracked
+        .transpose()?
+        .unwrap_or_else(|| (Some(Vec::new()), None));
+    let (Some(staged), Some(worktree), Some(untracked)) = (staged?, worktree, untracked) else {
         return Ok(Status::over_cap(location.prefix.clone()));
     };
 
@@ -373,6 +385,7 @@ pub(crate) fn status_nested(
         prefix: location.prefix.clone(),
         entries,
         truncated: false,
+        unread: unread_files.or(unread_folders),
     })
 }
 

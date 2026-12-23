@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::pointers;
+
 pub fn read_capped(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::Read;
     let file = std::fs::File::open(path)?;
@@ -12,29 +14,24 @@ pub fn find_git_dir(cwd: &str) -> Option<std::path::PathBuf> {
     let mut search_dir = std::path::Path::new(cwd);
     let git_path = loop {
         let candidate = search_dir.join(".git");
-        if candidate.exists() {
-            break candidate;
+        if let Ok(found) = candidate.symlink_metadata() {
+            if found.is_symlink() {
+                pointers::refuse_a_way_to_a_share(&candidate).ok()?;
+            }
+            if candidate.exists() {
+                break candidate;
+            }
         }
         search_dir = search_dir.parent()?;
     };
 
-    if git_path.is_file() {
-        let content = read_capped(&git_path, 512).ok()?;
-        let gitdir = content.trim().strip_prefix("gitdir: ")?.to_owned();
-        let gitdir_path = if std::path::Path::new(&gitdir).is_absolute() {
-            std::path::PathBuf::from(&gitdir)
-        } else {
-            git_path
-                .parent()
-                .unwrap_or(std::path::Path::new(cwd))
-                .join(&gitdir)
-        };
-        Some(gitdir_path)
-    } else if git_path.is_dir() {
-        Some(git_path)
-    } else {
-        None
+    if git_path.is_dir() {
+        return Some(git_path);
     }
+    let content = pointers::read(&git_path).ok()??;
+    let gitdir = content.trim().strip_prefix("gitdir: ")?;
+    let base = git_path.parent().unwrap_or(std::path::Path::new(cwd));
+    pointers::place_named_in(&git_path, base, gitdir).ok()
 }
 
 pub fn canonicalize_or(path: &std::path::Path) -> std::path::PathBuf {
@@ -65,20 +62,20 @@ pub fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
 
 pub fn resolve_main_git_dir(git_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let commondir_file = git_dir.join("commondir");
-    let main_git_dir = if commondir_file.is_file() {
-        let content = read_capped(&commondir_file, 512).ok()?;
-        let rel = content.trim();
-        if rel.is_empty() {
-            return None;
+    let main_git_dir = match pointers::read(&commondir_file).ok()? {
+        Some(content) => {
+            let named = std::path::Path::new(content.trim());
+            if named.as_os_str().is_empty() {
+                return None;
+            }
+            let named = if named.is_absolute() {
+                named.to_path_buf()
+            } else {
+                normalize_lexically(&git_dir.join(named))
+            };
+            pointers::place_named_in(&commondir_file, git_dir, named).ok()?
         }
-        let p = std::path::Path::new(rel);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            normalize_lexically(&git_dir.join(p))
-        }
-    } else {
-        git_dir.to_path_buf()
+        None => git_dir.to_path_buf(),
     };
     Some(canonicalize_or(&main_git_dir))
 }

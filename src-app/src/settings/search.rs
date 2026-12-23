@@ -132,7 +132,8 @@ pub(crate) const AUTO_REMOVE_WORKTREES: SettingCopy = SettingCopy {
     title: "Remove old worktrees automatically",
     description: "A managed worktree is removed when its workspace closes, and the oldest ones \
                   are trimmed past the keep limit. Uncommitted changes are saved as a snapshot \
-                  first, and the branch is never deleted.",
+                  first, and the branch is never deleted. Untracked files that Git ignores, \
+                  such as a local .env, are deleted without a copy.",
 };
 pub(crate) const WORKTREE_KEEP_LIMIT: SettingCopy = SettingCopy {
     title: "Keep limit",

@@ -119,6 +119,7 @@ pub(crate) const RAW_RECORD_SIZE_FACTOR: u64 = 32;
 pub(crate) struct Listing {
     pub stdout: Vec<u8>,
     pub truncated: bool,
+    pub stderr: Vec<u8>,
 }
 
 pub(crate) fn run_listing(
@@ -134,6 +135,7 @@ pub(crate) fn run_listing(
         Ok(Listing {
             stdout: output.stdout,
             truncated,
+            stderr: output.stderr,
         })
     } else {
         Err(format!(

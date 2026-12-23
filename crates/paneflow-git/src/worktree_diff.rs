@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use crate::command::{GitProfile, git};
+use crate::command::{GitProfile, fetching_missing_objects, git};
 use crate::raw_diff::{RAW_RECORD_SIZE_FACTOR, RawRecord, parse_raw_z, render_raw_z, run_listing};
 use crate::snapshot::{GITLINK_TYPE, IndexSnapshot, MODE_TYPE_MASK, remaining, scratch_path};
 use crate::submodules::{IgnoreSubmodules, SubmodulePolicy};
@@ -104,7 +104,11 @@ fn records_against(
         args.push("--ita-invisible-in-index");
     }
     args.extend([IgnoreSubmodules::Dirty.as_arg(), base, "--"]);
-    let listing = run_listing(snapshot.git(&args)?, deadline, stdout_cap)?;
+    let listing = run_listing(
+        fetching_missing_objects(snapshot.git(&args)?),
+        deadline,
+        stdout_cap,
+    )?;
     let mut records = parse_raw_z(&listing.stdout, listing.truncated);
     let last_listed = records.last().map(|record| record.path.clone());
     let listed =
@@ -267,7 +271,7 @@ impl Oracle<'_> {
             "index.sparse=false".into(),
         ];
         all.extend(args.iter().map(OsString::from));
-        let mut command = git(GitProfile::Probe, all);
+        let mut command = fetching_missing_objects(git(GitProfile::Probe, all));
         command.current_dir(self.worktree());
         command.env("GIT_INDEX_FILE", self.index());
         command.env("GIT_OBJECT_DIRECTORY", self.objects());
@@ -314,8 +318,13 @@ fn submodule_head(
     path: &[u8],
     deadline: Instant,
 ) -> Result<Option<String>, String> {
+    let toplevel = &snapshot.location().toplevel;
+    let submodule = toplevel.join(path_from_bytes(path));
+    if crate::submodules::leads_out_of(toplevel, &submodule) {
+        return Ok(None);
+    }
     let mut command = git(GitProfile::Probe, ["rev-parse", "-q", "--verify", "HEAD"]);
-    command.current_dir(snapshot.location().toplevel.join(path_from_bytes(path)));
+    command.current_dir(submodule);
     let output = crate::command::run(command, remaining(deadline)?, 4096)
         .map_err(|error| error.of("git rev-parse"))?;
     Ok(output

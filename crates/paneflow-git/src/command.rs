@@ -28,12 +28,60 @@ const PROBE_CONFIG: &[&str] = &[
     "diff.external=",
     "diff.autoRefreshIndex=false",
     "log.showSignature=false",
+    REACH_DEEP_FOLDERS,
+];
+
+pub(crate) const REACH_DEEP_FOLDERS: &str = "core.longpaths=true";
+
+const NO_LAZY_FETCH: &str = "GIT_NO_LAZY_FETCH";
+
+pub(crate) const ANSWER_IN_ENGLISH: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
+
+const UNREADABLE_FOLDER: &[u8] = b"warning: could not open directory '";
+
+const SYSTEM_ERRORS: &[&str] = &[
+    "Bad address",
+    "Bad message",
+    "Cannot allocate memory",
+    "Connection timed out",
+    "Device busy",
+    "Device not configured",
+    "Device or resource busy",
+    "File name too long",
+    "Filename too long",
+    "Function not implemented",
+    "Host is down",
+    "Input/output error",
+    "Invalid argument",
+    "Key has expired",
+    "No such device",
+    "No such device or address",
+    "Not enough space",
+    "Operation not permitted",
+    "Operation timed out",
+    "Permission denied",
+    "Remote I/O error",
+    "Required key not available",
+    "Resource busy",
+    "Resource device",
+    "Stale NFS file handle",
+    "Stale file handle",
+    "Structure needs cleaning",
+    "Too many levels of symbolic links",
+    "Too many open files",
+    "Too many open files in system",
+    "Transport endpoint is not connected",
+    "Unknown error",
+    "Value too large for defined data type",
+    "Value too large to be stored in data type",
+    "too many symbolic link levels",
 ];
 
 const PROBE_ENV: &[(&str, &str)] = &[
     ("GIT_OPTIONAL_LOCKS", "0"),
-    ("LC_ALL", "C"),
-    ("LANGUAGE", "C"),
+    ANSWER_IN_ENGLISH[0],
+    ANSWER_IN_ENGLISH[1],
+    (NO_LAZY_FETCH, "1"),
 ];
 
 const PROBE_DIFF_SUBCOMMANDS: &[&str] = &["diff", "show"];
@@ -112,6 +160,33 @@ where
         }
     }
     command
+}
+
+pub fn fetching_missing_objects(mut command: Command) -> Command {
+    command.env_remove(NO_LAZY_FETCH);
+    command
+}
+
+pub(crate) fn withhold_lazy_fetch(command: &mut Command) {
+    command.env(NO_LAZY_FETCH, "1");
+}
+
+pub(crate) fn what_git_could_not_read(
+    stderr: &[u8],
+    is_a_file: impl Fn(&[u8]) -> bool,
+) -> Option<String> {
+    let is_about_a_file = |line: &[u8]| {
+        SYSTEM_ERRORS.iter().any(|error| {
+            line.strip_suffix(error.as_bytes())
+                .and_then(|line| line.strip_suffix(b": "))
+                .is_some_and(&is_a_file)
+        })
+    };
+    stderr
+        .split(|byte| *byte == b'\n')
+        .map(<[u8]>::trim_ascii_end)
+        .find(|line| line.starts_with(UNREADABLE_FOLDER) || is_about_a_file(line))
+        .map(|line| crate::work_tree::readable(&String::from_utf8_lossy(line)))
 }
 
 fn subcommand_index<S: AsRef<OsStr>>(args: &[S]) -> Option<usize> {

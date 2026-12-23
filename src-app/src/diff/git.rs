@@ -56,7 +56,8 @@ const GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 const GIT_STDOUT_CAP: u64 = 16 * 1024 * 1024;
 
 fn run_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let mut cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let mut cmd = crate::git_command::fetching_missing_objects(cmd);
     cmd.current_dir(dir);
     let output = crate::git_command::run(cmd, GIT_DEADLINE, GIT_STDOUT_CAP).map_err(|e| {
         format!(
@@ -200,7 +201,8 @@ enum BaseEntry {
 const BASE_BATCH_HEADER_SLACK: u64 = 256;
 
 fn feed_git(dir: &Path, args: &[&str], stdin: Vec<u8>, stdout_cap: u64) -> Option<Vec<u8>> {
-    let mut cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let cmd = crate::git_command::git(crate::git_command::GitProfile::Probe, args);
+    let mut cmd = crate::git_command::fetching_missing_objects(cmd);
     cmd.current_dir(dir);
     let (output, truncated) = crate::git_command::run_feeding_stdin_keeping_stdout_head(
         cmd,

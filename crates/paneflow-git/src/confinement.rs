@@ -245,7 +245,7 @@ mod junctions {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use crate::hardening::ignored_among;
+    use crate::hardening::{TrackedNames, ignored_among};
     use crate::work_tree::{links_and_folders_in, shown, tracked::is_a_junction, unreadable};
 
     const PATIENCE: Duration = Duration::from_secs(120);
@@ -270,13 +270,13 @@ mod junctions {
                 .iter()
                 .map(|junction| name_in(checkout, &junction.at))
                 .collect::<Result<Vec<String>, String>>()?;
-            let ignored = ignored_among(checkout, git_dir, &names)?;
+            let ignored = ignored_among(checkout, git_dir, &names, TrackedNames::MayBeIgnored)?;
             let mut deeper = Vec::new();
             for (junction, name) in found.into_iter().zip(names) {
                 if ignored.contains(&name) {
                     continue;
                 }
-                let target = std::fs::canonicalize(&junction.at).ok();
+                let target = crate::pointers::canonical(&junction.at).ok();
                 let parent = real(junction.at.parent().unwrap_or(checkout))?;
                 let mut passed = junction.leads_back_to;
                 passed.push(parent);

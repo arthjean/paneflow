@@ -247,11 +247,13 @@ fn blocker_summary(blockers: &[WorktreeBlocker]) -> String {
 fn removal_explanation(blockers: &[WorktreeBlocker]) -> &'static str {
     if blockers.is_empty() {
         "Removing deletes the worktree folder. Uncommitted changes in it are saved as a \
-         snapshot you can restore, and the branch itself is kept."
+         snapshot you can restore, and the branch itself is kept. Untracked files that Git \
+         ignores, such as a local .env or build output, are deleted without a copy."
     } else {
         "Removing closes everything listed above and stops those sessions. Uncommitted \
          changes in the worktree are saved as a snapshot you can restore, and the branch \
-         itself is kept."
+         itself is kept. Untracked files that Git ignores, such as a local .env or build \
+         output, are deleted without a copy."
     }
 }
 
@@ -704,12 +706,14 @@ mod tests {
         let free = removal_explanation(&[]);
         assert!(!free.contains("listed above"), "{free}");
         assert!(free.contains("snapshot"), "{free}");
+        assert!(free.contains("deleted without a copy"), "{free}");
         let blocked = removal_explanation(&[WorktreeBlocker::Tab {
             ws_id: 2,
             tab_id: 20,
             title: "Agent".to_string(),
         }]);
         assert!(blocked.contains("everything listed above"), "{blocked}");
+        assert!(blocked.contains("deleted without a copy"), "{blocked}");
     }
 
     #[test]

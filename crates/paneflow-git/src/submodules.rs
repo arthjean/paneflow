@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::command::{GitProfile, git};
+use crate::pointers::{place_named_in, without_line_end};
 use crate::snapshot::{IndexSnapshot, remaining};
 use crate::status::{StatusOptions, StatusScope, UntrackedFiles};
 use crate::worktree_content::path_from_bytes;
 
 const CONFIG_STDOUT_CAP: u64 = 4 * 1024 * 1024;
 const GITMODULES: &[u8] = b".gitmodules";
-const DIRT_PROBE_OUTPUT_CAP: u64 = 64 * 1024;
+pub(crate) const DIRT_PROBE_OUTPUT_CAP: u64 = 64 * 1024;
 const MAX_NESTING: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,27 +217,26 @@ pub(crate) fn rules(
     Ok(rules)
 }
 
-fn checked_out_git_dir(submodule: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn checked_out_git_dir(submodule: &Path) -> Result<Option<PathBuf>, String> {
     let dot_git = submodule.join(".git");
+    crate::pointers::refuse_a_way_to_a_share(&dot_git)?;
     let Ok(metadata) = std::fs::metadata(&dot_git) else {
         return Ok(None);
     };
     let git_dir = if metadata.is_file() {
-        let content = crate::repo::read_capped(&dot_git, 4096)
-            .map_err(|error| format!("cannot read {}: {error}", dot_git.display()))?;
+        let content = crate::pointers::read(&dot_git)?.unwrap_or_default();
         let target = content
             .trim()
             .strip_prefix("gitdir: ")
             .ok_or_else(|| format!("invalid gitfile format: {}", dot_git.display()))?;
-        let target = Path::new(target);
-        if target.is_absolute() {
-            target.to_path_buf()
-        } else {
-            submodule.join(target)
-        }
+        place_named_in(&dot_git, submodule, target)?
     } else {
         dot_git
     };
+    let shared = git_dir.join("commondir");
+    if let Some(named) = crate::pointers::read(&shared)? {
+        place_named_in(&shared, &git_dir, without_line_end(&named))?;
+    }
     if git_dir.join("HEAD").is_file() {
         Ok(Some(git_dir))
     } else if git_dir.is_dir() {
@@ -249,6 +249,65 @@ fn checked_out_git_dir(submodule: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
+pub(crate) fn refuse_deeper_nesting(toplevel: &Path, nesting: usize) -> Result<(), String> {
+    if nesting >= MAX_NESTING {
+        return Err(format!(
+            "submodules nest deeper than {MAX_NESTING} levels under {}",
+            toplevel.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn leads_out_of(toplevel: &Path, submodule: &Path) -> bool {
+    let Ok(below) = submodule.strip_prefix(toplevel) else {
+        return crate::hardening::a_sandbox_reaches(toplevel);
+    };
+    let has_a_link = below
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .any(|path| {
+            toplevel
+                .join(path)
+                .symlink_metadata()
+                .is_ok_and(|found| found.is_symlink())
+        });
+    if !has_a_link || !crate::hardening::a_sandbox_reaches(toplevel) {
+        return false;
+    }
+    let (Ok(root), Ok(real)) = (
+        crate::pointers::canonical(toplevel),
+        crate::pointers::canonical(submodule),
+    ) else {
+        return true;
+    };
+    !real.starts_with(root)
+}
+
+pub(crate) fn checked_out_commit(
+    toplevel: &Path,
+    submodule: &Path,
+    deadline: Instant,
+) -> Result<Option<String>, String> {
+    if leads_out_of(toplevel, submodule) {
+        return Ok(None);
+    }
+    let Some(git_dir) = checked_out_git_dir(submodule)? else {
+        return Ok(None);
+    };
+    let mut named = std::ffi::OsString::from("--git-dir=");
+    named.push(&git_dir);
+    let verify = ["rev-parse", "-q", "--verify", "HEAD"].map(Into::into);
+    let mut command = git(GitProfile::Probe, [named].into_iter().chain(verify));
+    command.current_dir(submodule);
+    let output = crate::command::run(command, remaining(deadline)?, 4096)
+        .map_err(|error| error.of("git rev-parse"))?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+}
+
 pub(crate) fn is_dirty(
     toplevel: &Path,
     path: &[u8],
@@ -256,13 +315,11 @@ pub(crate) fn is_dirty(
     nesting: usize,
     deadline: Instant,
 ) -> Result<bool, String> {
-    if nesting >= MAX_NESTING {
-        return Err(format!(
-            "submodules nest deeper than {MAX_NESTING} levels under {}",
-            toplevel.display()
-        ));
-    }
+    refuse_deeper_nesting(toplevel, nesting)?;
     let submodule = toplevel.join(path_from_bytes(path));
+    if leads_out_of(toplevel, &submodule) {
+        return Ok(true);
+    }
     if checked_out_git_dir(&submodule)?.is_none() {
         return Ok(false);
     }
@@ -273,5 +330,5 @@ pub(crate) fn is_dirty(
         output_cap: DIRT_PROBE_OUTPUT_CAP,
     };
     crate::status::status_nested(&submodule, &options, nesting + 1, deadline)
-        .map(|status| status.truncated || !status.entries.is_empty())
+        .map(|status| status.truncated || status.unread.is_some() || !status.entries.is_empty())
 }
