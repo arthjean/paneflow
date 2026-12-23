@@ -7371,10 +7371,13 @@ paneflow.bind('y','broken')
             !shell.text().trim().is_empty()
         });
 
-        let held = pane.hold_runtime_for_test();
         let mailbox = &pane.inner.mailbox;
+        let mut older = mailbox.take_output_buffer().expect("an output buffer");
+        older.clear();
+        older.extend_from_slice(b"\r\nOLDER_THAN_THE_SNAPSHOT");
+        let held = pane.hold_runtime_for_test();
         assert!(mailbox.try_send_control(snapshot()).is_ok());
-        assert!(push_host_output(mailbox, b"\r\nOLDER_THAN_THE_SNAPSHOT"));
+        assert!(mailbox.send_output(older));
         shell.runs("echo PF_NEWER");
         eventually("the shell never answered", || {
             shell.text().matches("PF_NEWER").count() >= 2
