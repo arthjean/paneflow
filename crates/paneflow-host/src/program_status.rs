@@ -60,7 +60,7 @@ pub fn without_format_characters(text: &str) -> String {
 
 const LINE_MAX_CHARS: usize = 512;
 
-fn is_hidden_control(c: char) -> bool {
+pub(crate) fn is_hidden_control(c: char) -> bool {
     is_format_character(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 

@@ -993,6 +993,37 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     (!argv.is_empty()).then_some(argv)
 }
 
+#[cfg(target_os = "linux")]
+pub fn full_command(pid: u32) -> Option<String> {
+    let started_at = paneflow_peer::process_start_time(pid)?;
+    let argv = process_argv(pid)?;
+    (paneflow_peer::process_start_time(pid) == Some(started_at))
+        .then(|| quoted_command(&argv))
+        .flatten()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn full_command(_: u32) -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn quoted_command(argv: &[String]) -> Option<String> {
+    let quoted = |argument: &String| {
+        if argument.contains(|c: char| c.is_whitespace() || c == '"') {
+            format!("\"{}\"", argument.replace('"', "\\\""))
+        } else {
+            argument.clone()
+        }
+    };
+    let arguments: Vec<String> = argv
+        .iter()
+        .filter(|argument| !argument.is_empty())
+        .map(quoted)
+        .collect();
+    (!arguments.is_empty()).then(|| arguments.join(" "))
+}
+
 #[cfg(target_os = "macos")]
 pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     parse_procargs2(&paneflow_peer::kernel_process_arguments(pid)?)
@@ -1565,6 +1596,43 @@ mod tests {
             ending.judge(|_| Some(7), |_| None, |_| false),
             ProcessVerdict::Unverifiable,
             "a process that is still there but cannot be read proves nothing"
+        );
+    }
+
+    #[test]
+    fn a_command_keeps_its_arguments_apart() {
+        let command = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+            quoted_command(&argv)
+        };
+        assert_eq!(
+            command(&["/opt/my tools/node", "", "server.js"]).as_deref(),
+            Some("\"/opt/my tools/node\" server.js")
+        );
+        assert_eq!(command(&[]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_full_command_of_a_running_program_has_its_arguments() {
+        let mut program = std::process::Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let command = loop {
+            let command = full_command(program.id());
+            let runs = command.as_deref().is_some_and(|c| c.ends_with("sleep 600"));
+            if runs || std::time::Instant::now() >= deadline {
+                break command;
+            }
+            std::thread::yield_now();
+        };
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert!(
+            command.as_deref().is_some_and(|c| c.ends_with("sleep 600")),
+            "{command:?}"
         );
     }
 

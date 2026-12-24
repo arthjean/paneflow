@@ -66,6 +66,7 @@ const VERBS: &[&str] = &[
     "read",
     "search",
     "ps",
+    "ports",
     "status",
     "new",
     "select",
@@ -393,6 +394,19 @@ enum Commands {
         #[arg(
             long,
             help = "Emit the `{agents:[…]}` envelope as JSON instead of a table"
+        )]
+        json: bool,
+    },
+    #[command(
+        about = "List the TCP ports a pane's programs listen on, on the machine the pane runs on",
+        after_help = "Examples:\n  paneflow ports backend\n  paneflow -S studio ports 7 --json"
+    )]
+    Ports {
+        #[arg(help = "Target: surface id, name, `cmdline:<substr>`, or `cwd:<path>`")]
+        target: String,
+        #[arg(
+            long,
+            help = "Emit the `{status, ports, processes}` reply as JSON instead of a table"
         )]
         json: bool,
     },
@@ -939,6 +953,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
             },
         ),
         Commands::Ps { json } => read_cmds::ps(client, json),
+        Commands::Ports { target, json } => read_cmds::ports(client, &target, json),
         Commands::Status { target, json } => read_cmds::status(client, &target, json),
         Commands::New { name, cwd, space } => {
             control_cmds::new_workspace(client, name.as_deref(), cwd.as_deref(), space.as_deref())

@@ -604,6 +604,65 @@ mod tests {
         });
     }
 
+    fn automatic_name(cx: &mut gpui::VisualTestContext, terminal: &Entity<TerminalView>) -> String {
+        cx.update(|_, cx| {
+            let entry = surface_entry_for(terminal.clone(), 0, cx);
+            crate::workspace::surface_naming::surface_base_name(None, entry.cmd.as_deref(), None)
+        })
+    }
+
+    #[gpui::test]
+    fn an_idle_pane_is_named_shell_and_a_program_without_its_extension(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        for (program, name) in [("pwsh.exe", "shell"), ("cargo.exe", "cargo")] {
+            let facts = serde_json::json!({"foreground": {"pid": 4242, "name": program}});
+            publish_facts(cx, &terminal, None, facts);
+            assert_eq!(automatic_name(cx, &terminal), name);
+        }
+    }
+
+    #[gpui::test]
+    fn the_full_command_is_read_in_the_background_and_names_only_its_own_process(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let terminal = display_terminal(cx);
+        let shows = |cx: &mut gpui::VisualTestContext, pid: u32| {
+            let facts = serde_json::json!({"foreground": {"pid": pid, "name": "cargo"}});
+            publish_facts(cx, &terminal, None, facts);
+        };
+        let read = |cx: &mut gpui::VisualTestContext| {
+            terminal.update(cx, |view, cx| {
+                let command = |pid| Some(format!("/usr/bin/cargo build-{pid}"));
+                crate::app::declared_status::read_the_full_command(&view.terminal, command, cx);
+            });
+        };
+        shows(cx, 4242);
+        read(cx);
+        assert_eq!(automatic_name(cx, &terminal), "cargo", "nothing waits");
+        cx.run_until_parked();
+        assert_eq!(automatic_name(cx, &terminal), "cargo-build-4242");
+
+        shows(cx, 4243);
+        assert_eq!(automatic_name(cx, &terminal), "cargo");
+        read(cx);
+        shows(cx, 4244);
+        cx.run_until_parked();
+        assert_eq!(automatic_name(cx, &terminal), "cargo", "a late answer");
+
+        terminal.update(cx, |view, _| view.terminal.remote = true);
+        read(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            automatic_name(cx, &terminal),
+            "cargo",
+            "a PID of another machine"
+        );
+    }
+
     #[gpui::test]
     fn a_pane_title_names_a_pane_by_its_user_name_and_ignores_a_blank_one(
         cx: &mut gpui::TestAppContext,

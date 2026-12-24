@@ -203,9 +203,7 @@ pub struct TerminalState {
     pub program_status_reported: bool,
     pub program_title: Option<String>,
     pub pane_facts: paneflow_host::pane_facts::PaneFacts,
-    pub detected_ports: Vec<(u16, Option<String>)>,
-    pub port_conflicts: Vec<(u16, String)>,
-    pub announced_ports: Vec<u16>,
+    pub(crate) full_command: Option<ForegroundCommand>,
     pub font_size_override: Option<f32>,
     pub osc52_mode: Osc52Mode,
     focused_since: Option<Instant>,
@@ -216,8 +214,6 @@ pub struct TerminalState {
     pub(super) pending_host_notices: Vec<String>,
     pub(super) host_notices_over: Vec<&'static str>,
     pub(super) return_to_bottom: Option<UserScroll>,
-    pub cached_foreground_command: Option<String>,
-    pub pane_scanned: bool,
     pub cursor_blinking: bool,
     pub dirty: bool,
     pub output_generation: u64,
@@ -234,6 +230,13 @@ const MAX_PENDING_INPUT_BYTES: usize = 1024 * 1024;
 const INPUT_CONTROL_RESERVE_BYTES: usize = 64 * 1024;
 
 const SPAWN_FAILURE_SCROLLBACK_LINES: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ForegroundCommand {
+    pid: u32,
+    name: String,
+    line: Option<String>,
+}
 
 impl TerminalState {
     pub(crate) fn session_backend(&self) -> TerminalSessionBackend {
@@ -538,9 +541,7 @@ impl TerminalState {
             program_status_reported: false,
             program_title: None,
             pane_facts: Default::default(),
-            detected_ports: Vec::new(),
-            port_conflicts: Vec::new(),
-            announced_ports: Vec::new(),
+            full_command: None,
             font_size_override: None,
             osc52_mode: Osc52Mode::Disabled,
             focused_since: None,
@@ -551,8 +552,6 @@ impl TerminalState {
             pending_host_notices: Vec::new(),
             host_notices_over: Vec::new(),
             return_to_bottom: None,
-            cached_foreground_command: None,
-            pane_scanned: false,
             cursor_blinking: false,
             title: String::from("Terminal"),
             dirty: true,
@@ -714,7 +713,6 @@ impl TerminalState {
                 }
                 self.dirty = true;
                 self.progress = None;
-                self.cached_foreground_command = None;
                 self.reported_ports.clear();
             }
             GhosttyUiEvent::HyperlinkResolved { point, seen, link } => {
@@ -1204,20 +1202,36 @@ impl TerminalState {
             .collect()
     }
 
-    pub fn foreground_command(&self) -> Option<String> {
-        self.cached_foreground_command.clone()
+    pub(crate) fn foreground_to_read(&self) -> Option<(u32, String)> {
+        self.pane_facts
+            .foreground
+            .as_ref()
+            .filter(|_| !self.remote && self.exited.is_none())
+            .map(|foreground| (foreground.pid, foreground.name.clone()))
     }
 
-    pub fn retain_reported_ports(&mut self, live: &[u16]) {
-        self.reported_ports.retain(|p| live.contains(p));
-    }
-
-    pub fn note_announced_port(&mut self, port: u16) {
-        const MAX_ANNOUNCED_PORTS: usize = 16;
-        if !self.announced_ports.contains(&port) && self.announced_ports.len() < MAX_ANNOUNCED_PORTS
-        {
-            self.announced_ports.push(port);
+    pub(crate) fn foreground_was_read(&mut self, pid: u32, name: String, line: Option<String>) {
+        if self.foreground_to_read().as_ref() == Some(&(pid, name.clone())) {
+            self.full_command = Some(ForegroundCommand { pid, name, line });
         }
+    }
+
+    pub fn foreground_command(&self) -> Option<String> {
+        let foreground = self
+            .pane_facts
+            .foreground
+            .as_ref()
+            .filter(|_| self.exited.is_none())?;
+        let line = self
+            .full_command
+            .as_ref()
+            .filter(|read| read.pid == foreground.pid && read.name == foreground.name)
+            .and_then(|read| read.line.clone());
+        line.or_else(|| Some(crate::agent_launcher::executable_stem(&foreground.name).to_string()))
+    }
+
+    pub fn forget_reported_ports(&mut self, closed: &[u16]) {
+        self.reported_ports.retain(|port| !closed.contains(port));
     }
 
     pub fn restore_scrollback(&self, text: &str) {
@@ -1612,35 +1626,18 @@ mod tests {
     }
 
     #[test]
-    fn scan_output_dedups_until_port_leaves_live_set() {
+    fn scan_output_dedups_until_the_port_closes() {
         let mut state = TerminalState::new_display_only(24, 80);
         let lines = ["Vite ready at http://localhost:5173".to_string()];
 
         assert_eq!(state.detect_services_in_lines(&lines).len(), 1);
         assert!(state.detect_services_in_lines(&lines).is_empty());
 
-        state.retain_reported_ports(&[]);
+        state.forget_reported_ports(&[5173]);
         let services = state.detect_services_in_lines(&lines);
 
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].port, 5173);
-    }
-
-    #[test]
-    fn announced_ports_are_deduped_and_bounded() {
-        let mut state = TerminalState::new_display_only(24, 80);
-        state.note_announced_port(3000);
-        state.note_announced_port(3000);
-        for port in 3001..3025 {
-            state.note_announced_port(port);
-        }
-
-        assert_eq!(state.announced_ports.len(), 16);
-        assert_eq!(state.announced_ports[0], 3000);
-        assert_eq!(
-            state.announced_ports.iter().filter(|&&p| p == 3000).count(),
-            1
-        );
     }
 
     const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

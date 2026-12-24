@@ -98,6 +98,12 @@ impl RemoteHost {
         &self.sync.rows
     }
 
+    pub(crate) fn ports_line(&self, workspace: u64) -> Option<String> {
+        let ports = self.sync.ports_in(workspace);
+        let titles: Vec<String> = ports.iter().map(|entry| entry.title(None)).collect();
+        (!titles.is_empty()).then(|| titles.join(", "))
+    }
+
     fn stop_asking(&mut self) {
         if let Some(questions) = self.questions.take() {
             questions.cancel();
@@ -180,6 +186,7 @@ impl RemoteHost {
                     .collect();
                 sync.absorb_list(connected.rows);
                 sync.list_wanted = true;
+                sync.ask_for_the_ports();
             }
             Incoming::Keymap { generation, keymap } if generation == self.generation => {
                 self.shortcuts = keymap.map(ShortcutTable::new).unwrap_or_default();
@@ -236,7 +243,14 @@ impl RemoteHost {
                     }
                 }
             }
-            Incoming::Surface(event) => self.page.note_launch(&event),
+            Incoming::Ports { session, ports } => {
+                sync.absorb_the_ports_read(&session, &ports);
+            }
+            Incoming::Surface(event) => {
+                if sync.absorb_port_event(&event).is_none() {
+                    self.page.note_launch(&event);
+                }
+            }
             Incoming::RemoteAction { target, action } if sync.phase == Phase::Live => {
                 self.page.action(target, &action, sync)
             }

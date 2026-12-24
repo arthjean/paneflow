@@ -153,7 +153,6 @@ impl PaneFlowApp {
         Self::spawn_git_poll(cx);
         Self::spawn_kept_worktrees_load(cx);
         Self::spawn_stale_pid_sweep(cx);
-        Self::spawn_port_rescans(cx);
 
         let install_method = update::install_method::detect();
         #[cfg(target_os = "linux")]

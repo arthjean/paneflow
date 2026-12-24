@@ -1264,7 +1264,6 @@ impl Pane {
                 cx.notify();
             }
             TerminalEvent::CwdChanged(_)
-            | TerminalEvent::ActivityBurst
             | TerminalEvent::ServiceDetected(_)
             | TerminalEvent::SelectionCopied
             | TerminalEvent::Notice(_)

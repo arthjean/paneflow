@@ -373,7 +373,6 @@ impl TerminalView {
             for service in self.terminal.scan_output() {
                 cx.emit(TerminalEvent::ServiceDetected(service));
             }
-            cx.emit(TerminalEvent::ActivityBurst);
         }
 
         cx.notify();
@@ -1553,7 +1552,6 @@ pub enum TerminalEvent {
     TitleChanged,
     CwdChanged(String),
     ShellPromptReady,
-    ActivityBurst,
     ServiceDetected(ServiceInfo),
     SelectionCopied,
     Notice(String),

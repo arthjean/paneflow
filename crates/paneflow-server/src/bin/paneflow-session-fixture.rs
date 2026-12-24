@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
+const USAGE: &str = "paneflow-session-fixture <idle|declare|emit [--after=<ms>] <osc>...|echo|echo-enter|pointer-reports|input-reports|flood <bytes> [--wait] [--batched] [--bursts=<count>]|replay <file>|query|stream <bytes-per-second> <seconds>|history <lines>|delayed-exit <ms> <code>|blocked-stdin|listen [address]|await-file [--announce] <path>|descendants <count> <parent-ms>|descendants-orphan <count> <parent-ms>|split-sequences|whoami host <endpoint> [engine|desktop|control|worker]|call host <endpoint> <engine|desktop|control|worker> <method> <params>|call window <endpoint> <engine|desktop|control|worker> <counters|scroll_replay|list_actions|surface_read> <args>|setsid-whoami <args>|orphan-whoami <args>|escape-whoami <args>|outlive-host <socket>|resume-report <step>...|argv-dump <arg>...|--resume <arg>...|--session <arg>...|session <arg>...>";
 
 const HOOK_REPORTER_ENV: &str = "PANEFLOW_FIXTURE_HOOK_REPORTER";
 const HOOK_SESSION_ENV: &str = "PANEFLOW_FIXTURE_HOOK_SESSION";
@@ -59,6 +59,7 @@ fn main() -> ExitCode {
             arg_u64(&args, 2).unwrap_or(0),
         ),
         "blocked-stdin" => blocked_stdin(),
+        "listen" => listen(args.get(1)),
         "await-file" => await_file(&args[1..]),
         "descendants" => descendants(
             arg_u64(&args, 1).unwrap_or(1),
@@ -530,6 +531,29 @@ fn blocked_stdin() -> Result<(), u8> {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
+}
+
+fn listen(first: Option<&String>) -> Result<(), u8> {
+    announce("fixture listen")?;
+    let mut listeners = Vec::new();
+    let first = first.cloned().map(Ok);
+    for order in first.into_iter().chain(std::io::stdin().lines()) {
+        let order = order.map_err(|_| 3_u8)?;
+        match order.trim() {
+            "" => {}
+            "close" => {
+                listeners.clear();
+                println!("closed");
+            }
+            address => {
+                let listener = std::net::TcpListener::bind(address).map_err(|_| 4_u8)?;
+                let port = listener.local_addr().map_err(|_| 5_u8)?.port();
+                println!("pid {} listens on {port}.", std::process::id());
+                listeners.push(listener);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn await_file(args: &[String]) -> Result<(), u8> {

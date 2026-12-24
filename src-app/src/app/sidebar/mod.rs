@@ -675,6 +675,11 @@ impl PaneFlowApp {
                     let server = item.host.id.clone();
                     let workspace = row.workspace_id;
                     let selected = self.remote_hosts.selected(&server, workspace);
+                    let ports = item.ports_line(workspace);
+                    let named = match &ports {
+                        Some(ports) => format!("{label}: {}, listening: {ports}", row.title),
+                        None => format!("{label}: {}", row.title),
+                    };
                     div()
                         .id(SharedString::from(format!(
                             "remote-{}-{}",
@@ -695,11 +700,18 @@ impl PaneFlowApp {
                             this.remote_hosts.select(&server, workspace);
                             cx.notify();
                         }))
-                        .aria_label(SharedString::from(format!("{label}: {}", row.title)))
+                        .aria_label(SharedString::from(named))
                         .py(px(SIDEBAR_ROW_PADDING_Y))
                         .truncate()
                         .text_color(ui.text_color)
                         .child(row.title.clone())
+                        .children(ports.map(|ports| {
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(ui.text_muted_color)
+                                .child(ports)
+                        }))
                 }))
         }));
         let fade = scroll_edge_fades(

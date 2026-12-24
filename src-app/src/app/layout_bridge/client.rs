@@ -6,7 +6,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use paneflow_api::methods::config::{ClientKeymap, KEYMAP_CHANGED};
+use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::hosts::HostList;
+use paneflow_api::methods::ports::TerminalPorts;
 use paneflow_api::methods::workspace::{Bootstrap, WorkspaceList, WorkspaceRow, WorkspaceView};
 use paneflow_config::schema::HostInstanceToken;
 use paneflow_wire::link::{Link, LinkError};
@@ -43,6 +45,9 @@ pub(crate) enum Request {
     List,
     Hosts,
     Keymap,
+    Ports {
+        sessions: Vec<String>,
+    },
 }
 
 #[cfg(test)]
@@ -56,7 +61,9 @@ impl Request {
                     .join("+"),
             ),
             Self::HoldUnsaved { .. } => Some("hold_unsaved".to_string()),
-            Self::View { .. } | Self::List | Self::Hosts | Self::Keymap => None,
+            Self::View { .. } | Self::List | Self::Hosts | Self::Keymap | Self::Ports { .. } => {
+                None
+            }
         }
     }
 }
@@ -104,6 +111,10 @@ pub(crate) enum Incoming {
         workspace: u64,
     },
     Listed(Vec<WorkspaceRow>),
+    Ports {
+        session: String,
+        ports: TerminalPorts,
+    },
     ViewChanged {
         workspace: u64,
         revision: u64,
@@ -273,7 +284,8 @@ impl LayoutLink {
                             event_type,
                             payload,
                         } if event_type == "surface_event"
-                            && LaunchedProgram::from_event(&payload).is_some() =>
+                            && (LaunchedProgram::from_event(&payload).is_some()
+                                || payload["type"] == TERMINAL_PORTS_CHANGED) =>
                         {
                             events.send(Incoming::Surface(payload));
                         }
@@ -565,6 +577,27 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                     return true;
                 }
             },
+            Request::Ports { mut sessions } => {
+                let Some(session) = sessions.pop() else {
+                    continue;
+                };
+                if !sessions.is_empty() {
+                    shared.push(Request::Ports { sessions });
+                }
+                let read = call(link, "surface.ports", json!({"session": session}));
+                match read.map(serde_json::from_value) {
+                    Ok(Ok(ports)) => Incoming::Ports { session, ports },
+                    Ok(Err(error)) => {
+                        log::warn!("paneflow: surface.ports did not parse: {error}");
+                        continue;
+                    }
+                    Err(error) if error.is_transport() => return true,
+                    Err(error) => {
+                        log::debug!("paneflow: surface.ports failed: {error:?}");
+                        continue;
+                    }
+                }
+            }
             Request::Hosts => match call(link, "hosts.list", json!({})).and_then(|value| {
                 serde_json::from_value(value)
                     .map_err(|error| LinkError::of_response(&json!({"message":error.to_string()})))

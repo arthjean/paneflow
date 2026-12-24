@@ -14,6 +14,14 @@ use serde_json::{Value, json};
 
 const OPEN_PATIENCE: Duration = Duration::from_secs(30);
 
+pub(crate) fn listen_until_a_line_comes() -> String {
+    let program = std::env::current_exe().expect("the test binary");
+    format!(
+        "\"{}\" --exact test_server::tests::a_program_that_listens --ignored --nocapture\r",
+        program.display()
+    )
+}
+
 pub(crate) struct TestServer {
     pub(crate) endpoint: PathBuf,
     host: Arc<SessionHost>,
@@ -433,5 +441,15 @@ impl Drop for HeldWire {
             let mut wires = self.0.relay.wires.lock().unwrap();
             wires.retain(|wire| !Arc::ptr_eq(wire, &self.0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "typed in a terminal by the tests that watch its ports"]
+    fn a_program_that_listens() {
+        let _held = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }

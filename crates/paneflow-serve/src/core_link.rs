@@ -30,6 +30,8 @@ pub enum CoreFrame {
     ProgramNews(Box<Value>),
     Event(Box<Value>),
     PlanLimits(Box<Value>),
+    Ports(Box<Value>),
+    PortsSnapshot(Vec<Value>),
     Disconnected(String),
     Wake,
 }
@@ -154,8 +156,11 @@ fn follow_in_server(
         host.unsubscribe_agents(subscription.id);
         return "the worker stopped reading".to_string();
     }
+    let mut announced = host.announced_ports();
     let (sessions, streamed) = snapshot_beside(host, &subscription.frames);
+    leave_streamed_ports_to_the_stream(&mut announced, &streamed);
     let ended = send(tx, CoreFrame::Snapshot(sessions)).and_then(|()| {
+        send(tx, CoreFrame::PortsSnapshot(announced))?;
         for frame in streamed {
             forward(tx, frame)?;
         }
@@ -212,12 +217,23 @@ fn leave_streamed_events_to_the_stream(row: &mut Value, streamed: &[Value]) {
     }
 }
 
+fn leave_streamed_ports_to_the_stream(announced: &mut Vec<Value>, streamed: &[Value]) {
+    for frame in streamed
+        .iter()
+        .filter(|frame| frame["type"] == paneflow_host::port_watch::PORTS_FRAME)
+    {
+        announced.retain(|held| held["session"] != frame["session"]);
+        announced.push(serde_json::json!({"session": frame["session"]}));
+    }
+}
+
 fn forward(tx: &SyncSender<CoreFrame>, value: Value) -> Result<(), String> {
     match value["type"].as_str() {
         Some("event") => send(tx, CoreFrame::Event(Box::new(value))),
         Some(paneflow_host::host::PLAN_LIMITS_FRAME) => {
             send(tx, CoreFrame::PlanLimits(Box::new(value)))
         }
+        Some(paneflow_host::port_watch::PORTS_FRAME) => send(tx, CoreFrame::Ports(Box::new(value))),
         Some("session") => send(tx, CoreFrame::Session(Box::new(value["entry"].clone()))),
         Some(paneflow_host::host::PROGRAM_NEWS_FRAME) => {
             send(tx, CoreFrame::ProgramNews(Box::new(value)))

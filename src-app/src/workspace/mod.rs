@@ -8,9 +8,7 @@ pub use git::{
     GitDiffStats, GitLocation, detect_branch, find_git_dir, resolve_repo_root,
     resolve_worktree_root,
 };
-#[cfg(test)]
-pub(crate) use ports::PortEntry;
-pub use ports::{PaneScan, scan_panes};
+pub(crate) use ports::{PortEntry, one_per_port};
 pub use tab::{CONFINE_TIMEOUT, FloatingLayer, SpawnCwd, Tab};
 
 pub(crate) const MAX_TABS_PER_WORKSPACE: usize = 32;
@@ -50,9 +48,6 @@ pub struct Workspace {
     pub git_dir: Option<std::path::PathBuf>,
     pub repo_root: Option<std::path::PathBuf>,
     pub worktree_root: std::path::PathBuf,
-    pub active_ports: Vec<u16>,
-    pub port_scan_generation: u64,
-    pub port_scan_pending: bool,
     pub service_labels: std::collections::HashMap<u16, crate::terminal::ServiceInfo>,
     pub agent_sessions: std::collections::HashMap<u32, AgentSession>,
     pub detected_agents: std::collections::HashSet<String>,
@@ -150,9 +145,6 @@ impl Workspace {
             git_dir,
             repo_root,
             worktree_root,
-            active_ports: vec![],
-            port_scan_generation: 0,
-            port_scan_pending: false,
             service_labels: std::collections::HashMap::new(),
             agent_sessions: std::collections::HashMap::new(),
             detected_agents: std::collections::HashSet::new(),

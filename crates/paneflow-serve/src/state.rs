@@ -9,6 +9,7 @@ use paneflow_api::methods::events::{
     TerminalProgramStatus, TerminalStart, TerminalTitle,
 };
 use paneflow_api::methods::facts::{AgentRow, ProjectionFrame, ProjectionTag};
+use paneflow_api::methods::ports::{TerminalPorts, UNSUPPORTED};
 use paneflow_config::schema::{SessionGeneration, SessionId, WorkspaceId};
 use paneflow_host::agent::{AgentEvent, AgentEventKind};
 use paneflow_host::manifest::{SessionLifecycle, SessionManifest};
@@ -714,6 +715,7 @@ pub struct WorkerState {
     log: ActivityLog,
     turn_signals: Vec<TurnSignal>,
     events: Vec<StateEvent>,
+    ports: BTreeMap<SessionId, TerminalPorts>,
     knows_the_running_sessions: bool,
     program_feeds: ProgramFeeds,
 }
@@ -726,6 +728,7 @@ impl WorkerState {
             log: ActivityLog::default(),
             turn_signals: Vec::new(),
             events: Vec::new(),
+            ports: BTreeMap::new(),
             knows_the_running_sessions: false,
             program_feeds: ProgramFeeds::default(),
         }
@@ -897,6 +900,60 @@ impl WorkerState {
         self.program_feeds.forget(session);
         self.push_turn_signal(session, TurnInput::Vanished, now_ms(), 0);
         self.sessions.remove(session).is_some()
+    }
+
+    pub fn apply_ports(&mut self, frame: &Value) {
+        let session = frame["session"]
+            .as_str()
+            .and_then(|id| SessionId::parse(id).ok());
+        let ports = serde_json::from_value::<TerminalPorts>(frame["ports"].clone());
+        if let (Some(session), Ok(ports)) = (session, ports) {
+            self.show_ports(session, ports);
+        }
+    }
+
+    fn show_ports(&mut self, session: SessionId, ports: TerminalPorts) {
+        if self.ports.get(&session) == Some(&ports) {
+            return;
+        }
+        self.events.push(StateEvent::new(
+            &session,
+            EventData::TerminalPortsChanged(ports.clone()),
+        ));
+        if ports.status == UNSUPPORTED {
+            self.ports.remove(&session);
+        } else {
+            self.ports.insert(session, ports);
+        }
+    }
+
+    pub fn apply_ports_snapshot(&mut self, frames: &[Value]) {
+        let ended: Vec<SessionId> = self
+            .ports
+            .iter()
+            .filter(|(session, _)| {
+                !frames
+                    .iter()
+                    .any(|frame| frame["session"].as_str() == Some(session.to_string().as_str()))
+            })
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in ended {
+            let had_ports = self
+                .ports
+                .remove(&session)
+                .is_some_and(|ports| !ports.ports.is_empty());
+            if had_ports {
+                let unsupported = TerminalPorts {
+                    status: UNSUPPORTED.to_string(),
+                    ..TerminalPorts::default()
+                };
+                self.show_ports(session, unsupported);
+            }
+        }
+        for frame in frames {
+            self.apply_ports(frame);
+        }
     }
 
     fn apply_core_rows(&mut self, entries: &[Value], source: CoreRows) -> Vec<Projection> {
@@ -1609,6 +1666,42 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn ports_are_told_once_and_a_stream_that_reopens_tells_what_changed_meanwhile() {
+        let home = tempfile::tempdir().unwrap();
+        let [kept, ended, streamed] = [(); 3].map(|()| SessionId::new());
+        let frame = |session: &SessionId, port: u16| {
+            json!({"type": "ports", "session": session, "ports": {
+                "status": "ok",
+                "ports": [{"port": port, "address": "::1", "protocol": "tcp", "first_seen_at_ms": 1}],
+                "processes": [],
+            }})
+        };
+        let mut state = WorkerState::new(home.path());
+        for session in [&kept, &ended, &streamed, &kept] {
+            state.apply_ports(&frame(session, 80));
+        }
+        assert_eq!(state.drain_events().len(), 3);
+
+        let left_to_the_stream = json!({"session": streamed});
+        state.apply_ports_snapshot(&[frame(&kept, 80), left_to_the_stream]);
+        let told: Vec<(SessionId, Value)> = state
+            .drain_events()
+            .into_iter()
+            .map(|event| (event.session, Value::Object(event.data.fields())))
+            .collect();
+        let unsupported = json!({"status": "unsupported", "ports": [], "processes": []});
+        assert_eq!(told, [(ended, unsupported)]);
+
+        state.apply_ports_snapshot(&[frame(&kept, 81), frame(&streamed, 80)]);
+        let told: Vec<SessionId> = state
+            .drain_events()
+            .into_iter()
+            .map(|event| event.session)
+            .collect();
+        assert_eq!(told, [kept]);
     }
 
     #[test]

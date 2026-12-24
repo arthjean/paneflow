@@ -25,7 +25,7 @@ fn hexadecimal_ip(text: &str) -> Option<IpAddr> {
     }
 }
 
-fn hexadecimal_address(text: &str) -> Option<SocketAddr> {
+pub(crate) fn hexadecimal_address(text: &str) -> Option<SocketAddr> {
     let (ip, port) = text.split_once(':')?;
     Some(SocketAddr::new(
         hexadecimal_ip(ip)?,

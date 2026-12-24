@@ -10,6 +10,7 @@ use super::facts::{
     AgentRow, AgentSummary, DeclaredStatus, ForegroundProcess, LifecycleStage, PaneFacts,
     PlanState, PlanUsage, PlanWindow, ProcessRef, ProjectionFrame, UsageFrame,
 };
+use super::ports::TerminalPorts;
 use super::program_records::{
     ProgramRecordChanged, ProgramRecordRemoved, ProgramResumeChanged, ProgramResumeSummary,
     ProgramStatusRecord, RecordChangeReason, RecordRemovalReason, ResumeChangeReason, ResumeSource,
@@ -27,6 +28,7 @@ pub const TERMINAL_EXITED: &str = "terminal.exited";
 pub const TERMINAL_BELL: &str = "terminal.bell";
 pub const TERMINAL_STARTED: &str = "terminal.started";
 pub const TERMINAL_RESTARTED: &str = "terminal.restarted";
+pub const TERMINAL_PORTS_CHANGED: &str = "terminal.ports_changed";
 pub const TERMINAL_PROGRAM_STATUS_CHANGED: &str = "terminal.program_status_changed";
 pub const USAGE_CHANGED: &str = "usage.changed";
 
@@ -233,6 +235,9 @@ logged_events! {
     TerminalForegroundChanged(TerminalForeground) = "terminal.foreground_changed", Terminal, Session,
         "Another process runs in the foreground of a terminal.",
         TerminalForeground { foreground: Some(ForegroundProcess { pid: 4242, name: "cargo".into(), argv0: Some("cargo".into()), cwd: None }) };
+    TerminalPortsChanged(TerminalPorts) = "terminal.ports_changed", Terminal, Session,
+        "The ports the programs of a terminal listen on changed: the same object surface.ports returns, at most once a second for a terminal. After a cut, read surface.ports once.",
+        super::ports::example();
     TerminalProgramStatusChanged(TerminalProgramStatus) = "terminal.program_status_changed", Terminal, Session,
         "The status a program declares for itself changed.",
         TerminalProgramStatus {
@@ -1328,6 +1333,7 @@ mod tests {
             TERMINAL_BELL,
             TERMINAL_STARTED,
             TERMINAL_RESTARTED,
+            TERMINAL_PORTS_CHANGED,
             TERMINAL_PROGRAM_STATUS_CHANGED,
             USAGE_CHANGED,
         ] {

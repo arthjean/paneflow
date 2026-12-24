@@ -239,26 +239,22 @@ impl PaneFlowApp {
         }
     }
 
-    fn workspace_menu(&self, idx: usize, cx: &App) -> ActionMenu<WorkspaceMenuAction> {
+    pub(crate) fn workspace_menu(&self, idx: usize, cx: &App) -> ActionMenu<WorkspaceMenuAction> {
         let Some(workspace) = self.workspaces.get(idx) else {
             return ActionMenu::new();
         };
-        let services = workspace.active_ports.iter().filter_map(|port| {
-            let info = workspace.service_labels.get(port)?;
-            let name = info.label.as_deref().unwrap_or("Local Service");
-            Some(if info.is_frontend {
-                let url = info
-                    .url
-                    .clone()
-                    .unwrap_or_else(|| format!("http://localhost:{port}"));
-                MenuItem::new(
-                    format!("Open {name} :{port}"),
+        let ports = self.workspace_ports(workspace, cx);
+        let services = ports.iter().map(|entry| {
+            let announced = workspace.service_labels.get(&entry.port);
+            let title = entry.title(announced);
+            match entry.url_here(announced) {
+                Some(url) => MenuItem::new(
+                    format!("Open {title}"),
                     WorkspaceMenuAction::OpenService(url),
                 )
-                .icon(icon::GLOBE)
-            } else {
-                MenuItem::disabled(format!("{name} :{port}")).icon(icon::SERVER)
-            })
+                .icon(icon::GLOBE),
+                None => MenuItem::disabled(title).icon(icon::SERVER),
+            }
         });
         let editors = EDITOR_MENU_ENTRIES.iter().map(|entry| {
             MenuItem::new(

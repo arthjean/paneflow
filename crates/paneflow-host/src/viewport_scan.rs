@@ -100,8 +100,9 @@ impl ViewportTracker {
         changed
     }
 
-    pub fn note_program_signal(&mut self, signal: Option<u64>) {
-        if self.program_signal.is_some() && self.program_signal != signal {
+    pub fn note_program_signal(&mut self, signal: Option<u64>) -> bool {
+        let changed = self.program_signal.is_some() && self.program_signal != signal;
+        if changed {
             self.facts_reads_owed = self
                 .facts_reads_owed
                 .max(FACTS_READS_AFTER_A_PROGRAM_SIGNAL);
@@ -110,6 +111,7 @@ impl ViewportTracker {
             }
         }
         self.program_signal = signal;
+        changed
     }
 
     pub fn scan_due(&self, output_end: u64) -> bool {
@@ -301,11 +303,15 @@ fn scan_loop(host: Weak<SessionHost>, period: Duration) {
 
 fn scan_once(host: &Arc<SessionHost>, trackers: &mut BTreeMap<TrackerKey, ViewportTracker>) {
     let targets = host.live_scan_targets();
+    let held = trackers.len();
+    let mut programs_changed = false;
+    let mut terminals_moved = false;
     trackers.retain(|(session, generation), _| {
         targets
             .iter()
             .any(|target| target.session == *session && target.generation == *generation)
     });
+    programs_changed |= trackers.len() != held;
     for target in targets {
         let key = (target.session.clone(), target.generation);
         let signals = [
@@ -313,15 +319,22 @@ fn scan_once(host: &Arc<SessionHost>, trackers: &mut BTreeMap<TrackerKey, Viewpo
             target.runtime.bell_at_ms(),
             target.runtime.input_at_ms(),
         ];
+        programs_changed |= !trackers.contains_key(&key);
         let tracker = trackers.entry(key.clone()).or_default();
         let signals_changed = tracker.terminal_signals_changed(signals);
-        tracker.note_program_signal(target.runtime.program_signal());
+        terminals_moved |= signals_changed;
+        programs_changed |= tracker.note_program_signal(target.runtime.program_signal());
         let announced = scan_target(host, trackers, &target, key);
         if signals_changed && !announced {
             host.announce_session_change(&target.session);
         }
     }
     host.publish_resume_changes();
+    if programs_changed {
+        host.port_watch().note_process_change();
+    } else if terminals_moved {
+        host.port_watch().note_activity();
+    }
 }
 
 fn scan_target(

@@ -327,6 +327,7 @@ pub struct SessionHost {
     attach_requests: crate::work_counters::Counter,
     output_requests: crate::work_counters::Counter,
     viewport_scans: crate::work_counters::Counter,
+    port_watch: crate::port_watch::PortWatch,
     helper_dir: Option<PathBuf>,
     worker_lane: std::sync::OnceLock<Arc<dyn crate::worker_lane::WorkerLane>>,
     control_shared: std::sync::OnceLock<Arc<crate::server::api_lane::ControlShared>>,
@@ -540,6 +541,7 @@ impl SessionHost {
             fail_launch_owner_spawn: AtomicBool::new(false),
             #[cfg(test)]
             checkpoint_estimate_floor: AtomicUsize::new(0),
+            port_watch: crate::port_watch::PortWatch::new(),
             weak: weak.clone(),
             _owner: owner,
         });
@@ -548,6 +550,7 @@ impl SessionHost {
         host.trim_terminated_records();
         host.write_instance_record()?;
         crate::viewport_scan::spawn(&host);
+        host.port_watch.spawn(Arc::downgrade(&host));
         crate::maintenance::spawn(&host);
         Ok(host)
     }
@@ -1211,6 +1214,69 @@ impl SessionHost {
             counters.insert(name.to_string(), json!(value));
         }
         counters_value(counters)
+    }
+
+    pub(crate) fn port_watch(&self) -> &crate::port_watch::PortWatch {
+        &self.port_watch
+    }
+
+    pub(crate) fn live_generation(&self, session: &SessionId) -> Option<SessionGeneration> {
+        self.lock_sessions()
+            .get(session)
+            .filter(|record| record.is_live())
+            .map(SessionRecord::generation)
+    }
+
+    pub(crate) fn live_panes(&self) -> Vec<crate::port_watch::LivePane> {
+        self.lock_sessions()
+            .iter()
+            .filter(|(_, record)| record.is_live())
+            .filter_map(|(session, record)| {
+                let generation = record.generation();
+                let manifest = record
+                    .manifest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some(crate::port_watch::LivePane {
+                    session: session.clone(),
+                    generation,
+                    leader: leader_of(session, &manifest, record.runtime.as_deref())?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn ports(
+        &self,
+        session: &SessionId,
+    ) -> Result<paneflow_api::methods::ports::TerminalPorts, HostError> {
+        self.inspect(session)?;
+        Ok(self.port_watch.ports_of(self, session))
+    }
+
+    pub fn stored_ports(
+        &self,
+        session: &SessionId,
+        id: &str,
+        offset: usize,
+    ) -> Option<paneflow_api::methods::ports::TerminalPorts> {
+        self.port_watch.stored(session, id, offset)
+    }
+
+    pub fn announced_ports(&self) -> Vec<Value> {
+        self.port_watch
+            .announced()
+            .into_iter()
+            .map(|(session, ports)| ports_frame(&session, &ports))
+            .collect()
+    }
+
+    pub(crate) fn announce_ports(
+        &self,
+        session: &SessionId,
+        ports: &paneflow_api::methods::ports::TerminalPorts,
+    ) {
+        self.agent_bus.broadcast(&ports_frame(session, ports));
     }
 
     pub(crate) fn announce_session_change(&self, session: &SessionId) {
@@ -4835,6 +4901,10 @@ fn unrecorded_end(reasons: &[String]) -> HostError {
         "{}. Every program ended, and the server is still running to keep these records. Stop it again to retry",
         reasons.join("; ")
     ))
+}
+
+fn ports_frame(session: &SessionId, ports: &paneflow_api::methods::ports::TerminalPorts) -> Value {
+    json!({"type": crate::port_watch::PORTS_FRAME, "session": session, "ports": ports})
 }
 
 fn leaders_of(sessions: &BTreeMap<SessionId, SessionRecord>) -> Vec<paneflow_peer::PaneLeader> {

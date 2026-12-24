@@ -18,6 +18,7 @@ mod launched_link;
 mod lineage;
 #[cfg(target_os = "linux")]
 mod linux;
+mod listeners;
 #[cfg(target_os = "macos")]
 mod macos;
 mod membership;
@@ -28,6 +29,7 @@ mod windows;
 
 pub use account::{Account, own_account_name};
 pub use lineage::{Ancestor, LeaderStamp, Lineage, LineageReader, LiveLineage};
+pub use listeners::{Bound, HeldPort, PanePorts, PortHolder, PortScanner, Thoroughness};
 #[cfg(target_os = "macos")]
 pub use macos::{kernel_process_arguments, process_executable};
 pub use membership::{Membership, PaneLeader, classify};

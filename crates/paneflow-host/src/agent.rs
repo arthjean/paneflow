@@ -260,7 +260,12 @@ struct AgentSubscriber {
 fn is_manifest_change(frame: &Value) -> bool {
     matches!(
         frame.get("type").and_then(Value::as_str),
-        Some("session" | "session_removed" | crate::host::PROGRAM_NEWS_FRAME)
+        Some(
+            "session"
+                | "session_removed"
+                | crate::host::PROGRAM_NEWS_FRAME
+                | crate::port_watch::PORTS_FRAME
+        )
     )
 }
 

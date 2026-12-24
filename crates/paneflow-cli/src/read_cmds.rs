@@ -1,7 +1,8 @@
+use paneflow_api::methods::ports::{self, TerminalPorts};
 use paneflow_ipc_client::IpcTransport;
 use serde_json::{Value, json};
 
-use super::selector::{Reach, resolve_target_in};
+use super::selector::{Pane, Reach, resolve_target_in};
 use super::{CliError, EXIT_OK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +213,81 @@ pub fn status(client: &impl IpcTransport, target: &str, json_out: bool) -> Resul
         }
     }
     Ok(EXIT_OK)
+}
+
+pub fn ports(client: &impl IpcTransport, target: &str, json_out: bool) -> Result<i32, CliError> {
+    let pane = super::selector::resolve_target(client, target)?;
+    let listed = every_port(client, &pane)?;
+    if json_out {
+        super::print_json(&json!(listed))?;
+        return Ok(EXIT_OK);
+    }
+    match listed.status.as_str() {
+        ports::OK => {}
+        ports::UNSUPPORTED => {
+            eprintln!("paneflow: no program runs in this pane, or its machine cannot be searched")
+        }
+        _ => eprintln!("paneflow: some ports of this pane may be missing"),
+    }
+    println!("{}", ports_table(&listed));
+    Ok(EXIT_OK)
+}
+
+fn every_port(client: &impl IpcTransport, pane: &Pane) -> Result<TerminalPorts, CliError> {
+    let read = |params: Value| -> Result<TerminalPorts, CliError> {
+        let answer = client
+            .call("surface.ports", params)
+            .map_err(CliError::runtime)?;
+        serde_json::from_value(super::reject_legacy_error(answer)?)
+            .map_err(|error| CliError::runtime(format!("surface.ports: {error}")))
+    };
+    let mut whole = read(pane.params())?;
+    while whole.truncated
+        && let Some(id) = whole.id.take()
+    {
+        let offset = whole.ports.len();
+        let next = read(pane.params_with(json!({ "id": id, "offset": offset })))?;
+        if next.ports.is_empty() {
+            break;
+        }
+        whole.ports.extend(next.ports);
+        whole.processes.extend(next.processes);
+        whole.truncated = next.truncated;
+        whole.id = next.id;
+    }
+    whole.processes.sort_by_key(|process| process.pid);
+    whole.processes.dedup_by_key(|process| process.pid);
+    Ok(whole)
+}
+
+fn ports_table(listed: &TerminalPorts) -> String {
+    if listed.ports.is_empty() {
+        return "(no ports)".to_string();
+    }
+    let mut rows = vec![format!(
+        "{:>5}  {:<24}  {:>7}  PROCESS",
+        "PORT", "ADDRESS", "PID"
+    )];
+    rows.extend(listed.ports.iter().map(|port| {
+        let holder = listed
+            .processes
+            .iter()
+            .find(|process| Some(process.pid) == port.pid);
+        let name = holder.map_or("-", |process| process.name.as_str());
+        let script = holder.and_then(|process| process.script.as_deref());
+        let program = [Some(name), script]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let pid = port.pid.map_or_else(|| "-".into(), |pid| pid.to_string());
+        let row = format!(
+            "{:>5}  {:<24}  {pid:>7}  {program}",
+            port.port, port.address
+        );
+        row.chars().filter(|c| !c.is_control()).collect()
+    }));
+    rows.join("\n")
 }
 
 fn print_agents_table(result: &Value) {

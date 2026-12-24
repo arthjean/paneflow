@@ -4,11 +4,14 @@ use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_MODULE, MIB_TCP6TABLE_OWNER_MODULE,
     MIB_TCPROW_OWNER_MODULE, MIB_TCPTABLE_OWNER_MODULE, TCP_TABLE_OWNER_MODULE_CONNECTIONS,
+    TCP_TABLE_OWNER_MODULE_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
 use super::TcpPeers;
 use crate::PeerRead;
+use crate::listeners::Bound;
+use crate::listeners::windows::Listener;
 
 const MAX_TABLE_READS: usize = 8;
 
@@ -19,6 +22,7 @@ struct Owner {
 }
 
 struct Row {
+    zone: u32,
     local: SocketAddr,
     remote: SocketAddr,
     owner: Owner,
@@ -38,6 +42,7 @@ impl TableRow for MIB_TCPROW_OWNER_MODULE {
 
     fn read(&self) -> Row {
         Row {
+            zone: 0,
             local: address(self.dwLocalAddr.to_ne_bytes(), self.dwLocalPort),
             remote: address(self.dwRemoteAddr.to_ne_bytes(), self.dwRemotePort),
             owner: Owner {
@@ -53,6 +58,7 @@ impl TableRow for MIB_TCP6ROW_OWNER_MODULE {
 
     fn read(&self) -> Row {
         Row {
+            zone: self.dwLocalScopeId,
             local: address(self.ucLocalAddr, self.dwLocalPort),
             remote: address(self.ucRemoteAddr, self.dwRemotePort),
             owner: Owner {
@@ -63,7 +69,7 @@ impl TableRow for MIB_TCP6ROW_OWNER_MODULE {
     }
 }
 
-fn rows<T: TableRow>(family: u16) -> Result<Vec<Row>, String> {
+fn rows<T: TableRow>(family: u16, table: i32) -> Result<Vec<Row>, String> {
     let mut size = 0u32;
     let mut buffer: Vec<u64> = Vec::new();
     for _ in 0..MAX_TABLE_READS {
@@ -73,7 +79,7 @@ fn rows<T: TableRow>(family: u16) -> Result<Vec<Row>, String> {
                 &mut size,
                 0,
                 u32::from(family),
-                TCP_TABLE_OWNER_MODULE_CONNECTIONS,
+                table,
                 0,
             )
         };
@@ -99,11 +105,27 @@ fn rows<T: TableRow>(family: u16) -> Result<Vec<Row>, String> {
     Err("the TCP table kept growing while it was read".into())
 }
 
+pub(crate) fn listeners() -> Result<Vec<Listener>, String> {
+    let mut found = rows::<MIB_TCPROW_OWNER_MODULE>(AF_INET, TCP_TABLE_OWNER_MODULE_LISTENER)?;
+    found.extend(rows::<MIB_TCP6ROW_OWNER_MODULE>(
+        AF_INET6,
+        TCP_TABLE_OWNER_MODULE_LISTENER,
+    )?);
+    Ok(found
+        .iter()
+        .map(|row| Listener {
+            bound: Bound::new(row.local.ip(), row.zone, row.local.port()),
+            pid: row.owner.pid,
+            created_at: row.owner.socket_created_at,
+        })
+        .collect())
+}
+
 fn owner(client: SocketAddr, server: SocketAddr) -> Result<Owner, String> {
     let rows = if client.is_ipv4() {
-        rows::<MIB_TCPROW_OWNER_MODULE>(AF_INET)?
+        rows::<MIB_TCPROW_OWNER_MODULE>(AF_INET, TCP_TABLE_OWNER_MODULE_CONNECTIONS)?
     } else {
-        rows::<MIB_TCP6ROW_OWNER_MODULE>(AF_INET6)?
+        rows::<MIB_TCP6ROW_OWNER_MODULE>(AF_INET6, TCP_TABLE_OWNER_MODULE_CONNECTIONS)?
     };
     rows.iter()
         .find(|row| row.local == client && row.remote == server && row.owner.pid != 0)

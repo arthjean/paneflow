@@ -29,6 +29,7 @@ pub const CONTROL_METHODS: &[&str] = &[
     "surface.read",
     "surface.search",
     "surface.status",
+    "surface.ports",
     "surface.send_text",
     "surface.send_keystroke",
     "pane.write",
@@ -510,6 +511,21 @@ fn answer(
             );
             status["foreground_runtime"] = foreground_runtime(&summary);
             Ok(status)
+        }
+        "surface.ports" => {
+            let session = resolve_session(aliases, params)?;
+            let ports = match params.get("id").and_then(Value::as_str) {
+                None => host.ports(&session)?,
+                Some(id) => host
+                    .stored_ports(&session, id, param_usize(params, "offset").unwrap_or(0))
+                    .ok_or_else(|| {
+                        ControlError::Params(
+                            "no list with this id is kept for this surface; call surface.ports without id"
+                                .to_string(),
+                        )
+                    })?,
+            };
+            Ok(json!(ports))
         }
         "fleet.list" => {
             let mut sessions = host.list(None);

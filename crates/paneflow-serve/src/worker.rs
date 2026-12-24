@@ -566,6 +566,8 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
                 worker.broadcast_snapshot_if_changed(sessions);
             }
         }
+        CoreFrame::Ports(frame) => worker.lock_state().apply_ports(&frame),
+        CoreFrame::PortsSnapshot(frames) => worker.lock_state().apply_ports_snapshot(&frames),
         CoreFrame::Event(value) => {
             worker.core_connected.store(true, Ordering::Release);
             let missing = value["session"]

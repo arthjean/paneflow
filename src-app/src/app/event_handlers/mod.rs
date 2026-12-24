@@ -9,11 +9,11 @@ use crate::window_chrome::title_bar;
 use crate::{PaneFlowApp, ai_types};
 
 mod cwd_tracking;
-mod pane_scan;
+mod service_ports;
 mod session_reaper;
 
 pub(crate) use cwd_tracking::CwdProbeSequence;
-use pane_scan::*;
+use service_ports::merge_service_label;
 
 impl PaneFlowApp {
     pub(crate) fn open_pane_in_new_workspace_tab(
@@ -383,11 +383,6 @@ impl PaneFlowApp {
         cx: &mut Context<Self>,
     ) {
         match event {
-            terminal::TerminalEvent::ActivityBurst => {
-                if let Some(ws_idx) = self.workspace_idx_for_terminal(&terminal, cx) {
-                    self.schedule_port_scan(ws_idx, cx);
-                }
-            }
             terminal::TerminalEvent::CwdChanged(new_cwd) => {
                 self.handle_cwd_change(&terminal, new_cwd, cx);
                 if self.terminal_names_a_row(&terminal, cx) {
@@ -400,8 +395,9 @@ impl PaneFlowApp {
                 }
             }
             terminal::TerminalEvent::ServiceDetected(info) => {
-                terminal.update(cx, |view, _| view.terminal.note_announced_port(info.port));
-                if let Some(ws_idx) = self.workspace_idx_for_terminal(&terminal, cx) {
+                if let Some(ws_idx) = self.workspace_idx_for_terminal(&terminal, cx)
+                    && self.speaks_for_its_port(ws_idx, &terminal, info.port, cx)
+                {
                     let ws = &mut self.workspaces[ws_idx];
                     let mut terminal_info = info.clone();
                     terminal_info.is_frontend = false;

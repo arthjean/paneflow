@@ -12,7 +12,7 @@ use crate::app::fake_host::FakeHost;
 use crate::app::layout_pins::ran_in_its_own_home;
 use crate::terminal::host_link::{HostLinkEndKind, HostLinkState};
 use crate::terminal::view::DisplayOnlyTerminals;
-use crate::test_server::{Relay, TestServer, call};
+use crate::test_server::{Relay, TestServer, call, listen_until_a_line_comes};
 use crate::workspace::{Workspace as Local, next_workspace_id_in};
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -431,6 +431,44 @@ impl<'a> Lab<'a> {
         });
         self.cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn a_port_opened_on_the_server_shows_under_its_workspace_and_survives_a_cut(
+    cx: &mut TestAppContext,
+) {
+    if ran_in_its_own_home(a_port_opened_on_the_server_shows_under_its_workspace_and_survives_a_cut)
+    {
+        return;
+    }
+    let mut lab = Lab::open(cx);
+    let pane = lab.shown_panes()[0];
+    let session = lab.session_of(pane);
+    let workspace = lab.workspace;
+    let line = move |app: &PaneFlowApp| app.remote_hosts.hosts[0].ports_line(workspace);
+    let say = |lab: &Lab, text: String| {
+        let host = lab.server.as_ref().unwrap().host();
+        host.input(&session, None, text.into())
+            .expect("the program reads");
+    };
+    assert_eq!(lab.app.read_with(lab.cx, |app, _| line(app)), None);
+
+    say(&lab, listen_until_a_line_comes());
+    lab.pump("the port under its workspace", |app, _| line(app).is_some());
+    let shown = lab.app.read_with(lab.cx, |app, _| line(app)).unwrap();
+    let program = std::env::current_exe().unwrap();
+    let program = program.file_stem().unwrap().to_str().unwrap();
+    assert!(shown.starts_with(&format!("{program} :")), "{shown}");
+
+    lab.cut_the_control_link();
+    lab.come_back();
+    lab.pump("the port after the cut", |app, _| {
+        line(app).as_ref() == Some(&shown)
+    });
+
+    say(&lab, "\r".into());
+    lab.pump("the closed port gone", |app, _| line(app).is_none());
+    lab.leave();
 }
 
 #[gpui::test]

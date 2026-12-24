@@ -1826,6 +1826,33 @@ fn a_sandboxed_agent_acts_on_any_pane_of_any_workspace() {
 }
 
 #[test]
+fn a_sandboxed_pane_reads_the_ports_of_a_pane_outside_its_sandbox() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let target = bench.open_shell("a shell", bench.outside.path(), None);
+    let listen = format!(
+        "{} listen 127.0.0.1:0",
+        env!("CARGO_BIN_EXE_paneflow-session-fixture")
+    );
+    pane.acts(
+        "surface.send_text",
+        json!({"session": target.session, "text": listen, "submit": true}),
+    );
+    let of_the_target = json!({"session": target.session});
+    let listed = wait_for("the port of the other pane", || {
+        let answer = pane.call("surface.ports", of_the_target.clone());
+        let ports = answer["result"]["ports"].as_array()?;
+        (ports.len() == 1).then(|| answer["result"].clone())
+    });
+    let here = bench.as_window("surface.ports", of_the_target);
+    assert_eq!(listed, here);
+    assert_eq!(listed["processes"][0]["pid"], listed["ports"][0]["pid"]);
+}
+
+#[test]
 fn a_sandboxed_pane_types_by_every_way_into_panes_outside_its_sandbox() {
     let bench = Bench::open();
     if !bench.starts_sandboxed_panes() {

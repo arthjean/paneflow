@@ -369,6 +369,15 @@ impl<A: Clone + 'static> ActionMenu<A> {
     }
 
     #[cfg(test)]
+    pub(crate) fn labels_for_test(&self) -> Vec<String> {
+        let items = self.entries.iter().filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item.label.to_string()),
+            _ => None,
+        });
+        items.collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn checked_at_for_test(&self, index: usize) -> bool {
         self.item_at(index).is_some_and(MenuItem::checked)
     }

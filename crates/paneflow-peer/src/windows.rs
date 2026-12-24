@@ -6,7 +6,7 @@ use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle,
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, HANDLE,
     INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -20,7 +20,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
     SetInformationJobObject,
 };
@@ -47,7 +48,7 @@ pub(crate) fn creation_time(process: HANDLE) -> Option<u64> {
         .then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
-fn still_running(process: HANDLE) -> bool {
+pub(crate) fn still_running(process: HANDLE) -> bool {
     let mut creation: FILETIME = unsafe { std::mem::zeroed() };
     let mut exit: FILETIME = unsafe { std::mem::zeroed() };
     let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
@@ -404,7 +405,44 @@ impl PaneJob {
         Ok((accounting.TotalProcesses, accounting.ActiveProcesses))
     }
 
-    fn holds(&self, process: HANDLE) -> io::Result<bool> {
+    pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
+        const IDS_AT: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+        const WORD: usize = std::mem::size_of::<usize>();
+        let mut room = 64usize;
+        loop {
+            let mut buffer = vec![0usize; IDS_AT.div_ceil(WORD) + room];
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    buffer.as_mut_ptr().cast(),
+                    (buffer.len() * WORD) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            let error = io::Error::last_os_error();
+            if queried == 0 && error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                return Err(error);
+            }
+            let header = buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+            let (assigned, listed) = unsafe {
+                (
+                    (*header).NumberOfAssignedProcesses as usize,
+                    (*header).NumberOfProcessIdsInList as usize,
+                )
+            };
+            if queried != 0 && listed >= assigned {
+                return Ok(buffer[IDS_AT / WORD..]
+                    .iter()
+                    .take(listed)
+                    .filter_map(|pid| u32::try_from(*pid).ok())
+                    .collect());
+            }
+            room = assigned.max(room).saturating_mul(2);
+        }
+    }
+
+    pub(crate) fn holds(&self, process: HANDLE) -> io::Result<bool> {
         let mut member = 0;
         if unsafe { IsProcessInJob(process, self.job.as_raw_handle(), &mut member) } == 0 {
             return Err(io::Error::last_os_error());
@@ -422,7 +460,24 @@ fn in_any_job(process: HANDLE) -> io::Result<bool> {
     Ok(member != 0)
 }
 
+pub(crate) fn open_for_reading(pid: u32) -> io::Result<OwnedHandle> {
+    open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+}
+
+pub(crate) struct ProcessEntry {
+    pub(crate) pid: u32,
+    pub(crate) parent: u32,
+    pub(crate) name: String,
+}
+
 fn parents() -> io::Result<HashMap<u32, u32>> {
+    Ok(processes()?
+        .into_iter()
+        .map(|process| (process.pid, process.parent))
+        .collect())
+}
+
+pub(crate) fn processes() -> io::Result<Vec<ProcessEntry>> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -430,13 +485,22 @@ fn parents() -> io::Result<HashMap<u32, u32>> {
     let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut parents = HashMap::new();
+    let mut processes = Vec::new();
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
     while more {
-        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        let name = &entry.szExeFile;
+        let length = name
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(name.len());
+        processes.push(ProcessEntry {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: String::from_utf16_lossy(&name[..length]),
+        });
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
     }
-    Ok(parents)
+    Ok(processes)
 }
 
 pub(crate) fn parent_process() -> Option<(u32, u64)> {

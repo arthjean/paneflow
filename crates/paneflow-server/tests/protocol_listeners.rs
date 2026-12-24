@@ -17,6 +17,8 @@ const SERVER_TRANSPORT: &[&str] = &[
 
 const PORT_PROBES: &[&str] = &["crates/paneflow-cli/src/up_cmd.rs"];
 
+const TEST_PROGRAMS: &[&str] = &["crates/paneflow-server/src/bin/paneflow-session-fixture.rs"];
+
 const TEST_SERVER: &str = "src-app/src/test_server.rs";
 
 const SKIPPED_DIRECTORIES: &[&str] = &["target", "vendor", "node_modules", "tests", "benches"];
@@ -97,7 +99,10 @@ fn only_the_server_transport_opens_a_protocol_listener() {
         let file = relative(&root, path);
         if SERVER_TRANSPORT.contains(&file.as_str()) {
             listening.push(file);
-        } else if file != TEST_SERVER && !PORT_PROBES.contains(&file.as_str()) {
+        } else if file != TEST_SERVER
+            && !TEST_PROGRAMS.contains(&file.as_str())
+            && !PORT_PROBES.contains(&file.as_str())
+        {
             offenders.push(file);
         }
     }

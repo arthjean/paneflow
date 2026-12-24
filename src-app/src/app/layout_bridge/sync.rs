@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use gpui::Context;
+use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
+use paneflow_api::methods::ports::TerminalPorts;
 use paneflow_api::methods::workspace::{WorkspaceRow, WorkspaceView};
 use paneflow_config::schema::SessionId;
 use paneflow_layout::{Op, Snapshot, State, SurfaceId};
@@ -15,6 +17,7 @@ use serde_json::Value;
 use super::client::{Connected, Incoming, LayoutLink, Request};
 use crate::PaneFlowApp;
 use crate::layout::MAX_PANES;
+use crate::workspace::{PortEntry, one_per_port};
 
 const DRAIN_MAX_PER_TICK: usize = 256;
 const BOOTSTRAP_WAIT: Duration = Duration::from_secs(3);
@@ -84,6 +87,8 @@ pub(crate) struct LayoutSync {
     list_reread: Option<Reread>,
     settling_after_a_cut: bool,
     views_until_the_focus: BTreeMap<u64, u8>,
+    ports: BTreeMap<String, Vec<PortEntry>>,
+    ports_asked: BTreeSet<String>,
 }
 
 fn ids_the_server_settles(op: &Op) -> Vec<u64> {
@@ -117,6 +122,8 @@ impl Default for LayoutSync {
             list_reread: None,
             settling_after_a_cut: false,
             views_until_the_focus: BTreeMap::new(),
+            ports: BTreeMap::new(),
+            ports_asked: BTreeSet::new(),
         }
     }
 }
@@ -297,6 +304,72 @@ impl LayoutSync {
         });
     }
 
+    pub(crate) fn ports_of(&self, session: &str) -> &[PortEntry] {
+        self.ports.get(session).map_or(&[], Vec::as_slice)
+    }
+
+    fn ports_in(&self, workspace: u64) -> Vec<PortEntry> {
+        let mut entries: Vec<PortEntry> = self
+            .views
+            .get(&workspace)
+            .into_iter()
+            .flat_map(view_sessions)
+            .flat_map(|session| self.ports_of(&session))
+            .cloned()
+            .collect();
+        one_per_port(&mut entries);
+        entries
+    }
+
+    fn ask_for_the_ports(&mut self) {
+        let sessions: BTreeSet<String> = self.views.values().flat_map(view_sessions).collect();
+        self.ports.retain(|session, _| sessions.contains(session));
+        self.ports_asked.clear();
+        self.read_the_ports_of(sessions);
+    }
+
+    fn read_the_ports_of(&mut self, sessions: BTreeSet<String>) {
+        self.ports_asked.extend(sessions.iter().cloned());
+        if !sessions.is_empty() {
+            let sessions = sessions.into_iter().collect();
+            self.push(Request::Ports { sessions });
+        }
+    }
+
+    fn absorb_the_ports_read(&mut self, session: &str, ports: &TerminalPorts) -> Vec<u16> {
+        if !self.ports_asked.remove(session) {
+            return Vec::new();
+        }
+        self.replace_ports(session, ports)
+    }
+
+    fn absorb_port_event(&mut self, event: &Value) -> Option<(String, Vec<u16>)> {
+        if event["type"] != TERMINAL_PORTS_CHANGED {
+            return None;
+        }
+        let session = event["session"].as_str()?;
+        let ports = serde_json::from_value(event["payload"].clone())
+            .inspect_err(|error| log::warn!("paneflow: a port list did not parse: {error}"))
+            .ok()?;
+        self.ports_asked.remove(session);
+        Some((session.to_owned(), self.replace_ports(session, &ports)))
+    }
+
+    fn replace_ports(&mut self, session: &str, ports: &TerminalPorts) -> Vec<u16> {
+        let now = PortEntry::listed(ports);
+        let before = self.ports.remove(session).unwrap_or_default();
+        let closed = before
+            .iter()
+            .filter(|_| ports.tells_what_closed())
+            .map(|entry| entry.port)
+            .filter(|port| now.iter().all(|entry| entry.port != *port))
+            .collect();
+        if !now.is_empty() {
+            self.ports.insert(session.to_owned(), now);
+        }
+        closed
+    }
+
     pub(crate) fn hold_unsaved(&mut self, tabs: BTreeMap<u64, Vec<String>>) {
         self.unsaved.wanted = tabs;
         self.flush_unsaved();
@@ -431,7 +504,12 @@ impl LayoutSync {
         if lost || arrived {
             self.reread_all_but(Some(workspace));
         }
+        let held: BTreeSet<String> = self.views.values().flat_map(view_sessions).collect();
+        let new = view_sessions(&view)
+            .filter(|session| !held.contains(session))
+            .collect();
         self.views.insert(workspace, view);
+        self.read_the_ports_of(new);
         true
     }
 
@@ -565,6 +643,13 @@ fn view_surfaces(view: &WorkspaceView) -> BTreeSet<u64> {
         .flat_map(|tab| tab.panes.iter())
         .map(|pane| pane.surface.surface_id)
         .collect()
+}
+
+fn view_sessions(view: &WorkspaceView) -> impl Iterator<Item = String> + '_ {
+    view.tabs
+        .iter()
+        .flat_map(|tab| tab.panes.iter())
+        .filter_map(|pane| pane.surface.session.clone())
 }
 
 pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
@@ -715,6 +800,7 @@ impl PaneFlowApp {
                 self.layout.sync.unsaved_resumed();
                 self.layout.sync.list_wanted = true;
                 self.layout.sync.status_reread = true;
+                self.layout.sync.ask_for_the_ports();
                 self.reread_surface_states(cx);
             }
             Incoming::Connected(connected) => {
@@ -796,7 +882,19 @@ impl PaneFlowApp {
                 revision,
             } => self.layout.sync.note_changed(workspace, revision),
             Incoming::ListChanged => self.layout.sync.list_wanted = true,
-            Incoming::Surface(event) => self.apply_surface_event(&event, cx),
+            Incoming::Ports { session, ports } => {
+                let closed = self.layout.sync.absorb_the_ports_read(&session, &ports);
+                self.forget_closed_ports(&session, &closed, cx);
+                cx.notify();
+            }
+            Incoming::Surface(event) => {
+                if let Some((session, closed)) = self.layout.sync.absorb_port_event(&event) {
+                    self.forget_closed_ports(&session, &closed, cx);
+                    cx.notify();
+                } else {
+                    self.apply_surface_event(&event, cx);
+                }
+            }
             Incoming::Agent(event) => self.apply_agent_change(&event, cx),
             Incoming::Usage(usage) => self.apply_worker_usage(&usage, cx),
         }
@@ -824,6 +922,7 @@ impl PaneFlowApp {
             .map(|view| (view.workspace_id, view))
             .collect();
         sync.rows = connected.rows;
+        sync.ask_for_the_ports();
         self.draw_layout_views(UnstartedTerminals::Offer, cx);
         self.reread_surface_states(cx);
         self.refresh_owned_sessions(cx);
@@ -1043,6 +1142,55 @@ mod tests {
         );
         sync.note_changed(4, 51);
         assert_eq!(sync.wanted, BTreeSet::from([4]));
+    }
+
+    #[test]
+    fn only_a_complete_list_says_that_a_port_closed() {
+        let mut sync = live();
+        let list = |status: &str, truncated: bool, ports: &[u16]| {
+            let ports: Vec<Value> = ports
+                .iter()
+                .map(|port| {
+                    json!({"port": port, "address": "::1", "protocol": "tcp", "first_seen_at_ms": 1})
+                })
+                .collect();
+            json!({"type": TERMINAL_PORTS_CHANGED, "session": "one", "payload": {
+                "status": status, "ports": ports, "processes": [], "truncated": truncated,
+            }})
+        };
+        for (status, truncated, closed) in [
+            ("partial", false, vec![]),
+            ("later", false, vec![]),
+            ("ok", true, vec![]),
+            ("ok", false, vec![80]),
+            ("unsupported", false, vec![80]),
+        ] {
+            sync.absorb_port_event(&list("ok", false, &[80]));
+            let told = sync.absorb_port_event(&list(status, truncated, &[]));
+            assert_eq!(told, Some(("one".into(), closed)), "{status} {truncated}");
+            assert!(sync.ports_of("one").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pane_that_a_later_view_brings_has_its_ports_read_once() {
+        let mut sync = live();
+        let showing = |workspace, revision, session: &str| {
+            let mut shown = holding(workspace, revision, &[workspace]);
+            shown.tabs[0].panes[0].surface.session = Some(session.into());
+            shown
+        };
+        let nothing_open = json!({"status": "ok", "ports": [], "processes": []});
+        let nothing_open: TerminalPorts = serde_json::from_value(nothing_open).unwrap();
+        sync.absorb_view(showing(1, 10, "held"));
+        sync.ask_for_the_ports();
+        sync.absorb_the_ports_read("held", &nothing_open);
+        sync.absorb_view(showing(2, 10, "opened during the cut"));
+        let asked = BTreeSet::from(["opened during the cut".to_string()]);
+        assert_eq!(sync.ports_asked, asked);
+        sync.absorb_the_ports_read("opened during the cut", &nothing_open);
+        sync.absorb_view(showing(2, 11, "opened during the cut"));
+        assert!(sync.ports_asked.is_empty());
     }
 
     #[test]

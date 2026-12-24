@@ -93,6 +93,7 @@ pub mod facts;
 pub mod host;
 pub mod hosts;
 pub mod layout;
+pub mod ports;
 pub mod program_records;
 pub mod prompt;
 pub mod server;
@@ -283,6 +284,7 @@ pub fn host_declarations() -> Vec<Descriptor> {
     vec![
         Descriptor::of::<host::PaneWrite>(),
         Descriptor::of::<host::PeerClassify>(),
+        Descriptor::of::<ports::Ports>(),
         Descriptor::of::<host::ClientListing>(),
         Descriptor::of::<host::ClientPerform>(),
         Descriptor::of::<host::ClientReply>(),

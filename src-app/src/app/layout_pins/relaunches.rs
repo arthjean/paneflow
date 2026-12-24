@@ -17,7 +17,7 @@ use crate::pane::PaneSurface;
 use crate::terminal::TerminalView;
 use crate::terminal::host_link::{HELD_ATTACH_FOR_TEST, HostLinkState, REFUSED_ATTACHES_FOR_TEST};
 use crate::terminal::view::DisplayOnlyTerminals;
-use crate::test_server::{TestServer, call};
+use crate::test_server::{TestServer, call, listen_until_a_line_comes};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(20);
@@ -433,6 +433,54 @@ fn a_pane_started_again_in_another_folder_keeps_its_program_in_every_window(
 }
 
 const STUBBORN_SHELL: &str = "stubborn-shell";
+#[gpui::test]
+fn a_port_opened_in_a_terminal_shows_in_the_menu_of_every_window_until_it_closes(
+    cx: &mut TestAppContext,
+) {
+    if super::ran_in_its_own_home(
+        a_port_opened_in_a_terminal_shows_in_the_menu_of_every_window_until_it_closes,
+    ) {
+        return;
+    }
+    let mut bench = Bench::open(cx);
+    let first = bench.first_window();
+    let session = bench.attached(std::slice::from_ref(&first));
+    let program = std::env::current_exe().unwrap();
+    let program = format!("{} :", program.file_stem().unwrap().to_str().unwrap());
+    let listed = |bench: &mut Bench, window: &Window| {
+        let menu = bench
+            .rig
+            .cx
+            .read(|cx| window.read(cx).workspace_menu(0, cx).labels_for_test());
+        menu.iter().any(|label| label.starts_with(&program))
+    };
+    assert!(!listed(&mut bench, &first));
+
+    let line = listen_until_a_line_comes();
+    let host = bench.server().host();
+    host.input(&session, None, line.into_bytes())
+        .expect("the shell reads");
+    bench.until(
+        std::slice::from_ref(&first),
+        "the menu names the port",
+        |bench| listed(bench, &first),
+    );
+
+    let late = bench.another_window();
+    let windows = vec![first, late];
+    bench.until(&windows, "a window opened later names it too", |bench| {
+        listed(bench, &windows[1])
+    });
+
+    let host = bench.server().host();
+    host.input(&session, None, b"\r".to_vec())
+        .expect("the program reads");
+    bench.until(&windows, "the port leaves both menus", |bench| {
+        windows.iter().all(|window| !listed(bench, window))
+    });
+    bench.close(windows);
+}
+
 const STUBBORN_READY: &str = "STUBBORN_READY";
 
 #[cfg(windows)]

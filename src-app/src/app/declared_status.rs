@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use gpui::AppContext as _;
 use gpui::{Context, Entity, SharedString};
 use paneflow_host::program_status::{DeclaredStatus, one_line};
 
@@ -299,6 +300,24 @@ impl PaneHostFacts {
     }
 }
 
+pub(crate) fn read_the_full_command(
+    terminal: &crate::terminal::TerminalState,
+    read: fn(u32) -> Option<String>,
+    cx: &mut Context<TerminalView>,
+) {
+    let Some((pid, name)) = terminal.foreground_to_read() else {
+        return;
+    };
+    let line = cx.background_spawn(async move { read(pid) });
+    cx.spawn(async move |view, cx| {
+        let line = line.await;
+        let _ = view.update(cx, |view, _| {
+            view.terminal.foreground_was_read(pid, name, line);
+        });
+    })
+    .detach();
+}
+
 impl PaneFlowApp {
     pub(crate) fn refresh_declared_status(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -340,7 +359,18 @@ impl PaneFlowApp {
                             prefer_generated_titles,
                         );
                         pane_changed |= !held.shows_the_same(&published);
-                        terminal.update(cx, |view, _| published.apply(&mut view.terminal));
+                        let new_foreground =
+                            held.pane_facts.foreground != published.pane_facts.foreground;
+                        terminal.update(cx, |view, cx| {
+                            published.apply(&mut view.terminal);
+                            if new_foreground && cfg!(target_os = "linux") {
+                                read_the_full_command(
+                                    &view.terminal,
+                                    paneflow_host::process::full_command,
+                                    cx,
+                                );
+                            }
+                        });
                         text_changed |= crate::pane_text::of_terminal(
                             &terminal.read(cx).terminal,
                             prefer_generated_titles,

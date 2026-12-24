@@ -33,6 +33,7 @@ pub mod pane_endpoint;
 pub mod pane_facts;
 pub mod peer;
 pub mod persistence;
+pub mod port_watch;
 pub mod process;
 mod process_listing;
 pub mod program_resume;

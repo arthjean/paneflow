@@ -112,6 +112,10 @@ fn image_state(stat: &[u8]) -> ImageState {
     }
 }
 
+pub fn executable(pid: u32) -> Option<String> {
+    os::executable(pid)
+}
+
 pub fn cwd(pid: u32) -> Option<String> {
     os::cwd(pid)
 }

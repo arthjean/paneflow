@@ -1050,6 +1050,16 @@ function buffer.unpack(b, offset, format) end
 ---@field foreground? table
 ---@field type "terminal.foreground_changed"
 
+---The ports the programs of a terminal listen on changed: the same object surface.ports returns, at most once a second for a terminal. After a cut, read surface.ports once.
+---Example: `{ payload = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", status = "ok", surface_id = 7, type = "terminal.ports_changed", workspace_id = 1 }`
+---@class paneflow.event.terminal.ports_changed: paneflow.event
+---@field id? string On a truncated list: names the whole one. Send it back with offset to read on; it is kept for about five minutes after the list was last sent
+---@field ports table[] Sorted by port, then by address
+---@field processes table[] Each process a pid of ports names, once, sorted by pid. One that could not be described is absent
+---@field status string ok: the list is complete. partial: ports may be missing, because a process could not be read, a program runs in WSL, or the search failed. unsupported: no program runs, or this system cannot be searched. Read a status you do not know as partial
+---@field truncated? boolean True when ports were left out to keep the message small
+---@field type "terminal.ports_changed"
+
 ---A program reported one of its statuses with OSC 7501. Every report of an id sends one, identical ones included. A terminal that sends more than 64 in a burst, or 32 a second, gets its waiting changes merged by id: the newest state of each id always arrives. An id removed and reported again while it waits sends only its new state, with a higher generation.
 ---Example: `{ id = "build/test", payload = { id = "build/test", reason = "report", record = { effective_app = "cargo", generation = 1763600000000000, id = "build/test", msg = "12 of 30", owner = { name = "cargo", pid = 4242 }, progress = 40, state = "working", title = "Tests", updated_at_ms = 1763600000000 } }, reason = "report", record = { effective_app = "cargo", generation = 1763600000000000, id = "build/test", msg = "12 of 30", owner = { name = "cargo", pid = 4242 }, progress = 40, state = "working", title = "Tests", updated_at_ms = 1763600000000 }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", source = "session", surface_id = 7, type = "terminal.program_record_changed", workspace_id = 1 }`
 ---@class paneflow.event.terminal.program_record_changed: paneflow.event
@@ -1180,6 +1190,7 @@ function buffer.unpack(b, offset, format) end
 ---@overload fun(event: "terminal.cwd_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.cwd_changed)): boolean
 ---@overload fun(event: "terminal.exited", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.exited)): boolean
 ---@overload fun(event: "terminal.foreground_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.foreground_changed)): boolean
+---@overload fun(event: "terminal.ports_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.ports_changed)): boolean
 ---@overload fun(event: "terminal.program_record_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_record_changed)): boolean
 ---@overload fun(event: "terminal.program_record_removed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_record_removed)): boolean
 ---@overload fun(event: "terminal.program_resume_changed", fn: fun(ctx: paneflow.ctx, ev: paneflow.event.terminal.program_resume_changed)): boolean
@@ -1321,6 +1332,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ data = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ data = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
 ---Example: `{ data = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ data = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.ports_changed", workspace_id = 1 }`
 ---Example: `{ data = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
 ---Example: `{ data = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, pane_id = 5, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", slot_id = 4, surface_id = 7, tab_id = 2, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
 ---Example: `{ data = { id = "build/test", reason = "report", record = { effective_app = "cargo", generation = 1763600000000000, id = "build/test", msg = "12 of 30", owner = { name = "cargo", pid = 4242 }, progress = 40, state = "working", title = "Tests", updated_at_ms = 1763600000000 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_record_changed", workspace_id = 1 }`
@@ -1344,7 +1356,7 @@ function paneflow.on(event, fn) end
 ---@field surface_id? integer
 ---@field tab_id? integer
 ---@field ts? integer Milliseconds since the Unix epoch when the worker appended it
----@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
+---@field type "workspace.created"|"workspace.closed"|"workspace.renamed"|"workspace.moved"|"workspace.selected"|"tab.created"|"tab.closed"|"tab.renamed"|"tab.selected"|"slot.created"|"slot.closed"|"pane.created"|"pane.closed"|"pane.focused"|"surface.created"|"surface.closed"|"surface.emitted"|"surface.renamed"|"layout.changed"|"workspace_view_changed"|"workspaces_changed"|"terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"|"terminal.program_record_changed"|"terminal.program_record_removed"|"terminal.program_resume_changed"|"agent.state_changed"|"agent.projection"|"usage.changed"|"surface_types_changed"|"config.reloaded"|"keymap_changed"|"config_error"|"end"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. The list of hosts.list changed, because a client saved or removed a server or init.lua loaded again. Call hosts.list unless its last hash matches the hash in this event.
@@ -1506,6 +1518,7 @@ function paneflow.on(event, fn) end
 ---Example: `{ payload = { generation = 1, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.started", workspace_id = 1 }`
 ---Example: `{ payload = { generation = 2, lifecycle = "running" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.restarted", workspace_id = 1 }`
 ---Example: `{ payload = { foreground = { argv0 = "cargo", name = "cargo", pid = 4242 } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.foreground_changed", workspace_id = 1 }`
+---Example: `{ payload = { ports = { { address = "127.0.0.1", first_seen_at_ms = 1763600000000, pid = 4242, port = 5173, protocol = "tcp" } }, processes = { { argv0 = "node", cwd = "/home/me/app", name = "node", path = "/usr/bin/node", pid = 4242, script = "/home/me/app/node_modules/.bin/vite" } }, status = "ok" }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.ports_changed", workspace_id = 1 }`
 ---Example: `{ payload = { declared_status = { app = "claude", state = "working", turns = 1 }, program_status_capable = true, program_status_reported = true }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.program_status_changed", workspace_id = 1 }`
 ---Example: `{ payload = { agent_session = { cwd = "/home/me/project", id = "7d0c", runtime = "claude" } }, seq = 42, session = "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6", surface_id = 7, ts = 1763600000000, type = "terminal.resume_record_changed", workspace_id = 1 }`
 ---@class paneflow.sent.surface_event
@@ -1514,7 +1527,7 @@ function paneflow.on(event, fn) end
 ---@field session? string The terminal session id the host assigned
 ---@field surface_id? integer
 ---@field ts integer Milliseconds since the Unix epoch when the worker appended it
----@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
+---@field type "terminal.cwd_changed"|"terminal.title_changed"|"terminal.bell"|"terminal.exited"|"terminal.started"|"terminal.restarted"|"terminal.foreground_changed"|"terminal.ports_changed"|"terminal.program_status_changed"|"terminal.resume_record_changed"
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. Another client, or none, now sets a terminal's size. Sent to the clients that show it.
@@ -2709,6 +2722,27 @@ paneflow.surface.own = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.surface.place = function(params) end
+
+---@class paneflow.surface.ports.params
+---@field id? string Read the stored list a truncated reply named with its id, instead of the ports of now
+---@field name? string
+---@field offset? integer With id: how many ports of the stored list you already hold
+---@field session? string Name the session instead of the surface that shows it
+---@field surface_id? integer
+
+---@class paneflow.surface.ports.result
+---@field id? string
+---@field ports table[]
+---@field processes table[]
+---@field status string
+---@field truncated? boolean
+
+---List the TCP ports the programs of a terminal listen on, on the machine the terminal runs on.
+---@param params paneflow.surface.ports.params?
+---@return paneflow.surface.ports.result? result
+---@return string? message
+---@return integer? code
+paneflow.surface.ports = function(params) end
 
 ---@class paneflow.surface.read.params
 ---@field lines? integer Trailing lines to return, clamped to 1..4000

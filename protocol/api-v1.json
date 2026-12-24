@@ -2848,6 +2848,36 @@
         },
         {
           "payload": {
+            "ports": [
+              {
+                "address": "127.0.0.1",
+                "first_seen_at_ms": 1763600000000,
+                "pid": 4242,
+                "port": 5173,
+                "protocol": "tcp"
+              }
+            ],
+            "processes": [
+              {
+                "argv0": "node",
+                "cwd": "/home/me/app",
+                "name": "node",
+                "path": "/usr/bin/node",
+                "pid": 4242,
+                "script": "/home/me/app/node_modules/.bin/vite"
+              }
+            ],
+            "status": "ok"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.ports_changed",
+          "workspace_id": 1
+        },
+        {
+          "payload": {
             "declared_status": {
               "app": "claude",
               "state": "working",
@@ -2980,6 +3010,92 @@
             ],
             "type": "string"
           },
+          "ListeningPort": {
+            "properties": {
+              "address": {
+                "description": "The IP address the socket is bound to, without brackets. 127.0.0.1 and ::1 are reached from that machine only, 0.0.0.0 and :: on all its addresses. A link-local address keeps the index of its interface where the system tells it, as in fe80::1%4",
+                "type": "string"
+              },
+              "first_seen_at_ms": {
+                "description": "When the server first saw this process hold this port. A port that closes and opens again gets a new time",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pid": {
+                "description": "The process that holds the port, the one that started first when several share it; absent when it cannot be told",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "protocol": {
+                "description": "tcp. Skip an entry whose protocol you do not know",
+                "type": "string"
+              }
+            },
+            "required": [
+              "port",
+              "address",
+              "protocol",
+              "first_seen_at_ms"
+            ],
+            "type": "object"
+          },
+          "ListeningProcess": {
+            "properties": {
+              "argv0": {
+                "description": "The first argument it was started with",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "description": "The directory it worked in when its first port was found",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name of its executable. This name and every other text here come from the program: show them as plain text",
+                "type": "string"
+              },
+              "path": {
+                "description": "The path of its executable",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "script": {
+                "description": "The script an interpreter such as node or python runs. The other arguments are never sent: they can hold a secret",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          },
           "ResumeRecord": {
             "properties": {
               "cwd": {
@@ -3068,6 +3184,45 @@
             },
             "required": [
               "foreground"
+            ],
+            "type": "object"
+          },
+          "TerminalPorts": {
+            "properties": {
+              "id": {
+                "description": "On a truncated list: names the whole one. Send it back with offset to read on; it is kept for about five minutes after the list was last sent",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ports": {
+                "description": "Sorted by port, then by address",
+                "items": {
+                  "$ref": "#/$defs/ListeningPort"
+                },
+                "type": "array"
+              },
+              "processes": {
+                "description": "Each process a pid of ports names, once, sorted by pid. One that could not be described is absent",
+                "items": {
+                  "$ref": "#/$defs/ListeningProcess"
+                },
+                "type": "array"
+              },
+              "status": {
+                "description": "ok: the list is complete. partial: ports may be missing, because a process could not be read, a program runs in WSL, or the search failed. unsupported: no program runs, or this system cannot be searched. Read a status you do not know as partial",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when ports were left out to keep the message small",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "status",
+              "ports",
+              "processes"
             ],
             "type": "object"
           },
@@ -3502,6 +3657,59 @@
               },
               "type": {
                 "const": "terminal.foreground_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "payload",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/TerminalPorts"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.ports_changed"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -4621,6 +4829,36 @@
         },
         {
           "data": {
+            "ports": [
+              {
+                "address": "127.0.0.1",
+                "first_seen_at_ms": 1763600000000,
+                "pid": 4242,
+                "port": 5173,
+                "protocol": "tcp"
+              }
+            ],
+            "processes": [
+              {
+                "argv0": "node",
+                "cwd": "/home/me/app",
+                "name": "node",
+                "path": "/usr/bin/node",
+                "pid": 4242,
+                "script": "/home/me/app/node_modules/.bin/vite"
+              }
+            ],
+            "status": "ok"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.ports_changed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
             "declared_status": {
               "app": "claude",
               "state": "working",
@@ -5449,6 +5687,92 @@
             ],
             "type": "string"
           },
+          "ListeningPort": {
+            "properties": {
+              "address": {
+                "description": "The IP address the socket is bound to, without brackets. 127.0.0.1 and ::1 are reached from that machine only, 0.0.0.0 and :: on all its addresses. A link-local address keeps the index of its interface where the system tells it, as in fe80::1%4",
+                "type": "string"
+              },
+              "first_seen_at_ms": {
+                "description": "When the server first saw this process hold this port. A port that closes and opens again gets a new time",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pid": {
+                "description": "The process that holds the port, the one that started first when several share it; absent when it cannot be told",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "protocol": {
+                "description": "tcp. Skip an entry whose protocol you do not know",
+                "type": "string"
+              }
+            },
+            "required": [
+              "port",
+              "address",
+              "protocol",
+              "first_seen_at_ms"
+            ],
+            "type": "object"
+          },
+          "ListeningProcess": {
+            "properties": {
+              "argv0": {
+                "description": "The first argument it was started with",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "description": "The directory it worked in when its first port was found",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name of its executable. This name and every other text here come from the program: show them as plain text",
+                "type": "string"
+              },
+              "path": {
+                "description": "The path of its executable",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "script": {
+                "description": "The script an interpreter such as node or python runs. The other arguments are never sent: they can hold a secret",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          },
           "NoData": {
             "type": "object"
           },
@@ -6227,6 +6551,45 @@
             },
             "required": [
               "foreground"
+            ],
+            "type": "object"
+          },
+          "TerminalPorts": {
+            "properties": {
+              "id": {
+                "description": "On a truncated list: names the whole one. Send it back with offset to read on; it is kept for about five minutes after the list was last sent",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ports": {
+                "description": "Sorted by port, then by address",
+                "items": {
+                  "$ref": "#/$defs/ListeningPort"
+                },
+                "type": "array"
+              },
+              "processes": {
+                "description": "Each process a pid of ports names, once, sorted by pid. One that could not be described is absent",
+                "items": {
+                  "$ref": "#/$defs/ListeningProcess"
+                },
+                "type": "array"
+              },
+              "status": {
+                "description": "ok: the list is complete. partial: ports may be missing, because a process could not be read, a program runs in WSL, or the search failed. unsupported: no program runs, or this system cannot be searched. Read a status you do not know as partial",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when ports were left out to keep the message small",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "status",
+              "ports",
+              "processes"
             ],
             "type": "object"
           },
@@ -7820,6 +8183,59 @@
               },
               "type": {
                 "const": "terminal.foreground_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/TerminalPorts"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.ports_changed"
               },
               "workspace_id": {
                 "format": "uint64",
@@ -15819,6 +16235,221 @@
       "scope_note": null,
       "stream": false,
       "summary": "Say whether a process runs inside one of the host's panes, and which one."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "surface_id": 7
+          },
+          "result": {
+            "ports": [
+              {
+                "address": "127.0.0.1",
+                "first_seen_at_ms": 1763600000000,
+                "pid": 4242,
+                "port": 5173,
+                "protocol": "tcp"
+              }
+            ],
+            "processes": [
+              {
+                "argv0": "node",
+                "cwd": "/home/me/app",
+                "name": "node",
+                "path": "/usr/bin/node",
+                "pid": 4242,
+                "script": "/home/me/app/node_modules/.bin/vite"
+              }
+            ],
+            "status": "ok"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": true,
+      "name": "surface.ports",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "Read the stored list a truncated reply named with its id, instead of the ports of now",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "With id: how many ports of the stored list you already hold",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Name the session instead of the surface that shows it",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "PortsParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "ListeningPort": {
+            "properties": {
+              "address": {
+                "description": "The IP address the socket is bound to, without brackets. 127.0.0.1 and ::1 are reached from that machine only, 0.0.0.0 and :: on all its addresses. A link-local address keeps the index of its interface where the system tells it, as in fe80::1%4",
+                "type": "string"
+              },
+              "first_seen_at_ms": {
+                "description": "When the server first saw this process hold this port. A port that closes and opens again gets a new time",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pid": {
+                "description": "The process that holds the port, the one that started first when several share it; absent when it cannot be told",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "protocol": {
+                "description": "tcp. Skip an entry whose protocol you do not know",
+                "type": "string"
+              }
+            },
+            "required": [
+              "port",
+              "address",
+              "protocol",
+              "first_seen_at_ms"
+            ],
+            "type": "object"
+          },
+          "ListeningProcess": {
+            "properties": {
+              "argv0": {
+                "description": "The first argument it was started with",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "description": "The directory it worked in when its first port was found",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The name of its executable. This name and every other text here come from the program: show them as plain text",
+                "type": "string"
+              },
+              "path": {
+                "description": "The path of its executable",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "script": {
+                "description": "The script an interpreter such as node or python runs. The other arguments are never sent: they can hold a secret",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pid",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "On a truncated list: names the whole one. Send it back with offset to read on; it is kept for about five minutes after the list was last sent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ports": {
+            "description": "Sorted by port, then by address",
+            "items": {
+              "$ref": "#/$defs/ListeningPort"
+            },
+            "type": "array"
+          },
+          "processes": {
+            "description": "Each process a pid of ports names, once, sorted by pid. One that could not be described is absent",
+            "items": {
+              "$ref": "#/$defs/ListeningProcess"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "ok: the list is complete. partial: ports may be missing, because a process could not be read, a program runs in WSL, or the search failed. unsupported: no program runs, or this system cannot be searched. Read a status you do not know as partial",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when ports were left out to keep the message small",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "ports",
+          "processes"
+        ],
+        "title": "TerminalPorts",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the TCP ports the programs of a terminal listen on, on the machine the terminal runs on."
     },
     {
       "audience": "anyone",

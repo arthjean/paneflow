@@ -2,6 +2,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use super::{HiddenProcess, TcpPeers};
+use crate::listeners::Bound;
 use crate::macos::{LiveTable, bsd_info, field, kernel_process, process_executable, started_at};
 use crate::membership::ProcessTable as _;
 use crate::{Account, PeerIdentity, PeerSource};
@@ -17,9 +18,13 @@ const LOCAL_PORT: usize = 268;
 const ADDRESS_FAMILY_FLAGS: usize = 288;
 const REMOTE_ADDRESS: usize = 296;
 const LOCAL_ADDRESS: usize = 312;
+const TCP_STATE: usize = 344;
+const TCP_LISTENING: i32 = 1;
+const LOCAL_INTERFACE: usize = 340;
+const SOCKET_ADDRESS: usize = 160;
 const SPARE_ENTRIES: usize = 64;
 
-fn processes() -> io::Result<Vec<i32>> {
+pub(crate) fn processes() -> io::Result<Vec<i32>> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let count = usize::try_from(count)
         .ok()
@@ -41,7 +46,7 @@ fn processes() -> io::Result<Vec<i32>> {
     Ok(pids)
 }
 
-fn is_gone(error: &io::Error) -> bool {
+pub(crate) fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
@@ -76,7 +81,7 @@ fn address(info: &[u8], ip: usize, port: usize) -> io::Result<SocketAddr> {
     Ok(SocketAddr::new(ip, u16::from_be(port as u16)))
 }
 
-fn tcp_ends(pid: i32, descriptor: i32) -> Option<(SocketAddr, SocketAddr)> {
+fn tcp_socket(pid: i32, descriptor: i32) -> Option<[u8; SOCKET_FDINFO_BYTES]> {
     let mut info = [0u8; SOCKET_FDINFO_BYTES];
     let written = unsafe {
         libc::proc_pidfdinfo(
@@ -92,10 +97,33 @@ fn tcp_ends(pid: i32, descriptor: i32) -> Option<(SocketAddr, SocketAddr)> {
     {
         return None;
     }
+    Some(info)
+}
+
+fn tcp_ends(pid: i32, descriptor: i32) -> Option<(SocketAddr, SocketAddr)> {
+    let info = tcp_socket(pid, descriptor)?;
     Some((
         address(&info, LOCAL_ADDRESS, LOCAL_PORT).ok()?,
         address(&info, REMOTE_ADDRESS, REMOTE_PORT).ok()?,
     ))
+}
+
+fn listener(info: &[u8]) -> Option<(Bound, u64)> {
+    if i32::from_ne_bytes(field(info, TCP_STATE).ok()?) != TCP_LISTENING {
+        return None;
+    }
+    let local = address(info, LOCAL_ADDRESS, LOCAL_PORT).ok()?;
+    let zone = u32::from(u16::from_ne_bytes(field(info, LOCAL_INTERFACE).ok()?));
+    let socket = u64::from_ne_bytes(field(info, SOCKET_ADDRESS).ok()?);
+    Some((Bound::new(local.ip(), zone, local.port()), socket))
+}
+
+pub(crate) fn listeners_of(pid: i32) -> io::Result<Vec<(Bound, u64)>> {
+    Ok(descriptors(pid)?
+        .iter()
+        .filter(|descriptor| descriptor.proc_fdtype == PROX_FDTYPE_SOCKET)
+        .filter_map(|descriptor| listener(&tcp_socket(pid, descriptor.proc_fd)?))
+        .collect())
 }
 
 fn holds(pid: i32, ends: (SocketAddr, SocketAddr)) -> io::Result<bool> {

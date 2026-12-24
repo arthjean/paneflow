@@ -920,6 +920,25 @@ fn report_a_resume_reorder_workspaces_and_overflow_an_event(
     );
     let moved = event_until(&mut control, &mut heard, "workspace.moved");
     assert_eq!(moved["workspace_id"], last);
+    let listening = format!(
+        "{} listen 127.0.0.1:0",
+        env!("CARGO_BIN_EXE_paneflow-session-fixture")
+    );
+    call(
+        &mut control,
+        "workspace.create",
+        json!({"name": "listening", "cwd": project, "layout": {
+            "type": "pane", "surfaces": [{"cwd": project, "command": listening}],
+        }}),
+    );
+    for stream in ["surface_event", "events.follow"] {
+        let told = |event: &Value| {
+            event["type"] == stream && event["payload"]["type"] == "terminal.ports_changed"
+        };
+        while !heard.iter().any(told) {
+            event_until(&mut control, &mut heard, stream);
+        }
+    }
     let renamed = call_filling_a_message(
         &mut control,
         "layout.apply",
