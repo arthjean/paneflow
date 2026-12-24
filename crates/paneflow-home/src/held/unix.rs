@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use super::{failed, refused};
+use super::{changed, failed, refused};
 
 const FILE_MODE: libc::c_uint = 0o666;
 
@@ -24,6 +24,8 @@ const ONLY_ITS_PLACE: libc::c_int = libc::O_PATH;
 
 const A_FOLDER: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
+const LEADS_ELSEWHERE: &str = "leads to another folder";
+
 const TO_CREATE: libc::c_int = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
 
 #[derive(Debug)]
@@ -38,6 +40,13 @@ pub struct NewFile {
     path: PathBuf,
 }
 
+struct Above {
+    device: u64,
+    inode: u64,
+    left: Vec<OsString>,
+    entered: OsString,
+}
+
 impl NewFile {
     pub fn file(&self) -> &File {
         &self.handle
@@ -46,7 +55,7 @@ impl NewFile {
 
 impl Folder {
     pub fn at(path: &Path) -> io::Result<Self> {
-        Self::to_write_in(path)?.ok_or_else(|| refused(path, "leads to another folder"))
+        Self::to_write_in(path)?.ok_or_else(|| refused(path, LEADS_ELSEWHERE))
     }
 
     pub fn to_write_in(path: &Path) -> io::Result<Option<Self>> {
@@ -54,10 +63,7 @@ impl Folder {
             .read(true)
             .custom_flags(ONLY_ITS_PLACE | A_FOLDER)
             .open(path);
-        let is_a_link_now = opened
-            .as_ref()
-            .is_err_and(|error| matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)));
-        if is_a_link_now {
+        if opened.as_ref().is_err_and(is_not_a_real_folder) {
             return Ok(None);
         }
         let folder = Self {
@@ -257,18 +263,82 @@ impl Folder {
     }
 
     pub fn delete_whole(&self, folder: &Self) -> io::Result<()> {
-        folder.empty()?;
+        folder.delete_what_it_holds(None)?;
         self.delete_if_empty(folder)
     }
 
-    fn empty(&self) -> io::Result<()> {
-        for name in self.names()? {
-            match self.folder(&name) {
-                Ok(inside) => self.delete_whole(&inside)?,
-                Err(_) => self.unlink(&name, 0)?,
+    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(failed(path, &io::ErrorKind::InvalidInput.into()));
+        };
+        let parent = match Self::at(parent) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
+        };
+        let handle = match open(&parent.handle, name, ONLY_ITS_PLACE | A_FOLDER, 0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if is_not_a_real_folder(&error) => {
+                return Err(refused(path, LEADS_ELSEWHERE));
             }
+            opened => opened.map_err(|error| failed(path, &error))?,
+        };
+        let folder = Self {
+            handle,
+            path: path.to_path_buf(),
+        };
+        folder.delete_what_it_holds(last)?;
+        parent.delete_if_empty(&folder)
+    }
+
+    fn delete_what_it_holds(&self, last: Option<&OsStr>) -> io::Result<()> {
+        let mut current = Self {
+            handle: self.handle.try_clone()?,
+            path: self.path.clone(),
+        };
+        let mut left = self.names()?;
+        if let Some(at) = left.iter().position(|name| Some(name.as_os_str()) == last) {
+            left.swap(0, at);
         }
-        Ok(())
+        let mut above: Vec<Above> = Vec::new();
+        loop {
+            while let Some(name) = left.pop() {
+                #[cfg(test)]
+                super::tests::about_to_delete(&current.path.join(&name));
+                let Ok(inside) = current.folder(&name) else {
+                    current.unlink(&name, 0)?;
+                    continue;
+                };
+                let held = current.handle.metadata()?;
+                above.push(Above {
+                    device: held.dev(),
+                    inode: held.ino(),
+                    left: std::mem::replace(&mut left, inside.names()?),
+                    entered: name,
+                });
+                current = inside;
+            }
+            let Some(parent) = above.pop() else {
+                return Ok(());
+            };
+            current = current.back_in(&parent)?;
+            current.unlink(&parent.entered, libc::AT_REMOVEDIR)?;
+            left = parent.left;
+        }
+    }
+
+    fn back_in(mut self, parent: &Above) -> io::Result<Self> {
+        let flags = ONLY_ITS_PLACE | A_FOLDER;
+        let handle = open(&self.handle, OsStr::new(".."), flags, 0)
+            .map_err(|error| failed(&self.path, &error))?;
+        let found = handle.metadata()?;
+        if (found.dev(), found.ino()) != (parent.device, parent.inode) {
+            return Err(changed(&self.path));
+        }
+        self.path.pop();
+        Ok(Self {
+            handle,
+            path: self.path,
+        })
     }
 
     fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
@@ -307,6 +377,10 @@ impl Folder {
         unsafe { libc::closedir(listing) };
         Ok(names)
     }
+}
+
+fn is_not_a_real_folder(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {

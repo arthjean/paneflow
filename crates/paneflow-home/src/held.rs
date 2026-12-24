@@ -93,10 +93,49 @@ fn is_in_use(_error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::PathBuf;
 
     use super::*;
     use crate::links::{link_directory, unlink_directory};
+
+    type Act = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static BEFORE_EACH_DELETION: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn about_to_delete(path: &Path) {
+        BEFORE_EACH_DELETION.with_borrow_mut(|act| {
+            if let Some(act) = act {
+                act(path);
+            }
+        });
+    }
+
+    fn while_deleting<T>(act: impl FnMut(&Path) + 'static, delete: impl FnOnce() -> T) -> T {
+        BEFORE_EACH_DELETION.set(Some(Box::new(act)));
+        let deleted = delete();
+        BEFORE_EACH_DELETION.set(None);
+        deleted
+    }
+
+    const FILES: [&str; 6] = [
+        "top/above/.git",
+        "top/above/folder/.git",
+        "top/above/folder/file",
+        "top/above/folder/sub/file",
+        "top/above/folder/sub/deep/file",
+        "top/above/folder/sub/deep/other",
+    ];
+
+    fn plant_files_in(root: &Path) {
+        for file in FILES {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "kept").unwrap();
+        }
+    }
 
     fn real_folder() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -174,6 +213,89 @@ mod tests {
         assert!(is_empty(&outside));
         drop(folder);
         unlink_directory(&inside).unwrap();
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_during_a_deletion_never_leads_it_outside() {
+        let swapped = [
+            "top",
+            "top/above",
+            "top/above/folder",
+            "top/above/folder/sub",
+            "top/above/folder/sub/deep",
+        ];
+        let mut swaps = [0; 5];
+        for (swapped, swaps) in swapped.into_iter().zip(&mut swaps) {
+            for step in 0..8 {
+                let (_dir, real) = real_folder();
+                let outside = real.join("outside");
+                plant_files_in(&outside);
+                plant_files_in(&real);
+                let folder = real.join(swapped);
+                let aside = outside.join("top/above/folder/aside");
+                let (target, moved) = (outside.join(swapped), aside.clone());
+                let mut now = 0;
+                let swap = move |_: &Path| {
+                    if now == step && std::fs::rename(&folder, &moved).is_ok() {
+                        link_directory(&target, &folder).unwrap();
+                    }
+                    now += 1;
+                };
+
+                let deleted = while_deleting(swap, || {
+                    Folder::delete_whole_at(
+                        &real.join("top/above/folder"),
+                        Some(OsStr::new(".git")),
+                    )
+                });
+
+                let case = format!("{swapped} at step {step}: {deleted:?}");
+                for file in FILES {
+                    assert!(outside.join(file).exists(), "{file} is gone, {case}");
+                }
+                if aside.exists() {
+                    *swaps += 1;
+                }
+            }
+        }
+        if cfg!(unix) {
+            assert!(swaps.iter().all(|swaps| *swaps > 0), "{swaps:?}");
+        }
+    }
+
+    #[test]
+    fn the_file_to_delete_last_outlives_the_others() {
+        let (_dir, real) = real_folder();
+        plant_files_in(&real);
+        let folder = real.join("top/above/folder");
+        let last = folder.join(".git");
+        let steps = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&steps);
+
+        while_deleting(
+            move |path| seen.borrow_mut().push(path.to_path_buf()),
+            || Folder::delete_whole_at(&folder, last.file_name()),
+        )
+        .unwrap();
+
+        assert_eq!(steps.borrow().last(), Some(&last));
+        assert!(!real.join("top/above/folder").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_deeper_than_the_files_a_program_may_open_is_deleted() {
+        let (_dir, real) = real_folder();
+        let name = OsStr::new("d");
+        let mut deepest = Folder::at(&real).unwrap().new_folder(name).unwrap();
+        for _ in 0..3000 {
+            deepest = deepest.new_folder(name).unwrap();
+        }
+        drop(deepest);
+
+        Folder::delete_whole_at(&real.join(name), None).unwrap();
+
+        assert!(is_empty(&real));
     }
 
     #[cfg(windows)]

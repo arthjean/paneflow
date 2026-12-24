@@ -92,9 +92,14 @@ impl Folder {
         Self::opened_where_it_says(path, TO_LIST, SHARED_WITH_ALL)
     }
 
-    pub fn to_delete_at(path: &Path) -> io::Result<Self> {
-        Self::opened_where_it_says(path, DELETE | TO_LIST, SHARED_WITH_ALL)?
-            .ok_or_else(|| refused(path, LEADS_ELSEWHERE))
+    pub fn delete_whole_at(path: &Path, last: Option<&OsStr>) -> io::Result<()> {
+        let opened = match Self::opened_where_it_says(path, DELETE | TO_LIST, SHARED_WITH_ALL) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
+        };
+        opened
+            .ok_or_else(|| refused(path, LEADS_ELSEWHERE))?
+            .delete_with_what_it_holds(last)
     }
 
     fn opened_where_it_says(path: &Path, access: u32, share: u32) -> io::Result<Option<Self>> {
@@ -330,7 +335,7 @@ impl Folder {
         folder.delete_with_what_it_holds(None)
     }
 
-    pub fn delete_with_what_it_holds(self, last: Option<&OsStr>) -> io::Result<()> {
+    fn delete_with_what_it_holds(self, last: Option<&OsStr>) -> io::Result<()> {
         let mut names = self.names()?;
         if let Some(last) = last
             && let Some(at) = names
@@ -352,6 +357,8 @@ impl Folder {
                 continue;
             };
             let path = current.folder.path.join(&name);
+            #[cfg(test)]
+            super::tests::about_to_delete(&path);
             let handle = current.folder.open(
                 &name,
                 &Opening {

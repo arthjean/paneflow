@@ -1603,7 +1603,8 @@ fn a_removal_deletes_nothing_behind_a_registry_swapped_for_a_link() {
     let outcome = worktree::snapshot_and_remove(&repo, &checkout).map(drop);
 
     assert_eq!(files_of(&namesake), ["kept"], "{outcome:?}");
-    assert_refused_on_windows(outcome, "leads to another folder");
+    let refused = outcome.unwrap_err();
+    assert!(refused.contains("leads to another folder"), "{refused}");
 }
 
 #[test]

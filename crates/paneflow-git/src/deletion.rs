@@ -1,31 +1,9 @@
 use std::{ffi::OsStr, io, path::Path};
 
-#[cfg(not(windows))]
-pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
-    let entries = match std::fs::read_dir(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        if Some(entry.file_name().as_os_str()) == last {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    std::fs::remove_dir_all(folder)
-}
+use paneflow_home::held::Folder;
 
-#[cfg(windows)]
 pub(crate) fn delete_folder(folder: &Path, last: Option<&OsStr>) -> io::Result<()> {
-    match paneflow_home::held::Folder::to_delete_at(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        opened => opened?.delete_with_what_it_holds(last),
-    }
+    Folder::delete_whole_at(folder, last)
 }
 
 #[cfg(test)]
@@ -60,7 +38,6 @@ mod tests {
         delete_folder(&folder, None).unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_folder_reached_through_a_link_is_not_deleted() {
         let dir = tempfile::tempdir().unwrap();
