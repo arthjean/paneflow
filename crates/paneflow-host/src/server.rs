@@ -32,6 +32,9 @@ use crate::protocol::{
 };
 use crate::runtime::RuntimeError;
 use paneflow_api::methods::host::PeerClassifyParams;
+use paneflow_api::methods::program_records::{
+    ProgramRecordsResult, ResumeRecordRow, ResumeRecordsResult,
+};
 use paneflow_api::{Decision, Principal, Refusal};
 use paneflow_peer::{Membership, PeerRead};
 
@@ -1068,6 +1071,31 @@ fn text_frame(text: &str, from: u64) -> (&str, Option<u64>) {
     }
 }
 
+fn may_read_variables(host: &SessionHost, caller: &Principal) -> bool {
+    match caller {
+        Principal::Window | Principal::Worker | Principal::External => true,
+        Principal::Pane { session, .. } => SessionId::parse(session)
+            .ok()
+            .and_then(|session| host.inspect(&session).ok())
+            .is_some_and(|summary| !summary.manifest.launch.sandbox),
+        Principal::Unverified { .. } => false,
+    }
+}
+
+fn withhold_variables(record: &mut ResumeRecordRow) {
+    record.env_withheld |= !std::mem::take(&mut record.env).is_empty();
+}
+
+fn withhold_listed_variables(listed: &mut Value) {
+    for record in listed["records"].as_array_mut().into_iter().flatten() {
+        if let Some(fields) = record.as_object_mut()
+            && fields.remove("env").is_some()
+        {
+            fields.insert("env_withheld".into(), Value::Bool(true));
+        }
+    }
+}
+
 fn dispatch(
     host: &SessionHost,
     caller: &Principal,
@@ -1137,9 +1165,15 @@ fn dispatch(
                 None | Some(Value::Null) => None,
                 Some(_) => Some(param_session(params)?),
             };
-            Ok(serde_json::json!({
-                "records": host.resume_records(session.as_ref())?,
-            }))
+            let mut records = host.resume_records(session.as_ref())?;
+            if !may_read_variables(host, caller) {
+                records.iter_mut().for_each(withhold_variables);
+            }
+            Ok(to_value(&ResumeRecordsResult { records }))
+        }
+        "session.program_records" => {
+            let records = host.program_records(&param_session(params)?)?;
+            Ok(to_value(&ProgramRecordsResult { records }))
         }
         "session.stop" => {
             let session = param_session(params)?;

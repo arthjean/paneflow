@@ -554,6 +554,9 @@ fn apply_frame(worker: &Arc<Worker>, frame: CoreFrame, following: bool) -> bool 
                 worker.publish(&projection);
             }
         }
+        CoreFrame::ProgramNews(value) => {
+            worker.lock_state().apply_program_news(&value);
+        }
         CoreFrame::SessionRemoved(session) => {
             worker.prompts.cancel_naming(&session);
             let removed = paneflow_config::schema::SessionId::parse(&session)

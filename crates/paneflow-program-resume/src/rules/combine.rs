@@ -192,6 +192,11 @@ fn merge_rule(builtin: &Value, change: &Map<String, Value>) -> Value {
             ("flags", Some(Value::Object(current)), Value::Object(flags)) => {
                 Value::Object(merge_flags(current, flags))
             }
+            ("env", Some(Value::Object(current)), Value::Object(variables)) => {
+                let mut merged = current.clone();
+                merged.extend(variables.clone());
+                Value::Object(merged)
+            }
             _ => value.clone(),
         };
         merged.insert(key.clone(), next);

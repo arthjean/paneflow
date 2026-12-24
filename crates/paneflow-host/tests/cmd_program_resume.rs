@@ -25,6 +25,8 @@ const TRUSTED_WORDS: [&str; 6] = [
     "naïve",
     "*",
 ];
+const KEPT_VARIABLE: &str = "FIXTURE_CONFIG_DIR";
+const KEPT_VALUE: &str = "C:\\config of naïve & co=1";
 const SPACED_FILE: &str = "two words.txt";
 
 fn trusting_rules(work: &Path) -> String {
@@ -36,7 +38,7 @@ fn trusting_rules(work: &Path) -> String {
             "program_resume": {
                 "accept_elevated": true,
                 "rules": {
-                    "argv-dump": { "command": command },
+                    "argv-dump": { "command": command, "env": {KEPT_VARIABLE: "keep", "ABSENT": "keep"} },
                     "again": { "command": [FIXTURE_NAME, "argv-dump", "again"] },
                     "missing": { "command": ["paneflow-missing-program", "x"] }
                 }
@@ -315,6 +317,7 @@ impl Bench {
                 cwd: Fact::Known(cwd.display().to_string()),
                 parents: Fact::Known(vec![ParentKind::Shell]),
                 parent_programs: Vec::new(),
+                variables: BTreeMap::from([(KEPT_VARIABLE.to_owned(), KEPT_VALUE.to_owned())]),
             },
             user,
         };
@@ -536,6 +539,11 @@ fn a_lost_cmd_pane_resumes_its_record_through_a_script_with_its_exact_argv() {
 
     let (dump, pid) = bench.dump();
     assert_exact_dump(&dump, &bench.trusted_argv());
+    assert_eq!(
+        std::fs::read_to_string(bench.work.join("kept.txt")).unwrap(),
+        KEPT_VALUE,
+        "the variable the rule keeps comes back"
+    );
     assert_cmd_ran_the_attempt_script(&bench, &session, pid, &attempt);
     let summary = bench.summary_until(
         &session,
@@ -708,14 +716,20 @@ fn resume_records_shows_each_verdict_with_its_rule_and_command() {
         "trusted",
         "rule",
         "command",
-        "reported_command",
         "untrusted_reason",
         "source",
     ] {
         assert!(shown.get(field).is_some(), "{field} is missing: {shown}");
     }
     assert_eq!(shown["record"], serde_json::json!(trusted_record));
-    assert_eq!(shown["owner"], 4_000_000);
+    assert_eq!(
+        shown["owner"],
+        serde_json::json!({"pid": 4_000_000, "name": format!("{FIXTURE_NAME}.exe")})
+    );
+    assert_eq!(
+        shown["env"],
+        serde_json::json!([format!("{KEPT_VARIABLE}={KEPT_VALUE}")])
+    );
     assert_eq!(shown["program"], FIXTURE_NAME);
     assert!(
         shown["program_path"]
@@ -729,7 +743,7 @@ fn resume_records_shows_each_verdict_with_its_rule_and_command() {
     assert_eq!(shown["trusted"], true);
     assert_eq!(shown["rule"], "argv-dump");
     assert_eq!(shown["command"], serde_json::json!(argv));
-    assert_eq!(shown["reported_command"], serde_json::json!(argv));
+    assert!(shown.get("reported_command").is_none(), "{shown}");
     assert_eq!(shown["untrusted_reason"], serde_json::Value::Null);
     assert_eq!(shown["source"], "report");
 
@@ -747,6 +761,7 @@ fn resume_records_shows_each_verdict_with_its_rule_and_command() {
         serde_json::json!(["paneflow-missing-program", "x"])
     );
     assert_eq!(refused["untrusted_reason"], "program_not_found");
+    assert!(refused.get("env").is_none(), "{refused}");
     assert_eq!(refused["program_path"], serde_json::Value::Null);
 
     let only = bench

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::path::DEFAULT_PATHEXT;
@@ -50,6 +52,8 @@ pub struct OwnerFacts {
     pub parents: Fact<Vec<ParentKind>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent_programs: Vec<Fact<ParentProgram>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +73,13 @@ impl ParentProgram {
 }
 
 impl OwnerFacts {
+    pub fn variable(&self, name: &str, style: PathStyle) -> Option<&str> {
+        self.variables
+            .iter()
+            .find(|(held, _)| style.same_variable(held, name))
+            .map(|(_, value)| value.as_str())
+    }
+
     pub fn parent_program(&self, index: usize) -> Option<&ParentProgram> {
         self.parent_programs.get(index).and_then(Fact::known)
     }

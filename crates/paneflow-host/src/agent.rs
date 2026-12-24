@@ -213,6 +213,8 @@ pub struct AgentSnapshotEntry {
     pub host_protocol_version: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_build_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_feed: Option<Box<crate::host::ProgramFeed>>,
 }
 
 pub struct AgentSubscription {
@@ -258,7 +260,7 @@ struct AgentSubscriber {
 fn is_manifest_change(frame: &Value) -> bool {
     matches!(
         frame.get("type").and_then(Value::as_str),
-        Some("session" | "session_removed")
+        Some("session" | "session_removed" | crate::host::PROGRAM_NEWS_FRAME)
     )
 }
 

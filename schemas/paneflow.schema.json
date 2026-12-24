@@ -754,6 +754,27 @@
                       },
                       "run": {
                         "description": "With detect: true, the command to run instead of the one seen."
+                      },
+                      "env": {
+                        "description": "Environment variables a restart sets again, with the values the program started with. keep restores one; drop or false leaves it out, such as one a built-in rule keeps. false in place of the object keeps none. Applies to programs that report themselves, never to detected ones. Names starting with PANEFLOW_ are refused.",
+                        "oneOf": [
+                          {
+                            "const": false
+                          },
+                          {
+                            "type": "object",
+                            "propertyNames": {
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                            },
+                            "additionalProperties": {
+                              "enum": [
+                                "keep",
+                                "drop",
+                                false
+                              ]
+                            }
+                          }
+                        ]
                       }
                     }
                   }

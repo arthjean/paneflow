@@ -22,6 +22,7 @@ use crate::activity::{
     AgentDecision, AgentSummary, apply_event, declared as declared_agent, reconcile_adopted,
 };
 use crate::notifications::{ActivityLog, Notice, Notification, notification_for};
+use crate::program_feeds::ProgramFeeds;
 use crate::protocol::restart_recommendation;
 use crate::usage::ledger::{LedgerAccount, TurnInput, TurnSignal};
 
@@ -155,7 +156,7 @@ pub struct StateEvent {
 }
 
 impl StateEvent {
-    fn new(session: &SessionId, data: EventData) -> Self {
+    pub(crate) fn new(session: &SessionId, data: EventData) -> Self {
         Self {
             session: session.clone(),
             data,
@@ -254,7 +255,11 @@ pub fn newest_of_each_kind(events: Vec<StateEvent>) -> Vec<StateEvent> {
     for event in events {
         if !matches!(
             event.data,
-            EventData::TerminalExited(_) | EventData::TerminalBell(_)
+            EventData::TerminalExited(_)
+                | EventData::TerminalBell(_)
+                | EventData::TerminalProgramRecordChanged(_)
+                | EventData::TerminalProgramRecordRemoved(_)
+                | EventData::TerminalProgramResumeChanged(_)
         ) {
             kept.retain(|held| held.kind() != event.kind() || held.session != event.session);
         }
@@ -710,6 +715,7 @@ pub struct WorkerState {
     turn_signals: Vec<TurnSignal>,
     events: Vec<StateEvent>,
     knows_the_running_sessions: bool,
+    program_feeds: ProgramFeeds,
 }
 
 impl WorkerState {
@@ -721,6 +727,7 @@ impl WorkerState {
             turn_signals: Vec::new(),
             events: Vec::new(),
             knows_the_running_sessions: false,
+            program_feeds: ProgramFeeds::default(),
         }
     }
 
@@ -870,6 +877,7 @@ impl WorkerState {
     }
 
     pub fn apply_core_snapshot(&mut self, entries: &[Value]) -> Vec<Projection> {
+        self.events.extend(self.program_feeds.catch_up(entries));
         self.apply_core_rows(entries, CoreRows::StreamStart)
     }
 
@@ -881,7 +889,12 @@ impl WorkerState {
         self.apply_core_rows(std::slice::from_ref(entry), CoreRows::Streamed)
     }
 
+    pub fn apply_program_news(&mut self, frame: &Value) {
+        self.events.extend(self.program_feeds.apply(frame));
+    }
+
     pub fn forget_core_session(&mut self, session: &SessionId) -> bool {
+        self.program_feeds.forget(session);
         self.push_turn_signal(session, TurnInput::Vanished, now_ms(), 0);
         self.sessions.remove(session).is_some()
     }

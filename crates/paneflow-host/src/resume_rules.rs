@@ -214,6 +214,7 @@ pub enum Decision {
         rule: String,
         command: Vec<String>,
         program_path: String,
+        variables: Vec<(String, String)>,
     },
     Untrusted {
         rule: Option<String>,
@@ -305,6 +306,7 @@ pub fn decide(
                         command.extend(config.launch_flags(&program));
                     }
                     Decision::Trusted {
+                        variables: restored_variables(config, &rule, record),
                         rule,
                         command,
                         program_path: check.program_path,
@@ -313,6 +315,61 @@ pub fn decide(
             }
         }
     }
+}
+
+fn restored_variables(config: &ResumeConfig, rule: &str, record: &Record) -> Vec<(String, String)> {
+    if record.source == RecordSource::Detected {
+        return Vec::new();
+    }
+    config
+        .rules
+        .rule(rule)
+        .into_iter()
+        .flat_map(rules::Rule::kept_variables)
+        .filter_map(|name| {
+            let value = record.facts.variable(name, PathStyle::host())?;
+            Some((name.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+const MAX_KEPT_VALUE_BYTES: usize = 4096;
+const MAX_KEPT_VARIABLES_BYTES: usize = 8192;
+
+pub fn variables_to_keep(
+    config: &ResumeConfig,
+    environment: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let style = PathStyle::host();
+    let mut kept = std::collections::BTreeMap::new();
+    let mut total = 0;
+    for name in config
+        .rules
+        .rules
+        .iter()
+        .flat_map(rules::Rule::kept_variables)
+    {
+        let Some(value) = environment.iter().find_map(|variable| {
+            let (held, value) = variable.split_once('=')?;
+            style.same_variable(held, name).then_some(value)
+        }) else {
+            continue;
+        };
+        if kept.contains_key(name) {
+            continue;
+        }
+        let size = name.len() + value.len();
+        let restorable = value.len() <= MAX_KEPT_VALUE_BYTES && !value.contains(['\0', '\u{FFFD}']);
+        if !restorable || total + size > MAX_KEPT_VARIABLES_BYTES {
+            log::warn!(
+                "paneflow-host: {name} is not kept for a restart: its value is too long or not text"
+            );
+            continue;
+        }
+        total += size;
+        kept.insert(name.to_owned(), value.to_owned());
+    }
+    kept
 }
 
 pub fn user_home() -> Option<String> {

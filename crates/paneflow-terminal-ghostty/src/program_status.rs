@@ -85,6 +85,7 @@ pub struct ProgramStatusRecord {
     report: ProgramStatusReport,
     updated: u64,
     updated_at_ms: u64,
+    generation: u64,
     owner: Owner,
 }
 
@@ -95,6 +96,10 @@ impl ProgramStatusRecord {
 
     pub fn updated_at_ms(&self) -> u64 {
         self.updated_at_ms
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn owner_pid(&self) -> Option<u32> {
@@ -120,20 +125,78 @@ pub fn unix_now_ms() -> u64 {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalCause {
+    Clear,
+    ChildExited,
+    Reset,
+    Prompt,
+    Foreground,
+    Evicted,
+}
+
+#[derive(Debug, Clone)]
+pub enum RecordChange {
+    Reported {
+        record: Box<ProgramStatusRecord>,
+        effective_app: String,
+    },
+    Removed {
+        ids: Vec<String>,
+        cause: RemovalCause,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct ProgramStatusRecords {
     records: Vec<ProgramStatusRecord>,
     clock: u64,
     last_updated_at_ms: u64,
+    last_generation: u64,
     turns: u64,
     finished: u64,
     errors: u64,
     capable: bool,
     reported: bool,
     dropped_departures: u64,
+    changes: Option<Vec<RecordChange>>,
+    emptied_by_the_last_report: bool,
 }
 
 impl ProgramStatusRecords {
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_default();
+    }
+
+    pub fn take_changes(&mut self) -> Vec<RecordChange> {
+        self.changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn remove_where(
+        &mut self,
+        cause: RemovalCause,
+        removed: impl Fn(&ProgramStatusRecord) -> bool,
+    ) {
+        self.emptied_by_the_last_report = false;
+        let mut ids = Vec::new();
+        self.records.retain(|record| {
+            let removed = removed(record);
+            if removed && self.changes.is_some() {
+                ids.push(record.report.id.clone());
+            }
+            !removed
+        });
+        if let Some(changes) = self.changes.as_mut()
+            && !ids.is_empty()
+        {
+            ids.sort_unstable();
+            changes.push(RecordChange::Removed { ids, cause });
+        }
+    }
+
     pub fn drop_departure(&mut self) {
         self.dropped_departures = self.dropped_departures.wrapping_add(1);
     }
@@ -149,6 +212,7 @@ impl ProgramStatusRecords {
     pub fn apply_at(&mut self, report: ProgramStatusReport, now_ms: u64) {
         self.reported = true;
         self.capable = true;
+        self.emptied_by_the_last_report = false;
         match report.state {
             ProgramStatusState::Done => self.finished = self.finished.wrapping_add(1),
             ProgramStatusState::Error => self.errors = self.errors.wrapping_add(1),
@@ -197,45 +261,80 @@ impl ProgramStatusRecords {
         }
         self.clock = self.clock.wrapping_add(1);
         self.last_updated_at_ms = self.last_updated_at_ms.max(now_ms);
+        let generation = match self
+            .records
+            .iter()
+            .find(|record| record.report.id == report.id)
+        {
+            Some(record) => record.generation,
+            None => self.next_generation(),
+        };
         let stamped = ProgramStatusRecord {
             report,
             updated: self.clock,
             updated_at_ms: self.last_updated_at_ms,
+            generation,
             owner: Owner::Unstamped,
         };
+        let id = stamped.report.id.clone();
         if let Some(record) = self
             .records
             .iter_mut()
-            .find(|record| record.report.id == stamped.report.id)
+            .find(|record| record.report.id == id)
         {
             *record = stamped;
+        } else {
+            if self.records.len() >= MAX_PROGRAM_STATUS_RECORDS
+                && let Some(stalest) = self.records.iter().map(|record| record.updated).min()
+            {
+                self.remove_where(RemovalCause::Evicted, |record| record.updated == stalest);
+            }
+            self.records.push(stamped);
+        }
+        self.note_report(&id);
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.last_generation = if self.last_generation == 0 {
+            self.last_updated_at_ms.saturating_mul(1000)
+        } else {
+            self.last_generation.saturating_add(1)
+        };
+        self.last_generation
+    }
+
+    fn note_report(&mut self, id: &str) {
+        if self.changes.is_none() {
             return;
         }
-        if self.records.len() >= MAX_PROGRAM_STATUS_RECORDS
-            && let Some(stalest) = self
-                .records
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, record)| record.updated)
-                .map(|(index, _)| index)
-        {
-            self.records.swap_remove(stalest);
+        let Some(record) = self.records.iter().find(|record| record.report.id == id) else {
+            return;
+        };
+        let effective_app = self.effective_app(record);
+        let record = Box::new(record.clone());
+        if let Some(changes) = self.changes.as_mut() {
+            changes.push(RecordChange::Reported {
+                record,
+                effective_app,
+            });
         }
-        self.records.push(stamped);
     }
 
     pub fn prompt_started(&mut self) {
-        self.release_in_progress();
+        self.remove_where(RemovalCause::Prompt, ProgramStatusRecord::is_in_progress);
         self.capable = false;
     }
 
-    pub fn release_in_progress(&mut self) {
-        self.records.retain(|record| !record.is_in_progress());
+    pub fn child_exited(&mut self) {
+        self.remove_where(
+            RemovalCause::ChildExited,
+            ProgramStatusRecord::is_in_progress,
+        );
     }
 
     pub fn release_in_progress_not_owned_by(&mut self, foreground_pid: u32) {
-        self.records.retain(|record| {
-            !record.is_in_progress() || record.owner_pid() == Some(foreground_pid)
+        self.remove_where(RemovalCause::Foreground, |record| {
+            record.is_in_progress() && record.owner_pid() != Some(foreground_pid)
         });
     }
 
@@ -251,6 +350,13 @@ impl ProgramStatusRecords {
                 record.owner = Owner::Stamped(owner_pid);
             }
         }
+        for change in self.changes.iter_mut().flatten() {
+            if let RecordChange::Reported { record, .. } = change
+                && record.owner == Owner::Unstamped
+            {
+                record.owner = Owner::Stamped(owner_pid);
+            }
+        }
     }
 
     pub fn records(&self) -> impl Iterator<Item = &ProgramStatusRecord> {
@@ -258,11 +364,19 @@ impl ProgramStatusRecords {
     }
 
     pub fn clear(&mut self) {
-        self.records.clear();
+        let held_some = !self.records.is_empty();
+        self.remove_where(RemovalCause::Clear, |_| true);
+        self.emptied_by_the_last_report = held_some;
     }
 
     pub fn full_reset(&mut self) {
-        self.records.clear();
+        if self.emptied_by_the_last_report
+            && let Some(RecordChange::Removed { cause, .. }) =
+                self.changes.as_mut().and_then(|changes| changes.last_mut())
+        {
+            *cause = RemovalCause::Reset;
+        }
+        self.remove_where(RemovalCause::Reset, |_| true);
         self.reported = false;
     }
 
@@ -290,6 +404,14 @@ impl ProgramStatusRecords {
             report.app = self.inherited_app(&report.id).unwrap_or_default();
         }
         Some(report)
+    }
+
+    pub fn effective_app(&self, record: &ProgramStatusRecord) -> String {
+        if record.report.app.is_empty() {
+            self.inherited_app(&record.report.id).unwrap_or_default()
+        } else {
+            record.report.app.clone()
+        }
     }
 
     fn inherited_app(&self, id: &str) -> Option<String> {
@@ -328,8 +450,9 @@ impl ProgramStatusRecords {
             self.clear();
             return;
         }
-        self.records
-            .retain(|record| !is_within(&record.report.id, id));
+        self.remove_where(RemovalCause::Clear, |record| {
+            is_within(&record.report.id, id)
+        });
     }
 }
 
@@ -442,11 +565,104 @@ mod tests {
     }
 
     #[test]
+    fn every_change_of_a_record_is_told_in_order_with_its_cause() {
+        let mut records = ProgramStatusRecords::default();
+        records.apply(report("before", ProgramStatusState::Done));
+        assert!(records.take_changes().is_empty());
+        records.track_changes();
+        let mut parent = report("build", ProgramStatusState::Working);
+        parent.app = "make".into();
+        records.apply(parent);
+        records.apply(report("build/test", ProgramStatusState::Working));
+        records.apply(report("build/test", ProgramStatusState::Done));
+        records.stamp_owner(Some(7));
+        records.apply(report("build", ProgramStatusState::Clear));
+        records.apply(report("nothing", ProgramStatusState::Clear));
+        records.apply(report("x", ProgramStatusState::Working));
+        records.prompt_started();
+        records.apply(report("x", ProgramStatusState::Working));
+        records.release_in_progress_not_owned_by(9);
+        records.apply(report("x", ProgramStatusState::Blocked));
+        records.child_exited();
+        records.full_reset();
+        for index in 0..=MAX_PROGRAM_STATUS_RECORDS {
+            records.apply(report(&format!("{index:03}"), ProgramStatusState::Done));
+        }
+        let told: Vec<String> = records
+            .take_changes()
+            .into_iter()
+            .map(|change| match change {
+                RecordChange::Reported {
+                    record,
+                    effective_app,
+                } => format!(
+                    "{}={:?}:{effective_app}:{:?}",
+                    record.report().id,
+                    record.report().state,
+                    record.owner_pid()
+                ),
+                RecordChange::Removed { ids, cause } => format!("{cause:?} {}", ids.join(",")),
+            })
+            .collect();
+        assert_eq!(
+            told[..12],
+            [
+                "build=Working:make:Some(7)",
+                "build/test=Working:make:Some(7)",
+                "build/test=Done:make:Some(7)",
+                "Clear build,build/test",
+                "x=Working::None",
+                "Prompt x",
+                "x=Working::None",
+                "Foreground x",
+                "x=Blocked::None",
+                "ChildExited x",
+                "Reset before",
+                "000=Done::None",
+            ]
+        );
+        assert_eq!(told[told.len() - 2..], ["Evicted 000", "256=Done::None"]);
+        assert!(records.take_changes().is_empty());
+    }
+
+    #[test]
+    fn the_clear_report_a_reset_starts_with_is_told_as_the_reset() {
+        let causes = |steps: &[fn(&mut ProgramStatusRecords)]| {
+            let mut records = ProgramStatusRecords::default();
+            records.track_changes();
+            records.apply(report("x", ProgramStatusState::Working));
+            for step in steps {
+                step(&mut records);
+            }
+            records
+                .take_changes()
+                .into_iter()
+                .filter_map(|change| match change {
+                    RecordChange::Removed { cause, .. } => Some(cause),
+                    RecordChange::Reported { .. } => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let clear_all = |records: &mut ProgramStatusRecords| {
+            records.apply(report("", ProgramStatusState::Clear));
+        };
+        assert_eq!(
+            causes(&[clear_all, ProgramStatusRecords::full_reset]),
+            [RemovalCause::Reset]
+        );
+        assert_eq!(
+            causes(&[clear_all, clear_all, ProgramStatusRecords::full_reset]),
+            [RemovalCause::Clear],
+            "the program cleared its records before it reset the terminal"
+        );
+    }
+
+    #[test]
     fn a_finished_program_releases_working_and_blocked_but_keeps_idle_done_and_error() {
         let mut records = ProgramStatusRecords::default();
         every_state(&mut records);
 
-        records.release_in_progress();
+        records.child_exited();
 
         assert_eq!(ids(&records), ["c", "d", "e"]);
     }
@@ -738,5 +954,32 @@ mod tests {
             records.apply(with_app(report("", state), "claude"));
             assert_eq!(records.published().as_ref(), records.current(), "{state:?}");
         }
+    }
+
+    #[test]
+    fn a_status_keeps_its_generation_until_it_is_removed_and_a_later_one_never_reuses_it() {
+        let generations = |records: &ProgramStatusRecords| -> Vec<u64> {
+            records
+                .records()
+                .map(ProgramStatusRecord::generation)
+                .collect()
+        };
+        let mut records = ProgramStatusRecords::default();
+        records.apply_at(report("a", ProgramStatusState::Working), 1_000);
+        records.apply_at(report("b", ProgramStatusState::Working), 1_000);
+        let first = generations(&records);
+        assert!(first[0] < first[1], "{first:?}");
+        records.apply_at(report("a", ProgramStatusState::Done), 1_000);
+        assert_eq!(generations(&records), first);
+        records.apply_at(report("a", ProgramStatusState::Clear), 1_000);
+        records.apply_at(report("a", ProgramStatusState::Done), 1_000);
+        let again = *generations(&records).last().unwrap();
+        assert!(again > first[1]);
+        records.full_reset();
+        records.apply_at(report("a", ProgramStatusState::Done), 1_000);
+        assert!(generations(&records)[0] > again);
+        let mut next_program = ProgramStatusRecords::default();
+        next_program.apply_at(report("a", ProgramStatusState::Done), 1_001);
+        assert!(generations(&next_program)[0] > generations(&records)[0]);
     }
 }

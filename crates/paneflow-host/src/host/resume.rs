@@ -2,6 +2,10 @@ use std::sync::{Arc, Mutex};
 
 use std::path::PathBuf;
 
+use paneflow_api::methods::facts::ProcessRef;
+use paneflow_api::methods::program_records::{
+    ProgramResumeSummary, ResumeChangeReason, ResumeRecordRow, ResumeSource,
+};
 use paneflow_config::schema::{SessionGeneration, SessionId};
 use paneflow_program_resume::rules::{Fact, ParentKind, PathStyle, UntrustedReason, Verdict};
 use paneflow_program_resume::{
@@ -12,7 +16,7 @@ use paneflow_resume_handoff::{CwdSource as HandoffSource, Handoff};
 
 use super::{
     AttemptOutcome, Durability, HostError, PreparedResume, ResumeAttemptReport, ResumeCandidate,
-    ResumeRecordView, ResumeRefusal, ResumeRequest, SessionHost, SessionManifest, SessionSummary,
+    ResumeRefusal, ResumeRequest, SessionHost, SessionManifest, SessionSummary,
 };
 use crate::manifest::now_ms;
 use crate::persistence::WriteClass;
@@ -65,8 +69,16 @@ impl SessionHost {
         let admission = match &outcome {
             paneflow_program_resume::Outcome::Accepted(report) => {
                 program_resume::admit(report, &sequence.origin)
+                    .map(|admission| self.with_kept_variables(report.pid, admission))
             }
             _ => None,
+        };
+        let reason = match (&outcome, &admission) {
+            (paneflow_program_resume::Outcome::Accepted(report), Some(_)) => match report.action {
+                paneflow_program_resume::Action::Clear => ResumeChangeReason::Clear,
+                paneflow_program_resume::Action::Argv(_) => ResumeChangeReason::Report,
+            },
+            _ => ResumeChangeReason::Rejected,
         };
         let owner = program_resume::accepted_owner(&outcome, admission.as_ref());
         let lineage: Vec<u32> = admission
@@ -94,6 +106,7 @@ impl SessionHost {
                 );
                 if changed {
                     program_resume::fit_store_budget(&mut record.program_resume);
+                    self.resume_notices.because(&session, reason);
                     if let Some(owner) = owner {
                         settle_reported_attempt(attempt, owner.pid, &lineage);
                     }
@@ -214,13 +227,20 @@ impl SessionHost {
             home.as_deref(),
             admission.facts.pathext.as_deref(),
         );
-        let Verdict::Trusted { rule, .. } = verdict else {
-            log::debug!(
-                "paneflow-host: session {}: {program} matches no detect rule ({})",
-                target.session,
-                verdict.reason().map_or("no_rule", UntrustedReason::as_str)
-            );
-            return;
+        let (rule, extra_argument) = match verdict {
+            Verdict::Trusted { rule, .. } => (rule, false),
+            Verdict::Untrusted {
+                rule: Some(rule),
+                reason: UntrustedReason::ExtraArgument,
+            } => (rule, true),
+            verdict => {
+                log::debug!(
+                    "paneflow-host: session {}: {program} matches no detect rule ({})",
+                    target.session,
+                    verdict.reason().map_or("no_rule", UntrustedReason::as_str)
+                );
+                return;
+            }
         };
         let owner = ProcessStamp {
             pid: command.pid,
@@ -256,6 +276,13 @@ impl SessionHost {
                             .map(|held| held.id)
                     });
                 changed = match shimmed {
+                    _ if extra_argument => record.program_resume.detect_with_extra_argument(
+                        owner,
+                        program.clone(),
+                        rule.clone(),
+                        admission.clone(),
+                        now_ms(),
+                    ),
                     Some(id) => record
                         .program_resume
                         .hand_to_child(id, owner, admission.clone()),
@@ -268,6 +295,8 @@ impl SessionHost {
                 };
                 if changed {
                     program_resume::fit_store_budget(&mut record.program_resume);
+                    self.resume_notices
+                        .because(&target.session, ResumeChangeReason::Detected);
                 }
             },
         );
@@ -355,9 +384,13 @@ impl SessionHost {
         }
         let now = now_ms();
         self.commit(manifest, durability, None, WriteClass::Critical, |record| {
-            let _ = record
+            if record
                 .program_resume
-                .remove_exited(now, self.timings.resume_exit_grace);
+                .remove_exited(now, self.timings.resume_exit_grace)
+            {
+                self.resume_notices
+                    .because(&record.session, ResumeChangeReason::OwnerExited);
+            }
         });
     }
 
@@ -415,7 +448,13 @@ impl<'a> ShellView<'a> {
 
 pub(super) struct Judged {
     rule: Option<String>,
-    outcome: Result<(String, Vec<String>), ResumeRefusal>,
+    outcome: Result<Restart, ResumeRefusal>,
+}
+
+struct Restart {
+    program_path: String,
+    command: Vec<String>,
+    variables: Vec<(String, String)>,
 }
 
 pub(super) struct ResumePlan {
@@ -503,6 +542,16 @@ pub(super) fn close_unlaunched_attempt(
     report.outcome = AttemptOutcome::Failed;
     report.reason = Some(attempt_failure_reason(failure).to_owned());
     Some(attempt)
+}
+
+fn owner_name(record: &Record, program: &str) -> String {
+    record
+        .facts
+        .executable
+        .known()
+        .map(|executable| PathStyle::host().file_name(executable))
+        .and_then(crate::program_status::one_line)
+        .unwrap_or_else(|| program.to_owned())
 }
 
 pub(super) fn restart_cwd(prior: &SessionManifest) -> PathBuf {
@@ -615,7 +664,11 @@ impl SessionHost {
             .get(id)
             .ok_or(ResumeRefusal::UnknownRecord)?;
         let judged = self.judge_record(manifest, record, Some(delivery), live);
-        let (program_path, command) = judged.outcome?;
+        let Restart {
+            program_path,
+            command,
+            variables,
+        } = judged.outcome?;
         Ok(ResumePlan {
             rule: judged.rule,
             handoff: Handoff {
@@ -624,6 +677,7 @@ impl SessionHost {
                 cwd_source: handoff_source(record.cwd_source),
                 program_path: Some(program_path),
                 argv: command,
+                variables,
             },
             attempt,
             record: Some((id, record.revision)),
@@ -647,6 +701,16 @@ impl SessionHost {
         match self.record_gate(manifest, record, delivery, live) {
             Err(reason) => refused(reason),
             Ok(config) => {
+                if let Some(rule) = &record.extra_argument_for {
+                    return if config.rules.rule(rule).is_some() {
+                        Judged {
+                            rule: Some(rule.clone()),
+                            outcome: Err(ResumeRefusal::Untrusted(UntrustedReason::ExtraArgument)),
+                        }
+                    } else {
+                        refused(ResumeRefusal::Untrusted(UntrustedReason::NoRule))
+                    };
+                }
                 let home = crate::resume_rules::user_home();
                 let files = crate::resume_rules::HostFiles::for_record(record, self.helper_dir());
                 match crate::resume_rules::decide(&config, record, home.as_deref(), &files) {
@@ -668,9 +732,14 @@ impl SessionHost {
                         rule,
                         command,
                         program_path,
+                        variables,
                     } => Judged {
                         rule: Some(rule),
-                        outcome: Ok((program_path, command)),
+                        outcome: Ok(Restart {
+                            program_path,
+                            command,
+                            variables,
+                        }),
                     },
                     crate::resume_rules::Decision::Untrusted { rule, reason } => Judged {
                         rule,
@@ -707,7 +776,10 @@ impl SessionHost {
                         .program_resume
                         .records()
                         .iter()
-                        .filter(|other| other.source == RecordSource::Detected)
+                        .filter(|other| {
+                            other.source == RecordSource::Detected
+                                && other.extra_argument_for.is_none()
+                        })
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -782,60 +854,130 @@ impl SessionHost {
     pub fn resume_records(
         &self,
         session: Option<&SessionId>,
-    ) -> Result<Vec<ResumeRecordView>, HostError> {
-        let summaries = match session {
-            Some(session) => vec![self.inspect(session)?],
-            None => self.list(None),
-        };
-        let mut views = Vec::new();
-        for summary in summaries {
-            let manifest = &summary.manifest;
-            let live = summary.live || summary.pending_launch;
-            let view = ShellView {
-                shell: &manifest.launch.shell,
-                args: &crate::resume_launch::integration_args(
-                    &manifest.launch.shell,
-                    &manifest.launch.args,
-                ),
-                env: &manifest.launch.env,
+    ) -> Result<Vec<ResumeRecordRow>, HostError> {
+        let manifests: Vec<(SessionManifest, bool)> = {
+            let sessions = self.lock_sessions();
+            let held = |record: &super::SessionRecord| {
+                let manifest = record
+                    .manifest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                (manifest, record.is_live() || record.launch.is_some())
             };
-            let delivery = self.shell_delivery(&view, &manifest.session);
-            let chosen = manifest.program_resume.candidate().map(|record| record.id);
-            for record in manifest.program_resume.records() {
+            match session {
+                Some(session) => vec![
+                    sessions
+                        .get(session)
+                        .map(held)
+                        .ok_or_else(|| HostError::SessionNotFound(session.clone()))?,
+                ],
+                None => sessions.values().map(held).collect(),
+            }
+        };
+        Ok(manifests
+            .iter()
+            .flat_map(|(manifest, live)| self.resume_rows(manifest, *live))
+            .collect())
+    }
+
+    fn resume_rows(&self, manifest: &SessionManifest, live: bool) -> Vec<ResumeRecordRow> {
+        let view = ShellView {
+            shell: &manifest.launch.shell,
+            args: &crate::resume_launch::integration_args(
+                &manifest.launch.shell,
+                &manifest.launch.args,
+            ),
+            env: &manifest.launch.env,
+        };
+        let delivery = self.shell_delivery(&view, &manifest.session);
+        let chosen = manifest.program_resume.candidate().map(|record| record.id);
+        let mut records: Vec<&Record> = manifest.program_resume.records().iter().collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.revision));
+        records
+            .into_iter()
+            .map(|record| {
                 let judged = self.judge_record(manifest, record, delivery, live);
                 let program = record
                     .argv
                     .first()
                     .map(|program| crate::resume_rules::program_name(program))
                     .unwrap_or_default();
-                let (trusted, program_path, command, reason) = match judged.outcome {
-                    Ok((program_path, command)) => (true, Some(program_path), Some(command), None),
-                    Err(refusal) => (
-                        false,
+                let (restart, refusal) = match judged.outcome {
+                    Ok(restart) => (Some(restart), None),
+                    Err(refusal) => (None, Some(refusal.reason().to_owned())),
+                };
+                let trusted = restart.is_some();
+                let (program_path, command, variables) = match restart {
+                    Some(restart) => (
+                        Some(restart.program_path),
+                        Some(restart.command),
+                        restart.variables,
+                    ),
+                    None => (
                         None,
                         judged.rule.as_ref().map(|_| vec![program.clone()]),
-                        Some(refusal.reason().to_owned()),
+                        Vec::new(),
                     ),
                 };
-                views.push(ResumeRecordView {
-                    session: manifest.session.clone(),
-                    record: record.id,
-                    owner: record.owner.pid,
-                    program,
+                ResumeRecordRow {
+                    session: manifest.session.to_string(),
+                    summary: ProgramResumeSummary {
+                        record: record.id.get(),
+                        owner: ProcessRef {
+                            pid: record.owner.pid,
+                            name: owner_name(record, &program),
+                        },
+                        program,
+                        cwd: record.cwd.clone(),
+                        reported_at: record.accepted_at_ms,
+                        source: match record.source {
+                            RecordSource::Reported => ResumeSource::Report,
+                            RecordSource::Detected => ResumeSource::Detected,
+                        },
+                        chosen: chosen == Some(record.id),
+                        trusted,
+                        rule: judged.rule,
+                        untrusted_reason: refusal,
+                    },
                     program_path,
-                    cwd: record.cwd.clone(),
-                    reported_at: record.accepted_at_ms,
-                    chosen: chosen == Some(record.id),
-                    trusted,
-                    rule: judged.rule,
+                    reported_command: if command.as_ref() == Some(&record.argv) {
+                        Vec::new()
+                    } else {
+                        record.argv.clone()
+                    },
                     command,
-                    reported_command: record.argv.clone(),
-                    untrusted_reason: reason,
-                    source: record.source.as_str().to_owned(),
-                });
-            }
-        }
-        Ok(views)
+                    env: variables
+                        .into_iter()
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect(),
+                    env_withheld: false,
+                }
+            })
+            .collect()
+    }
+
+    fn with_kept_variables(
+        &self,
+        pid: u32,
+        mut admission: paneflow_program_resume::Admission,
+    ) -> paneflow_program_resume::Admission {
+        admission.facts.variables = self.kept_variables_of(ProcessStamp {
+            pid,
+            started_at: admission.started_at,
+        });
+        admission
+    }
+
+    pub(super) fn kept_variables_of(
+        &self,
+        owner: ProcessStamp,
+    ) -> std::collections::BTreeMap<String, String> {
+        let config = crate::resume_rules::ResumeConfig::load(&self.home);
+        crate::owner_facts::environment_variables(owner.pid)
+            .filter(|_| paneflow_peer::process_start_time(owner.pid) == Some(owner.started_at))
+            .map(|environment| crate::resume_rules::variables_to_keep(&config, &environment))
+            .unwrap_or_default()
     }
 
     pub(super) fn withdraw_untaken_handoff(&self, closed: &UntakenAttempt) {

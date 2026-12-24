@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,6 +10,7 @@ use paneflow_api::methods::events::{
 };
 
 pub const RING_CAPACITY: usize = 1024;
+const RECORD_EVENTS_KEPT_WHEN_FULL: usize = RING_CAPACITY / 2;
 
 pub const MAX_FOLLOWER_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 
@@ -20,6 +21,18 @@ pub struct Logged {
     pub workspace_id: Option<u64>,
     pub line: String,
     pub layouts: Layouts,
+    records_of: Option<String>,
+}
+
+fn session_told_about_records(event: &PublishedEvent) -> Option<String> {
+    matches!(
+        event.kind.as_str(),
+        "terminal.program_record_changed"
+            | "terminal.program_record_removed"
+            | "terminal.program_resume_changed"
+    )
+    .then(|| event.ids.session.clone())
+    .flatten()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,14 +90,15 @@ impl Filter {
     }
 
     pub fn matches(&self, logged: &Logged) -> bool {
-        let kind_matches = self.types.is_empty()
-            || self
-                .types
-                .iter()
-                .any(|pattern| pattern.matches(&logged.kind));
+        self.covers(&logged.kind, logged.workspace_id)
+    }
+
+    fn covers(&self, kind: &str, workspace_id: Option<u64>) -> bool {
+        let kind_matches =
+            self.types.is_empty() || self.types.iter().any(|pattern| pattern.matches(kind));
         let workspace_matches = self
             .workspace_id
-            .is_none_or(|workspace| logged.workspace_id == Some(workspace));
+            .is_none_or(|workspace| workspace_id == Some(workspace));
         kind_matches && workspace_matches
     }
 }
@@ -144,6 +158,9 @@ struct Follower {
 struct Inner {
     last_seq: u64,
     ring: VecDeque<Arc<Logged>>,
+    evicted_through: u64,
+    lost_records: HashMap<(String, Option<u64>), u64>,
+    record_events: HashMap<String, usize>,
     followers: Vec<Follower>,
     next_follower: u64,
     closed: bool,
@@ -225,11 +242,10 @@ impl EventLog {
         let replay = match since {
             None => Vec::new(),
             Some(since) => {
-                let first = inner
-                    .ring
-                    .front()
-                    .map_or(inner.last_seq.saturating_add(1), |logged| logged.seq);
-                if since > inner.last_seq || since.saturating_add(1) < first {
+                let lost = inner.lost_records.iter().any(|((kind, workspace), seq)| {
+                    *seq > since && filter.covers(kind, *workspace)
+                });
+                if since > inner.last_seq || since < inner.evicted_through || lost {
                     return Err(evicted());
                 }
                 inner
@@ -293,7 +309,54 @@ fn assert_declared(event: &PublishedEvent) {
     );
 }
 
+impl Inner {
+    fn make_room(&mut self) {
+        if self.ring.len() < RING_CAPACITY {
+            return;
+        }
+        let crowding = (self.record_events.values().sum::<usize>() > RECORD_EVENTS_KEPT_WHEN_FULL)
+            .then(|| self.record_events.iter().max_by_key(|(_, count)| **count))
+            .flatten()
+            .map(|(session, _)| session.clone());
+        let dropped = match crowding {
+            Some(session) => self.drop_the_oldest_record_event_of(&session),
+            None => {
+                let dropped = self.ring.pop_front();
+                if let Some(logged) = &dropped {
+                    self.evicted_through = logged.seq;
+                }
+                dropped
+            }
+        };
+        if let Some(session) = dropped
+            .as_ref()
+            .and_then(|logged| logged.records_of.as_ref())
+            && let Some(count) = self.record_events.get_mut(session)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.record_events.remove(session);
+            }
+        }
+    }
+
+    fn drop_the_oldest_record_event_of(&mut self, session: &str) -> Option<Arc<Logged>> {
+        let oldest = self
+            .ring
+            .iter()
+            .position(|logged| logged.records_of.as_deref() == Some(session))?;
+        let dropped = self.ring.remove(oldest)?;
+        let lost = self
+            .lost_records
+            .entry((dropped.kind.clone(), dropped.workspace_id))
+            .or_default();
+        *lost = dropped.seq.max(*lost);
+        Some(dropped)
+    }
+}
+
 fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
+    let records_of = session_told_about_records(&published);
     let PublishedEvent { kind, ids, data } = published;
     inner.last_seq += 1;
     let seq = inner.last_seq;
@@ -318,9 +381,11 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
         workspace_id,
         line,
         layouts: inner.layouts.current(),
+        records_of,
     });
-    if inner.ring.len() >= RING_CAPACITY {
-        inner.ring.pop_front();
+    inner.make_room();
+    if let Some(session) = &logged.records_of {
+        *inner.record_events.entry(session.clone()).or_default() += 1;
     }
     inner.ring.push_back(Arc::clone(&logged));
     let size = logged.line.len();
@@ -343,6 +408,7 @@ fn append_locked(inner: &mut Inner, published: PublishedEvent) -> u64 {
 mod tests {
     use super::*;
     use paneflow_api::methods::events::{ChangedRevision, NoData, TerminalBellRung, TerminalTitle};
+    use paneflow_api::methods::program_records::{ProgramRecordRemoved, RecordRemovalReason};
     use serde_json::{Value, json};
 
     fn session(id: &str) -> EventIds {
@@ -449,6 +515,109 @@ mod tests {
             .expect("the events after seq 10 are all still in the ring");
         assert_eq!(oldest_kept.replay.len(), RING_CAPACITY);
         assert_eq!(oldest_kept.replay[0].seq, 11);
+    }
+
+    fn record_event(id: &str) -> EventData {
+        EventData::TerminalProgramRecordRemoved(ProgramRecordRemoved {
+            ids: vec![id.to_string()],
+            reason: RecordRemovalReason::Clear,
+        })
+    }
+
+    fn reported(id: &str, state: &str) -> EventData {
+        EventData::TerminalProgramRecordChanged(Box::new(
+            serde_json::from_value(json!({
+                "id": id,
+                "reason": "report",
+                "record": {"id": id, "state": state, "updated_at_ms": 1, "generation": 1},
+            }))
+            .unwrap(),
+        ))
+    }
+
+    fn typed(kind: &str) -> Filter {
+        Filter::new(Some(&[kind.to_string()]), None).unwrap()
+    }
+
+    #[test]
+    fn a_dropped_event_is_a_loss_even_when_a_later_one_replaced_what_it_said() {
+        let log = EventLog::new("e", SharedLayouts::default());
+        let removed = log.append(session("noisy"), &record_event("build"));
+        log.append(session("noisy"), &reported("build", "done"));
+        for _ in 0..RING_CAPACITY * 2 {
+            log.append(session("noisy"), &reported("build", "working"));
+        }
+        for filter in [
+            Filter::default(),
+            typed("terminal.*"),
+            typed("terminal.program_record_removed"),
+        ] {
+            assert!(
+                log.follow(Some(0), Some("e"), filter.clone()).is_err(),
+                "{filter:?} would miss events without a word"
+            );
+        }
+        assert!(
+            log.follow(
+                Some(removed),
+                Some("e"),
+                typed("terminal.program_record_removed")
+            )
+            .is_ok(),
+            "that follower already had the one removal"
+        );
+        let oldest = log.lock().ring[0].seq;
+        let resumed = log
+            .follow(Some(oldest - 1), Some("e"), Filter::default())
+            .unwrap();
+        let seqs: Vec<u64> = resumed.replay.iter().map(|logged| logged.seq).collect();
+        assert_eq!(seqs, (oldest..=log.last_seq()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_pane_that_floods_the_log_only_drops_its_own_status_events() {
+        let log = EventLog::new("e", SharedLayouts::default());
+        log.append(session("quiet"), &record_event("mine"));
+        log.append(pane(7), &EventData::PaneCreated(NoData {}));
+        log.append(session("quiet"), &bell());
+        for turn in 0..RING_CAPACITY * 4 {
+            log.append(session("noisy"), &record_event(&format!("job{}", turn % 5)));
+        }
+        assert_eq!(log.ring_len(), RING_CAPACITY);
+        let kept: Vec<u64> = log.lock().ring.iter().map(|logged| logged.seq).collect();
+        assert_eq!(kept[..3], [1, 2, 3]);
+        for unharmed in ["pane.*", "terminal.bell"] {
+            let resumed = log.follow(Some(0), Some("e"), typed(unharmed)).unwrap();
+            assert_eq!(resumed.replay.len(), 1, "{unharmed}");
+        }
+    }
+
+    #[test]
+    fn records_lost_for_good_evict_only_the_followers_that_asked_for_them() {
+        let log = EventLog::new("e", SharedLayouts::default());
+        log.append(pane(7), &EventData::PaneCreated(NoData {}));
+        for turn in 0..RING_CAPACITY * 2 {
+            log.append(session("noisy"), &record_event(&format!("job{turn}")));
+        }
+        let records = Filter::new(Some(&["terminal.*".to_string()]), None).unwrap();
+        assert!(log.follow(Some(0), Some("e"), records.clone()).is_err());
+        assert!(
+            log.follow(Some(log.last_seq() - 1), Some("e"), records)
+                .is_ok()
+        );
+        let panes = Filter::new(Some(&["pane.*".to_string()]), None).unwrap();
+        assert_eq!(
+            log.follow(Some(0), Some("e"), panes).unwrap().replay.len(),
+            1
+        );
+        let elsewhere = Filter::new(None, Some(7)).unwrap();
+        assert_eq!(
+            log.follow(Some(0), Some("e"), elsewhere)
+                .unwrap()
+                .replay
+                .len(),
+            1
+        );
     }
 
     #[test]

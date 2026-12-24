@@ -394,6 +394,32 @@ fn a_grok_with_listed_flags_is_recorded_as_detected_and_removed_once_it_exits() 
 }
 
 #[test]
+fn a_grok_started_with_a_prompt_is_listed_as_refused_without_its_text_and_never_chosen() {
+    let bench = Bench::new();
+    let folder = bench.folder("prompted");
+    let session = bench.create_cmd(&folder);
+    bench.type_line(&session, "grok secret");
+    let (_, pid) = bench.started_grok(&folder);
+    bench.detected_until(&session, pid);
+    let listed = bench
+        .client()
+        .call(
+            "session.resume_records",
+            serde_json::json!({"session": session.as_str()}),
+        )
+        .unwrap();
+    let row = &listed["records"][0];
+    assert_eq!(row["source"], "detected", "{listed}");
+    assert_eq!(row["trusted"], false, "{listed}");
+    assert_eq!(row["untrusted_reason"], "extra_argument", "{listed}");
+    assert_eq!(row["rule"], "grok.detect", "{listed}");
+    assert_eq!(row["command"], serde_json::json!(["grok"]), "{listed}");
+    assert_eq!(row["chosen"], false, "{listed}");
+    assert!(!listed.to_string().contains("secret"), "{listed}");
+    kill_process(pid);
+}
+
+#[test]
 fn a_wrapped_grok_or_one_with_an_unlisted_argument_is_observed_and_never_recorded() {
     let bench = Bench::reading_panes_often();
     for (name, line) in [("npx", "npx grok"), ("unlisted", "grok --frobnicate")] {
@@ -428,8 +454,10 @@ fn a_reported_record_is_chosen_over_a_detected_grok_in_the_same_pane() {
         &session,
         &format!("{FIXTURE_NAME} resume-report report:nvim await"),
     );
-    let summary = bench.summary_until(&session, "the reported record joining it", |summary| {
-        summary.manifest.program_resume.records().len() == 2
+    let summary = bench.summary_until(&session, "the reported one in front chosen", |summary| {
+        let store = &summary.manifest.program_resume;
+        store.records().len() == 2
+            && store.candidate().map(|record| record.source) == Some(RecordSource::Reported)
     });
     let reported = summary
         .manifest

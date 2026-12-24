@@ -34,6 +34,7 @@ session_id_pattern = '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{
 [[resume.trust]]
 command = ["claude", "--resume", { match = "uuid" }]
 except = ["accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"]
+env = { CLAUDE_CONFIG_DIR = "keep" }
 
 [resume.trust.flags]
 "--model" = { values = 1 }

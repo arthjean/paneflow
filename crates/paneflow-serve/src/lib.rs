@@ -28,6 +28,7 @@ pub mod integrations;
 pub mod launcher;
 pub mod layout_authority;
 pub mod notifications;
+mod program_feeds;
 pub mod prompts;
 pub mod protocol;
 pub mod registry;

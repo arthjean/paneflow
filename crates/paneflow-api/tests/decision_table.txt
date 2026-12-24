@@ -400,6 +400,10 @@ session.resume_records host window allowed:instance allowed:instance none
 session.resume_records host pane allowed:instance allowed:instance none
 session.resume_records host external allowed:instance allowed:instance none
 session.resume_records host unverified refused:unverified_caller refused:unverified_caller none
+session.program_records host window allowed:instance allowed:instance none
+session.program_records host pane allowed:instance allowed:instance none
+session.program_records host external allowed:instance allowed:instance none
+session.program_records host unverified refused:unverified_caller refused:unverified_caller none
 session.resume_attempt host window refused:principal_refused refused:principal_refused none
 session.resume_attempt host pane allowed:instance allowed:instance none
 session.resume_attempt host external refused:principal_refused refused:principal_refused none

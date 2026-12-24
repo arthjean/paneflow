@@ -27,6 +27,7 @@ pub enum CoreFrame {
     Snapshot(Vec<Value>),
     Session(Box<Value>),
     SessionRemoved(String),
+    ProgramNews(Box<Value>),
     Event(Box<Value>),
     PlanLimits(Box<Value>),
     Disconnected(String),
@@ -218,6 +219,9 @@ fn forward(tx: &SyncSender<CoreFrame>, value: Value) -> Result<(), String> {
             send(tx, CoreFrame::PlanLimits(Box::new(value)))
         }
         Some("session") => send(tx, CoreFrame::Session(Box::new(value["entry"].clone()))),
+        Some(paneflow_host::host::PROGRAM_NEWS_FRAME) => {
+            send(tx, CoreFrame::ProgramNews(Box::new(value)))
+        }
         Some("session_removed") => match value["session"].as_str() {
             Some(session) => send(tx, CoreFrame::SessionRemoved(session.to_string())),
             None => Ok(()),

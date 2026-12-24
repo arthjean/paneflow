@@ -1,6 +1,14 @@
 use std::time::{Duration, Instant};
 
-use paneflow_terminal_ghostty::program_status::ProgramStatusRecord;
+use paneflow_api::methods::program_records::{
+    ProgramRecordChanged, ProgramRecordRemoved, ProgramStatusRecord, RecordChangeReason,
+    RecordNews, RecordRemovalReason,
+};
+use paneflow_terminal_ghostty::program_status::{
+    ProgramStatusRecord as HeldRecord, RecordChange, RemovalCause,
+};
+
+use crate::program_status::without_format_characters;
 
 pub use paneflow_api::methods::facts::{ForegroundProcess, PaneFacts, ProcessRef, ProgramRecord};
 
@@ -18,7 +26,7 @@ pub fn described(owner: &ProcessRef) -> ForegroundProcess {
     }
 }
 
-fn record_of(record: &ProgramStatusRecord) -> ProgramRecord {
+fn record_of(record: &HeldRecord) -> ProgramRecord {
     let declared = crate::program_status::declared_by(
         record.report(),
         crate::program_status::ReportCounts::default(),
@@ -36,9 +44,53 @@ fn record_of(record: &ProgramStatusRecord) -> ProgramRecord {
     }
 }
 
-pub fn records_of<'a>(
-    records: impl IntoIterator<Item = &'a ProgramStatusRecord>,
-) -> Vec<ProgramRecord> {
+pub(crate) fn news_of(change: RecordChange, owner: Option<&ProcessRef>) -> RecordNews {
+    match change {
+        RecordChange::Removed { ids, cause } => RecordNews::Removed(ProgramRecordRemoved {
+            ids,
+            reason: match cause {
+                RemovalCause::Clear => RecordRemovalReason::Clear,
+                RemovalCause::ChildExited => RecordRemovalReason::ChildExited,
+                RemovalCause::Reset => RecordRemovalReason::Reset,
+                RemovalCause::Prompt => RecordRemovalReason::Prompt,
+                RemovalCause::Foreground => RecordRemovalReason::Foreground,
+                RemovalCause::Evicted => RecordRemovalReason::Evicted,
+            },
+        }),
+        RecordChange::Reported {
+            record,
+            effective_app,
+        } => {
+            let shown = record_of(&record);
+            let owner = shown.owner_pid.map(|pid| ProcessRef {
+                pid,
+                name: owner
+                    .filter(|owner| owner.pid == pid)
+                    .map(|owner| crate::program_status::one_line(&owner.name).unwrap_or_default())
+                    .unwrap_or_default(),
+            });
+            RecordNews::Changed(Box::new(ProgramRecordChanged {
+                id: shown.id.clone(),
+                record: ProgramStatusRecord {
+                    id: shown.id,
+                    state: shown.state,
+                    kind: shown.kind,
+                    progress: shown.progress,
+                    app: shown.app,
+                    effective_app,
+                    title: without_format_characters(&shown.title),
+                    message: without_format_characters(&shown.message),
+                    updated_at_ms: shown.updated_at_ms,
+                    generation: record.generation(),
+                    owner,
+                },
+                reason: RecordChangeReason::Report,
+            }))
+        }
+    }
+}
+
+pub fn records_of<'a>(records: impl IntoIterator<Item = &'a HeldRecord>) -> Vec<ProgramRecord> {
     let mut records: Vec<ProgramRecord> = records.into_iter().map(record_of).collect();
     records.sort_by(|left, right| left.id.cmp(&right.id));
     records

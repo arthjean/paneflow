@@ -93,6 +93,7 @@ pub mod facts;
 pub mod host;
 pub mod hosts;
 pub mod layout;
+pub mod program_records;
 pub mod prompt;
 pub mod session;
 pub mod surface;
@@ -317,6 +318,7 @@ pub fn host_protocol_declarations() -> Vec<Descriptor> {
         Descriptor::of::<session::SessionPrepareResume>(),
         Descriptor::of::<session::SessionDiscardResume>(),
         Descriptor::of::<session::SessionResumeRecords>(),
+        Descriptor::of::<session::SessionProgramRecords>(),
         Descriptor::of::<session::SessionResumeAttempt>(),
         Descriptor::of::<session::SessionRemove>(),
         Descriptor::of::<session::SessionInput>(),

@@ -39,6 +39,7 @@ mod ownership_probes;
 mod pane_authorization;
 #[path = "../../paneflow-host/tests/pane_facts.rs"]
 mod pane_facts;
+mod program_events;
 #[path = "../../paneflow-host/tests/program_resume.rs"]
 mod program_resume;
 #[path = "../../paneflow-host/tests/program_resume_launch.rs"]

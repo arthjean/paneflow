@@ -205,24 +205,6 @@ impl ResumeRefusal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResumeRecordView {
-    pub session: SessionId,
-    pub record: paneflow_program_resume::RecordId,
-    pub owner: u32,
-    pub program: String,
-    pub program_path: Option<String>,
-    pub cwd: String,
-    pub reported_at: u64,
-    pub chosen: bool,
-    pub trusted: bool,
-    pub rule: Option<String>,
-    pub command: Option<Vec<String>>,
-    pub reported_command: Vec<String>,
-    pub untrusted_reason: Option<String>,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeCandidate {
     pub record: paneflow_program_resume::RecordId,
     pub argv: Vec<String>,

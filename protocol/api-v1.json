@@ -4656,6 +4656,75 @@
         },
         {
           "data": {
+            "id": "build/test",
+            "reason": "report",
+            "record": {
+              "effective_app": "cargo",
+              "generation": 1763600000000000,
+              "id": "build/test",
+              "msg": "12 of 30",
+              "owner": {
+                "name": "cargo",
+                "pid": 4242
+              },
+              "progress": 40,
+              "state": "working",
+              "title": "Tests",
+              "updated_at_ms": 1763600000000
+            }
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.program_record_changed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "ids": [
+              "build",
+              "build/test"
+            ],
+            "reason": "prompt"
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.program_record_removed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
+            "reason": "report",
+            "records": [
+              {
+                "chosen": true,
+                "cwd": "/home/me/project",
+                "owner": {
+                  "name": "claude",
+                  "pid": 4242
+                },
+                "program": "claude",
+                "record": 3,
+                "reported_at": 1763600000000,
+                "rule": "claude-code",
+                "source": "report",
+                "trusted": true,
+                "untrusted_reason": null
+              }
+            ]
+          },
+          "seq": 42,
+          "session": "0190e4d2-7b2a-7c3d-8e4f-a1b2c3d4e5f6",
+          "surface_id": 7,
+          "ts": 1763600000000,
+          "type": "terminal.program_resume_changed",
+          "workspace_id": 1
+        },
+        {
+          "data": {
             "previous": "busy",
             "state": "attention",
             "tool": "claude"
@@ -5610,6 +5679,202 @@
             ],
             "type": "object"
           },
+          "ProgramRecordChanged": {
+            "properties": {
+              "id": {
+                "description": "The id of the status, empty for the program's root status",
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/RecordChangeReason"
+              },
+              "record": {
+                "$ref": "#/$defs/ProgramStatusRecord"
+              }
+            },
+            "required": [
+              "id",
+              "record",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "ProgramRecordRemoved": {
+            "properties": {
+              "ids": {
+                "description": "The removed ids, sorted, never none; empty text is the root status",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "$ref": "#/$defs/RecordRemovalReason"
+              }
+            },
+            "required": [
+              "ids",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "ProgramResumeChanged": {
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/ResumeChangeReason"
+              },
+              "records": {
+                "description": "The whole list, newest first: replace the one you hold. Commands and variables are left out, since they can hold secrets; session.resume_records lists them",
+                "items": {
+                  "$ref": "#/$defs/ProgramResumeSummary"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "records",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "ProgramResumeSummary": {
+            "properties": {
+              "chosen": {
+                "description": "Whether a restart would use this record; true for one at most. It is the program in front, or the one that was when the terminal ended; with none in front, the newest report",
+                "type": "boolean"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "owner": {
+                "$ref": "#/$defs/ProcessRef",
+                "description": "The process the record restarts"
+              },
+              "program": {
+                "description": "The program's name, without its folder",
+                "type": "string"
+              },
+              "record": {
+                "description": "The record's number in its session",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reported_at": {
+                "description": "When the server recorded it, in Unix milliseconds",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rule": {
+                "description": "The rule that decided",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "$ref": "#/$defs/ResumeSource",
+                "description": "report when the program reported itself, detected when a rule with detect found it running"
+              },
+              "trusted": {
+                "description": "Whether a rule lets it restart without asking",
+                "type": "boolean"
+              },
+              "untrusted_reason": {
+                "description": "Why it is not trusted, such as no_rule, wrapped, extra_argument, program_not_found or program_in_dir; treat a reason you do not know as not trusted",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "record",
+              "owner",
+              "program",
+              "cwd",
+              "reported_at",
+              "source",
+              "chosen",
+              "trusted",
+              "rule",
+              "untrusted_reason"
+            ],
+            "type": "object"
+          },
+          "ProgramStatusRecord": {
+            "properties": {
+              "app": {
+                "description": "The app this status named itself; absent when it named none",
+                "type": "string"
+              },
+              "effective_app": {
+                "description": "Its own app, or the app of its nearest ancestor that names one",
+                "type": "string"
+              },
+              "generation": {
+                "description": "Stays the same while the program reports this id again. A higher number is a new status: the one you knew under this id was removed first, even if no event said so",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The id the program gave this status, as a path such as build/test; absent for its root status",
+                "type": "string"
+              },
+              "kind": {
+                "description": "What a blocked program waits for: permission, question or auth",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": "string"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The foreground process when the report arrived; absent when unknown"
+              },
+              "progress": {
+                "description": "Percent done, while working or blocked",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "idle, working, done, blocked or error",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "updated_at_ms": {
+                "description": "When the server received the report, by its own clock",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "updated_at_ms",
+              "generation"
+            ],
+            "type": "object"
+          },
           "ProjectionFrame": {
             "properties": {
               "activity_source": {
@@ -5782,6 +6047,37 @@
             ],
             "type": "string"
           },
+          "RecordChangeReason": {
+            "enum": [
+              "report"
+            ],
+            "type": "string"
+          },
+          "RecordRemovalReason": {
+            "description": "clear: the program cleared the id or one of its ancestors. child_exited: the terminal's program ended, which drops working and blocked statuses. reset: the terminal was reset, or runs a new program. prompt: the shell shows its prompt again, which drops working and blocked statuses. foreground: another process took the foreground, which drops working and blocked statuses it does not own. evicted: a new id arrived while the terminal held as many statuses as it may, and this one had gone the longest without a report. A server that no longer remembers the reason, after hundreds of later removals, says clear.",
+            "enum": [
+              "clear",
+              "child_exited",
+              "reset",
+              "prompt",
+              "foreground",
+              "evicted"
+            ],
+            "type": "string"
+          },
+          "ResumeChangeReason": {
+            "description": "report: a program reported, or a restart used a record. clear: a program or the user removed a record. rejected: a report failed its checks and took its record away. owner_exited: a record's program ended. rules_changed: other resume rules apply. detected: a rule with detect found a program. foreground: another program came to the front, and a restart would now use another record.",
+            "enum": [
+              "report",
+              "clear",
+              "rejected",
+              "owner_exited",
+              "rules_changed",
+              "detected",
+              "foreground"
+            ],
+            "type": "string"
+          },
           "ResumeRecord": {
             "properties": {
               "cwd": {
@@ -5804,6 +6100,13 @@
               "id"
             ],
             "type": "object"
+          },
+          "ResumeSource": {
+            "enum": [
+              "report",
+              "detected"
+            ],
+            "type": "string"
           },
           "Severity": {
             "enum": [
@@ -7664,6 +7967,165 @@
               "type",
               "data",
               "surface_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ProgramRecordChanged"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.program_record_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ProgramRecordRemoved"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.program_record_removed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ProgramResumeChanged"
+              },
+              "seq": {
+                "description": "Position in the worker's log: consecutive from 1 for a worker start",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "The terminal session id the host assigned",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "surface_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ts": {
+                "description": "Milliseconds since the Unix epoch when the worker appended it",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "terminal.program_resume_changed"
+              },
+              "workspace_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "ts",
+              "type",
+              "data",
+              "session"
             ],
             "type": "object"
           },

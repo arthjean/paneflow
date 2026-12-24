@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -208,6 +208,8 @@ pub struct Record {
     pub user: Fact<String>,
     #[serde(default, skip_serializing_if = "RecordSource::is_reported")]
     pub source: RecordSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_argument_for: Option<String>,
 }
 
 impl RecordSource {
@@ -260,6 +262,10 @@ pub struct RecordStore {
     records: Vec<Record>,
     next_id: u64,
     next_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    front: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    died_in_front: Option<u32>,
     #[serde(skip)]
     replay: ReplayGuard,
 }
@@ -272,6 +278,10 @@ struct SavedStore {
     next_id: u64,
     #[serde(default)]
     next_revision: u64,
+    #[serde(default)]
+    front: Option<u32>,
+    #[serde(default)]
+    died_in_front: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -313,6 +323,8 @@ impl From<SavedStore> for RecordStore {
             records,
             next_id,
             next_revision,
+            front: saved.front,
+            died_in_front: saved.died_in_front,
             replay: ReplayGuard::default(),
         }
     }
@@ -412,17 +424,60 @@ impl RecordStore {
             .min()
     }
 
+    pub fn note_front(&mut self, pid: Option<u32>, runs: impl Fn(ProcessStamp) -> bool) {
+        if self.front == pid {
+            return;
+        }
+        if self.records.iter().any(|record| {
+            Some(record.owner.pid) == self.front
+                && (record.exited_at_ms.is_some() || !runs(record.owner))
+        }) {
+            self.died_in_front = self.front;
+        }
+        self.front = pid;
+    }
+
     pub fn candidate(&self) -> Option<&Record> {
-        self.records
-            .iter()
+        let eligible = || {
+            self.records
+                .iter()
+                .filter(|record| record.extra_argument_for.is_none())
+        };
+        eligible()
             .filter(|record| {
-                !self.records.iter().any(|other| {
+                !eligible().any(|other| {
                     other.id != record.id
                         && other.source == record.source
                         && record.descends_from(other)
                 })
             })
-            .max_by_key(|record| (record.source == RecordSource::Reported, record.revision))
+            .max_by_key(|record| {
+                (
+                    self.belongs_to(record, self.front),
+                    self.belongs_to(record, self.died_in_front),
+                    record.source == RecordSource::Reported,
+                    self.runs(record, self.front),
+                    record.revision,
+                )
+            })
+    }
+
+    fn runs(&self, record: &Record, pid: Option<u32>) -> bool {
+        pid.is_some_and(|pid| {
+            record.owner.pid == pid
+                || self
+                    .records
+                    .iter()
+                    .any(|other| other.owner.pid == pid && other.descends_from(record))
+        })
+    }
+
+    fn belongs_to(&self, record: &Record, pid: Option<u32>) -> bool {
+        self.runs(record, pid)
+            || record
+                .ancestors
+                .iter()
+                .any(|ancestor| Some(ancestor.pid) == pid)
     }
 
     #[must_use]
@@ -433,6 +488,29 @@ impl RecordStore {
         admission: Admission,
         now_ms: u64,
     ) -> bool {
+        self.detect_as(owner, argv, None, admission, now_ms)
+    }
+
+    #[must_use]
+    pub fn detect_with_extra_argument(
+        &mut self,
+        owner: ProcessStamp,
+        program: String,
+        rule: String,
+        admission: Admission,
+        now_ms: u64,
+    ) -> bool {
+        self.detect_as(owner, vec![program], Some(rule), admission, now_ms)
+    }
+
+    fn detect_as(
+        &mut self,
+        owner: ProcessStamp,
+        argv: Vec<String>,
+        extra_argument_for: Option<String>,
+        admission: Admission,
+        now_ms: u64,
+    ) -> bool {
         if argv.is_empty() || admission.started_at != owner.started_at {
             return false;
         }
@@ -440,13 +518,18 @@ impl RecordStore {
             record.owner == owner
                 && (record.source == RecordSource::Reported
                     || record.attempt.is_some()
-                    || (record.argv == argv && record.cwd == admission.fallback_cwd.path))
+                    || (record.argv == argv
+                        && record.extra_argument_for == extra_argument_for
+                        && record.cwd == admission.fallback_cwd.path))
         }) {
             return false;
         }
         self.records.retain(|record| record.owner != owner);
         let cwd = admission.fallback_cwd.clone();
         self.push(owner, argv, cwd, admission, RecordSource::Detected, now_ms);
+        if let Some(record) = self.records.last_mut() {
+            record.extra_argument_for = extra_argument_for;
+        }
         true
     }
 
@@ -480,6 +563,20 @@ impl RecordStore {
 
     pub fn resume_input(&self) -> Option<ResumeInput> {
         self.candidate().map(Record::resume_input)
+    }
+
+    pub fn forget_variables(&mut self) {
+        for record in &mut self.records {
+            record.facts.variables.clear();
+        }
+    }
+
+    pub fn add_variables(&mut self, id: RecordId, variables: BTreeMap<String, String>) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            for (name, value) in variables {
+                record.facts.variables.entry(name).or_insert(value);
+            }
+        }
     }
 
     #[must_use]
@@ -535,7 +632,10 @@ impl RecordStore {
             .ok_or(AttemptError::UnknownAttempt)?;
         record.owner = owner;
         record.ancestors = ancestors;
-        record.facts = facts;
+        record.facts = OwnerFacts {
+            variables: std::mem::take(&mut record.facts.variables),
+            ..facts
+        };
         record.user = user;
         record.first_process = false;
         record.handed_off = true;
@@ -698,6 +798,7 @@ impl RecordStore {
             facts: admission.facts,
             user: admission.user,
             source,
+            extra_argument_for: None,
         });
     }
 
@@ -1246,6 +1347,7 @@ mod tests {
             cwd: Fact::Known("/home/user".into()),
             parents: Fact::Known(vec![ParentKind::Paneflow, ParentKind::Shell]),
             parent_programs: Vec::new(),
+            variables: BTreeMap::new(),
         };
         admitted.user = Fact::Known("1000".into());
         assert!(store.apply(
@@ -1787,6 +1889,45 @@ mod tests {
     }
 
     #[test]
+    fn the_program_in_front_is_chosen_before_a_newer_one_and_one_with_an_extra_argument_never() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 100, &["first"]));
+        assert!(detect(&mut store, 200, &["second"]));
+        assert!(store.detect_with_extra_argument(
+            stamp(300),
+            "grok".into(),
+            "grok".into(),
+            admission(stamp(300).started_at, vec![]),
+            NOW_MS,
+        ));
+        let chosen = |front| {
+            let mut store = store.clone();
+            store.note_front(front, |_| true);
+            store.candidate().map(|record| record.owner.pid)
+        };
+        assert_eq!(chosen(None), Some(200));
+        assert_eq!(chosen(Some(100)), Some(100));
+        assert_eq!(chosen(Some(300)), Some(200));
+        assert_eq!(store.records()[2].argv, ["grok"]);
+        assert!(!store.clone().detect_with_extra_argument(
+            stamp(300),
+            "grok".into(),
+            "grok".into(),
+            admission(stamp(300).started_at, vec![]),
+            NOW_MS,
+        ));
+        assert!(store.discard_all());
+        assert!(store.detect_with_extra_argument(
+            stamp(300),
+            "grok".into(),
+            "grok".into(),
+            admission(stamp(300).started_at, vec![]),
+            NOW_MS,
+        ));
+        assert!(store.candidate().is_none());
+    }
+
+    #[test]
     fn a_detected_program_is_stored_as_detected_with_its_owner_directory() {
         let mut store = RecordStore::new();
         assert!(detect(&mut store, 4242, &["grok", "--model", "x"]));
@@ -1824,6 +1965,46 @@ mod tests {
         assert_eq!(chosen.source, RecordSource::Reported);
         assert_eq!(chosen.argv, ["nvim"]);
         assert_eq!(store.resume_input().unwrap().source, RecordSource::Reported);
+    }
+
+    #[test]
+    fn a_detected_program_in_front_is_chosen_over_a_reported_one_behind_it() {
+        let mut store = RecordStore::new();
+        assert!(detect(&mut store, 4242, &["grok"]));
+        assert!(accept(&mut store, argv_report(5151, &["nvim"]), vec![]));
+        store.note_front(Some(4242), |_| true);
+        assert_eq!(store.candidate().unwrap().argv, ["grok"]);
+        assert!(accept(
+            &mut store,
+            argv_report(4300, &["grok", "--resume"]),
+            vec![stamp(4242)]
+        ));
+        assert_eq!(
+            store.candidate().unwrap().argv,
+            ["grok", "--resume"],
+            "what the program in front reported of itself is more exact than its detection"
+        );
+    }
+
+    #[test]
+    fn a_program_that_died_in_front_stays_chosen_until_another_one_takes_the_front() {
+        let mut store = RecordStore::new();
+        assert!(accept(&mut store, argv_report(100, &["first"]), vec![]));
+        assert!(accept(&mut store, argv_report(200, &["second"]), vec![]));
+        let chosen = |store: &RecordStore| store.candidate().map(|record| record.owner.pid);
+        store.note_front(Some(100), |_| true);
+        assert_eq!(chosen(&store), Some(100));
+        store.note_front(None, |_| false);
+        assert_eq!(chosen(&store), Some(100));
+        let json = serde_json::to_value(&store).unwrap();
+        let back: RecordStore = serde_json::from_value(json).unwrap();
+        assert_eq!(chosen(&back), Some(100), "a new host makes the same choice");
+        store.note_front(Some(200), |_| true);
+        assert_eq!(chosen(&store), Some(200));
+        store.note_front(None, |_| true);
+        assert!(store.owner_exited(stamp(100), NOW_MS));
+        assert!(store.remove_exited(NOW_MS + 10_000, Duration::from_secs(2)));
+        assert_eq!(chosen(&store), Some(200));
     }
 
     #[test]

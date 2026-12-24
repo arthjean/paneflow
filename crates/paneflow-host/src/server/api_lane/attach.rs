@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use paneflow_api::methods::events::{
     AttachedEvent, Event, SURFACE_TYPES_CHANGED, WORKSPACE_VIEW_CHANGED, WORKSPACES_CHANGED,
-    attached_event_name, is_structural_event_type,
+    attached_event_name, is_structural_event_type, reaches_attached_clients,
 };
 use paneflow_api::methods::workspace::{EventScope, WorkspaceAttached};
 use serde::Deserialize as _;
@@ -55,6 +55,9 @@ impl Attachment {
                 | paneflow_api::methods::config::CONFIG_ERROR
         ) {
             return true;
+        }
+        if !reaches_attached_clients(kind) {
+            return false;
         }
         let workspace = frame["workspace_id"].as_u64();
         let in_scope =

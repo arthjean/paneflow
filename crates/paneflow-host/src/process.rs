@@ -82,7 +82,7 @@ fn process_is_absent(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_is_running(pid: u32) -> Option<bool> {
+pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -99,7 +99,7 @@ fn process_is_running(pid: u32) -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_is_running(pid: u32) -> Option<bool> {
+pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| {
@@ -110,7 +110,7 @@ fn process_is_running(pid: u32) -> Option<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_is_running(pid: u32) -> Option<bool> {
+pub(crate) fn process_is_running(pid: u32) -> Option<bool> {
     let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0);
     let pid = pid?;
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };

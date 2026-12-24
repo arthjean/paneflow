@@ -97,6 +97,7 @@ impl Bench {
             cwd_source: CwdSource::Report,
             program_path: None,
             argv: vec!["nvim".to_owned()],
+            variables: Vec::new(),
         };
         resume_launch::write_handoff(&self.folder(), &handoff, attempt).is_ok()
     }

@@ -820,7 +820,10 @@ fn event_until(control: &mut Control, heard: &mut Vec<Value>, wanted: &str) -> V
     }
 }
 
-fn reorder_workspaces_and_overflow_an_event(server: &Server, project: &Path) -> Vec<Value> {
+fn report_a_resume_reorder_workspaces_and_overflow_an_event(
+    server: &Server,
+    project: &Path,
+) -> Vec<Value> {
     let hello = paneflow_wire::client::hello(paneflow_api::history::API_REVISION, 1, None);
     let Opened::Welcome(mut control) = Control::open(&server.endpoint(), &hello, PATIENCE).unwrap()
     else {
@@ -843,6 +846,19 @@ fn reorder_workspaces_and_overflow_an_event(server: &Server, project: &Path) -> 
         assert_eq!(created["data"]["title"], name, "{created}");
         created["workspace_id"].as_u64().unwrap()
     });
+    let fixture = env!("CARGO_BIN_EXE_paneflow-session-fixture");
+    let reporting =
+        json!({"cwd": project, "command": format!("{fixture} resume-report report:nvim")});
+    let layout = json!({"type": "pane", "surfaces": [reporting]});
+    let new = json!({"name": "resumable", "cwd": project, "layout": layout});
+    call(&mut control, "workspace.create", new);
+    let resumable = loop {
+        let logged = event_until(&mut control, &mut heard, "events.follow");
+        if logged["type"] == "terminal.program_resume_changed" {
+            break logged;
+        }
+    };
+    assert_eq!(resumable["data"]["reason"], "report", "{resumable}");
     let applied = call(
         &mut control,
         "layout.apply",
@@ -899,7 +915,7 @@ fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
     }
     replay.drain();
     let mut received = std::mem::take(&mut replay.heard);
-    received.extend(reorder_workspaces_and_overflow_an_event(
+    received.extend(report_a_resume_reorder_workspaces_and_overflow_an_event(
         &stage.server,
         stage.project.path(),
     ));

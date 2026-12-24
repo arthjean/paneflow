@@ -26,6 +26,7 @@ pub struct Rule {
     pub dir: Vec<String>,
     pub detect: bool,
     pub run: Option<Vec<String>>,
+    pub variables: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +143,13 @@ impl Rule {
 
     pub fn to_json(&self) -> serde_json::Value {
         load::rule_to_json(self)
+    }
+
+    pub fn kept_variables(&self) -> impl Iterator<Item = &str> {
+        self.variables
+            .iter()
+            .filter(|(_, kept)| **kept)
+            .map(|(name, _)| name.as_str())
     }
 
     pub fn program_names(&self) -> &[String] {

@@ -41,6 +41,7 @@ pub struct Handoff {
     pub cwd_source: CwdSource,
     pub program_path: Option<String>,
     pub argv: Vec<String>,
+    pub variables: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,13 @@ pub fn encode(handoff: &Handoff) -> String {
         text.push_str(&encode_base64(program_path.as_bytes()));
         text.push('\n');
     }
+    for (name, value) in &handoff.variables {
+        text.push_str("env ");
+        text.push_str(name);
+        text.push(' ');
+        text.push_str(&encode_base64(value.as_bytes()));
+        text.push('\n');
+    }
     for arg in &handoff.argv {
         text.push_str("arg ");
         text.push_str(&encode_base64(arg.as_bytes()));
@@ -113,6 +121,7 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
     let mut cwd = None;
     let mut program_path = None;
     let mut argv = Vec::new();
+    let mut variables: Vec<(String, String)> = Vec::new();
     for line in lines {
         let (field, value) = line
             .split_once(' ')
@@ -136,6 +145,18 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
                         .ok_or_else(|| fail("the program path is not valid base64"))?,
                 );
             }
+            "env" => {
+                let (name, value) = value
+                    .split_once(' ')
+                    .filter(|(name, _)| {
+                        is_variable_name(name) && variables.iter().all(|(held, _)| held != name)
+                    })
+                    .ok_or_else(|| fail("a variable has no valid name or is repeated"))?;
+                let value = decode_text(value)
+                    .filter(|value| !value.contains('\0'))
+                    .ok_or_else(|| fail("a variable's value is not valid"))?;
+                variables.push((name.to_owned(), value));
+            }
             "arg" => argv
                 .push(decode_text(value).ok_or_else(|| fail("an argument is not valid base64"))?),
             _ => return Err(fail("the handoff holds an unknown or repeated field")),
@@ -152,7 +173,16 @@ pub fn decode(text: &str) -> Result<Handoff, Invalid> {
         cwd_source,
         program_path,
         argv,
+        variables,
     })
+}
+
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn decode_text(value: &str) -> Option<String> {
@@ -229,6 +259,7 @@ mod tests {
             cwd_source: CwdSource::Report,
             program_path: None,
             argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+            variables: Vec::new(),
         }
     }
 
@@ -246,6 +277,30 @@ mod tests {
         assert_eq!(decode(&text).unwrap(), original);
         let repeated = text.replacen("\narg ", "\nprogram Y2xhdWRl\narg ", 1);
         assert!(decode(&repeated).is_err());
+    }
+
+    #[test]
+    fn variables_round_trip_before_the_arguments_and_a_malformed_one_is_refused() {
+        let original = Handoff {
+            variables: vec![
+                ("CLAUDE_CONFIG_DIR".into(), "C:\\données\\a b\nc=d".into()),
+                ("EMPTY".into(), String::new()),
+            ],
+            ..handoff(&["claude"])
+        };
+        let text = encode(&original);
+        assert!(text.contains("\nenv EMPTY \narg "), "{text}");
+        assert_eq!(decode(&text).unwrap(), original);
+        for wrong in [
+            "env EMPTY YQ==",
+            "env 1A YQ==",
+            "env A=B YQ==",
+            "env A AA==",
+            "env A",
+        ] {
+            let text = text.replacen("\narg ", &format!("\n{wrong}\narg "), 1);
+            assert!(decode(&text).is_err(), "{wrong}");
+        }
     }
 
     #[test]

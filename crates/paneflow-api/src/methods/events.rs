@@ -8,7 +8,11 @@ use serde_json::{Map, Value, json};
 use super::config::{ConfigProblem, ConfigReloaded, ShortcutProblem};
 use super::facts::{
     AgentRow, AgentSummary, DeclaredStatus, ForegroundProcess, LifecycleStage, PaneFacts,
-    PlanState, PlanUsage, PlanWindow, ProjectionFrame, UsageFrame,
+    PlanState, PlanUsage, PlanWindow, ProcessRef, ProjectionFrame, UsageFrame,
+};
+use super::program_records::{
+    ProgramRecordChanged, ProgramRecordRemoved, ProgramResumeChanged, ProgramResumeSummary,
+    ProgramStatusRecord, RecordChangeReason, RecordRemovalReason, ResumeChangeReason, ResumeSource,
 };
 use super::prompt::{EndReason, EndedFrame, FrameKind, PromptKind, PromptSpec, RequestedFrame};
 use super::{NO_FALLBACK, config::Severity};
@@ -239,6 +243,19 @@ logged_events! {
     TerminalResumeRecordChanged(TerminalResumeRecord) = "terminal.resume_record_changed", Terminal, Surface,
         "The conversation a surface would resume changed, or there is none left.",
         TerminalResumeRecord { agent_session: Some(ResumeRecord { runtime: "claude".into(), id: "7d0c".into(), cwd: Some("/home/me/project".into()) }) };
+    TerminalProgramRecordChanged(Box<ProgramRecordChanged>) = "terminal.program_record_changed", Terminal, Session,
+        "A program reported one of its statuses with OSC 7501. Every report of an id sends one, identical ones included. A terminal that sends more than 64 in a burst, or 32 a second, gets its waiting changes merged by id: the newest state of each id always arrives. An id removed and reported again while it waits sends only its new state, with a higher generation.",
+        Box::new(ProgramRecordChanged {
+            id: "build/test".into(),
+            record: example_program_record(),
+            reason: RecordChangeReason::Report,
+        });
+    TerminalProgramRecordRemoved(ProgramRecordRemoved) = "terminal.program_record_removed", Terminal, Session,
+        "Statuses reported with OSC 7501 are gone, with the reason. An id that comes and goes while a terminal's changes wait to be merged sends nothing.",
+        ProgramRecordRemoved { ids: vec!["build".into(), "build/test".into()], reason: RecordRemovalReason::Prompt };
+    TerminalProgramResumeChanged(ProgramResumeChanged) = "terminal.program_resume_changed", Terminal, Session,
+        "The programs a terminal would restart, reported with OSC 7577 or detected, changed. The list is read when the event is sent, so quick changes can arrive as one event with the last reason.",
+        ProgramResumeChanged { records: vec![example_resume_summary()], reason: ResumeChangeReason::Report };
     AgentStateChanged(AgentState) = "agent.state_changed", Agent, Session,
         "The agent in a terminal changed state.",
         AgentState { tool: Some("claude".into()), previous: "busy".into(), state: "attention".into() };
@@ -273,6 +290,43 @@ logged_events! {
     ConfigError(ShortcutProblem) = "config_error", Config, Nothing,
         "A shortcut could not be read, or the action it runs failed.",
         ShortcutProblem { source: "init.lua:12".into(), file: Some("init.lua".into()), line: Some(12), key: "ctrl-alt-d".into(), message: "no action named dev".into() };
+}
+
+pub(super) fn example_program_record() -> ProgramStatusRecord {
+    ProgramStatusRecord {
+        id: "build/test".into(),
+        state: "working".into(),
+        kind: None,
+        progress: Some(40),
+        app: String::new(),
+        effective_app: "cargo".into(),
+        title: "Tests".into(),
+        message: "12 of 30".into(),
+        updated_at_ms: EXAMPLE_TS,
+        generation: EXAMPLE_TS * 1000,
+        owner: Some(ProcessRef {
+            pid: 4242,
+            name: "cargo".into(),
+        }),
+    }
+}
+
+pub(super) fn example_resume_summary() -> ProgramResumeSummary {
+    ProgramResumeSummary {
+        record: 3,
+        owner: ProcessRef {
+            pid: 4242,
+            name: "claude".into(),
+        },
+        program: "claude".into(),
+        cwd: "/home/me/project".into(),
+        reported_at: EXAMPLE_TS,
+        source: ResumeSource::Report,
+        chosen: true,
+        trusted: true,
+        rule: Some("claude-code".into()),
+        untrusted_reason: None,
+    }
 }
 
 fn example_projection() -> ProjectionFrame {
@@ -698,6 +752,16 @@ pub fn is_structural_event_type(kind: &str) -> bool {
     logged_event(kind).is_some_and(|event| event.family == Family::Layout)
 }
 
+const ONLY_FOLLOWED: &[&str] = &[
+    "terminal.program_record_changed",
+    "terminal.program_record_removed",
+    "terminal.program_resume_changed",
+];
+
+pub fn reaches_attached_clients(logged: &str) -> bool {
+    !ONLY_FOLLOWED.contains(&logged)
+}
+
 pub fn attached_event_name(logged: &str) -> &str {
     match logged_event(logged).map(|event| event.family) {
         Some(Family::Terminal) => SURFACE_EVENT,
@@ -996,7 +1060,9 @@ fn attached_events() -> Vec<ClientEvent> {
     .map(|(name, summary)| {
         let variants = LOGGED_EVENTS
             .iter()
-            .filter(|event| attached_event_name(event.kind) == name)
+            .filter(|event| {
+                attached_event_name(event.kind) == name && reaches_attached_clients(event.kind)
+            })
             .map(Variant::attached)
             .collect();
         ClientEvent::new(name, summary, variants)

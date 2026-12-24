@@ -28,11 +28,14 @@ use crate::runtime::{
 };
 use crate::timings::HostTimings;
 
+mod program_feed;
 mod resume;
+mod resume_notices;
 mod spawn_env;
 mod staging;
 mod types;
 
+pub use program_feed::{PROGRAM_NEWS_FRAME, ProgramFeed, ProgramNews};
 pub use resume::{ReportedAttempt, attempt_failure_reason, parse_attempt_failure};
 pub use spawn_env::*;
 pub use staging::*;
@@ -314,6 +317,7 @@ pub struct SessionHost {
     streaming_connections: Arc<AtomicUsize>,
     network_streams: Arc<AtomicUsize>,
     sessions: Mutex<BTreeMap<SessionId, SessionRecord>>,
+    program_feeds: Mutex<BTreeMap<SessionId, ProgramFeed>>,
     launch_slots: std::sync::Condvar,
     completed_records: std::sync::Condvar,
     shutdown_attempts: AtomicU64,
@@ -336,6 +340,7 @@ pub struct SessionHost {
     shutting_down: AtomicBool,
     shutdown_turn: Mutex<()>,
     shutdown_step: Mutex<Option<String>>,
+    resume_notices: resume_notices::ResumeNotices,
     resume_watches: Mutex<std::collections::HashSet<resume::OwnerKey>>,
     shared_folder_records: Mutex<Vec<(SessionId, paneflow_program_resume::Record)>>,
     timings: HostTimings,
@@ -502,6 +507,8 @@ impl SessionHost {
             streaming_connections: Arc::default(),
             network_streams: Arc::default(),
             sessions: Mutex::new(BTreeMap::new()),
+            program_feeds: Mutex::new(BTreeMap::new()),
+            resume_notices: resume_notices::ResumeNotices::default(),
             launch_slots: std::sync::Condvar::new(),
             completed_records: std::sync::Condvar::new(),
             shutdown_attempts: AtomicU64::new(0),
@@ -1031,11 +1038,12 @@ impl SessionHost {
     }
 
     fn summary_of(&self, record: &SessionRecord) -> SessionSummary {
-        let manifest = record
+        let mut manifest = record
             .manifest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        manifest.program_resume.forget_variables();
         let live = record.is_live();
         let owned = manifest.host_instance == self.identity.host_instance;
         let durability_error = record.durability.unsaved_reason();
@@ -1260,6 +1268,11 @@ impl SessionHost {
                 };
                 let [output_changed_at_ms, bell_at_ms, input_at_ms] = terminal_signals;
                 let sandboxed = summary.manifest.launch.sandbox;
+                let program_feed = only
+                    .is_none()
+                    .then(|| self.program_feed(&summary.manifest.session))
+                    .flatten()
+                    .map(Box::new);
                 AgentSnapshotEntry {
                     read_order,
                     sandboxed,
@@ -1288,6 +1301,7 @@ impl SessionHost {
                         .and_then(|runtime| runtime.current_observation),
                     host_protocol_version: summary.manifest.host_protocol_version,
                     host_build_id: summary.manifest.host_build_id,
+                    program_feed,
                 }
             })
             .collect()
@@ -2229,6 +2243,7 @@ impl SessionHost {
             guard.program_status_reported = false;
             guard.facts.foreground = None;
             guard.facts.program_records.clear();
+            self.reset_program_records(session);
             guard.runtime = None;
             guard.host_protocol_version = HOST_PROTOCOL_VERSION;
             guard.host_build_id = crate::protocol::host_build_id();
@@ -3210,6 +3225,7 @@ impl SessionHost {
             let seed = Arc::clone(&record.seed);
             let durability = Arc::clone(&record.durability);
             sessions.remove(session);
+            self.forget_program_feed(session);
             let endpoint_holder = self.pane_endpoints.holder(session.as_str());
             (manifest, seed, durability, endpoint_holder)
         };
@@ -4381,7 +4397,14 @@ impl SessionHost {
             WriteClass::Metadata,
             |record| {
                 apply(record);
-                if !record.lifecycle.is_running() {
+                if record.lifecycle.is_running() {
+                    let front = record.facts.foreground.as_ref().map(|process| process.pid);
+                    record.program_resume.note_front(front, |owner| {
+                        crate::process::process_is_running(owner.pid) != Some(false)
+                            && paneflow_peer::process_start_time(owner.pid)
+                                == Some(owner.started_at)
+                    });
+                } else {
                     release_in_progress_facts(record);
                 }
             },
@@ -4437,6 +4460,13 @@ impl SessionHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .session
                 .clone();
+            let notice = match notice {
+                RuntimeNotice::ProgramRecords(news) => {
+                    host.publish_record_news(&session, generation, news);
+                    return;
+                }
+                other => other,
+            };
             let lifecycle_settled = matches!(notice, RuntimeNotice::Exited(_));
             if let RuntimeNotice::Completed(record) = notice {
                 host.complete_session(&session, &manifest, &durability, record);
@@ -4472,7 +4502,8 @@ impl SessionHost {
                     | RuntimeNotice::ChildStarting
                     | RuntimeNotice::ChildStarted(_)
                     | RuntimeNotice::Completed(_)
-                    | RuntimeNotice::ProgramResume(_) => {}
+                    | RuntimeNotice::ProgramResume(_)
+                    | RuntimeNotice::ProgramRecords(_) => {}
                 },
             );
             if lifecycle_settled {
@@ -4856,7 +4887,7 @@ mod launch_caller_tests;
 #[cfg(all(test, unix))]
 mod resume_launch_tests;
 #[cfg(test)]
-mod resume_restart_tests;
+pub(crate) mod resume_restart_tests;
 #[cfg(test)]
 mod resume_tests;
 #[cfg(test)]

@@ -145,6 +145,7 @@ impl Bench {
             cwd_source: source,
             program_path: None,
             argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+            variables: Vec::new(),
         });
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

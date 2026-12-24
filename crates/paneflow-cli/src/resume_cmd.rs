@@ -15,7 +15,7 @@ const CLIENT_NAME: &str = "paneflow-cli";
 pub enum ResumeCommand {
     #[command(
         about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run",
-        long_about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run. An untrusted record shows only its program name as command when a rule names that program, and the reason it is not trusted.\n\nExamples:\n  paneflow resume records\n  paneflow resume records --json\n  paneflow resume records --session 123e4567-e89b-42d3-a456-426614174000"
+        long_about = "List every OSC 7577 record the host keeps, with whether a restore would run it, under which rule, and the command it would run. An untrusted record shows only its program name as command when a rule names that program, and the reason it is not trusted. The names of the variables a restore sets follow; their values appear only with --json, and never to a sandboxed pane.\n\nExamples:\n  paneflow resume records\n  paneflow resume records --json\n  paneflow resume records --session 123e4567-e89b-42d3-a456-426614174000"
     )]
     Records {
         #[arg(long, help = "Print the records as JSON")]
@@ -135,10 +135,29 @@ fn record_line(record: &Value) -> String {
         }
     };
     format!(
-        "{marker} {session} #{} {program} in {}: {verdict}",
+        "{marker} {session} #{} {program} in {}: {verdict}{}",
         record["record"],
-        text("cwd")
+        text("cwd"),
+        restored_variables(record)
     )
+}
+
+fn restored_variables(record: &Value) -> String {
+    if record["env_withheld"].as_bool() == Some(true) {
+        return " (sets variables this terminal may not read)".to_owned();
+    }
+    let names: Vec<String> = record["env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|variable| variable.as_str()?.split_once('='))
+        .map(|(name, _)| paneflow_program_resume::escape_for_display(name))
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" (sets {})", names.join(", "))
+    }
 }
 
 fn cause_text(cause: NotInForceCause) -> &'static str {
@@ -264,6 +283,22 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn a_record_line_names_the_restored_variables_and_never_their_values() {
+        let mut record = json!({
+            "session": "s", "record": 1, "program": "claude", "cwd": "/w", "chosen": true,
+            "trusted": true, "rule": "claude-resume", "command": ["claude"],
+            "env": ["CLAUDE_CONFIG_DIR=/secret", "TOKEN=hunter2=x"]
+        });
+        assert_eq!(
+            record_line(&record),
+            "* s #1 claude in /w: trusted by claude-resume: claude (sets CLAUDE_CONFIG_DIR, TOKEN)"
+        );
+        record["env"] = Value::Null;
+        record["env_withheld"] = json!(true);
+        assert!(record_line(&record).ends_with("(sets variables this terminal may not read)"));
     }
 
     #[test]

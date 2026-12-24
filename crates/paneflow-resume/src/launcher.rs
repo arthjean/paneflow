@@ -234,6 +234,7 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     let error = std::process::Command::new(program)
         .arg0(&handoff.argv[0])
         .args(&handoff.argv[1..])
+        .envs(handoff.variables.iter().cloned())
         .exec();
     eprintln!("{LAUNCHER_STEM}: {}: {error}", handoff.argv[0]);
     let failure = if error.kind() == std::io::ErrorKind::NotFound {
@@ -248,7 +249,9 @@ fn start(handoff: &Handoff, program: &Path) -> ExitCode {
 #[cfg(windows)]
 fn start(handoff: &Handoff, program: &Path) -> ExitCode {
     let _ = ctrlc::set_handler(|| {});
-    let mut child = match windows_command(program, &handoff.argv).spawn() {
+    let mut command = windows_command(program, &handoff.argv);
+    command.envs(handoff.variables.iter().cloned());
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             eprintln!("{LAUNCHER_STEM}: {}: {error}", handoff.argv[0]);
@@ -310,6 +313,7 @@ mod tests {
             cwd_source: CwdSource::Spawn,
             program_path: program_path.map(|path| path.display().to_string()),
             argv: vec![argv0.to_owned()],
+            variables: Vec::new(),
         }
     }
 

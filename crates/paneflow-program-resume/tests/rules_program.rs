@@ -66,6 +66,7 @@ fn facts(executable: &str, path: &str, cwd: &str) -> OwnerFacts {
         cwd: Fact::Known(cwd.to_owned()),
         parents: Fact::Known(vec![ParentKind::Shell]),
         parent_programs: Vec::new(),
+        variables: Default::default(),
     }
 }
 

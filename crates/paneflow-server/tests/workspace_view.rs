@@ -994,6 +994,14 @@ fn attached_clients_receive_surface_events_with_the_newest_value_and_agent_chang
         seen.iter().all(|(kind, _)| !kind.starts_with("terminal.")),
         "a raw terminal event reached the client: {seen:?}"
     );
+    assert!(
+        seen.iter().all(|(_, payload)| {
+            !payload["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("terminal.program_record"))
+        }),
+        "a per-task event reached an attached client: {seen:?}"
+    );
 
     if !seen
         .iter()

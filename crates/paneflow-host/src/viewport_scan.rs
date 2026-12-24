@@ -321,6 +321,7 @@ fn scan_once(host: &Arc<SessionHost>, trackers: &mut BTreeMap<TrackerKey, Viewpo
             host.announce_session_change(&target.session);
         }
     }
+    host.publish_resume_changes();
 }
 
 fn scan_target(

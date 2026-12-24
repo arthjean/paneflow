@@ -4,6 +4,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::program_records::{ProgramRecordsParams, ProgramRecordsResult, ResumeRecordsResult};
 use super::{EnvMap, NO_FALLBACK, NoParams, WriteScope};
 use crate::descriptor::{Audience, Owner, Reply};
 
@@ -192,8 +193,22 @@ method! {
         audience: Audience::Anyone,
         reply: Reply::Ready,
         params: ResumeRecordsParams,
-        result: Fields,
-        examples: [({} => {"records": [{"session": "123e4567-e89b-42d3-a456-426614174000", "record": 3, "owner": 4242, "program": "claude", "program_path": "/usr/local/bin/claude", "cwd": "/home/u/app", "reported_at": 1, "chosen": true, "trusted": true, "rule": "claude-code", "command": ["claude", "--resume", "0199abcd-0000-4000-8000-000000000000"], "reported_command": ["claude", "--resume", "0199abcd-0000-4000-8000-000000000000"], "untrusted_reason": null, "source": "report"}]})],
+        result: ResumeRecordsResult,
+        examples: [({} => {"records": [{"session": "123e4567-e89b-42d3-a456-426614174000", "record": 3, "owner": {"pid": 4242, "name": "claude"}, "program": "claude", "program_path": "/usr/local/bin/claude", "cwd": "/home/u/app", "reported_at": 1, "chosen": true, "trusted": true, "rule": "claude-code", "command": ["claude", "--resume", "0199abcd-0000-4000-8000-000000000000"], "env": ["CLAUDE_CONFIG_DIR=/home/u/.claude-work"], "untrusted_reason": null, "source": "report"}]})],
+    }
+}
+
+method! {
+    SessionProgramRecords {
+        name: "session.program_records",
+        summary: "List the statuses the programs of a terminal reported with OSC 7501, one per id. events.follow sends their changes as terminal.program_record_changed and terminal.program_record_removed.",
+        owner: HOST,
+        fallback: NO_FALLBACK,
+        audience: Audience::Anyone,
+        reply: Reply::Ready,
+        params: ProgramRecordsParams,
+        result: ProgramRecordsResult,
+        examples: [({"session": "123e4567-e89b-42d3-a456-426614174000"} => {"records": [{"id": "build", "state": "working", "app": "cargo", "effective_app": "cargo", "updated_at_ms": 1, "generation": 1000, "owner": {"pid": 4242, "name": "cargo"}}]})],
     }
 }
 

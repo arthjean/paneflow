@@ -154,6 +154,9 @@ fn argv_dump() -> Result<(), u8> {
         let staging = format!(".{name}.tmp");
         std::fs::write(&staging, bytes).and_then(|()| std::fs::rename(&staging, name))
     };
+    if let Ok(kept) = std::env::var("FIXTURE_CONFIG_DIR") {
+        write("kept.txt", kept.as_bytes()).map_err(|_| 3)?;
+    }
     write("argv.dump", &dump)
         .and_then(|()| write("argv.pid", std::process::id().to_string().as_bytes()))
         .map_err(|_| 3)?;
@@ -248,6 +251,16 @@ fn emit_sequences(args: &[String]) -> Result<(), u8> {
                 for index in 0..count.parse::<u32>().map_err(|_| 2_u8)? {
                     write_osc(&mut stdout, &format!("7501;state=working:id=job{index}"))?;
                 }
+            }
+            Some(("storm", count)) => {
+                for turn in 0..count.parse::<u32>().map_err(|_| 2_u8)? {
+                    let progress = turn % 100;
+                    write_osc(
+                        &mut stdout,
+                        &format!("7501;state=working:id=spin:progress={progress}"),
+                    )?;
+                }
+                write_osc(&mut stdout, "7501;state=done:id=spin:title=bGFzdA==")?;
             }
             Some(("spawn", rest)) => {
                 let (program, child_args) = rest.split_once(' ').unwrap_or((rest, ""));

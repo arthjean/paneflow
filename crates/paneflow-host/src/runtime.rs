@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use paneflow_api::methods::program_records::RecordNews;
 use paneflow_config::schema::SessionGeneration;
 use paneflow_terminal_ghostty as ghostty;
 use portable_pty::{CommandBuilder, PtySize};
@@ -106,6 +107,7 @@ pub enum RuntimeNotice {
     Unverified(String),
     Completed(CompletedRecord),
     ProgramResume(crate::program_resume::ReportSequence),
+    ProgramRecords(Vec<RecordNews>),
 }
 
 pub type RuntimeObserver = Arc<dyn Fn(RuntimeNotice) + Send + Sync>;
@@ -1016,6 +1018,7 @@ struct Session {
     title_owner: Option<crate::pane_facts::ProcessRef>,
     owner_reader: crate::pane_facts::OwnerReader,
     expired_for_foreground: Option<u32>,
+    record_feed: crate::record_feed::RecordFeed,
     progress: Option<&'static str>,
     resume_origin: Option<crate::program_resume::PaneOrigin>,
     resume_token: Option<crate::program_resume::PaneToken>,
@@ -1284,6 +1287,7 @@ fn new_terminal(spec: &SpawnSpec) -> Result<ghostty::DisplayTerminal, String> {
     if let Err(error) = terminal.enable_program_status() {
         log::warn!("paneflow-host: program status reports could not be enabled: {error}");
     }
+    terminal.program_status_mut().track_changes();
     if spec.program_resume.is_some()
         && let Err(error) = terminal.capture_unknown_sequences(true)
     {
@@ -1432,6 +1436,7 @@ fn start(
         title_owner: None,
         owner_reader: crate::pane_facts::OwnerReader::default(),
         expired_for_foreground: None,
+        record_feed: crate::record_feed::RecordFeed::new(Instant::now()),
         progress: None,
         resume_origin,
         resume_token: spec.program_resume,
@@ -1649,6 +1654,7 @@ impl Session {
         };
         earliest([
             output,
+            self.record_feed.due_at(),
             self.listing_check_at,
             self.reconcile_at,
             self.drain_deadline,
@@ -1971,9 +1977,33 @@ impl Session {
                 }
             }
         }
-        self.stamp_record_owners();
+        let owner = self.stamp_record_owners();
+        self.publish_record_changes(owner.as_ref());
         if self.exit.is_some() {
             self.release_in_progress();
+        }
+    }
+
+    fn publish_record_changes(&mut self, owner: Option<&crate::pane_facts::ProcessRef>) {
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let changes = terminal.program_status_mut().take_changes();
+        let now = Instant::now();
+        let mut released = Vec::new();
+        for change in changes {
+            let news = crate::pane_facts::news_of(change, owner);
+            released.extend(self.record_feed.note(news, now));
+        }
+        if self.exit.is_some() {
+            released.extend(self.record_feed.release_all());
+        }
+        self.announce_records(released);
+    }
+
+    fn announce_records(&self, released: Vec<RecordNews>) {
+        if !released.is_empty() {
+            (self.observer)(RuntimeNotice::ProgramRecords(released));
         }
     }
 
@@ -2015,20 +2045,21 @@ impl Session {
         crate::pane_facts::ForegroundKey::Unknown
     }
 
-    fn stamp_record_owners(&mut self) {
+    fn stamp_record_owners(&mut self) -> Option<crate::pane_facts::ProcessRef> {
         let unstamped = self
             .terminal
             .as_ref()
             .is_some_and(|terminal| terminal.program_status().has_unstamped_owner());
         if !unstamped {
-            return;
+            return None;
         }
-        let owner = self
-            .read_foreground_owner(crate::pane_facts::OwnerCause::Arrival)
-            .map(|owner| owner.pid);
+        let owner = self.read_foreground_owner(crate::pane_facts::OwnerCause::Arrival);
         if let Some(terminal) = self.terminal.as_mut() {
-            terminal.program_status_mut().stamp_owner(owner);
+            terminal
+                .program_status_mut()
+                .stamp_owner(owner.as_ref().map(|owner| owner.pid));
         }
+        owner
     }
 
     fn expire_for_foreground(&mut self, foreground: Option<&crate::pane_facts::ProcessRef>) {
@@ -2044,12 +2075,14 @@ impl Session {
                 .program_status_mut()
                 .release_in_progress_not_owned_by(foreground.pid);
         }
+        self.publish_record_changes(None);
     }
 
     fn release_in_progress(&mut self) {
         if let Some(terminal) = self.terminal.as_mut() {
-            terminal.program_status_mut().release_in_progress();
+            terminal.program_status_mut().child_exited();
         }
+        self.publish_record_changes(None);
     }
 
     fn handle(&mut self, command: Command) {
@@ -2339,6 +2372,8 @@ impl Session {
     fn advance(&mut self) {
         let now = Instant::now();
         self.apply_shared_listing(now);
+        let released = self.record_feed.release(now);
+        self.announce_records(released);
         if self.reconcile_at.is_some_and(|at| now >= at) {
             self.reconcile_at = None;
             self.reconcile_descendants();

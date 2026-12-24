@@ -2239,7 +2239,13 @@ impl HostApi {
                 None => Err(api_error(&envelope)),
             };
         }
-        let result = self.answer_control(call.client_id, call.principal, (method, &params));
+        let mut result = self.answer_control(call.client_id, call.principal, (method, &params));
+        if method == "session.resume_records"
+            && matches!(self.origin, Origin::Remote(_))
+            && let Ok(listed) = &mut result
+        {
+            super::withhold_listed_variables(listed);
+        }
         #[cfg(test)]
         if method == "session.input"
             && super::drops_the_connection_after_this_input(&params)
@@ -2526,6 +2532,15 @@ mod tests {
     }
 
     fn list_as(api: &HostApi, principal: Principal, payload: Value) -> Result<Value, ApiError> {
+        call_as(api, principal, "client.list", payload)
+    }
+
+    fn call_as(
+        api: &HostApi,
+        principal: Principal,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
         let caller = Caller {
             principal,
             client: "client-list".to_string(),
@@ -2536,10 +2551,74 @@ mod tests {
         api.call(Call {
             client_id: "client-list",
             principal: &caller,
-            method: "client.list",
+            method,
             payload,
             revision: 1,
         })
+    }
+
+    #[test]
+    fn a_kept_variable_is_read_by_local_callers_and_withheld_from_the_others() {
+        const VALUE: &str = "hunter2";
+        let kept = crate::host::resume_restart_tests::Pane::that_keeps_a_variable("TOKEN", VALUE);
+        let pane = |sandboxed| Principal::Pane {
+            session: kept.beside_a_pane(sandboxed).to_string(),
+            workspace: None,
+        };
+        let read = |origin: Origin, principal: Principal| {
+            call_as(
+                &listing_api(kept.host(), origin),
+                principal,
+                "session.resume_records",
+                serde_json::json!({"session": kept.session}),
+            )
+        };
+        let open = pane(false);
+        for (origin, principal) in [
+            (Origin::Local, Principal::Window),
+            (Origin::Local, Principal::External),
+            (Origin::Local, open.clone()),
+            (Origin::Pane(open.clone()), open),
+        ] {
+            let listed = read(origin, principal.clone()).unwrap();
+            let row = &listed["records"][0];
+            assert_eq!(row["trusted"], true, "{principal:?}: {listed}");
+            assert_eq!(
+                row["env"],
+                serde_json::json!([format!("TOKEN={VALUE}")]),
+                "{principal:?}"
+            );
+            assert!(row.get("env_withheld").is_none(), "{principal:?}");
+        }
+        let fenced = pane(true);
+        let paired = || Origin::Remote(super::super::RemoteAccess::authenticated("tablet".into()));
+        for (origin, principal) in [
+            (Origin::Local, fenced.clone()),
+            (Origin::Pane(fenced.clone()), fenced),
+            (paired(), Principal::External),
+            (paired(), Principal::Window),
+        ] {
+            let listed = read(origin, principal.clone()).unwrap();
+            assert!(!listed.to_string().contains(VALUE), "{principal:?}");
+            let row = &listed["records"][0];
+            assert_eq!(row["trusted"], true, "{principal:?}: {listed}");
+            assert_eq!(row["env_withheld"], true, "{principal:?}: {listed}");
+        }
+        for origin in [Origin::Local, paired()] {
+            let unknown = table_principal("unverified").unwrap();
+            let answer = read(origin, unknown);
+            assert!(!format!("{answer:?}").contains(VALUE), "{answer:?}");
+        }
+        for method in ["session.list", "session.inspect"] {
+            let listed = call_as(
+                &listing_api(kept.host(), Origin::Local),
+                Principal::External,
+                method,
+                serde_json::json!({"session": kept.session}),
+            )
+            .unwrap();
+            assert!(!listed.to_string().contains(VALUE), "{method}: {listed}");
+        }
     }
 
     fn listed_ids(listed: &Value) -> Vec<String> {

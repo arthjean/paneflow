@@ -105,9 +105,50 @@ fn every_field_of_the_td02_rule_round_trips_into_the_model() {
             dir: vec!["~/code".to_owned()],
             detect: true,
             run: Some(vec!["grok".to_owned(), "--continue".to_owned()]),
+            variables: BTreeMap::new(),
         }
     );
     assert_eq!(load(&rule.to_json()).unwrap(), rule);
+}
+
+#[test]
+fn a_rule_names_the_variables_a_restart_keeps_and_a_change_to_a_built_in_merges_them() {
+    let rule = load(&json!({
+        "command": ["x"],
+        "env": {"KEPT": "keep", "GONE": "drop", "ALSO_GONE": false}
+    }))
+    .unwrap();
+    assert_eq!(rule.kept_variables().collect::<Vec<_>>(), ["KEPT"]);
+    assert_eq!(load(&rule.to_json()).unwrap(), rule);
+    let none = load(&json!({"command": ["x"], "env": false})).unwrap();
+    assert_eq!(none.kept_variables().count(), 0);
+
+    let builtin = [BuiltinRule {
+        name: "claude".to_owned(),
+        agent: true,
+        spec: json!({"command": ["claude"], "env": {"CLAUDE_CONFIG_DIR": "keep"}}),
+    }];
+    for (change, expected) in [
+        (
+            json!({"env": {"MORE": "keep"}}),
+            vec!["CLAUDE_CONFIG_DIR", "MORE"],
+        ),
+        (json!({"env": {"CLAUDE_CONFIG_DIR": "drop"}}), vec![]),
+        (json!({"env": false}), vec![]),
+    ] {
+        let set = combine(
+            &builtin,
+            Some(&json!({"claude": change})),
+            "rules",
+            CombineOptions {
+                defaults: true,
+                agent_builtins: true,
+                style: PathStyle::Unix,
+            },
+        );
+        assert_eq!(set.warnings, []);
+        assert_eq!(set.rules[0].kept_variables().collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
@@ -207,6 +248,26 @@ fn mistakes_are_named_at_their_json_path() {
         (
             json!({"flags": {}}),
             "rules.test.command: command is missing",
+        ),
+        (
+            json!({"command": ["x"], "env": {"A": "refuse"}}),
+            "rules.test.env.A: a variable is either kept or not",
+        ),
+        (
+            json!({"command": ["x"], "env": {"1A": "keep"}}),
+            "rules.test.env.1A: a variable's name holds",
+        ),
+        (
+            json!({"command": ["x"], "env": {"paneflow_home": "keep"}}),
+            "rules.test.env.paneflow_home: Paneflow sets this variable",
+        ),
+        (
+            json!({"command": ["x"], "env": {"OSC7577_TOKEN": "keep"}}),
+            "rules.test.env.OSC7577_TOKEN: Paneflow sets this variable",
+        ),
+        (
+            json!({"command": ["x"], "env": ["A"]}),
+            "rules.test.env: env is an object",
         ),
         (
             json!({"command": ["x"], "flags": {"--a": {"aliases": ["-b"]}, "-b": "keep"}}),

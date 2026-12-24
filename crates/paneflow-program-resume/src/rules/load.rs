@@ -18,7 +18,9 @@ impl std::fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
-const RULE_MEMBERS: [&str; 6] = ["command", "flags", "except", "dir", "detect", "run"];
+const RULE_MEMBERS: [&str; 7] = ["command", "flags", "except", "dir", "detect", "run", "env"];
+const RESERVED_VARIABLES: &str = "PANEFLOW_";
+const TOKEN_VARIABLE: &str = "OSC7577_TOKEN";
 const FLAG_MEMBERS: [&str; 3] = ["action", "values", "aliases"];
 const MATCHER_MEMBERS: [&str; 3] = ["match", "prefix", "dir"];
 
@@ -113,6 +115,11 @@ pub(super) fn rule_from_json(
             Some(run_from_json(run, &run_path, style)?)
         }
     };
+    let variables_path = member(path, "env");
+    let variables = match object.get("env") {
+        None | Some(Value::Bool(false)) => BTreeMap::new(),
+        Some(variables) => variables_from_json(variables, &variables_path)?,
+    };
     Ok(Rule {
         name: name.to_owned(),
         command,
@@ -121,7 +128,63 @@ pub(super) fn rule_from_json(
         dir,
         detect,
         run,
+        variables,
     })
+}
+
+fn variables_from_json(value: &Value, path: &str) -> Result<BTreeMap<String, bool>, RuleError> {
+    let Value::Object(object) = value else {
+        return Err(error(
+            path,
+            "env is an object keyed by variable name, or false for none",
+        ));
+    };
+    let mut variables = BTreeMap::new();
+    for (name, action) in object {
+        let variable_path = member(path, name);
+        variable_name(name, &variable_path)?;
+        let kept = match action {
+            Value::Bool(false) => false,
+            Value::String(word) if word == "keep" => true,
+            Value::String(word) if word == "drop" => false,
+            Value::String(word) if word == "refuse" => {
+                return Err(error(
+                    &variable_path,
+                    "a variable is either kept or not, so write \"drop\" or false",
+                ));
+            }
+            _ => {
+                return Err(error(
+                    &variable_path,
+                    "a variable is \"keep\", \"drop\" or false",
+                ));
+            }
+        };
+        variables.insert(name.clone(), kept);
+    }
+    Ok(variables)
+}
+
+fn variable_name(name: &str, path: &str) -> Result<(), RuleError> {
+    let well_formed = !name.starts_with(|first: char| first.is_ascii_digit())
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    if !well_formed {
+        return Err(error(
+            path,
+            "a variable's name holds letters, digits and _, and does not start with a digit",
+        ));
+    }
+    let spelled = name.to_ascii_uppercase();
+    if spelled.starts_with(RESERVED_VARIABLES) || spelled == TOKEN_VARIABLE {
+        return Err(error(
+            path,
+            "Paneflow sets this variable for each terminal, so a rule cannot keep it",
+        ));
+    }
+    Ok(())
 }
 
 fn string_list(value: &Value, path: &str, what: &str) -> Result<Vec<String>, RuleError> {
@@ -490,6 +553,14 @@ pub(super) fn rule_to_json(rule: &Rule) -> Value {
     }
     if let Some(run) = &rule.run {
         object.insert("run".to_owned(), json!(run));
+    }
+    if !rule.variables.is_empty() {
+        let variables: Map<String, Value> = rule
+            .variables
+            .iter()
+            .map(|(name, kept)| (name.clone(), json!(if *kept { "keep" } else { "drop" })))
+            .collect();
+        object.insert("env".to_owned(), Value::Object(variables));
     }
     Value::Object(object)
 }

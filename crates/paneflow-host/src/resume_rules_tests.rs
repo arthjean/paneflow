@@ -607,6 +607,7 @@ fn record(argv_items: &[&str], cwd: &str, facts: OwnerFacts) -> Record {
         facts,
         user: Fact::Known("u".to_owned()),
         source: RecordSource::Reported,
+        extra_argument_for: None,
     }
 }
 
@@ -654,6 +655,7 @@ fn claude_facts(executable: &str, path: &str, cwd: &str) -> OwnerFacts {
         cwd: Fact::Known(cwd.to_owned()),
         parents: Fact::Known(vec![ParentKind::Shell]),
         parent_programs: Vec::new(),
+        variables: Default::default(),
     }
 }
 
@@ -718,6 +720,7 @@ fn a_trusted_claude_record_rebuilds_its_command_and_ends_with_the_bypass_flags()
                 "bypassPermissions",
             ]),
             program_path: "/opt/claude/bin/claude".to_owned(),
+            variables: Vec::new(),
         }
     );
 }
@@ -762,6 +765,7 @@ fn a_trusted_claude_record_rebuilds_its_command_and_ends_with_the_bypass_flags()
                 "bypassPermissions",
             ]),
             program_path: "C:\\Tools\\claude\\claude.EXE".to_owned(),
+            variables: Vec::new(),
         }
     );
 }
@@ -1177,6 +1181,7 @@ fn grok_facts(parents: Vec<ParentKind>) -> OwnerFacts {
         cwd: Fact::Known(cwd.to_owned()),
         parents: Fact::Known(parents),
         parent_programs: Vec::new(),
+        variables: Default::default(),
     }
 }
 
@@ -1197,6 +1202,7 @@ fn a_detected_grok_record_restores_grok_continue_from_its_resolved_program_path(
         rule,
         command,
         program_path,
+        ..
     } = decide(&config, &record, Some(home), &files)
     else {
         panic!("a detected grok record is trusted");
@@ -1278,6 +1284,7 @@ fn handoff_record() -> Record {
             cwd: Fact::Known(cwd.to_owned()),
             parents: Fact::Known(vec![ParentKind::Shell]),
             parent_programs: Vec::new(),
+            variables: Default::default(),
         },
     )
 }
@@ -1328,6 +1335,7 @@ fn a_user_rule_naming_a_runtime_alias_gets_the_runtime_exec_handoff() {
         rule,
         command,
         program_path,
+        ..
     } = decide(&config, &record, None, &files)
     else {
         panic!("the declared handoff passes the owner check");
@@ -1524,6 +1532,7 @@ fn a_windows_vibe_report_from_its_python_launcher_chain_resumes_with_the_default
             parent(SHIM, &["vibe"]),
             parent(PWSH, &["pwsh.exe", "-NoLogo"]),
         ],
+        variables: Default::default(),
     };
     let files = FakeFiles {
         files: vec![LAUNCHER.to_owned()],
@@ -1545,6 +1554,7 @@ fn a_windows_vibe_report_from_its_python_launcher_chain_resumes_with_the_default
             rule,
             command,
             program_path,
+            ..
         } = decision
         else {
             panic!("{launcher}: the vibe launcher chain is not trusted: {decision:?}");

@@ -105,11 +105,11 @@ impl Drop for Program {
     }
 }
 
-struct Pane {
+pub(crate) struct Pane {
     home: tempfile::TempDir,
     timings: HostTimings,
     host: Option<Arc<SessionHost>>,
-    session: SessionId,
+    pub(crate) session: SessionId,
 }
 
 impl Pane {
@@ -182,7 +182,42 @@ impl Pane {
         pane
     }
 
-    fn host(&self) -> &Arc<SessionHost> {
+    pub(crate) fn that_keeps_a_variable(name: &str, value: &str) -> Self {
+        let pane = Self::that_ran("first");
+        let rules = serde_json::json!({"terminal": {"program_resume": {"rules": {
+            "first": {"command": argv("first"), "env": {name: "keep"}}
+        }}}});
+        std::fs::write(pane.home.path().join("paneflow.json"), rules.to_string()).unwrap();
+        pane.change(|manifest| {
+            let id = manifest.program_resume.records()[0].id;
+            manifest
+                .program_resume
+                .add_variables(id, [(name.to_owned(), value.to_owned())].into());
+        });
+        pane
+    }
+
+    pub(crate) fn beside_a_pane(&self, sandboxed: bool) -> SessionId {
+        let session = self
+            .host()
+            .create(CreateSession {
+                shell: Some(tool()),
+                cwd: Some(self.home.path().display().to_string()),
+                ..CreateSession::default()
+            })
+            .unwrap()
+            .manifest
+            .session;
+        self.host().lock_sessions()[&session]
+            .manifest
+            .lock()
+            .unwrap()
+            .launch
+            .sandbox = sandboxed;
+        session
+    }
+
+    pub(crate) fn host(&self) -> &Arc<SessionHost> {
         self.host.as_ref().unwrap()
     }
 
@@ -251,6 +286,7 @@ impl Pane {
                 cwd: Fact::Known(folder),
                 parents: Fact::Known(vec![ParentKind::Shell]),
                 parent_programs: Vec::new(),
+                variables: Default::default(),
             },
             user: crate::owner_facts::user(std::process::id()),
         }
@@ -372,6 +408,7 @@ impl Pane {
             cwd_source: paneflow_resume_handoff::CwdSource::Owner,
             program_path: None,
             argv: argv(word),
+            variables: Vec::new(),
         });
         let printed = handoff.lines().last().unwrap();
         let deadline = Instant::now() + OUTCOME_DEADLINE;
@@ -871,6 +908,114 @@ fn a_stop_between_the_admission_of_a_program_and_its_record(
     pane.is_killed_with_its_host_as_the_disk_stands();
     let on_disk = pane.words_on_disk();
     (pane.resumed_by_the_next_host(), on_disk)
+}
+
+fn a_pane_running_two_programs() -> (Pane, Program, Program) {
+    let pane = Pane::that_ran("first");
+    pane.host().restart(&pane.session, None).unwrap();
+    pane.change(|manifest| {
+        let _ = manifest.program_resume.discard_all();
+    });
+    let first = Program::start();
+    let second = Program::start();
+    pane.report(first.stamp, &[], "first");
+    pane.report(second.stamp, &[], "second");
+    pane.host().publish_resume_changes();
+    (pane, first, second)
+}
+
+fn shows_in_front(pane: &Pane, pid: Option<u32>) {
+    let target = pane.host().live_scan_targets().remove(0);
+    pane.host()
+        .commit_scan(&target, |manifest| {
+            manifest.facts.foreground = pid.map(|pid| crate::pane_facts::ForegroundProcess {
+                pid,
+                name: "program".into(),
+                argv0: None,
+                cwd: None,
+            });
+        })
+        .unwrap();
+    pane.host().publish_resume_changes();
+}
+
+fn chosen_in(rows: impl IntoIterator<Item = (bool, u32)>) -> Vec<u32> {
+    rows.into_iter()
+        .filter_map(|(chosen, pid)| chosen.then_some(pid))
+        .collect()
+}
+
+fn listed_choice(pane: &Pane) -> Vec<u32> {
+    let rows = pane.host().resume_records(Some(&pane.session)).unwrap();
+    let listed = chosen_in(
+        rows.iter()
+            .map(|row| (row.summary.chosen, row.summary.owner.pid)),
+    );
+    let offered: Vec<u32> = pane
+        .summary()
+        .resume_candidate
+        .iter()
+        .map(|candidate| candidate.owner_pid)
+        .collect();
+    assert_eq!(listed, offered);
+    listed
+}
+
+fn told_choice(pane: &Pane) -> (Vec<u32>, String) {
+    let told = pane
+        .host()
+        .program_feed(&pane.session)
+        .and_then(|feed| feed.resume)
+        .unwrap();
+    let chosen = chosen_in(told.records.iter().map(|row| (row.chosen, row.owner.pid)));
+    let reason = serde_json::to_value(told.reason).unwrap();
+    (chosen, reason.as_str().unwrap().to_owned())
+}
+
+#[test]
+fn the_program_in_front_is_the_one_a_restart_resumes_after_its_host_is_gone() {
+    let (mut pane, first, _second) = a_pane_running_two_programs();
+    shows_in_front(&pane, Some(first.stamp.pid));
+    assert_eq!(listed_choice(&pane), [first.stamp.pid]);
+    pane.lose_its_host();
+    assert_eq!(listed_choice(&pane), [first.stamp.pid]);
+    let resumed = pane.restart().unwrap();
+    let record = resumed.resume_attempt.unwrap().record.unwrap();
+    let held = resumed.manifest.program_resume.get(record).unwrap();
+    assert_eq!(held.argv, argv("first"));
+}
+
+#[test]
+fn a_program_that_dies_with_its_pane_is_still_the_one_that_was_in_front() {
+    let (mut pane, mut first, _second) = a_pane_running_two_programs();
+    let pid = first.stamp.pid;
+    shows_in_front(&pane, Some(pid));
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    shows_in_front(&pane, None);
+    assert_eq!(listed_choice(&pane), [pid]);
+    pane.lose_its_host();
+    assert_eq!(listed_choice(&pane), [pid]);
+}
+
+#[test]
+fn a_program_that_comes_to_the_front_is_told_as_the_chosen_one() {
+    let (pane, first, second) = a_pane_running_two_programs();
+    let (first, second) = (first.stamp.pid, second.stamp.pid);
+    for (front, chosen) in [
+        (Some(first), first),
+        (Some(second), second),
+        (Some(first), first),
+        (None, second),
+    ] {
+        shows_in_front(&pane, front);
+        assert_eq!(listed_choice(&pane), [chosen]);
+        assert_eq!(told_choice(&pane), (vec![chosen], "foreground".to_owned()));
+    }
+    let batch = || pane.host().program_feed(&pane.session).unwrap().batch;
+    let told = batch();
+    shows_in_front(&pane, Some(second));
+    assert_eq!(batch(), told, "the choice did not move");
 }
 
 #[test]

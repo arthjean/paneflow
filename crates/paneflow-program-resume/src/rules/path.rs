@@ -7,6 +7,13 @@ pub enum PathStyle {
 pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
 impl PathStyle {
+    pub fn same_variable(self, left: &str, right: &str) -> bool {
+        match self {
+            Self::Unix => left == right,
+            Self::Windows => left.eq_ignore_ascii_case(right),
+        }
+    }
+
     pub const fn host() -> Self {
         if cfg!(windows) {
             Self::Windows

@@ -382,6 +382,7 @@ mod tests {
             cwd_source: paneflow_resume_handoff::CwdSource::Report,
             program_path: None,
             argv: strings(&["nvim", "-S", "s.vim"]),
+            variables: Vec::new(),
         };
         let path = write_handoff(dir.path(), &handoff, &attempt).unwrap();
         assert!(is_handoff_file(path.file_name().unwrap().to_str().unwrap()));
