@@ -1044,15 +1044,8 @@ fn attached_clients_receive_surface_events_with_the_newest_value_and_agent_chang
     link.close();
 }
 
-fn saved_titles(home: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(paneflow_home::session_path_in(home)).ok()?;
-    let state: paneflow_config::schema::SessionState =
-        serde_json::from_str(&text).expect("session.json always parses");
-    Some(state.workspaces.into_iter().map(|ws| ws.title).collect())
-}
-
 #[test]
-fn a_server_killed_right_after_a_change_restarts_from_the_layout_before_or_after_it() {
+fn a_server_killed_right_after_a_confirmed_change_restarts_with_it() {
     let home = configured_home();
     let listed = |link: &Link| -> Vec<String> {
         call(link, "workspace.list", json!({}))["workspaces"]
@@ -1062,40 +1055,29 @@ fn a_server_killed_right_after_a_change_restarts_from_the_layout_before_or_after
             .filter_map(|row| row["title"].as_str().map(str::to_string))
             .collect()
     };
-    for (round, pause) in [0_u64, 600].into_iter().enumerate() {
-        let before = saved_titles(home.path()).unwrap_or_default();
+    let mut confirmed = Vec::new();
+    for round in 0..4 {
         let mut server = start_server(home.path());
         let (link, _events) = open_link(&server, "app");
-        assert_eq!(
-            listed(&link),
-            before,
-            "round {round}: the server restarts from the saved layout"
-        );
+        assert_eq!(listed(&link), confirmed, "round {round}");
+        if round == 3 {
+            break;
+        }
         let name = format!("round {round}");
         call(
             &link,
             "workspace.create",
             json!({"name": name, "cwd": std::env::temp_dir().display().to_string()}),
         );
-        std::thread::sleep(Duration::from_millis(pause));
-        drop(link);
         server.kill();
-        let saved = saved_titles(home.path()).unwrap_or_default();
-        let mut after = before.clone();
-        after.push(name);
-        assert!(
-            saved == before || saved == after,
-            "round {round}: the file holds {saved:?}, neither {before:?} nor {after:?}"
-        );
+        confirmed.push(name);
     }
-    let saved = saved_titles(home.path()).unwrap_or_default();
-    let server = start_server(home.path());
-    let (link, _events) = open_link(&server, "app");
-    assert_eq!(
-        listed(&link),
-        saved,
-        "the last restart serves the saved layout"
-    );
+}
+
+fn forget_the_saved_layout(home: &Path) {
+    let database = paneflow_home::state_database_path_in(home);
+    let _ = std::fs::remove_file(database.with_extension("db-wal"));
+    std::fs::remove_file(database).unwrap();
 }
 
 fn session_row(link: &Link, session: &str) -> Option<Value> {
@@ -1118,11 +1100,7 @@ fn the_app_forgets_a_lost_record_no_surface_holds_and_a_script_may_not() {
     let session = bound_session(&link, workspace);
     link.close();
     server.stop();
-    std::fs::write(
-        home.path().join("session.json"),
-        r#"{"version":3,"active_workspace":0,"workspaces":[]}"#,
-    )
-    .unwrap();
+    forget_the_saved_layout(home.path());
     let server = start_server(home.path());
     let (script, _script_events) = open_link(&server, "cli");
     assert!(

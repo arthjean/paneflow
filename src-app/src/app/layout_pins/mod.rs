@@ -107,6 +107,9 @@ pub(super) fn forget_the_previous_pin() {
         &session,
     ));
     let _ = std::fs::remove_file(&session);
+    let database = session.with_file_name("state.db");
+    let _ = std::fs::remove_file(database.with_extension("db-wal"));
+    let _ = std::fs::remove_file(database);
 }
 
 pub(super) fn perform(
@@ -243,14 +246,17 @@ impl<'a> Rig<'a> {
             let path = paneflow_home::seen_records_path().expect("a seen records path");
             std::fs::write(path, seen).expect("the seen records file is written");
         }
-        let path = paneflow_config::loader::session_path().expect("a session path");
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).expect("the session directory");
-        }
-        std::fs::write(&path, serde_json::to_vec(state).expect("a session file"))
-            .expect("the session file is written");
         let mut rig = Self::mount_window(cx, host, Startup::Conformance, render);
-        std::fs::remove_file(&path).expect("the session file is removed");
+        let mut state = state.clone();
+        paneflow_config::schema::settle_tab_names(
+            &mut state,
+            paneflow_agent_config::is_runtime_label,
+        );
+        let loaded = paneflow_layout::load(&state).model;
+        rig.act(|app, _, cx| {
+            crate::layout_ids::claim(loaded.next_id().saturating_sub(1));
+            app.open_layout_for_test(loaded.snapshot(), cx);
+        });
         rig.names = names;
         rig.sync();
         rig.log.clear();

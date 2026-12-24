@@ -9,6 +9,7 @@ mod machines;
 mod ports;
 mod program_records;
 mod retry_keys;
+mod saved_layout;
 pub mod server_surfaces;
 mod surface_types;
 
@@ -16,10 +17,10 @@ use serde_json::Value;
 
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
-pub const API_REVISION: u32 = ports::REVISION;
 pub const PROGRAM_RECORDS_REVISION: u32 = program_records::REVISION;
 pub const DATA_STREAMS_REVISION: u32 = data_streams::REVISION;
 pub const MACHINES_REVISION: u32 = machines::REVISION;
+pub const API_REVISION: u32 = saved_layout::REVISION;
 pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
@@ -214,6 +215,7 @@ impl History {
                 data_streams::revision(),
                 detached_surfaces::revision(),
                 ports::revision(),
+                saved_layout::revision(),
             ],
         }
     }

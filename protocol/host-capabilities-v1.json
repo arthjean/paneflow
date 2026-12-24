@@ -53,7 +53,7 @@
     {
       "name": "layout.authority",
       "since": 1,
-      "summary": "layout.view, layout.attach, layout.lease_ids, layout.apply and layout.adopt hold the layout model in the worker, which writes session.json; a window that finds this capability attaches as a layout client, and one that does not stays the layout authority."
+      "summary": "layout.view, layout.attach, layout.lease_ids, layout.apply and layout.adopt hold the layout model in the worker, which writes state.db; a window that finds this capability attaches as a layout client, and one that does not stays the layout authority."
     }
   ]
 }

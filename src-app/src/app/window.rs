@@ -355,7 +355,6 @@ pub(crate) fn mount_paneflow_app(window: &mut Window, cx: &mut App) -> Entity<Pa
         if let Some(ws) = app.active_workspace() {
             ws.focus_first(window, cx);
         }
-        cx.on_next_frame(window, PaneFlowApp::prompt_session_recovery);
     });
     startup_trace::mark("app_mounted");
     view

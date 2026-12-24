@@ -158,18 +158,6 @@ fn a_token_reaches_only_its_requested_frame_never_a_log_a_file_or_another_reply(
         json!({"op": {"op": "rename_surface", "surface": 13, "name": "after-the-prompt"}}),
     )
     .unwrap();
-    let saved = home.path().join("session.json");
-    let deadline = std::time::Instant::now() + PATIENCE;
-    while !std::fs::read_to_string(&saved)
-        .unwrap_or_default()
-        .contains("after-the-prompt")
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker never rewrote session.json"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
     for (method, params) in [
         ("worker.status", json!({})),
         ("worker.snapshot", json!({})),

@@ -1994,6 +1994,12 @@ impl HostApi {
         method: &str,
         change: impl FnOnce(&mut attach::Attachment),
     ) -> Result<attach::Attachment, ApiError> {
+        if method == "workspace.attach_all"
+            && call.principal.principal == Principal::Window
+            && let Some(lane) = self.host.worker_lane()
+        {
+            lane.note_layout_notices_shown();
+        }
         let (attachment, fresh) = self.shared.attach(call.client_id, change);
         if fresh {
             let Some(lane) = self.host.worker_lane() else {

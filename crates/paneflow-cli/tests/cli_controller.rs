@@ -128,45 +128,49 @@ fn shell_params() -> Value {
     })
 }
 
-#[test]
-fn server_stop_reports_an_unreadable_layout_and_preserves_it() {
-    const CHILD_HOME: &str = "PANEFLOW_TEST_REFUSED_STOP_HOME";
-    let hello = ClientHello::local("cli-controller-test");
-    if let Some(home) = std::env::var_os(CHILD_HOME) {
-        let home = std::path::Path::new(&home);
-        std::fs::create_dir(home).unwrap();
-        std::fs::write(home.join("session.json"), "{}").unwrap();
-        let server = ServerProcess::start(home);
-        let failure =
-            std::panic::catch_unwind(|| server.stop()).expect_err("the public stop must fail");
-        let message = failure.downcast_ref::<String>().unwrap();
-        assert!(
-            message.contains("cannot replace the unreadable layout")
-                && message.contains("Nothing was stopped"),
-            "{message}"
-        );
-        HostClient::connect(&paneflow_home::host_endpoint_path(home), &hello)
-            .expect("the server still answers after refusing shutdown");
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("server");
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            crate::child::name(server_stop_reports_an_unreadable_layout_and_preserves_it),
-        ])
-        .env(CHILD_HOME, &home)
-        .status()
+fn server_status(home: &std::path::Path) -> Value {
+    let status = Command::new(crate::paneflow_executable())
+        .args(["server", "status"])
+        .env(paneflow_home::HOME_ENV, home)
+        .env_remove(paneflow_home::SERVER_ENV)
+        .output()
         .unwrap();
-    assert!(status.success(), "{status}");
-    let endpoint = paneflow_home::host_endpoint_path(&home);
-    let deadline = Instant::now() + RESTART_WAIT;
-    while !HostClient::connect(&endpoint, &hello).is_err_and(|error| error.is_endpoint_absent()) {
-        assert!(Instant::now() < deadline, "the server outlived its test");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(std::fs::read(home.join("session.json")).unwrap(), b"{}");
+    serde_json::from_slice(&status.stdout).unwrap()
+}
+
+#[test]
+fn server_status_says_why_the_layout_starts_empty_and_where_the_old_one_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let session = home.path().join("session.json");
+    std::fs::write(&session, "{}").unwrap();
+    let database = paneflow_home::state_database_path_in(home.path());
+
+    let server = ServerProcess::start(home.path());
+    let status = server_status(home.path());
+    let notice = &status["layout"]["notices"][0];
+    assert_eq!(notice["reason"], "unreadable_session", "{status}");
+    assert_eq!(notice["kept"], json!(session), "{status}");
+    assert!(
+        notice["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&session.display().to_string())),
+        "{status}"
+    );
+    server.stop();
+    assert_eq!(std::fs::read(&session).unwrap(), b"{}");
+
+    std::fs::write(&database, "not a database").unwrap();
+    let server = ServerProcess::start(home.path());
+    let status = server_status(home.path());
+    let damaged = status["layout"]["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|notice| notice["reason"] == "damaged")
+        .unwrap_or_else(|| panic!("{status}"));
+    let kept = damaged["kept"].as_str().unwrap();
+    assert_eq!(std::fs::read(kept).unwrap(), b"not a database");
+    server.stop();
 }
 
 #[test]
@@ -179,11 +183,6 @@ fn the_cli_renders_the_same_session_projection_as_the_app_and_survives_a_server_
     ] {
         std::fs::write(home.path().join(name), contents).expect("isolated Controller state");
     }
-    paneflow_config::session_file::write_session_file(
-        &home.path().join("session.json"),
-        &paneflow_serve::layout_authority::export_for_file(&paneflow_layout::Model::default()),
-    )
-    .expect("a valid empty layout");
     let server = ServerProcess::start(home.path());
     let core_endpoint = paneflow_home::host_endpoint_path(home.path());
 

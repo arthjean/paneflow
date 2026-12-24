@@ -548,6 +548,7 @@ fn a_server_without_the_saved_sessions_shows_none_and_changes_none() {
     let server = started(home.path(), &[]);
     let mut client = control(home.path());
     asked(&mut client, "session.create", shell(home.path()));
+    asked(&mut client, "workspace.create", json!({"name": "saved"}));
     drop(client);
     stop_server(server);
     let files = || {
@@ -563,9 +564,8 @@ fn a_server_without_the_saved_sessions_shows_none_and_changes_none() {
                 }
             }
         }
-        if let Ok(layout) = std::fs::read(home.path().join("session.json")) {
-            found.push((home.path().join("session.json"), layout));
-        }
+        let database = home.path().join("state.db");
+        found.push((database.clone(), std::fs::read(database).unwrap()));
         found.sort();
         found
     };
@@ -575,7 +575,10 @@ fn a_server_without_the_saved_sessions_shows_none_and_changes_none() {
     let mut client = control(home.path());
     let listed = asked(&mut client, "session.list", json!({}));
     assert_eq!(listed["sessions"], json!([]), "{listed}");
+    let listed = asked(&mut client, "workspace.list", json!({}));
+    assert_eq!(listed["workspaces"], json!([]), "{listed}");
     asked(&mut client, "session.create", shell(home.path()));
+    asked(&mut client, "workspace.create", json!({"name": "unsaved"}));
     drop(client);
     stop_server(server);
     assert_eq!(files(), saved);

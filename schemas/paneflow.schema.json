@@ -1062,7 +1062,7 @@
         "id": {
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "description": "Stable lowercase hyphenated UUID. session.json refers to the space by this id."
+          "description": "Stable lowercase hyphenated UUID. The saved layout refers to the space by this id."
         },
         "name": {
           "type": "string",

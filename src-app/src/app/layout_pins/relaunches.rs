@@ -113,7 +113,7 @@ impl<'a> Bench<'a> {
     }
 
     fn show(&mut self, window: &Window) {
-        self.act(window, |app, cx| app.start_layout_client(cx));
+        self.act(window, |app, cx| app.start_layout_client(false, cx));
         let windows = [window.clone()];
         self.until(&windows, "the window shows the layout", |bench| {
             bench.view_in(&windows[0]).is_some()

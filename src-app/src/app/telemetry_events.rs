@@ -1,7 +1,9 @@
 use std::time::Duration;
 
+use paneflow_serve::state_store::NoticeReason;
+
 use crate::PaneFlowApp;
-use crate::app::session::SessionCorruptionInfo;
+use crate::app::layout_bridge::client::LayoutNotice;
 use crate::telemetry::event::{
     Architecture, OperatingSystem, SessionErrorCategory, TelemetryEvent, TelemetryVersion,
     UpdateAssetFormat,
@@ -19,19 +21,17 @@ pub(crate) fn posthog_endpoint() -> (&'static str, &'static str) {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn emit_session_corrupted(&self, info: &SessionCorruptionInfo) {
-        let Some(error) = SessionErrorCategory::from_tag(info.error_category) else {
-            log::debug!(
-                "telemetry: unknown session error category {:?}; event dropped",
-                info.error_category
-            );
-            return;
+    pub(crate) fn emit_session_corrupted(&self, notice: &LayoutNotice) {
+        let error = match notice.reason {
+            NoticeReason::Damaged | NoticeReason::UnreadableSession => SessionErrorCategory::Data,
+            NoticeReason::Newer => SessionErrorCategory::UnsupportedVersion,
+            NoticeReason::SessionFileChanged => return,
         };
         self.telemetry.capture(TelemetryEvent::session_corrupted(
             error,
-            info.file_size,
-            info.file_age_seconds,
-            info.backup_path.is_some(),
+            notice.kept_bytes,
+            notice.kept_age_seconds,
+            true,
         ));
     }
 

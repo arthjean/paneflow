@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -10,38 +11,35 @@ use paneflow_api::methods::events::{
 };
 use paneflow_api::methods::layout::{
     Adopted, AppliedOp, Attached, ERR_LAYOUT_REFUSED, ERR_UNSAVED_CHANGES, HOST_UNREACHABLE,
-    HeldUnsaved, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot, Lease, NO_CONNECTION,
-    NOT_ATTACHED, OpResult, SweepParams, Swept, UNSAVED, UnsavedTab, View, ZoomResult,
+    HeldLayer, HeldUnsaved, HoldLayerParams, LAUNCH_FAILED, LaunchParams, Launched, LayoutSnapshot,
+    Lease, NO_CONNECTION, NOT_ATTACHED, NOT_SAVED, OpResult, SHUTTING_DOWN, SweepParams, Swept,
+    UNSAVED, UnsavedTab, View, ZoomResult,
 };
 use paneflow_config::schema::{
-    SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SessionState,
-    SurfaceDefinition,
+    SANDBOX_FOLDER_ENV, SANDBOX_REQUEST_ENV, SessionGeneration, SessionId, SurfaceDefinition,
 };
-use paneflow_config::session_file::SessionWriteError;
 use paneflow_host::{HostError, RemovedAfterStop, SessionSummary};
 use paneflow_layout::{
-    Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, Model, Op, OpError, Snapshot,
-    SurfaceId,
+    Bounds, Effect, Event, EventScope, IdBlock, IdSource, LEASE_BLOCK, LayerId, Model, Op, OpError,
+    Snapshot, SurfaceId,
 };
-use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::authority::Authority;
 use crate::launcher::{LaunchError, LaunchInputs, LaunchSupport, SessionLink, SessionStarter};
 use crate::registry::ServeError;
+use crate::state_store::{Notice, OpenedState, Origin, SetAside, StateStore, StoreError};
 use crate::surface_types::Surfaces;
 use crate::typing::Typed;
-use paneflow_host::host::CreatedSession;
+use paneflow_host::host::{CreatedSession, InheritedSandbox};
 
-pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+const SAVE_RETRY: Duration = Duration::from_secs(2);
 pub const MAX_LAYOUT_FRAME_BYTES: usize = 16 * 1024 * 1024;
 use crate::sweep::{ListedRecord, layout_sessions, orphan_sweep};
 
 const LAUNCH_BIND_GRACE: Duration = Duration::from_secs(120);
 const IDLE_WAKE: Duration = Duration::from_secs(5);
 const HOST_CLIENT: &str = "paneflow-serve-layout";
-const UNREADABLE_SUFFIX: &str = "unreadable";
-const PARTIAL_SUFFIX: &str = "partial";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnectionId(pub u64);
@@ -50,45 +48,69 @@ impl ConnectionId {
     pub const INTERNAL: Self = Self(0);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Loaded {
-    Missing,
-    Read,
-    Unreadable(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Replaced {
-    Unreadable,
-    Partial { path: PathBuf },
-    Older { version: u32, path: PathBuf },
-}
-
-impl Replaced {
-    fn lost_parts(&self) -> bool {
-        matches!(self, Self::Unreadable | Self::Partial { .. })
-    }
-}
-
-struct SetAside {
-    path: PathBuf,
-    sessions: Vec<SessionId>,
-}
-
-fn named_sessions(path: &Path) -> Vec<SessionId> {
-    let bytes = std::fs::read(path).unwrap_or_default();
+fn sessions_named_in(path: &Path) -> std::io::Result<BTreeSet<SessionId>> {
+    let bytes = match std::fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(std::io::Error::other("it is not a regular file"));
+        }
+        Ok(_) => std::fs::read(path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error),
+    };
     let text = String::from_utf8_lossy(&bytes);
     let quoted: Vec<&str> = text.split('"').collect();
-    quoted
+    Ok(quoted
         .windows(3)
         .filter(|parts| parts[0] == "session" && parts[1].trim() == ":")
         .filter_map(|parts| parts[2].parse().ok())
-        .collect()
+        .collect())
+}
+
+fn with_the_files_found(home: &Path, known: &[SetAside]) -> std::io::Result<Vec<SetAside>> {
+    let mut kept: Vec<SetAside> = known
+        .iter()
+        .filter(|aside| aside.is_kept())
+        .cloned()
+        .collect();
+    for found in crate::state_store::files_set_aside_in(home)? {
+        if kept.iter().all(|known| known.kept != found.kept) {
+            kept.push(found);
+        }
+    }
+    Ok(kept)
+}
+
+fn note_the_sessions_of_then(
+    home: &Path,
+    host: &crate::core::Core,
+    store: &mut StateStore,
+    set_aside: Vec<SetAside>,
+) -> Vec<SetAside> {
+    let mut set_aside = with_the_files_found(home, &set_aside).unwrap_or(set_aside);
+    if set_aside.iter().all(|aside| aside.sessions_then.is_some()) {
+        return set_aside;
+    }
+    let listed: BTreeSet<SessionId> = host
+        .host()
+        .list(None)
+        .into_iter()
+        .map(|summary| summary.manifest.session)
+        .collect();
+    for aside in &mut set_aside {
+        aside.sessions_then.get_or_insert_with(|| listed.clone());
+    }
+    if let Err(error) = store.remember_set_aside(&set_aside) {
+        log::warn!(
+            "paneflow-serve: the sessions of a layout set aside are noted at the next start: {error}"
+        );
+    }
+    set_aside
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HostWork {
     Stop(SessionId),
+    StopAndKeepRecord(SessionId),
     Rehome {
         session: SessionId,
         workspace: paneflow_config::schema::WorkspaceId,
@@ -97,20 +119,17 @@ enum HostWork {
 
 struct Core {
     model: Model,
-    loaded: Loaded,
-    replaced: Option<Replaced>,
-    setting_aside: bool,
-    dirty_since: Option<Instant>,
+    held_layers: BTreeMap<LayerId, LayerHold>,
+    origin: Origin,
+    notices: Vec<Notice>,
+    notices_shown: bool,
+    retry_at: Option<Instant>,
     written_revision: Option<u64>,
     clients: BTreeMap<ConnectionId, String>,
     attached: BTreeMap<ConnectionId, String>,
     unsaved: BTreeMap<ConnectionId, BTreeMap<u64, Vec<String>>>,
     leases: HashMap<String, Vec<IdBlock>>,
-    reload_before_next: bool,
-    reread: bool,
     live_sweep_due: bool,
-    file_stamp: Option<FileStamp>,
-    writing: bool,
     write_failure: Option<String>,
     logged_causes: HashSet<String>,
     host_work: VecDeque<HostWork>,
@@ -148,7 +167,7 @@ pub struct SessionPlaces {
 
 pub struct LayoutAuthority {
     home: PathBuf,
-    path: PathBuf,
+    store: Mutex<Option<StateStore>>,
     host: crate::core::Core,
     epoch: String,
     core: Mutex<Core>,
@@ -159,6 +178,7 @@ pub struct LayoutAuthority {
     surfaces: Arc<Surfaces>,
     lease_calls: std::sync::atomic::AtomicU64,
     adopt_calls: std::sync::atomic::AtomicU64,
+    set_aside: Vec<SetAside>,
 }
 
 pub struct ApplyOutcome {
@@ -285,6 +305,37 @@ fn workspace_of(
     Some(state.workspace_of_surface(surface)?.id)
 }
 
+#[derive(Clone, Copy)]
+struct LayerHold {
+    by: ConnectionId,
+    bounds: Bounds,
+}
+
+fn with_the_held_layers<'a>(
+    state: &'a paneflow_layout::State,
+    held: &BTreeMap<LayerId, LayerHold>,
+) -> Cow<'a, paneflow_layout::State> {
+    if held.is_empty() {
+        return Cow::Borrowed(state);
+    }
+    let mut shown = state.clone();
+    let tabs = shown.workspaces.iter_mut().flat_map(|ws| &mut ws.tabs);
+    for layer in tabs.flat_map(|tab| &mut tab.floating) {
+        if let Some(hold) = held.get(&layer.id) {
+            layer.bounds = hold.bounds;
+        }
+    }
+    Cow::Owned(shown)
+}
+
+fn placed_layers(ops: &[Value]) -> Vec<LayerId> {
+    ops.iter()
+        .filter(|op| op["op"] == "place_layer")
+        .filter_map(|op| op["layer"].as_u64())
+        .map(LayerId)
+        .collect()
+}
+
 fn session_in(
     state: &paneflow_layout::State,
     surface: SurfaceId,
@@ -307,12 +358,44 @@ impl Drop for Replacing<'_> {
     }
 }
 
+enum Unsaved {
+    Closed,
+    Failed(String),
+}
+
+impl Unsaved {
+    fn refusal(self) -> ServeError {
+        match self {
+            Self::Closed => ServeError {
+                code: paneflow_host::protocol::ERR_SHUTTING_DOWN,
+                message: "the server is stopping, so nothing was changed".to_string(),
+                data: Some(json!({"reason": SHUTTING_DOWN})),
+            },
+            Self::Failed(cause) => refused(NOT_SAVED, unsaved_message(&cause)),
+        }
+    }
+}
+
+fn unsaved_message(cause: &str) -> String {
+    format!("Paneflow cannot save your layout ({cause}), so nothing was changed")
+}
+
+impl From<Unsaved> for HostError {
+    fn from(unsaved: Unsaved) -> Self {
+        match unsaved {
+            Unsaved::Closed => Self::ShuttingDown,
+            Unsaved::Failed(cause) => Self::LayoutNotSaved(unsaved_message(&cause)),
+        }
+    }
+}
+
 struct AheadSession {
     surface: SurfaceId,
     workspace: Option<paneflow_layout::WorkspaceId>,
     session: SessionId,
     created: Option<CreatedSession>,
     binds: bool,
+    discarded_unless_shown: bool,
 }
 
 #[derive(Default)]
@@ -320,6 +403,7 @@ struct LaunchesAhead {
     link: Option<Box<dyn SessionLink>>,
     started: Vec<AheadSession>,
     failed: Vec<(SurfaceId, ServeError)>,
+    sandboxes: HashMap<SessionId, InheritedSandbox>,
 }
 
 impl LaunchesAhead {
@@ -354,6 +438,8 @@ impl LaunchesAhead {
 
 #[derive(Default)]
 struct BoundAhead {
+    placed: Vec<AheadSession>,
+    work: Vec<HostWork>,
     events: Vec<PublishedEvent>,
     created: Vec<(SurfaceId, CreatedSession)>,
     launch_error: Option<ServeError>,
@@ -541,16 +627,6 @@ fn keeps_unsaved(
         ),
         data: Some(json!({"reason": UNSAVED, "tab_ids": tabs, "files": files})),
     })
-}
-
-fn drops_held_tab(core: &Core, model: &Model) -> bool {
-    keeps_unsaved(
-        core,
-        ConnectionId::INTERNAL,
-        core.model.state(),
-        model.state(),
-    )
-    .is_err()
 }
 
 fn op_kind(op: &Value) -> String {
@@ -816,131 +892,6 @@ pub fn snapshot_from(value: LayoutSnapshot) -> Result<Snapshot, ServeError> {
         .map_err(|error| invalid_params(format!("the layout view is not a layout model: {error}")))
 }
 
-struct StoredSession {
-    state: SessionState,
-    version: u32,
-    whole: bool,
-    path: PathBuf,
-}
-
-pub fn read_session_file(path: &Path) -> Result<Option<SessionState>, String> {
-    Ok(read_stored(path)?.map(|stored| stored.state))
-}
-
-fn read_stored(path: &Path) -> Result<Option<StoredSession>, String> {
-    let pending = paneflow_config::session_file::pending_session_path(path);
-    if let Ok(Some(stored)) = read_one(&pending) {
-        return Ok(Some(stored));
-    }
-    read_one(path)
-}
-
-fn read_one(path: &Path) -> Result<Option<StoredSession>, String> {
-    use std::io::Read;
-    let file = match paneflow_home::open_for_reading(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("io:{:?}", error.kind())),
-    };
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("io:{:?}", error.kind()))?;
-    if !metadata.is_file() {
-        return Err("non_regular".to_string());
-    }
-    let cap = paneflow_config::session_file::MAX_SESSION_FILE_BYTES;
-    if metadata.len() > cap {
-        return Err("oversize".to_string());
-    }
-    let mut bytes = Vec::new();
-    file.take(cap + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("io:{:?}", error.kind()))?;
-    let saved: Value = serde_json::from_slice(&bytes).map_err(|error| format!("parse:{error}"))?;
-    let mut state = SessionState::deserialize(&saved).map_err(|error| format!("parse:{error}"))?;
-    let whole = paneflow_config::schema::holds_every_part(&state, &saved);
-    let version = state.version;
-    if !paneflow_config::schema::migrate_session(&mut state) {
-        return Err(format!("unsupported_version:{version}"));
-    }
-    paneflow_config::schema::settle_tab_names(&mut state, paneflow_agent_config::is_runtime_label);
-    Ok(Some(StoredSession {
-        state,
-        version,
-        whole,
-        path: path.to_path_buf(),
-    }))
-}
-
-type FileStamp = (u64, std::time::SystemTime);
-
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
-}
-
-fn keep_copy(home_path: &Path, path: &Path, suffix: &str) -> std::io::Result<()> {
-    let stamp = crate::state::now_ms();
-    let kept = home_path.with_extension(format!("json.{suffix}-{stamp}"));
-    let copied = std::fs::copy(path, &kept)
-        .and_then(|_| std::fs::OpenOptions::new().write(true).open(&kept))
-        .and_then(|file| file.sync_all());
-    match copied {
-        Ok(()) => {
-            log::info!(
-                "paneflow-serve: kept a copy of the replaced session file at {}",
-                kept.display()
-            );
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.exists() => Ok(()),
-        Err(error) => {
-            let _ = std::fs::remove_file(&kept);
-            Err(error)
-        }
-    }
-}
-
-fn model_from_file(path: &Path) -> (Model, Loaded, Option<Replaced>) {
-    match read_stored(path) {
-        Ok(Some(StoredSession {
-            state: session,
-            version,
-            whole,
-            path: read_from,
-        })) => {
-            let model = paneflow_layout::load(&session).model;
-            let floor = model.next_id();
-            model
-                .ids()
-                .claim(floor.saturating_add(LEASE_BLOCK).saturating_sub(1));
-            let replaced = if !whole {
-                Some(Replaced::Partial { path: read_from })
-            } else if version != paneflow_config::schema::SESSION_SCHEMA_VERSION {
-                Some(Replaced::Older {
-                    version,
-                    path: read_from,
-                })
-            } else {
-                None
-            };
-            (model, Loaded::Read, replaced)
-        }
-        Ok(None) => (Model::new(), Loaded::Missing, None),
-        Err(cause) => {
-            log::warn!(
-                "paneflow-serve: {} is unreadable ({cause}); the layout starts empty and the file is kept aside before the first write",
-                path.display()
-            );
-            (
-                Model::new(),
-                Loaded::Unreadable(cause),
-                Some(Replaced::Unreadable),
-            )
-        }
-    }
-}
-
 fn shown_terminals(
     state: &paneflow_layout::State,
 ) -> impl Iterator<Item = (&paneflow_layout::Surface, &SessionId)> {
@@ -949,10 +900,7 @@ fn shown_terminals(
         .filter_map(|surface| Some((surface, surface.session()?)))
 }
 
-fn launched_in(
-    sandbox: &paneflow_host::host::InheritedSandbox,
-    shown: &SurfaceDefinition,
-) -> SurfaceDefinition {
+fn launched_in(sandbox: &InheritedSandbox, shown: &SurfaceDefinition) -> SurfaceDefinition {
     let mut definition = shown.clone();
     let env = definition.env.get_or_insert_default();
     env.insert(
@@ -964,6 +912,40 @@ fn launched_in(
         None => env.remove(SANDBOX_FOLDER_ENV),
     };
     definition
+}
+
+fn record_launches(model: &mut Model, launched: &HashMap<SessionId, InheritedSandbox>) -> bool {
+    let outdated: Vec<Op> = shown_terminals(model.state())
+        .filter_map(|(surface, session)| {
+            let sandbox = launched.get(session)?;
+            let definition = launched_in(sandbox, &surface.definition);
+            (definition.env != surface.definition.env).then(|| Op::UpdateSurface {
+                surface: surface.id,
+                definition: Box::new(definition),
+            })
+        })
+        .collect();
+    let mut recorded = false;
+    for op in outdated {
+        match model.apply(op, crate::state::now_ms()) {
+            Ok(_) => recorded = true,
+            Err(error) => {
+                log::warn!("paneflow-serve: a pane's sandbox is not in the layout: {error}")
+            }
+        }
+    }
+    recorded
+}
+
+fn host_work_of(state: &paneflow_layout::State, effect: &Effect) -> Option<HostWork> {
+    match effect {
+        Effect::Stop { session } => Some(HostWork::Stop(session.clone())),
+        Effect::Rehome { session, workspace } => Some(HostWork::Rehome {
+            session: session.clone(),
+            workspace: state.workspace(*workspace)?.extras.durable_id.clone()?,
+        }),
+        Effect::Spawn { .. } | Effect::Reattach { .. } | Effect::Hold { .. } => None,
+    }
 }
 
 fn awaits_its_sandbox_folder(state: &paneflow_layout::State) -> bool {
@@ -980,18 +962,8 @@ fn session_sessions(model: &Model) -> HashSet<SessionId> {
     sessions
 }
 
-pub fn export_for_file(model: &Model) -> SessionState {
-    let mut session = paneflow_layout::export(model);
-    for ws in &mut session.workspaces {
-        for tab in &mut ws.tabs {
-            tab.dock = None;
-        }
-    }
-    session
-}
-
 impl LayoutAuthority {
-    pub fn open(home: &Path, host: crate::core::Core, epoch: String) -> Self {
+    pub fn open(home: &Path, host: crate::core::Core, epoch: String) -> Result<Self, StoreError> {
         let starter = crate::launcher::HostStarter::shared(host.clone());
         Self::open_with(
             home,
@@ -1010,36 +982,38 @@ impl LayoutAuthority {
         support: LaunchSupport,
         starter: Arc<dyn SessionStarter>,
         surfaces: Arc<Surfaces>,
-    ) -> Self {
-        let path = paneflow_home::session_path_in(home);
-        let (model, loaded, replaced) = model_from_file(&path);
-        let live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
-        let stamp = file_stamp(&path);
+    ) -> Result<Self, StoreError> {
+        let OpenedState {
+            mut store,
+            model,
+            origin,
+            notices,
+            set_aside,
+        } = crate::state_store::open(home)?;
+        let set_aside = note_the_sessions_of_then(home, &host, &mut store, set_aside);
+        let live_sweep_due = !matches!(origin, Origin::Unreadable(_));
         let mut views = crate::workspace_views::ViewBook::starting_at(crate::state::now_ms());
         views.refresh(model.state(), &surfaces);
         let layouts = views.layouts().clone();
-        Self {
+        Ok(Self {
             layouts,
             home: home.to_path_buf(),
-            path,
+            store: Mutex::new(Some(store)),
             host,
             epoch,
             core: Mutex::new(Core {
                 model,
-                loaded,
-                replaced,
-                setting_aside: false,
-                dirty_since: None,
+                held_layers: BTreeMap::new(),
+                origin,
+                notices,
+                notices_shown: false,
+                retry_at: None,
                 written_revision: None,
                 clients: BTreeMap::new(),
                 attached: BTreeMap::new(),
                 unsaved: BTreeMap::new(),
                 leases: HashMap::new(),
-                reload_before_next: false,
-                reread: false,
                 live_sweep_due,
-                file_stamp: stamp,
-                writing: false,
                 write_failure: None,
                 logged_causes: HashSet::new(),
                 host_work: VecDeque::new(),
@@ -1057,7 +1031,8 @@ impl LayoutAuthority {
             surfaces,
             lease_calls: std::sync::atomic::AtomicU64::new(0),
             adopt_calls: std::sync::atomic::AtomicU64::new(0),
-        }
+            set_aside,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Core> {
@@ -1080,10 +1055,6 @@ impl LayoutAuthority {
         self.lock().model.snapshot()
     }
 
-    pub fn exported(&self) -> SessionState {
-        export_for_file(&self.lock().model)
-    }
-
     pub fn has_attached_window(&self) -> bool {
         !self.lock().attached.is_empty()
     }
@@ -1102,8 +1073,6 @@ impl LayoutAuthority {
 
     pub fn attach(&self, connection: ConnectionId, client: Option<String>) -> Attached {
         let mut core = self.lock();
-        self.reload_if_rewritten(&mut core);
-        core.reload_before_next = false;
         let name = client
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("connection-{}", connection.0));
@@ -1116,8 +1085,9 @@ impl LayoutAuthority {
         }
     }
 
-    pub fn disconnect(&self, connection: ConnectionId) {
+    pub fn disconnect(&self, connection: ConnectionId, log_events: LogEvents<'_>) {
         let mut core = self.lock();
+        Self::release_layers(&mut core, log_events, |_, held| held.by == connection);
         core.attached.remove(&connection);
         core.unsaved.remove(&connection);
         if let Some(name) = core.clients.remove(&connection)
@@ -1153,8 +1123,66 @@ impl LayoutAuthority {
         Ok(HeldUnsaved { held: count })
     }
 
-    pub fn release_unsaved(&self, connection: ConnectionId) {
-        self.lock().unsaved.remove(&connection);
+    pub fn release_holds(&self, connection: ConnectionId, log_events: LogEvents<'_>) {
+        let mut core = self.lock();
+        core.unsaved.remove(&connection);
+        Self::release_layers(&mut core, log_events, |_, held| held.by == connection);
+    }
+
+    pub fn hold_layer(
+        &self,
+        connection: ConnectionId,
+        params: &HoldLayerParams,
+        log_events: LogEvents<'_>,
+    ) -> Result<HeldLayer, ServeError> {
+        if connection == ConnectionId::INTERNAL {
+            return Err(refused(
+                NO_CONNECTION,
+                "layout.hold_layer holds a layer for the connection that drags it; this caller has none",
+            ));
+        }
+        let layer = LayerId(params.layer_id);
+        let mut core = self.lock();
+        if core.model.state().find_layer(layer).is_none() {
+            return Err(op_refused("hold_layer", OpError::NotFound, None));
+        }
+        let Some(bounds) = params.bounds else {
+            Self::release_layers(&mut core, log_events, |held, by| {
+                *held == layer && by.by == connection
+            });
+            return Ok(HeldLayer { held: false });
+        };
+        let bounds = Bounds {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        if !bounds.fits_the_tab() {
+            return Err(op_refused("hold_layer", OpError::Invalid, None));
+        }
+        core.held_layers.insert(
+            layer,
+            LayerHold {
+                by: connection,
+                bounds,
+            },
+        );
+        log_events(&Self::settle_views(&mut core));
+        Ok(HeldLayer { held: true })
+    }
+
+    fn release_layers(
+        core: &mut Core,
+        log_events: LogEvents<'_>,
+        released: impl Fn(&LayerId, &LayerHold) -> bool,
+    ) {
+        let before = core.held_layers.len();
+        core.held_layers
+            .retain(|layer, held| !released(layer, held));
+        if core.held_layers.len() != before {
+            log_events(&Self::settle_views(core));
+        }
     }
 
     fn client_key(core: &mut Core, connection: ConnectionId) -> String {
@@ -1172,92 +1200,27 @@ impl LayoutAuthority {
                 "layout.lease_ids needs a connection; the worker allocates its own ids",
             ));
         }
-        let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
-        let ids = core.model.ids();
-        let start = ids.next_value();
-        let end = start.saturating_add(LEASE_BLOCK);
-        ids.claim(end.saturating_sub(1));
-        let key = Self::client_key(&mut core, connection);
-        core.leases
-            .entry(key)
-            .or_default()
-            .push(IdBlock { start, end });
-        Self::mark_dirty(&mut core);
-        drop(core);
-        self.flush();
+        let mut store = self.lock_store();
+        if store.is_none() {
+            return Err(Unsaved::Closed.refusal());
+        }
+        let (model, start, end) = {
+            let mut core = self.lock();
+            let ids = core.model.ids();
+            let start = ids.next_value();
+            let end = start.saturating_add(LEASE_BLOCK);
+            ids.claim(end.saturating_sub(1));
+            let key = Self::client_key(&mut core, connection);
+            core.leases
+                .entry(key)
+                .or_default()
+                .push(IdBlock { start, end });
+            (core.model.clone(), start, end)
+        };
+        if self.commit(&mut store, &model).is_err() {
+            log::debug!("paneflow-serve: the leased ids are saved with the next change");
+        }
         Ok(Lease { start, end })
-    }
-
-    fn mark_dirty(core: &mut Core) {
-        if core.dirty_since.is_none() {
-            core.dirty_since = Some(Instant::now());
-        }
-    }
-
-    fn reload_if_needed(&self, core: &mut Core) {
-        if !core.reload_before_next {
-            return;
-        }
-        let (mut model, loaded, replaced) = model_from_file(&self.path);
-        if drops_held_tab(core, &model) {
-            log::debug!(
-                "paneflow-serve: reading the layout an earlier window wrote waits for the unsaved files it would drop"
-            );
-            return;
-        }
-        core.reload_before_next = false;
-        let floor = core.model.next_id();
-        model.ids().claim(floor.saturating_sub(1));
-        let revision = core.model.revision().max(model.revision()) + 1;
-        model.set_revision(revision);
-        core.live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
-        core.replaced = replaced;
-        core.loaded = loaded;
-        core.model = model;
-        core.reread = true;
-        self.wake.notify_all();
-        core.file_stamp = file_stamp(&self.path);
-        log::info!("paneflow-serve: reloaded the layout an earlier window wrote");
-    }
-
-    fn reload_if_rewritten_unattached(&self, core: &mut Core) {
-        if core.attached.is_empty() && !core.writing && file_stamp(&self.path) != core.file_stamp {
-            core.reload_before_next = true;
-        }
-        self.reload_if_needed(core);
-    }
-
-    fn reload_if_rewritten(&self, core: &mut Core) {
-        if core.writing {
-            return;
-        }
-        let stamp = file_stamp(&self.path);
-        if stamp == core.file_stamp {
-            return;
-        }
-        let (model, loaded, replaced) = model_from_file(&self.path);
-        if drops_held_tab(core, &model) {
-            log::info!(
-                "paneflow-serve: {} changed outside the worker; it is read again once no window holds unsaved files in a tab it drops",
-                self.path.display()
-            );
-            return;
-        }
-        core.file_stamp = stamp;
-        let floor = core.model.next_id();
-        model.ids().claim(floor.saturating_sub(1));
-        core.live_sweep_due = !matches!(loaded, Loaded::Unreadable(_));
-        core.replaced = replaced;
-        core.loaded = loaded;
-        core.model = model;
-        core.reread = true;
-        self.wake.notify_all();
-        core.dirty_since = None;
-        log::info!(
-            "paneflow-serve: {} changed outside the worker; the layout was read from it again",
-            self.path.display()
-        );
     }
 
     pub fn terminal_address(&self, session: &str) -> Option<(u64, u64)> {
@@ -1275,12 +1238,12 @@ impl LayoutAuthority {
     }
 
     pub fn current_state(&self) -> paneflow_layout::State {
-        let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
+        let core = self.lock();
         core.model.state().clone()
     }
 
     pub fn reserve_id(&self) -> u64 {
+        let _turn = self.lock_store();
         self.lock().model.reserve()
     }
 
@@ -1299,6 +1262,7 @@ impl LayoutAuthority {
         let requester = requester.into();
         let connection = requester.connection;
         let kind = op_kind(&op);
+        let layers = placed_layers(std::slice::from_ref(&op));
         let op: Op = serde_json::from_value(op)
             .map_err(|error| invalid_params(format!("the op is not a layout op: {error}")))?;
         if matches!(op, Op::UndoClose { .. }) {
@@ -1310,60 +1274,66 @@ impl LayoutAuthority {
             surfaces: &self.surfaces,
             ended: &ended,
         };
-        let mut ahead = LaunchesAhead::default();
+        let mut ahead = self.knowing_the_bound_sessions([&op]);
         let committed = loop {
-            let mut core = self.lock();
-            let tried = self.try_op(
-                &mut core,
-                Attempt {
+            let mut store = self.lock_store();
+            if store.is_none() {
+                break Err(Unsaved::Closed.refusal());
+            }
+            let tried = {
+                let mut core = self.lock();
+                let attempt = Attempt {
                     connection,
                     kind: &kind,
                     op: &op,
                     ids_from,
                     now_ms,
                     launches_here,
-                },
-            );
-            let (trial, applied, spawns) = match tried {
+                };
+                self.try_op(&mut core, attempt).and_then(|tried| {
+                    keeps_unsaved(&core, connection, core.model.state(), tried.0.state())?;
+                    keeps_in_the_sandbox(
+                        &self.surfaces,
+                        requester.authority,
+                        core.model.state(),
+                        tried.0.state(),
+                    )?;
+                    Ok(tried)
+                })
+            };
+            let (mut trial, applied, spawns) = match tried {
                 Ok(tried) => tried,
                 Err(error) => break Err(error),
             };
-            if let Err(error) = keeps_unsaved(&core, connection, core.model.state(), trial.state())
-            {
-                break Err(error);
-            }
-            if let Err(error) = keeps_in_the_sandbox(
-                &self.surfaces,
-                requester.authority,
-                core.model.state(),
-                trial.state(),
-            ) {
-                break Err(error);
-            }
             let launches = launches_of(trial.state(), &spawns);
             let unattempted = ahead.unattempted(&launches);
             if !unattempted.is_empty() {
-                drop(core);
+                drop(store);
                 match self.start_ahead(trial.state(), unattempted, &mut ahead) {
                     Ok(()) => continue,
                     Err(error) => break Err(error),
                 }
             }
-            core.model = trial;
-            for effect in &applied.effects {
-                Self::queue_effect(&mut core, effect);
-            }
+            let effects = applied.effects.iter();
+            let mut work: Vec<HostWork> = effects
+                .filter_map(|effect| host_work_of(trial.state(), effect))
+                .collect();
             let mut events = published_events(
                 &published,
                 &applied.events,
                 &applied.scopes,
                 applied.revision,
             );
-            let bound = Self::bind_ahead(&mut core, &published, &launches, &mut ahead, now_ms);
-            events.extend(bound.events);
-            Self::mark_dirty(&mut core);
-            events.extend(Self::settle_views(&mut core));
-            log_events(&events);
+            let mut bound = Self::bind_ahead(&mut trial, &published, &launches, &mut ahead, now_ms);
+            work.append(&mut bound.work);
+            events.append(&mut bound.events);
+            if let Err(unsaved) = self.commit(&mut store, &trial) {
+                ahead.started.append(&mut bound.placed);
+                break Err(unsaved.refusal());
+            }
+            let mut core = self.lock();
+            core.held_layers.retain(|layer, _| !layers.contains(layer));
+            let events = Self::install(&mut core, trial, work, &bound.placed, events, log_events);
             break Ok(ApplyOutcome {
                 applied: AppliedOp {
                     revision: core.model.revision(),
@@ -1377,12 +1347,83 @@ impl LayoutAuthority {
             });
         };
         if committed.is_err() {
-            Self::discard_ahead(&mut self.lock(), &mut ahead);
+            self.show_the_saved_places(&layers, log_events);
         }
-        self.record_sandboxes();
-        self.follow_moved_terminals();
-        self.wake.notify_all();
+        self.finish_change(ahead);
         committed
+    }
+
+    fn show_the_saved_places(&self, layers: &[LayerId], log_events: LogEvents<'_>) {
+        if !layers.is_empty() {
+            Self::release_layers(&mut self.lock(), log_events, |layer, _| {
+                layers.contains(layer)
+            });
+        }
+    }
+
+    fn install(
+        core: &mut Core,
+        model: Model,
+        work: Vec<HostWork>,
+        placed: &[AheadSession],
+        mut events: Vec<PublishedEvent>,
+        log_events: LogEvents<'_>,
+    ) -> Vec<PublishedEvent> {
+        core.model = model;
+        core.host_work.extend(work);
+        for started in placed {
+            core.settle_launch(&started.session);
+        }
+        events.extend(Self::settle_views(core));
+        log_events(&events);
+        events
+    }
+
+    fn knowing_the_bound_sessions<'a>(
+        &self,
+        ops: impl IntoIterator<Item = &'a Op>,
+    ) -> LaunchesAhead {
+        let bound: Vec<SessionId> = ops
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::BindSession { session, .. } => Some(session.clone()),
+                _ => None,
+            })
+            .collect();
+        LaunchesAhead {
+            sandboxes: if bound.is_empty() {
+                HashMap::new()
+            } else {
+                self.host.host().sandboxes_of(&bound)
+            },
+            ..LaunchesAhead::default()
+        }
+    }
+
+    fn finish_change(&self, ahead: LaunchesAhead) {
+        Self::discard_ahead(&mut self.lock(), ahead);
+        self.note_sandboxes();
+        self.follow_moved_terminals();
+        self.wake_the_worker();
+    }
+
+    fn note_sandboxes(&self) {
+        if self.record_sandboxes().is_err() {
+            log::debug!("paneflow-serve: the sandbox of a pane is recorded with a later save");
+        }
+    }
+
+    fn wake_the_worker(&self) {
+        let left_after_closing: Vec<HostWork> = {
+            let mut core = self.lock();
+            if core.closed {
+                core.host_work.drain(..).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        self.wake.notify_all();
+        self.run_host_work(left_after_closing);
     }
 
     fn try_op(
@@ -1398,7 +1439,6 @@ impl LayoutAuthority {
             now_ms,
             launches_here,
         } = attempt;
-        self.reload_if_rewritten_unattached(core);
         let key = Self::client_key(core, connection);
         let blocks = core.leases.get(&key).cloned().unwrap_or_default();
         let mut trial = core.model.clone();
@@ -1486,6 +1526,7 @@ impl LayoutAuthority {
                     surface,
                     workspace: workspace_of(state, surface),
                     session,
+                    discarded_unless_shown: binds || created.is_some(),
                     created,
                     binds,
                 }),
@@ -1499,11 +1540,19 @@ impl LayoutAuthority {
                 }
             }
         }
+        let started: Vec<SessionId> = ahead
+            .started
+            .iter()
+            .map(|started| started.session.clone())
+            .collect();
+        ahead
+            .sandboxes
+            .extend(self.host.host().sandboxes_of(&started));
         Ok(())
     }
 
     fn bind_ahead(
-        core: &mut Core,
+        trial: &mut Model,
         published: &Published<'_>,
         launches: &[Launch],
         ahead: &mut LaunchesAhead,
@@ -1512,31 +1561,35 @@ impl LayoutAuthority {
         let mut bound = BoundAhead::default();
         let mut failed = Vec::new();
         for Launch { surface, .. } in launches {
-            let Some(started) = ahead.take_started(*surface) else {
+            let Some(mut started) = ahead.take_started(*surface) else {
                 failed.extend(ahead.take_failure(*surface));
                 continue;
             };
-            core.settle_launch(&started.session);
-            let workspace = workspace_of(core.model.state(), *surface);
+            let session = started.session.clone();
+            let created = started.created.take();
+            let workspace = workspace_of(trial.state(), *surface);
             if let Some(workspace) = workspace.filter(|_| workspace != started.workspace) {
                 let moved = Effect::Rehome {
-                    session: started.session.clone(),
+                    session: session.clone(),
                     workspace,
                 };
-                Self::queue_effect(core, &moved);
+                bound.work.extend(host_work_of(trial.state(), &moved));
             }
-            if !started.binds {
+            let binds = started.binds;
+            bound.placed.push(started);
+            if !binds {
                 continue;
             }
             let bind = Op::BindSession {
                 surface: *surface,
-                session: started.session.clone(),
+                session: session.clone(),
             };
-            match core.model.apply(bind.clone(), now_ms) {
+            match trial.apply(bind.clone(), now_ms) {
                 Ok(applied) => {
-                    for effect in &applied.effects {
-                        Self::queue_effect(core, effect);
-                    }
+                    let effects = applied.effects.iter();
+                    bound
+                        .work
+                        .extend(effects.filter_map(|effect| host_work_of(trial.state(), effect)));
                     bound.events.extend(published_events(
                         published,
                         &applied.events,
@@ -1545,24 +1598,30 @@ impl LayoutAuthority {
                     ));
                     bound
                         .created
-                        .extend(started.created.map(|created| (*surface, created)));
+                        .extend(created.map(|created| (*surface, created)));
                 }
                 Err(error) => {
-                    let cause = refusal_cause(core.model.state(), &bind, error);
-                    core.host_work.push_back(HostWork::Stop(started.session));
+                    let cause = refusal_cause(trial.state(), &bind, error);
+                    bound.work.push(HostWork::Stop(session));
                     failed.push((*surface, op_refused("bind_session", error, cause)));
                 }
             }
         }
-        Self::discard_ahead(core, ahead);
+        record_launches(trial, &ahead.sandboxes);
         bound.launch_error = not_started(failed);
         bound
     }
 
-    fn discard_ahead(core: &mut Core, ahead: &mut LaunchesAhead) {
-        for unused in ahead.started.drain(..) {
+    fn discard_ahead(core: &mut Core, ahead: LaunchesAhead) {
+        if ahead.started.is_empty() {
+            return;
+        }
+        for unused in &ahead.started {
             core.settle_launch(&unused.session);
-            if unused.binds {
+        }
+        let kept = core.sessions_to_keep();
+        for unused in ahead.started {
+            if unused.discarded_unless_shown && !kept.contains(&unused.session) {
                 core.host_work.push_back(HostWork::Stop(unused.session));
             }
         }
@@ -1592,9 +1651,8 @@ impl LayoutAuthority {
         log_events: LogEvents<'_>,
     ) -> Result<SessionSummary, HostError> {
         let _replacing = self.replace_in(surface, session)?;
-        let (replaced, workspace) = {
-            let mut core = self.lock();
-            self.reload_if_rewritten_unattached(&mut core);
+        let (shown_before, replaced, workspace) = {
+            let core = self.lock();
             let state = core.model.state();
             let shown = session_in(state, surface)?;
             if shown.as_ref() != Some(session) && layout_sessions(state).contains(session) {
@@ -1604,6 +1662,7 @@ impl LayoutAuthority {
                 )));
             }
             (
+                shown.as_ref() == Some(session),
                 shown.filter(|bound| bound != session),
                 workspace_of(state, surface),
             )
@@ -1625,18 +1684,40 @@ impl LayoutAuthority {
             Some(known.manifest.generation)
         };
         let before = launch_of();
-        self.lock().unplaced.insert(session.clone());
+        let existed = before.is_some();
+        if existed {
+            let place = (surface, workspace);
+            self.show_started(place, session, replaced.clone(), None, log_events)
+                .inspect_err(|_| self.wake_the_worker())?;
+        }
+        let given_back_if_refused = replaced.clone().filter(|_| existed);
+        self.lock()
+            .unplaced
+            .extend(std::iter::once(session.clone()).chain(given_back_if_refused.clone()));
         let started = start();
-        let attempted = started.is_ok() || launch_of().is_some_and(|now| Some(now) != before);
+        let launched = launch_of().is_some_and(|now| Some(now) != before);
+        let attempted = started.is_ok() || launched;
         let placed = if attempted {
-            self.show_started((surface, workspace), session, replaced, log_events)
+            let when_refused = match (existed, launched) {
+                (false, _) => Some(HostWork::Stop(session.clone())),
+                (true, true) => Some(HostWork::StopAndKeepRecord(session.clone())),
+                (true, false) => None,
+            };
+            let place = (surface, workspace);
+            self.show_started(place, session, replaced, when_refused, log_events)
         } else {
             self.lock().settle_launch(session);
+            if existed && !shown_before {
+                self.give_back(surface, session, replaced, log_events);
+            }
             Ok(())
         };
-        self.record_sandboxes();
+        if let Some(earlier) = &given_back_if_refused {
+            self.lock().unplaced.remove(earlier);
+        }
+        self.note_sandboxes();
         self.follow_moved_terminals();
-        self.wake.notify_all();
+        self.wake_the_worker();
         placed.and(started)
     }
 
@@ -1645,10 +1726,12 @@ impl LayoutAuthority {
         (surface, workspace): (SurfaceId, Option<paneflow_layout::WorkspaceId>),
         session: &SessionId,
         replaced: Option<SessionId>,
+        when_refused: Option<HostWork>,
         log_events: LogEvents<'_>,
     ) -> Result<(), HostError> {
+        let launched = self.host.host().sandboxes_of(std::slice::from_ref(session));
+        let mut store = self.lock_store();
         let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
         core.settle_launch(session);
         let shown = match session_in(core.model.state(), surface) {
             Ok(Some(bound)) if bound == *session => return Ok(()),
@@ -1661,7 +1744,7 @@ impl LayoutAuthority {
         };
         if let Err(refused) = shown {
             if !core.sessions_to_keep().contains(session) {
-                core.host_work.push_back(HostWork::Stop(session.clone()));
+                core.host_work.extend(when_refused);
             }
             return Err(refused);
         }
@@ -1690,24 +1773,75 @@ impl LayoutAuthority {
                         "paneflow-serve: surface {} cannot show session {session}: {error}",
                         surface.get()
                     );
-                    core.host_work.push_back(HostWork::Stop(session.clone()));
+                    core.host_work.extend(when_refused);
                     return Err(HostError::SurfaceGone(surface.get()));
                 }
             }
         }
-        core.model = trial;
-        let now_in = workspace_of(core.model.state(), surface);
-        if let Some(workspace) = now_in.filter(|_| now_in != workspace) {
-            let moved = Effect::Rehome {
-                session: session.clone(),
-                workspace,
-            };
-            Self::queue_effect(&mut core, &moved);
+        core.unplaced.insert(session.clone());
+        drop(core);
+        record_launches(&mut trial, &launched);
+        let now_in = workspace_of(trial.state(), surface);
+        let moved = now_in
+            .filter(|_| now_in != workspace)
+            .and_then(|workspace| {
+                let moved = Effect::Rehome {
+                    session: session.clone(),
+                    workspace,
+                };
+                host_work_of(trial.state(), &moved)
+            });
+        let committed = self.commit(&mut store, &trial);
+        let mut core = self.lock();
+        core.settle_launch(session);
+        if let Err(unsaved) = committed {
+            core.host_work.extend(when_refused);
+            return Err(unsaved.into());
         }
-        Self::mark_dirty(&mut core);
-        events.extend(Self::settle_views(&mut core));
-        log_events(&events);
+        let work = moved.into_iter().collect();
+        Self::install(&mut core, trial, work, &[], events, log_events);
         Ok(())
+    }
+
+    fn give_back(
+        &self,
+        surface: SurfaceId,
+        session: &SessionId,
+        replaced: Option<SessionId>,
+        log_events: LogEvents<'_>,
+    ) {
+        let mut store = self.lock_store();
+        let mut trial = self.lock().model.clone();
+        if !session_in(trial.state(), surface).is_ok_and(|shown| shown.as_ref() == Some(session)) {
+            return;
+        }
+        let published = Published {
+            surfaces: &self.surfaces,
+            ended: &HashSet::new(),
+        };
+        let mut events = Vec::new();
+        let bind = replaced.map(|session| Op::BindSession { surface, session });
+        for op in std::iter::once(Op::UnbindSession { surface }).chain(bind) {
+            match trial.apply(op, crate::state::now_ms()) {
+                Ok(applied) => events.extend(published_events(
+                    &published,
+                    &applied.events,
+                    &applied.scopes,
+                    applied.revision,
+                )),
+                Err(error) => log::warn!(
+                    "paneflow-serve: surface {} cannot show its earlier session again: {error}",
+                    surface.get()
+                ),
+            }
+        }
+        if self.commit(&mut store, &trial).is_err() {
+            log::warn!(
+                "paneflow-serve: surface {} is given back in memory and saved at the next try",
+                surface.get()
+            );
+        }
+        Self::install(&mut self.lock(), trial, Vec::new(), &[], events, log_events);
     }
 
     fn create_session(
@@ -1842,8 +1976,39 @@ impl LayoutAuthority {
                 format!("the terminal host did not list its sessions: {error}"),
             )
         })?;
+        let set_aside = self.layouts_set_aside().map_err(|error| {
+            ServeError::internal(format!("cannot list the layouts set aside: {error}"))
+        })?;
+        let lost: Vec<&SetAside> = set_aside
+            .iter()
+            .filter(|aside| aside.holds_a_lost_part)
+            .collect();
+        if !lost.is_empty() {
+            for aside in lost {
+                log::warn!(
+                    "paneflow-serve: no terminal is cleaned up until {} is moved away: it holds a part of the layout that could not be read",
+                    aside.kept.display()
+                );
+            }
+            return Ok(Swept::default());
+        }
+        let mut spared = HashSet::new();
+        for aside in set_aside {
+            match sessions_named_in(&aside.kept) {
+                Ok(named) => spared.extend(named),
+                Err(error) => {
+                    log::warn!(
+                        "paneflow-serve: no terminal is cleaned up while {} cannot be read: {error}",
+                        aside.kept.display()
+                    );
+                    return Ok(Swept::default());
+                }
+            }
+            spared.extend(aside.sessions_then.into_iter().flatten());
+        }
         let listed: Vec<ListedRecord> = rows
             .into_iter()
+            .filter(|row| !spared.contains(&row.session))
             .map(|row| ListedRecord {
                 session: row.session,
                 generation: row.generation,
@@ -1854,13 +2019,9 @@ impl LayoutAuthority {
             .collect();
         let (held, sweep_live) = {
             let mut core = self.lock();
-            if self.keeps_parts_aside(&core) {
-                self.warn_of_parts_aside(&mut core);
-                return Ok(Swept::default());
-            }
             let held = core.sessions_to_keep();
             let sweep_live =
-                params.live && core.live_sweep_due && !matches!(core.loaded, Loaded::Unreadable(_));
+                params.live && core.live_sweep_due && !matches!(core.origin, Origin::Unreadable(_));
             if sweep_live {
                 core.live_sweep_due = false;
             }
@@ -1903,67 +2064,21 @@ impl LayoutAuthority {
         Ok(swept)
     }
 
-    fn files_aside(&self) -> std::io::Result<Vec<PathBuf>> {
-        let prefixes = [PARTIAL_SUFFIX, UNREADABLE_SUFFIX].map(|suffix| {
-            let aside = self.path.with_extension(format!("json.{suffix}-"));
-            aside
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        });
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(&self.home)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
-                files.push(entry.path());
-            }
-        }
-        files.sort();
-        Ok(files)
+    fn layouts_set_aside(&self) -> std::io::Result<Vec<SetAside>> {
+        with_the_files_found(&self.home, &self.set_aside)
     }
 
-    fn keeps_parts_aside(&self, core: &Core) -> bool {
-        core.setting_aside
-            || core.replaced.as_ref().is_some_and(Replaced::lost_parts)
-            || self.files_aside().map_or(true, |files| !files.is_empty())
-    }
-
-    fn parts_aside(&self, core: &Core) -> Vec<SetAside> {
-        let mut paths = self.files_aside().unwrap_or_default();
-        match &core.replaced {
-            Some(Replaced::Unreadable) => paths.push(self.path.clone()),
-            Some(Replaced::Partial { path }) => paths.push(path.clone()),
-            Some(Replaced::Older { .. }) | None => {}
-        }
-        let shown = layout_sessions(core.model.state());
-        paths
+    fn sessions_of(&self, set_aside: Vec<SetAside>) -> Vec<(PathBuf, Vec<SessionId>)> {
+        let shown = layout_sessions(self.lock().model.state());
+        set_aside
             .into_iter()
-            .map(|path| {
-                let mut sessions = named_sessions(&path);
+            .map(|aside| {
+                let mut sessions = sessions_named_in(&aside.kept).unwrap_or_default();
+                sessions.extend(aside.sessions_then.into_iter().flatten());
                 sessions.retain(|session| !shown.contains(session));
-                SetAside { path, sessions }
+                (aside.kept, sessions.into_iter().collect())
             })
             .collect()
-    }
-
-    fn warn_of_parts_aside(&self, core: &mut Core) {
-        for part in self.parts_aside(core) {
-            let sessions: Vec<_> = part.sessions.iter().map(ToString::to_string).collect();
-            let notice = format!(
-                "part of the layout could not be read and is kept at {}; no terminal is cleaned up until that file is moved away; terminals it names: {}",
-                part.path.display(),
-                if sessions.is_empty() {
-                    "none found".to_string()
-                } else {
-                    sessions.join(", ")
-                }
-            );
-            if core.logged_causes.insert(notice.clone()) {
-                log::warn!("paneflow-serve: {notice}");
-            }
-        }
     }
 
     fn stop_and_remove_all(
@@ -1995,26 +2110,6 @@ impl LayoutAuthority {
         stopped
     }
 
-    fn queue_effect(core: &mut Core, effect: &Effect) {
-        match effect {
-            Effect::Stop { session } => core.host_work.push_back(HostWork::Stop(session.clone())),
-            Effect::Rehome { session, workspace } => {
-                if let Some(durable) = core
-                    .model
-                    .state()
-                    .workspace(*workspace)
-                    .and_then(|ws| ws.extras.durable_id.clone())
-                {
-                    core.host_work.push_back(HostWork::Rehome {
-                        session: session.clone(),
-                        workspace: durable,
-                    });
-                }
-            }
-            Effect::Spawn { .. } | Effect::Reattach { .. } | Effect::Hold { .. } => {}
-        }
-    }
-
     pub fn adopt(
         &self,
         connection: ConnectionId,
@@ -2025,14 +2120,14 @@ impl LayoutAuthority {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut snapshot = snapshot_from(view)?;
         let ended = self.ended_sessions();
-        let mut core = self.lock();
+        let mut store = self.lock_store();
+        let core = self.lock();
         if connection != ConnectionId::INTERNAL && !core.attached.contains_key(&connection) {
             return Err(refused(
                 NOT_ATTACHED,
                 "layout.adopt needs a connection attached with layout.attach",
             ));
         }
-        self.reload_if_rewritten(&mut core);
         if core.model.revision() > acknowledged {
             return Ok((
                 Adopted {
@@ -2044,27 +2139,25 @@ impl LayoutAuthority {
             ));
         }
         keeps_unsaved(&core, connection, core.model.state(), &snapshot.state)?;
-        core.reload_before_next = false;
         let before = core.model.state().clone();
         snapshot.state.keep_detached_of(&before);
         let previous = session_sessions(&core.model);
         let revision = (core.model.revision() + 1).max(snapshot.revision);
-        let events = core.model.restore(Snapshot {
+        let mut adopted = core.model.clone();
+        drop(core);
+        let events = adopted.restore(Snapshot {
             revision,
             ..snapshot
         });
-        core.live_sweep_due = true;
-        let kept = session_sessions(&core.model);
+        let kept = session_sessions(&adopted);
         let mut gone: Vec<SessionId> = previous.difference(&kept).cloned().collect();
         gone.sort_by_key(ToString::to_string);
-        for session in gone {
-            core.host_work.push_back(HostWork::Stop(session));
-        }
+        let work = gone.into_iter().map(HostWork::Stop).collect();
         let scopes: Vec<EventScope> = events
             .iter()
-            .map(|event| event.scope(&before, core.model.state()))
+            .map(|event| event.scope(&before, adopted.state()))
             .collect();
-        let mut published = published_events(
+        let published = published_events(
             &Published {
                 surfaces: &self.surfaces,
                 ended: &ended,
@@ -2073,10 +2166,14 @@ impl LayoutAuthority {
             &scopes,
             revision,
         );
-        Self::mark_dirty(&mut core);
-        published.extend(Self::settle_views(&mut core));
+        self.commit(&mut store, &adopted)
+            .map_err(Unsaved::refusal)?;
+        let mut core = self.lock();
+        core.live_sweep_due = true;
+        let published = Self::install(&mut core, adopted, work, &[], published, &|_| {});
         drop(core);
-        self.wake.notify_all();
+        drop(store);
+        self.wake_the_worker();
         Ok((
             Adopted {
                 accepted: true,
@@ -2092,9 +2189,12 @@ impl LayoutAuthority {
             views,
             model,
             surfaces,
+            held_layers,
             ..
         } = core;
-        views.refresh(model.state(), surfaces).events()
+        held_layers.retain(|layer, _| model.state().find_layer(*layer).is_some());
+        let shown = with_the_held_layers(model.state(), held_layers);
+        views.refresh(&shown, surfaces).events()
     }
 
     pub fn refresh_views(&self, log_events: LogEvents<'_>) {
@@ -2157,10 +2257,10 @@ impl LayoutAuthority {
         Vec<PublishedEvent>,
     ) {
         let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
         let events = Self::settle_views(&mut core);
         let id = paneflow_layout::WorkspaceId(workspace_id);
-        let view = core.model.state().workspace(id).and_then(|workspace| {
+        let shown = with_the_held_layers(core.model.state(), &core.held_layers);
+        let view = shown.workspace(id).and_then(|workspace| {
             let revision = core.views.revision(id)?;
             Some(core.views.view(workspace, revision, &self.surfaces))
         });
@@ -2242,7 +2342,6 @@ impl LayoutAuthority {
         Vec<PublishedEvent>,
     ) {
         let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
         let events = Self::settle_views(&mut core);
         let state = core.model.state().clone();
         let revisions = state
@@ -2286,9 +2385,8 @@ impl LayoutAuthority {
         if ended.is_empty() {
             return;
         }
-        let mut core = self.lock();
-        core.model.forget_sessions(&ended);
-        Self::mark_dirty(&mut core);
+        let _turn = self.lock_store();
+        self.lock().model.forget_sessions(&ended);
     }
 
     pub fn apply_batch<'a>(
@@ -2304,14 +2402,13 @@ impl LayoutAuthority {
         if ops.iter().any(|op| op_kind(op) == "undo_close") {
             self.forget_ended_holds();
         }
+        let layers = placed_layers(&ops);
         let mut ahead = LaunchesAhead::default();
         let committed = self.commit_batch(requester.into(), ops, now_ms, &mut ahead, log_events);
         if committed.is_err() {
-            Self::discard_ahead(&mut self.lock(), &mut ahead);
+            self.show_the_saved_places(&layers, log_events);
         }
-        self.record_sandboxes();
-        self.follow_moved_terminals();
-        self.wake.notify_all();
+        self.finish_change(ahead);
         committed
     }
 
@@ -2323,33 +2420,34 @@ impl LayoutAuthority {
         ahead: &mut LaunchesAhead,
         log_events: LogEvents<'_>,
     ) -> Result<BatchOutcome, ServeError> {
+        let layers = placed_layers(&ops);
         let kinds: Vec<String> = ops.iter().map(op_kind).collect();
         let ended = self.ended_before(kinds.iter().map(String::as_str));
         let published = Published {
             surfaces: &self.surfaces,
             ended: &ended,
         };
-        let mut core = self.lock();
-        self.reload_if_rewritten_unattached(&mut core);
-        let source = core.model.ids();
+        let source = self.lock().model.ids();
         let (ops, assigned) = resolve_batch(ops, || source.allocate())?;
-        let trial = loop {
-            let trial = try_batch(&core, requester, &ops, &assigned, now_ms)?;
+        *ahead = self.knowing_the_bound_sessions(ops.iter().map(|resolved| &resolved.op));
+        let (mut store, mut trial) = loop {
+            let store = self.lock_store();
+            if store.is_none() {
+                return Err(Unsaved::Closed.refusal());
+            }
+            let trial = try_batch(&self.lock(), requester, &ops, &assigned, now_ms)?;
             let unattempted = ahead.unattempted(&trial.launches);
             if unattempted.is_empty() {
-                break trial;
+                break (store, trial);
             }
-            drop(core);
+            drop(store);
             self.start_ahead(trial.model.state(), unattempted, ahead)?;
-            core = self.lock();
-            self.reload_if_rewritten_unattached(&mut core);
         };
-        core.model = trial.model;
         let mut events = Vec::new();
+        let mut work = Vec::new();
         for applied in &trial.applied {
-            for effect in &applied.effects {
-                Self::queue_effect(&mut core, effect);
-            }
+            let effects = applied.effects.iter();
+            work.extend(effects.filter_map(|effect| host_work_of(trial.model.state(), effect)));
             events.extend(published_events(
                 &published,
                 &applied.events,
@@ -2357,11 +2455,24 @@ impl LayoutAuthority {
                 applied.revision,
             ));
         }
-        let bound = Self::bind_ahead(&mut core, &published, &trial.launches, ahead, now_ms);
-        events.extend(bound.events);
-        Self::mark_dirty(&mut core);
-        events.extend(Self::settle_views(&mut core));
-        log_events(&events);
+        let mut bound =
+            Self::bind_ahead(&mut trial.model, &published, &trial.launches, ahead, now_ms);
+        work.append(&mut bound.work);
+        events.append(&mut bound.events);
+        if let Err(unsaved) = self.commit(&mut store, &trial.model) {
+            ahead.started.append(&mut bound.placed);
+            return Err(unsaved.refusal());
+        }
+        let mut core = self.lock();
+        core.held_layers.retain(|layer, _| !layers.contains(layer));
+        let events = Self::install(
+            &mut core,
+            trial.model,
+            work,
+            &bound.placed,
+            events,
+            log_events,
+        );
         let to_type = bound
             .created
             .into_iter()
@@ -2407,15 +2518,12 @@ impl LayoutAuthority {
     }
 
     pub fn status(&self) -> Value {
-        let core = self.lock();
         let set_aside: Vec<Value> = self
-            .parts_aside(&core)
-            .iter()
-            .map(|part| {
-                let sessions: Vec<_> = part.sessions.iter().map(ToString::to_string).collect();
-                json!({"path": part.path.display().to_string(), "sessions": sessions})
-            })
+            .sessions_of(self.layouts_set_aside().unwrap_or_default())
+            .into_iter()
+            .map(|(path, sessions)| json!({"path": path, "sessions": sessions}))
             .collect();
+        let core = self.lock();
         json!({
             "set_aside": set_aside,
             "revision": core.model.revision(),
@@ -2423,169 +2531,112 @@ impl LayoutAuthority {
             "attached": core.attached.values().collect::<Vec<_>>(),
             "lease_calls": self.lease_calls.load(std::sync::atomic::Ordering::Relaxed),
             "adopt_calls": self.adopt_calls.load(std::sync::atomic::Ordering::Relaxed),
-            "loaded": match &core.loaded {
-                Loaded::Missing => "missing".to_string(),
-                Loaded::Read => "read".to_string(),
-                Loaded::Unreadable(cause) => format!("unreadable: {cause}"),
+            "loaded": match &core.origin {
+                Origin::Missing => "missing".to_string(),
+                Origin::Imported { version } => format!("imported from version {version}"),
+                Origin::Read => "read".to_string(),
+                Origin::Unreadable(cause) => format!("unreadable: {cause}"),
             },
-            "pending_write": core.dirty_since.is_some(),
+            "pending_write": core.write_failure.is_some(),
             "written_revision": core.written_revision,
             "writes": core.writes,
             "write_error": core.write_failure,
         })
     }
 
-    fn record_sandboxes(&self) {
+    fn record_sandboxes(&self) -> Result<(), Unsaved> {
         let shown: Vec<SessionId> = shown_terminals(self.lock().model.state())
             .map(|(_, session)| session.clone())
             .collect();
         let launched = self.host.host().sandboxes_of(&shown);
         if launched.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut core = self.lock();
-        let outdated: Vec<Op> = shown_terminals(core.model.state())
-            .filter_map(|(surface, session)| {
-                let sandbox = launched.get(session)?;
-                let definition = launched_in(sandbox, &surface.definition);
-                (definition.env != surface.definition.env).then(|| Op::UpdateSurface {
-                    surface: surface.id,
-                    definition: Box::new(definition),
-                })
-            })
-            .collect();
-        for op in outdated {
-            match core.model.apply(op, crate::state::now_ms()) {
-                Ok(_) => Self::mark_dirty(&mut core),
-                Err(error) => {
-                    log::warn!("paneflow-serve: a pane's sandbox is not in the layout: {error}")
-                }
-            }
+        let mut store = self.lock_store();
+        let mut trial = self.lock().model.clone();
+        if store.is_none() || !record_launches(&mut trial, &launched) {
+            return Ok(());
         }
-    }
-
-    fn take_write(&self, core: &mut Core) -> Option<(SessionState, u64, Option<Replaced>)> {
-        core.dirty_since?;
-        core.dirty_since = None;
-        core.writing = true;
-        let replaced = core.replaced.take();
-        core.setting_aside = replaced.as_ref().is_some_and(Replaced::lost_parts);
-        Some((
-            export_for_file(&core.model),
-            core.model.revision(),
-            replaced,
-        ))
-    }
-
-    fn set_aside(&self) -> std::io::Result<()> {
-        let stamp = crate::state::now_ms();
-        let aside = self
-            .path
-            .with_extension(format!("json.{UNREADABLE_SUFFIX}-{stamp}"));
-        match std::fs::rename(&self.path, &aside) {
-            Ok(()) => {
-                log::warn!(
-                    "paneflow-serve: kept the unreadable session file at {}",
-                    aside.display()
-                );
-                Ok(())
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn keep_replaced(&self, replaced: Option<&Replaced>) -> Result<(), SessionWriteError> {
-        match replaced {
-            Some(Replaced::Unreadable) => self.set_aside(),
-            Some(Replaced::Partial { path }) => keep_copy(&self.path, path, PARTIAL_SUFFIX),
-            Some(Replaced::Older { version, path }) => {
-                keep_copy(&self.path, path, &format!("v{version}"))
-            }
-            None => Ok(()),
-        }
-        .map_err(SessionWriteError::Stage)
-    }
-
-    fn write(&self, session: &SessionState, revision: u64, replaced: Option<Replaced>) {
-        let kept = self.keep_replaced(replaced.as_ref());
-        let not_kept = kept.is_err().then_some(replaced).flatten();
-        let outcome = kept
-            .and_then(|()| paneflow_config::session_file::write_session_file(&self.path, session));
-        let mut core = self.lock();
-        if not_kept.is_some() {
-            core.replaced = not_kept;
-        }
-        core.writing = false;
-        core.setting_aside = false;
-        self.wake.notify_all();
-        match outcome {
-            Ok(()) => {
-                core.file_stamp = file_stamp(&self.path);
-                core.written_revision = Some(revision);
-                core.writes += 1;
-                core.write_failure = None;
-            }
-            Err(error) => {
-                let cause = error.cause();
-                if core.logged_causes.insert(cause.clone()) {
-                    log::warn!(
-                        "paneflow-serve: cannot write {}: {error}; the layout stays in memory",
-                        self.path.display()
-                    );
-                }
-                core.write_failure = Some(format!("{error}"));
-                if core.dirty_since.is_none() {
-                    core.dirty_since = Some(Instant::now());
-                }
-            }
-        }
-    }
-
-    fn wait_for_writer(&self) -> MutexGuard<'_, Core> {
-        self.wake
-            .wait_while(self.lock(), |core| core.writing)
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn checkpoint(&self) -> Result<(), String> {
-        self.record_sandboxes();
-        let mut core = self.wait_for_writer();
-        if core.replaced == Some(Replaced::Unreadable) {
-            return Err(format!(
-                "cannot replace the unreadable layout at {}",
-                self.path.display()
-            ));
-        }
-        self.keep_replaced(core.replaced.as_ref())
-            .and_then(|()| {
-                core.replaced = None;
-                paneflow_config::session_file::write_session_file(
-                    &self.path,
-                    &export_for_file(&core.model),
-                )
-            })
-            .map_err(|error| format!("cannot save {}: {error}", self.path.display()))?;
-        core.file_stamp = file_stamp(&self.path);
-        core.written_revision = Some(core.model.revision());
-        core.dirty_since = None;
-        core.write_failure = None;
-        core.writes += 1;
+        self.commit(&mut store, &trial)?;
+        self.lock().model = trial;
         Ok(())
     }
 
-    pub fn flush(&self) {
-        self.record_sandboxes();
-        let taken = self.take_write(&mut self.wait_for_writer());
-        if let Some((session, revision, replaced)) = taken {
-            self.write(&session, revision, replaced);
+    pub fn saved_status(&self) -> Value {
+        let core = self.lock();
+        json!({
+            "notices": core.notices,
+            "shown": core.notices_shown,
+            "write_error": core.write_failure,
+        })
+    }
+
+    pub fn note_notices_shown(&self) {
+        {
+            let mut core = self.lock();
+            if core.notices.is_empty() || std::mem::replace(&mut core.notices_shown, true) {
+                return;
+            }
+        }
+        if let Some(store) = self.lock_store().as_mut()
+            && let Err(error) = store.forget_notices()
+        {
+            log::warn!("paneflow-serve: a notice about the layout will show again: {error}");
+        }
+    }
+
+    fn lock_store(&self) -> MutexGuard<'_, Option<StateStore>> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn commit(&self, store: &mut Option<StateStore>, model: &Model) -> Result<(), Unsaved> {
+        let store = store.as_mut().ok_or(Unsaved::Closed)?;
+        let outcome = store.save(model.state(), model.next_id(), model.revision());
+        let mut core = self.lock();
+        match outcome {
+            Ok(()) => {
+                core.written_revision = Some(model.revision());
+                core.writes += 1;
+                core.write_failure = None;
+                core.retry_at = None;
+                core.logged_causes.clear();
+                Ok(())
+            }
+            Err(error) => {
+                if core.logged_causes.insert(error.clone()) {
+                    log::warn!("paneflow-serve: cannot save the layout: {error}");
+                }
+                core.write_failure = Some(error.clone());
+                core.retry_at = Some(Instant::now() + SAVE_RETRY);
+                Err(Unsaved::Failed(error))
+            }
+        }
+    }
+
+    fn save_again(&self) {
+        let mut store = self.lock_store();
+        let model = self.lock().model.clone();
+        if self.commit(&mut store, &model).is_ok() {
+            log::info!("paneflow-serve: the layout can be saved again");
+        }
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<(), String> {
+        match self.record_sandboxes() {
+            Err(Unsaved::Failed(error)) => Err(format!("cannot save the layout: {error}")),
+            Ok(()) | Err(Unsaved::Closed) => Ok(()),
         }
     }
 
     pub fn close(&self) {
-        self.flush();
+        if let Err(error) = self.checkpoint() {
+            log::warn!("paneflow-serve: {error}");
+        }
+        let mut store = self.lock_store();
         self.lock().closed = true;
-        self.wake.notify_all();
+        store.take();
+        drop(store);
+        self.wake_the_worker();
     }
 
     fn run_host_work(&self, work: Vec<HostWork>) {
@@ -2594,6 +2645,11 @@ impl LayoutAuthority {
         for item in work {
             match item {
                 HostWork::Stop(session) => stops.push((session, None)),
+                HostWork::StopAndKeepRecord(session) => {
+                    if let Err(error) = self.host.host().stop_and_keep_record(&session) {
+                        log::warn!("paneflow-serve: cannot stop session {session}: {error}");
+                    }
+                }
                 HostWork::Rehome { session, workspace } => moves.push((session, workspace)),
             }
         }
@@ -2610,9 +2666,9 @@ impl LayoutAuthority {
     }
 
     fn next_deadline(core: &Core) -> Duration {
-        let write = core
-            .dirty_since
-            .map(|since| (since + SAVE_DEBOUNCE).saturating_duration_since(Instant::now()));
+        let retry = core
+            .retry_at
+            .map(|at| at.saturating_duration_since(Instant::now()));
         let now = crate::state::now_ms();
         let hold = core
             .model
@@ -2621,67 +2677,53 @@ impl LayoutAuthority {
             .iter()
             .map(|held| Duration::from_millis(held.until_ms.saturating_sub(now)))
             .min();
-        [write, hold]
+        [retry, hold]
             .into_iter()
             .flatten()
             .min()
             .unwrap_or(IDLE_WAKE)
+            .min(IDLE_WAKE)
+    }
+
+    fn stop_expired_holds(&self) {
+        let _turn = self.lock_store();
+        let mut core = self.lock();
+        let expired = core.model.expire_holds(crate::state::now_ms());
+        let stops: Vec<HostWork> = expired
+            .iter()
+            .filter_map(|effect| host_work_of(core.model.state(), effect))
+            .collect();
+        core.host_work.extend(stops);
     }
 
     fn run(&self) {
         let mut sandboxes_read = Instant::now();
         loop {
-            let (write, work, reread) = {
+            let retry_due = {
                 let mut core = self.lock();
                 loop {
                     if core.closed {
                         return;
                     }
-                    let due = core
-                        .dirty_since
-                        .is_some_and(|since| since.elapsed() >= SAVE_DEBOUNCE);
-                    let expired = core.model.expire_holds(crate::state::now_ms());
-                    for effect in &expired {
-                        Self::queue_effect(&mut core, effect);
-                    }
-                    if !expired.is_empty() {
-                        Self::mark_dirty(&mut core);
-                    }
+                    let wait = Self::next_deadline(&core);
                     let folder_due = sandboxes_read.elapsed() >= IDLE_WAKE
                         && awaits_its_sandbox_folder(core.model.state());
-                    if !core.writing
-                        && (due || folder_due || core.reread || !core.host_work.is_empty())
-                    {
-                        break;
+                    if wait.is_zero() || folder_due || !core.host_work.is_empty() {
+                        break core.retry_at.is_some_and(|at| at <= Instant::now());
                     }
-                    let wait = Self::next_deadline(&core).max(Duration::from_millis(1));
                     core = self
                         .wake
                         .wait_timeout(core, wait)
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
-                drop(core);
-                self.record_sandboxes();
-                sandboxes_read = Instant::now();
-                let mut core = self.lock();
-                let due = core
-                    .dirty_since
-                    .is_some_and(|since| since.elapsed() >= SAVE_DEBOUNCE);
-                let write = if due && !core.writing {
-                    self.take_write(&mut core)
-                } else {
-                    None
-                };
-                let work: Vec<HostWork> = core.host_work.drain(..).collect();
-                (write, work, std::mem::take(&mut core.reread))
             };
-            if reread {
-                self.follow_moved_terminals();
+            self.stop_expired_holds();
+            if self.record_sandboxes().is_ok() && retry_due {
+                self.save_again();
             }
-            if let Some((session, revision, replaced)) = write {
-                self.write(&session, revision, replaced);
-            }
+            sandboxes_read = Instant::now();
+            let work: Vec<HostWork> = self.lock().host_work.drain(..).collect();
             self.run_host_work(work);
         }
     }
@@ -2776,14 +2818,17 @@ mod tests {
     fn a_terminal_that_outwaits_the_launch_grace_is_kept_from_the_sweep_until_the_others_start() {
         let home = tempfile::tempdir().expect("a temporary home");
         let starter = SlowStarter::default();
-        let authority = Arc::new(LayoutAuthority::open_with(
-            home.path(),
-            crate::core::Core::new(crate::test_host::host(home.path())),
-            "epoch".to_string(),
-            LaunchSupport::default(),
-            Arc::new(starter.clone()),
-            Arc::new(Surfaces::with(Vec::new())),
-        ));
+        let authority = Arc::new(
+            LayoutAuthority::open_with(
+                home.path(),
+                crate::core::Core::new(crate::test_host::host(home.path())),
+                "epoch".to_string(),
+                LaunchSupport::default(),
+                Arc::new(starter.clone()),
+                Arc::new(Surfaces::with(Vec::new())),
+            )
+            .expect("the layout opens"),
+        );
         assert!(starter.authority.set(Arc::downgrade(&authority)).is_ok());
         let [workspace, tab, pane, first, second] = std::array::from_fn(|_| authority.reserve_id());
         let terminal = |id: u64| json!({"id": id, "definition": {"surface_type": "terminal"}});
@@ -2805,5 +2850,541 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         assert_eq!(started.len(), 2);
         assert!(authority.lock().unplaced.is_empty());
+    }
+
+    struct Lab {
+        home: tempfile::TempDir,
+        host: Arc<paneflow_host::SessionHost>,
+        running: crate::worker::RunningWorker,
+    }
+
+    impl Lab {
+        fn open() -> Self {
+            let home = tempfile::tempdir().expect("a temporary home");
+            let host = crate::test_host::host(home.path());
+            let running = crate::worker::open_with_build_id(
+                &host,
+                "test-build".to_string(),
+                crate::worker::Launching::default(),
+            )
+            .expect("the worker opens");
+            assert!(host.serve_worker_lane(running.control_lane()));
+            Self {
+                home,
+                host,
+                running,
+            }
+        }
+
+        fn layout(&self) -> &LayoutAuthority {
+            &self.running.worker().layout
+        }
+
+        fn refuse_writes(&self, refused: bool) {
+            let store = self.layout().lock_store();
+            store
+                .as_ref()
+                .expect("an open store")
+                .refuse_writes(refused);
+        }
+
+        fn apply(&self, op: Value) -> Result<ApplyOutcome, ServeError> {
+            let internal = ConnectionId::INTERNAL;
+            self.layout().apply(internal, op, None, 0, &|events| {
+                assert!(!events.is_empty());
+            })
+        }
+
+        fn create(&self, title: &str, root: Value) -> Result<ApplyOutcome, ServeError> {
+            let [workspace, tab] = std::array::from_fn(|_| self.layout().reserve_id());
+            self.apply(
+                json!({"op": "create_workspace", "select": true, "workspace": {
+                "id": workspace, "title": title, "cwd": self.home.path(), "active_tab": 0,
+                "custom_buttons": [], "managed_worktrees": [],
+                "tabs": [{"id": tab, "root": root}]}}),
+            )
+        }
+
+        fn new_pane(&self) -> (u64, u64, Value) {
+            let [pane, surface] = std::array::from_fn(|_| self.layout().reserve_id());
+            let node = json!({"id": pane, "active": 0, "surfaces": [
+                {"id": surface, "definition": {"surface_type": "terminal"}}]});
+            (pane, surface, node)
+        }
+
+        fn live(&self) -> Vec<SessionId> {
+            let known = self.host.list(None).into_iter();
+            known
+                .filter(|summary| summary.live)
+                .map(|summary| summary.manifest.session)
+                .collect()
+        }
+
+        fn wait_until(&self, what: &str, holds: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !holds() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    fn titles(state: &paneflow_layout::State) -> Vec<String> {
+        let workspaces = state.workspaces.iter();
+        workspaces
+            .map(|workspace| workspace.title.clone())
+            .collect()
+    }
+
+    fn not_saved<T>(outcome: Result<T, ServeError>) {
+        let refused = outcome.err().expect("an unsaved change is refused");
+        let data = refused.data.expect("a reason");
+        assert_eq!(data["reason"], NOT_SAVED, "{}", refused.message);
+        assert!(refused.message.contains("readonly"), "{}", refused.message);
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_refused_and_changes_nothing() {
+        let lab = Lab::open();
+        assert!(lab.create("saved", Value::Null).is_ok());
+        let before = lab.layout().snapshot();
+        lab.refuse_writes(true);
+        not_saved(lab.create("refused", Value::Null));
+        not_saved(lab.layout().apply_batch(
+            ConnectionId::INTERNAL,
+            vec![json!({"op": "rename_workspace", "title": "refused",
+                "workspace": before.state.workspaces[0].id})],
+            0,
+            &|_| panic!("nothing happened"),
+        ));
+        let mut emptied = before.clone();
+        emptied.state.workspaces.clear();
+        not_saved(
+            lab.layout()
+                .adopt(ConnectionId::INTERNAL, snapshot_value(&emptied), u64::MAX),
+        );
+        assert_eq!(lab.layout().snapshot(), before);
+        assert!(lab.layout().saved_status()["write_error"].is_string());
+        assert!(
+            lab.host.shut_down(true, true).is_ok(),
+            "every confirmed change is on the disk"
+        );
+        lab.running.stop();
+        let reopened = crate::state_store::open(lab.home.path()).expect("the layout reopens");
+        assert_eq!(*reopened.model.state(), before.state);
+    }
+
+    #[test]
+    fn a_save_that_failed_is_tried_again_until_the_disk_takes_it() {
+        let lab = Lab::open();
+        lab.refuse_writes(true);
+        not_saved(lab.create("refused", Value::Null));
+        let failed_at = lab.layout().lock().retry_at;
+        lab.wait_until("the save is never tried again", || {
+            let core = lab.layout().lock();
+            core.write_failure.is_some() && core.retry_at > failed_at
+        });
+        lab.refuse_writes(false);
+        lab.wait_until("the failure stays after a save", || {
+            lab.layout().saved_status()["write_error"].is_null()
+        });
+        assert!(lab.create("saved", Value::Null).is_ok());
+        lab.running.stop();
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_ends_no_program_and_leaves_none_behind() {
+        let lab = Lab::open();
+        let (pane, surface, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        let created = lab.create("programs", root).expect("a terminal starts");
+        assert!(created.launch_error.is_none());
+        let shown = lab.live();
+        assert_eq!(shown.len(), 1);
+        let before = lab.layout().snapshot();
+        lab.refuse_writes(true);
+
+        let split = || {
+            let (_, _, added) = lab.new_pane();
+            json!({"op": "split", "target": pane, "direction": "horizontal", "edge": "after",
+                "pane": added, "focus": true})
+        };
+        not_saved(lab.apply(split()));
+        not_saved(lab.apply(json!({"op": "close_surface", "surface": surface})));
+        let workspace = before.state.workspaces[0].id;
+        not_saved(
+            lab.apply(json!({"op": "close_workspace", "workspace": workspace, "focus": true})),
+        );
+        let started = SessionId::new();
+        let host = &lab.host;
+        let ended = shown[0].clone();
+        lab.wait_until("a refused split leaves its program running", || {
+            lab.live() == shown
+        });
+        assert_eq!(lab.layout().snapshot(), before);
+
+        host.stop(&ended, None).expect("the shown program stops");
+        let replaced = lab.layout().start_in_surface(
+            SurfaceId(surface),
+            &started,
+            &mut || {
+                host.create(CreateSession {
+                    session: Some(started.clone()),
+                    ..CreateSession::default()
+                })
+            },
+            &|_| panic!("nothing happened"),
+        );
+        assert!(
+            matches!(replaced, Err(HostError::LayoutNotSaved(_))),
+            "{replaced:?}"
+        );
+        lab.wait_until("a refused replacement leaves its program running", || {
+            lab.live().is_empty()
+        });
+        assert_eq!(lab.layout().snapshot(), before);
+        assert!(lab.layout().lock().unplaced.is_empty());
+
+        lab.refuse_writes(false);
+        assert!(lab.apply(split()).is_ok());
+        assert_eq!(lab.live().len(), 1);
+        lab.running.stop();
+    }
+
+    #[test]
+    fn an_undo_that_cannot_be_saved_stays_possible_and_keeps_its_program() {
+        let lab = Lab::open();
+        let (_, _, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        lab.create("programs", root).expect("a terminal starts");
+        let shown = lab.live();
+        let state = lab.layout().snapshot().state;
+        let workspace = state.workspaces[0].id;
+        let tab = state.workspaces[0].tabs[0].id;
+        let now = crate::state::now_ms();
+        let apply = |op: Value| {
+            lab.layout()
+                .apply(ConnectionId::INTERNAL, op, None, now, &|_| {})
+        };
+        let another = lab.layout().reserve_id();
+        apply(
+            json!({"op": "open_tab", "workspace": workspace, "fill_empty_active": false,
+            "tab": {"id": another, "root": null}}),
+        )
+        .expect("a second tab");
+        apply(json!({"op": "close_tab", "tab": tab, "keep_sessions": true})).expect("a closed tab");
+        let closed = lab.layout().snapshot();
+        assert_eq!(closed.undo.held_sessions(), shown);
+
+        lab.refuse_writes(true);
+        not_saved(apply(json!({"op": "undo_close", "tab": tab})));
+        not_saved(lab.layout().apply_batch(
+            ConnectionId::INTERNAL,
+            vec![
+                json!({"op": "undo_close", "tab": tab}),
+                json!({"op": "rename_workspace", "workspace": workspace, "title": "refused"}),
+            ],
+            now,
+            &|_| panic!("nothing happened"),
+        ));
+        assert_eq!(lab.layout().snapshot(), closed);
+        assert_eq!(lab.live(), shown, "the closed program still runs");
+
+        lab.refuse_writes(false);
+        apply(json!({"op": "undo_close", "tab": tab})).expect("the undo is saved");
+        let undone = lab.layout().snapshot().state;
+        assert_eq!(layout_sessions(&undone), shown.iter().cloned().collect());
+        assert_eq!(lab.live(), shown, "the same program is back");
+        lab.running.stop();
+        let reopened = crate::state_store::open(lab.home.path()).expect("the layout reopens");
+        assert_eq!(*reopened.model.state(), undone);
+    }
+
+    fn an_ended_program_no_surface_shows(lab: &Lab) -> (SurfaceId, SessionId) {
+        let (_, surface, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        lab.create("programs", root).expect("a terminal starts");
+        let session = lab.live().remove(0);
+        lab.host.stop(&session, None).expect("the program stops");
+        lab.wait_until("the final output is in the record", || {
+            let known = lab.host.inspect(&session).expect("the ended session");
+            known.manifest.final_output.is_some()
+        });
+        lab.apply(json!({"op": "unbind_session", "surface": surface}))
+            .expect("the surface lets go");
+        (SurfaceId(surface), session)
+    }
+
+    #[test]
+    fn a_restart_that_cannot_be_saved_leaves_the_ended_session_untouched() {
+        let lab = Lab::open();
+        let (surface, session) = an_ended_program_no_surface_shows(&lab);
+        let record = || {
+            lab.host
+                .inspect(&session)
+                .map(|known| known.manifest)
+                .expect("the record of the ended session")
+        };
+        let before = record();
+        let layout = lab.layout().snapshot();
+        let restart = |refused: bool| {
+            lab.refuse_writes(refused);
+            lab.layout().start_in_surface(
+                surface,
+                &session,
+                &mut || lab.host.restart(&session, None),
+                &|_| {},
+            )
+        };
+        let error = restart(true).expect_err("an unsaved restart is refused");
+        assert!(error.to_string().contains("nothing was changed"), "{error}");
+        lab.layout().run_host_work(Vec::new());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(record(), before);
+        assert_eq!(lab.layout().snapshot(), layout);
+        assert_eq!(lab.live(), []);
+
+        restart(false).expect("the restart is saved");
+        assert_eq!(lab.live(), std::slice::from_ref(&session));
+        let after = lab.layout().snapshot().state;
+        assert_eq!(layout_sessions(&after), HashSet::from([session]));
+    }
+
+    #[test]
+    fn an_ended_session_whose_surface_lets_go_during_its_restart_keeps_its_record() {
+        let lab = Lab::open();
+        let (surface, session) = an_ended_program_no_surface_shows(&lab);
+        let refused = lab.layout().start_in_surface(
+            surface,
+            &session,
+            &mut || {
+                let started = lab.host.restart(&session, None);
+                let unbind = json!({"op": "unbind_session", "surface": surface});
+                lab.layout()
+                    .apply(ConnectionId::INTERNAL, unbind, None, 0, &|_| {})
+                    .expect("the surface lets go again");
+                lab.refuse_writes(true);
+                started
+            },
+            &|_| {},
+        );
+        assert!(refused.is_err());
+        lab.wait_until("the program of a refused restart ends", || {
+            lab.live().is_empty()
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        lab.host.inspect(&session).expect("the record stays");
+    }
+
+    #[test]
+    fn a_refused_restart_loses_neither_session_to_a_cleanup_while_it_runs() {
+        let lab = Lab::open();
+        let (surface, session) = an_ended_program_no_surface_shows(&lab);
+        let start = |session: &SessionId, start: &mut dyn FnMut() -> _| {
+            lab.layout()
+                .start_in_surface(surface, session, start, &|_| {})
+        };
+        let shown = SessionId::new();
+        let request = paneflow_host::CreateSession {
+            session: Some(shown.clone()),
+            cwd: Some(lab.home.path().display().to_string()),
+            ..paneflow_host::CreateSession::default()
+        };
+        start(&shown, &mut || lab.host.create(request.clone())).expect("the program starts");
+        lab.host.stop(&shown, None).expect("the program stops");
+        let refused = start(&session, &mut || {
+            let params = serde_json::from_value(json!({"live": true})).expect("sweep params");
+            let swept = lab.layout().sweep(ConnectionId::INTERNAL, true, params);
+            assert!(swept.is_ok_and(|swept| swept.forgotten.is_empty()));
+            Err(HostError::ShuttingDown)
+        });
+        assert!(refused.is_err());
+        lab.host.inspect(&shown).expect("the shown record stays");
+        lab.host.inspect(&session).expect("the other record stays");
+        let state = lab.layout().snapshot().state;
+        assert_eq!(layout_sessions(&state), HashSet::from([shown]));
+    }
+
+    #[test]
+    fn a_restart_the_host_refuses_gives_the_surface_back_even_when_that_is_saved_later() {
+        let lab = Lab::open();
+        let (surface, session) = an_ended_program_no_surface_shows(&lab);
+        let before = lab.layout().snapshot().state;
+        let refused = lab.layout().start_in_surface(
+            surface,
+            &session,
+            &mut || {
+                lab.refuse_writes(true);
+                Err(HostError::ShuttingDown)
+            },
+            &|_| {},
+        );
+        assert!(matches!(refused, Err(HostError::ShuttingDown)));
+        assert_eq!(lab.layout().snapshot().state, before);
+        lab.refuse_writes(false);
+        lab.wait_until("the layout is saved again", || {
+            lab.layout().lock().write_failure.is_none()
+        });
+        lab.host.inspect(&session).expect("the record stays");
+        lab.running.stop();
+        let reopened = crate::state_store::open(lab.home.path()).expect("the layout reopens");
+        assert_eq!(*reopened.model.state(), before);
+    }
+
+    #[test]
+    fn a_detached_terminal_and_its_place_are_saved_whole_or_refused() {
+        let lab = Lab::open();
+        let (_, surface, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        lab.create("programs", root).expect("a terminal starts");
+        let workspace = lab.layout().snapshot().state.workspaces[0].id;
+        let [created, tab, slot] = std::array::from_fn(|_| lab.layout().reserve_id());
+        let create = json!({"op": "create_detached", "workspace": workspace,
+            "surface": {"id": created, "definition": {"surface_type": "terminal"}}});
+        let detach = json!({"op": "detach_surface", "surface": surface});
+        let place = json!({"op": "place_surface", "surface": surface, "focus": true, "place": {
+            "at": "new_tab", "workspace": workspace, "tab": tab, "slot": slot}});
+        for op in [create, detach, place] {
+            let before = lab.layout().snapshot();
+            let live = lab.live();
+            lab.refuse_writes(true);
+            not_saved(lab.apply(op.clone()));
+            assert_eq!(lab.layout().snapshot(), before, "{op}");
+            lab.wait_until("no program of a refused change stays", || {
+                lab.live() == live
+            });
+            lab.refuse_writes(false);
+            lab.apply(op).expect("the change is saved");
+        }
+        let after = lab.layout().snapshot().state;
+        assert_eq!(after.workspaces[0].detached.len(), 1);
+        assert_eq!(lab.live().len(), 2);
+        lab.running.stop();
+        let reopened = crate::state_store::open(lab.home.path()).expect("the layout reopens");
+        assert_eq!(*reopened.model.state(), after);
+    }
+
+    #[test]
+    fn a_batch_that_cannot_be_saved_keeps_none_of_its_parts() {
+        let lab = Lab::open();
+        let (pane, surface, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        lab.create("programs", root).expect("a terminal starts");
+        let before = lab.layout().snapshot();
+        let shown = lab.live();
+        let [split, added] = [PLACEHOLDER_FLOOR, PLACEHOLDER_FLOOR + 1];
+        let batch = || {
+            lab.layout().apply_batch(
+                ConnectionId::INTERNAL,
+                vec![
+                    json!({"op": "split", "target": pane, "direction": "vertical",
+                        "edge": "after", "focus": true, "pane": {"id": split, "active": 0,
+                        "surfaces": [{"id": added, "definition": {"surface_type": "terminal"}}]}}),
+                    json!({"op": "close_surface", "surface": surface}),
+                ],
+                0,
+                &|events| assert!(!events.is_empty()),
+            )
+        };
+        lab.refuse_writes(true);
+        not_saved(batch());
+        assert_eq!(lab.layout().snapshot(), before);
+        lab.wait_until("the program of a refused split goes on", || {
+            lab.live() == shown
+        });
+
+        lab.refuse_writes(false);
+        let saved = batch().map_err(|error| error.message);
+        assert!(saved.is_ok_and(|saved| saved.launch_error.is_none()));
+        let after = lab.layout().snapshot().state;
+        let now_shown = layout_sessions(&after);
+        assert_eq!(now_shown.len(), 1);
+        assert!(!now_shown.contains(&shown[0]));
+        lab.running.stop();
+        let reopened = crate::state_store::open(lab.home.path()).expect("the layout reopens");
+        assert_eq!(*reopened.model.state(), after);
+    }
+
+    #[test]
+    fn a_stop_keeps_every_change_it_confirmed_and_refuses_the_others() {
+        let lab = Lab::open();
+        assert!(lab.create("n0", Value::Null).is_ok());
+        let workspace = lab.layout().snapshot().state.workspaces[0].id;
+        let worker = Arc::clone(lab.running.worker());
+        let (first, begun) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            for number in 1_u64.. {
+                let renamed = worker.layout.apply(
+                    ConnectionId::INTERNAL,
+                    json!({"op": "rename_workspace", "workspace": workspace,
+                        "title": format!("n{number}")}),
+                    None,
+                    0,
+                    &|_| {},
+                );
+                match renamed {
+                    Ok(_) if number == 3 => first.send(()).expect("the test waits"),
+                    Ok(_) if number > 100_000 => return (number, None),
+                    Ok(_) => {}
+                    Err(refused) => return (number - 1, Some(refused)),
+                }
+            }
+            unreachable!("the numbers never run out")
+        });
+        begun.recv().expect("changes are confirmed");
+        let Lab { home, running, .. } = lab;
+        running.stop();
+        let (confirmed, refused) = writer.join().expect("the writer ends");
+        let reopened = crate::state_store::open(home.path()).expect("the layout reopens");
+        assert_eq!(titles(reopened.model.state()), [format!("n{confirmed}")]);
+        let refused = refused.expect("a stopped server refuses changes");
+        assert_eq!(refused.data, Some(json!({"reason": SHUTTING_DOWN})));
+    }
+
+    #[test]
+    fn a_drop_that_cannot_be_saved_shows_the_saved_place_again() {
+        let lab = Lab::open();
+        let (_, _, mut root) = lab.new_pane();
+        root["kind"] = json!("pane");
+        lab.create("floats", root).expect("a workspace");
+        let first = lab.layout().snapshot().state.workspaces[0].tabs[0].focused;
+        let (second, _, added) = lab.new_pane();
+        lab.apply(
+            json!({"op": "split", "target": first, "direction": "vertical",
+            "edge": "after", "pane": added, "focus": true}),
+        )
+        .expect("a second pane");
+        let saved = json!({"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5});
+        lab.apply(json!({"op": "float_pane", "pane": second, "bounds": saved}))
+            .expect("a floating window");
+        let state = lab.layout().snapshot().state;
+        let workspace = state.workspaces[0].id.get();
+        let layer = state.workspaces[0].tabs[0].floating[0].id.get();
+        let shown = || {
+            let (view, _) = lab.layout().workspace_view(workspace);
+            view.expect("a view").tabs[0].floating[0].bounds.x
+        };
+        let held = paneflow_api::methods::workspace::ViewBounds {
+            x: 0.5,
+            y: 0.5,
+            width: 0.25,
+            height: 0.25,
+        };
+        let params = HoldLayerParams {
+            layer_id: layer,
+            bounds: Some(held),
+        };
+        lab.layout()
+            .hold_layer(ConnectionId(7), &params, &|_| {})
+            .expect("a hold");
+        assert!((shown() - 0.5).abs() < f32::EPSILON);
+        lab.refuse_writes(true);
+        let refused = lab
+            .apply(json!({"op": "place_layer", "layer": layer, "bounds": held}))
+            .err()
+            .expect("the drop is refused");
+        assert_eq!(refused.data.expect("a reason")["reason"], NOT_SAVED);
+        assert!((shown() - 0.25).abs() < f32::EPSILON);
+        lab.refuse_writes(false);
     }
 }

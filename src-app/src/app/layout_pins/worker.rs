@@ -241,7 +241,7 @@ fn assert_converged(rig: &mut Rig<'_>, home: &Path) {
 }
 
 fn attach(rig: &mut Rig<'_>) {
-    rig.act(|app, _, cx| app.start_layout_client(cx));
+    rig.act(|app, _, cx| app.start_layout_client(false, cx));
     pump(rig, "the window attaching", settled);
 }
 
@@ -332,7 +332,7 @@ fn pin_the_first_frame_draws_the_bootstrap_view_and_pane_gestures_wait_for_the_s
     }
     let (home, mut rig) = mount(cx);
     let server = open_alpha(&home);
-    rig.act(|app, _, cx| app.start_layout_client(cx));
+    rig.act(|app, _, cx| app.start_layout_client(false, cx));
     assert_eq!(
         rig.workspaces(),
         ["*alpha"],
@@ -652,6 +652,8 @@ fn pin_a_terminal_another_client_started_first_replaces_the_one_the_window_offer
                     views: vec![
                         serde_json::from_value(before_the_start).expect("a view without sessions"),
                     ],
+                    notices: Vec::new(),
+                    write_error: None,
                 },
             )),
             cx,
@@ -737,15 +739,6 @@ fn pin_a_split_at_the_pane_limit_never_shows_a_pane_and_names_the_limit(cx: &mut
             json!({"surface_id": anchor, "direction": "vertical"}),
         );
         anchor = split["surface_id"].as_u64().expect("the new surface");
-    }
-    let path = paneflow_home::session_path_in(&home);
-    let deadline = Instant::now() + PATIENCE;
-    while written_panes(&path) != Some(crate::layout::MAX_PANES) {
-        assert!(
-            Instant::now() < deadline,
-            "the server never saved the full tab"
-        );
-        std::thread::sleep(Duration::from_millis(10));
     }
     attach(&mut rig);
     assert_converged(&mut rig, &home);
@@ -1579,33 +1572,171 @@ fn pin_a_restarted_server_is_drawn_again_and_every_surface_state_is_read_once(
     finish(&mut rig, server);
 }
 
-fn written_panes(path: &Path) -> Option<usize> {
-    fn count(node: &paneflow_config::schema::LayoutNode) -> usize {
-        match node {
-            paneflow_config::schema::LayoutNode::Pane { .. } => 1,
-            paneflow_config::schema::LayoutNode::Split { children, .. } => {
-                children.iter().map(count).sum()
-            }
-        }
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    let state: paneflow_config::schema::SessionState = serde_json::from_str(&text).ok()?;
-    Some(
-        state
-            .workspaces
-            .iter()
-            .flat_map(|ws| ws.tabs.iter())
-            .filter_map(|tab| tab.layout.as_ref())
-            .map(count)
-            .sum(),
-    )
+fn saved_panes(home: &Path) -> usize {
+    paneflow_serve::state_store::open(home)
+        .expect("the layout a stopped server saved")
+        .model
+        .state()
+        .workspaces
+        .iter()
+        .map(|workspace| workspace.panes().count())
+        .sum()
 }
 
 #[gpui::test]
-fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut TestAppContext) {
+fn pin_the_settings_saved_with_a_layout_come_back_with_it(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_settings_saved_with_a_layout_come_back_with_it) {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let folder = tempfile::tempdir().expect("a project");
+    let session = paneflow_config::schema::SessionId::new();
+    let gone = paneflow_config::schema::SpaceId::new();
+    let state: paneflow_config::schema::SessionState = serde_json::from_value(json!({
+        "version": 3,
+        "active_workspace": 0,
+        "active_space": gone,
+        "workspaces": [{
+            "title": "alpha",
+            "cwd": folder.path(),
+            "space": gone,
+            "sidebar_collapsed": true,
+            "muted": true,
+            "expanded_paths": ["src", "../outside"],
+            "custom_buttons": [
+                {"id": "b", "name": "Serve", "icon": "icons/rocket.svg", "command": "serve"}
+            ],
+            "tabs": [{
+                "name": "api",
+                "muted": true,
+                "dock": {"open": true, "tree": true, "tabs": [], "active": 0},
+                "layout": {
+                    "type": "pane",
+                    "surfaces": [{"surface_type": "terminal", "session": session}],
+                },
+            }],
+            "active_tab": 0,
+        }],
+    }))
+    .expect("a restorable session");
+    let (mut rig, server) = Rig::mount_restored_beside(
+        cx,
+        &state,
+        vec![(session, "a".into())],
+        crate::app::fake_host::FakeHost::default(),
+        || Running::open(&home),
+    );
+    pump(&mut rig, "the settings reaching the server", |app| {
+        settled(app)
+    });
+    assert_eq!(rig.shape(0, 0), "a");
+    rig.act(|app, _, _| {
+        assert_eq!(app.active_space, None, "an undeclared space is left");
+        let ws = &app.workspaces[0];
+        assert_eq!(ws.space, None);
+        assert!(!ws.sidebar_expanded && ws.muted);
+        assert_eq!(ws.custom_buttons, state.workspaces[0].custom_buttons);
+        assert_eq!(ws.files_expanded, [folder.path().join("src")]);
+        let tab = &ws.tabs()[0];
+        assert_eq!(tab.name(), Some("api"));
+        assert!(tab.muted && tab.files_sidebar_open);
+    });
+    rig.act(|app, _, cx| app.save_session(cx));
+    pump(&mut rig, "the saved settings", settled);
+    let kept = server_view(&home).state.workspaces.remove(0);
+    assert!(kept.extras.sidebar_collapsed && kept.extras.muted);
+    assert_eq!(kept.extras.expanded_paths, ["src"]);
+    assert_eq!(
+        kept.extras.custom_buttons,
+        state.workspaces[0].custom_buttons
+    );
+    assert_eq!(kept.space, None);
+    assert!(kept.tabs[0].extras.muted);
+    finish(&mut rig, server);
+}
+
+#[gpui::test]
+fn pin_the_window_says_once_why_the_layout_starts_empty(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_the_window_says_once_why_the_layout_starts_empty) {
+        return;
+    }
+    super::forget_the_previous_pin();
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let database = paneflow_home::state_database_path_in(&home);
+    std::fs::write(&database, "not a database").expect("a damaged database");
+    let server = Running::open(&home);
+    let mut rig = Rig::mount_window(
+        cx,
+        crate::app::fake_host::FakeHost::default(),
+        crate::app::bootstrap::Startup::ConformanceWithServer,
+        true,
+    );
+    let (title, detail) = rig
+        .cx
+        .pending_prompt()
+        .expect("the window says what happened to the layout");
+    assert_eq!(title, "Your previous layout could not be fully restored");
+    assert!(detail.contains(".damaged-"), "{detail}");
+    rig.cx.simulate_prompt_answer("OK");
+    rig.cx.run_until_parked();
+    finish(&mut rig, server);
+
+    let server = Running::open(&home);
+    let status = server_layout_status(&home);
+    assert_eq!(status["pending_write"], false, "{status}");
+    pump(&mut rig, "the window back on the server", |app| {
+        settled(app)
+    });
+    assert!(!rig.cx.has_pending_prompt(), "a notice is shown only once");
+    finish(&mut rig, server);
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn pin_the_window_says_that_a_change_could_not_be_saved_and_keeps_the_layout(
+    cx: &mut TestAppContext,
+) {
     if super::ran_in_its_own_home(
-        pin_only_the_server_writes_the_session_file_even_from_another_home,
+        pin_the_window_says_that_a_change_could_not_be_saved_and_keeps_the_layout,
     ) {
+        return;
+    }
+    let (home, mut rig) = mount(cx);
+    let server = open_alpha(&home);
+    attach(&mut rig);
+    rig.focus("a");
+    let mut journal = paneflow_home::state_database_path_in(&home).into_os_string();
+    journal.push("-wal");
+    let journal = std::fs::File::open(journal).expect("the journal of the database");
+    journal.lock().expect("the server can no longer write it");
+    split(&mut rig);
+    let says_it = |rig: &mut Rig<'_>| {
+        let toasts = rig.toasts();
+        let mut said = toasts.iter();
+        said.any(|toast| toast.starts_with("Paneflow cannot save your layout ("))
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !says_it(&mut rig) {
+        rig.act(|app, _, cx| app.process_layout_client(cx));
+        assert!(Instant::now() < deadline, "no toast says it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_converged(&mut rig, &home);
+    assert_eq!(rig.cx.update(|_, cx| shown_panes(rig.app.read(cx))), 1);
+    assert!(server_layout_status(&home)["write_error"].is_string());
+    journal.unlock().expect("the server can write it again");
+    split(&mut rig);
+    pump(&mut rig, "the split once it can be saved", |app| {
+        shown_panes(app) == 2
+    });
+    assert_converged(&mut rig, &home);
+    finish(&mut rig, server);
+    assert_eq!(saved_panes(&home), 2);
+}
+
+#[gpui::test]
+fn pin_only_the_server_writes_the_layout_even_from_another_home(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_only_the_server_writes_the_layout_even_from_another_home) {
         return;
     }
     let (home, mut rig) = mount(cx);
@@ -1617,19 +1748,18 @@ fn pin_only_the_server_writes_the_session_file_even_from_another_home(cx: &mut T
     split(&mut rig);
     assert_converged(&mut rig, &home);
     rig.act(|app, _, cx| app.save_session(cx));
-    let deadline = Instant::now() + PATIENCE;
-    while written_panes(&paneflow_home::session_path_in(elsewhere.path())) != Some(2) {
-        assert!(
-            Instant::now() < deadline,
-            "the server never wrote the split"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        !paneflow_home::session_path_in(&home).exists(),
-        "the window's own home holds no session.json"
-    );
     finish(&mut rig, server);
+    assert_eq!(saved_panes(elsewhere.path()), 2);
+    for layout in [
+        paneflow_home::session_path_in(&home),
+        paneflow_home::state_database_path_in(&home),
+    ] {
+        assert!(
+            !layout.exists(),
+            "the window's own home holds no {}",
+            layout.display()
+        );
+    }
 }
 
 #[gpui::test]
@@ -1670,15 +1800,8 @@ fn pin_stopping_everything_keeps_the_layout_with_its_panes_and_no_session(cx: &m
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let deadline = Instant::now() + PATIENCE;
-    while written_panes(&paneflow_home::session_path_in(&home)) != Some(2) {
-        assert!(
-            Instant::now() < deadline,
-            "the server never wrote the stopped layout"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
     finish(&mut rig, server);
+    assert_eq!(saved_panes(&home), 2);
 }
 
 #[gpui::test]
@@ -2186,6 +2309,8 @@ fn pin_a_returning_local_link_leaves_the_focus_where_the_user_put_it(cx: &mut Te
                 server: None,
                 rows: listed.workspaces,
                 views,
+                notices: Vec::new(),
+                write_error: None,
             }))
         };
         rig.act(|app, _, cx| app.handle_layout_incoming(back, cx));
@@ -2264,10 +2389,63 @@ fn pin_a_floated_pane_follows_the_server_through_zoom_drag_minimize_and_dock(
             && (during.origin.y - before.origin.y - by.y).abs() < gpui::px(1.),
         "the window follows the pointer: {before:?} {during:?}"
     );
+    let workspace = server_view(&home).state.workspaces[0].id.0;
+    let shown_by_the_server = || {
+        let view = call(&home, "workspace.view", json!({"workspace_id": workspace}));
+        let bounds = &view["tabs"][0]["floating"][0]["bounds"];
+        ["x", "y", "width", "height"].map(|part| bounds[part].as_f64().expect("a share"))
+    };
+    let saved_by_the_server = || server_view(&home).state.workspaces[0].tabs[0].floating[0].bounds;
+    let share = |bounds: paneflow_layout::Bounds| {
+        [bounds.x, bounds.y, bounds.width, bounds.height].map(f64::from)
+    };
+    let sent = changes_sent(&mut rig).len();
+    for step in 1..=6 {
+        std::thread::sleep(Duration::from_millis(40));
+        let further = gpui::point(by.x + gpui::px(4. * step as f32), by.y);
+        rig.cx
+            .simulate_mouse_move(grab + further, gpui::MouseButton::Left, none);
+    }
+    pump(&mut rig, "the server showing the drag", settled);
+    let live = shown_by_the_server();
+    assert!(live[0] > f64::from(layer.bounds.x), "{live:?}");
+    assert_eq!(saved_by_the_server(), layer.bounds, "a drag saves nothing");
     rig.cx
         .simulate_mouse_up(grab + by, gpui::MouseButton::Left, none);
     assert_converged(&mut rig, &home);
-    let moved = server_view(&home).state.workspaces[0].tabs[0].floating[0].bounds;
+    let changes = changes_since(&mut rig, sent);
+    let commits = changes.iter().filter(|change| *change == "place_layer");
+    assert_eq!(commits.count(), 1, "{changes:?}");
+    let moved = saved_by_the_server();
+    assert_eq!(shown_by_the_server(), share(moved));
+
+    std::thread::sleep(Duration::from_millis(250));
+    rig.act(|_, window, _| window.refresh());
+    let placed = rig.cx.debug_bounds(frame).expect("the dropped window");
+    let corner = placed.origin + gpui::point(placed.size.width, placed.size.height)
+        - gpui::point(gpui::px(2.), gpui::px(2.));
+    let sent = changes_sent(&mut rig).len();
+    rig.cx
+        .simulate_mouse_down(corner, gpui::MouseButton::Left, none);
+    for step in 1..=4 {
+        std::thread::sleep(Duration::from_millis(40));
+        let pull = gpui::px(-6. * step as f32);
+        rig.cx.simulate_mouse_move(
+            corner + gpui::point(pull, pull),
+            gpui::MouseButton::Left,
+            none,
+        );
+    }
+    pump(&mut rig, "the server showing the resize", settled);
+    assert!(shown_by_the_server()[2] < f64::from(moved.width));
+    assert_eq!(saved_by_the_server(), moved, "a resize saves nothing");
+    rig.act(|app, _, cx| assert!(app.cancel_floating_drag(cx)));
+    assert_converged(&mut rig, &home);
+    assert_eq!(shown_by_the_server(), share(moved), "a canceled resize");
+    let changes = changes_since(&mut rig, sent);
+    assert!(!changes.contains(&"place_layer".to_string()), "{changes:?}");
+    rig.cx
+        .simulate_mouse_up(corner, gpui::MouseButton::Left, none);
     assert!(
         moved.x > layer.bounds.x && moved.y > layer.bounds.y,
         "the server keeps the place: {:?} {moved:?}",

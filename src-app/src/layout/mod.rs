@@ -4,6 +4,7 @@ mod navigation;
 mod presets;
 mod queries;
 mod render;
+#[cfg(test)]
 mod serde;
 mod tree;
 

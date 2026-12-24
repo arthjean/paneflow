@@ -161,6 +161,13 @@ fn summary(status: &Value) -> String {
             text(&listener["admission"])
         ));
     }
+    let layout = &status["layout"];
+    for notice in layout["notices"].as_array().into_iter().flatten() {
+        lines.push(format!("layout: {}", text(&notice["message"])));
+    }
+    if let Some(cause) = layout["write_error"].as_str() {
+        lines.push(format!("layout: the last change was not saved: {cause}"));
+    }
     lines.join("\n")
 }
 
@@ -187,7 +194,14 @@ pub(super) fn run(command: ServerCommand) -> Result<i32, CliError> {
     match command {
         ServerCommand::Status { human, .. } => {
             let client = running_server_or("no running Paneflow server is reachable")?;
-            let status = client.call("server.status", json!({}))?;
+            let mut status = client.call("server.status", json!({}))?;
+            let layout = &client.call("host.status", json!({}))?["layout"];
+            let kept_aside = layout["notices"]
+                .as_array()
+                .is_some_and(|all| !all.is_empty());
+            if kept_aside || layout["write_error"].is_string() {
+                status["layout"] = layout.clone();
+            }
             if human {
                 println!("{}", summary(&status));
             } else {

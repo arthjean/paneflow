@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1641,36 +1640,6 @@ fn workspace_to_assign<'a>(
     requested.filter(|requested| current != Some(*requested))
 }
 
-pub(crate) fn spawned_surface_ids(sessions: &[SessionId]) -> HashMap<SessionId, u64> {
-    let Some(target) = host_endpoint() else {
-        return HashMap::new();
-    };
-    let Ok(mut client) = connect(&target.endpoint) else {
-        return HashMap::new();
-    };
-    let mut spawned = HashMap::new();
-    for session in sessions {
-        let summary = match inspect_optional(&mut client, session) {
-            Ok(Some(summary)) => summary,
-            Ok(None) => continue,
-            Err(error) => {
-                log::warn!("session restore: the host stopped answering id lookups: {error}");
-                break;
-            }
-        };
-        if let Some(id) = summary
-            .manifest
-            .launch
-            .env
-            .get("PANEFLOW_SURFACE_ID")
-            .and_then(|value| value.trim().parse::<u64>().ok())
-        {
-            spawned.insert(session.clone(), id);
-        }
-    }
-    spawned
-}
-
 pub(crate) fn assign_workspace(sessions: &[SessionId], workspace: &WorkspaceId) {
     let Some(target) = host_endpoint() else {
         return;
@@ -2950,13 +2919,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         drop(host);
-        let saved = paneflow_serve::layout_authority::read_session_file(
-            &paneflow_home::session_path_in(home.path()),
-        )
-        .unwrap()
-        .expect("the server saved its layout");
+        let saved = paneflow_serve::state_store::open(home.path())
+            .expect("the server saved its layout")
+            .model;
         assert_eq!(
-            bound(paneflow_layout::load(&saved).model.state()),
+            bound(saved.state()),
             sessions,
             "the quit was cut before the window unbound its terminals"
         );

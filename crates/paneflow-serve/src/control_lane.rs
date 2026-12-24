@@ -288,6 +288,18 @@ impl WorkerLane for ControlLane {
             .checkpoint()
     }
 
+    fn layout_status(&self) -> Value {
+        self.worker
+            .upgrade()
+            .map_or(Value::Null, |worker| worker.layout.saved_status())
+    }
+
+    fn note_layout_notices_shown(&self) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.layout.note_notices_shown();
+        }
+    }
+
     fn layouts(&self) -> paneflow_api::history::Layouts {
         self.worker
             .upgrade()
@@ -552,7 +564,9 @@ impl WorkerLane for ControlLane {
             .get(client_id)
             .copied();
         if let (Some(connection), Some(worker)) = (interrupted, self.worker.upgrade()) {
-            worker.layout.release_unsaved(connection);
+            worker
+                .layout
+                .release_holds(connection, &|events| worker.log_layout_events(events));
         }
     }
 
@@ -563,7 +577,9 @@ impl WorkerLane for ControlLane {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(client_id);
         if let (Some(connection), Some(worker)) = (ended, self.worker.upgrade()) {
-            worker.layout.disconnect(connection);
+            worker
+                .layout
+                .disconnect(connection, &|events| worker.log_layout_events(events));
             worker.forget_connection(connection);
         }
     }

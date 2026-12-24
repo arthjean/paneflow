@@ -38,6 +38,7 @@ paneflow-peer.workspace = true
 paneflow-process.workspace = true
 paneflow-script.workspace = true
 paneflow-wire.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

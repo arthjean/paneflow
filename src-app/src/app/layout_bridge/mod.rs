@@ -618,6 +618,13 @@ impl PaneFlowApp {
         }
     }
 
+    pub(crate) fn dock_saved_with_the_layout(
+        &self,
+        tab: TabId,
+    ) -> Option<paneflow_config::schema::DockSession> {
+        self.layout.model.state().tab(tab)?.extras.dock.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn layout_model_revision(&self) -> u64 {
         self.layout.model.revision()

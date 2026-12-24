@@ -278,7 +278,7 @@ fn own_process_connections(home: &Path) -> u64 {
 }
 
 #[test]
-fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
+fn a_confirmed_restart_restores_both_workspaces() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
@@ -293,7 +293,6 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
     .unwrap();
     let mut server = start_server(home);
     worker_identity(home);
-    let path = paneflow_home::session_path_in(home);
     let endpoint = paneflow_home::host_endpoint_path(home);
     let mut window =
         HostClient::connect(&endpoint, &ClientHello::local("one-server-test")).unwrap();
@@ -327,15 +326,6 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
         assert!(Instant::now() < deadline, "missing OSC 7577 report");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let pending = paneflow_config::session_file::pending_session_path(&path);
-    std::fs::create_dir(&pending).unwrap();
-    assert!(
-        window
-            .call("host.shutdown", json!({"force": true, "save": true}))
-            .is_err()
-    );
-    assert!(window.list(None).unwrap().iter().all(|row| row.live));
-    std::fs::remove_dir(&pending).unwrap();
     drop(window);
     let failed = paneflow_host::bootstrap::restart_host_with(home, "one-server-test", || {
         Ok(home.join("missing-successor"))
@@ -349,15 +339,12 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
         "{failed:?}"
     );
     assert!(server.child.take().unwrap().wait().unwrap().success());
-    let saved = std::fs::read(&path).unwrap();
     let manifest = paneflow_host::manifest::manifest_path(home, &reporter.session);
     let persisted = paneflow_host::manifest::read_manifest(&manifest).unwrap();
     assert_eq!(
         persisted.program_resume.get(record).unwrap().argv,
         ["paneflow-unknown-tool"]
     );
-    let layout: serde_json::Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(layout["workspaces"].as_array().unwrap().len(), 2);
     let successor = serve(home, &server_executable(), &["--restore"]);
     assert_eq!(host_identity(home).pid, successor.id());
     let mut window =
@@ -387,7 +374,6 @@ fn confirmed_restart_requires_a_saved_layout_and_restores_both_workspaces() {
             .unwrap();
         assert!(view["payload"]["workspace_id"].is_number(), "{view}");
     }
-    assert_eq!(std::fs::read(&path).unwrap(), saved);
     stop_server(successor);
 }
 

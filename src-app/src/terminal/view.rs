@@ -179,13 +179,6 @@ pub(super) fn resolve_hover_links(
 struct DeferredLaunch {
     intent: SessionIntent,
     pending: Option<crate::terminal::pty_session::PendingTerminalBackend>,
-    awaits: Awaited,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Awaited {
-    ServerId,
-    ServerLayout,
 }
 
 pub struct TerminalView {
@@ -676,13 +669,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         launch.surface_id = crate::layout_ids::surface_id_for_new_terminal();
-        let deferred = if crate::layout_ids::awaits_server_id(launch.surface_id) {
-            Some(Awaited::ServerId)
-        } else if crate::layout_ids::awaits_server_layout() {
-            Some(Awaited::ServerLayout)
-        } else {
-            None
-        };
+        let deferred = crate::layout_ids::awaits_server_id(launch.surface_id)
+            || crate::layout_ids::awaits_server_layout();
         #[cfg(test)]
         if cx.has_global::<DisplayOnlyTerminals>() {
             let mut terminal = TerminalState::new_display_only(24, 80);
@@ -696,11 +684,10 @@ impl TerminalView {
             }
             let mut view = Self::from_terminal_state(launch, terminal, cx);
             if fake_host {
-                if let Some(awaits) = deferred {
+                if deferred {
                     view.deferred_launch = Some(DeferredLaunch {
                         intent,
                         pending: None,
-                        awaits,
                     });
                 } else {
                     view.record_fake_launch(intent, cx);
@@ -724,11 +711,10 @@ impl TerminalView {
         }
         let mut view = Self::from_terminal_state(launch, terminal, cx);
         view.shows_an_earlier_session = shows_an_earlier_session;
-        if let Some(awaits) = deferred {
+        if deferred {
             view.deferred_launch = Some(DeferredLaunch {
                 intent,
                 pending: Some(pending),
-                awaits,
             });
         } else {
             view.begin_hosted_attach(intent, params, pending, cx);
@@ -761,16 +747,6 @@ impl TerminalView {
                 });
             })
             .detach();
-        }
-    }
-
-    pub(crate) fn launch_unclaimed_restore(&mut self, cx: &mut Context<Self>) {
-        if self
-            .deferred_launch
-            .as_ref()
-            .is_some_and(|deferred| deferred.awaits == Awaited::ServerLayout)
-        {
-            self.launch_as_surface(self.launch.surface_id, cx);
         }
     }
 

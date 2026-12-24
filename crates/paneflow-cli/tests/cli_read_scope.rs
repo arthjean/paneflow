@@ -27,11 +27,7 @@ struct Instance {
 impl Instance {
     fn open(config: &str) -> Self {
         let home = tempfile::tempdir().expect("a temporary home");
-        for (name, contents) in [
-            ("paneflow.json", config),
-            ("session.json", "{}"),
-            ("window-state.json", "{}"),
-        ] {
+        for (name, contents) in [("paneflow.json", config), ("window-state.json", "{}")] {
             std::fs::write(home.path().join(name), contents).expect("isolated instance state");
         }
         let endpoint = paneflow_home::host_endpoint_path(home.path());

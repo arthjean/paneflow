@@ -106,7 +106,9 @@ text), or use `paneflow api list --json` and `paneflow api describe <method>`.
 The server routes window-only actions through `client.perform` to a connected
 client discoverable by an authorized caller via `client.list`.
 
-The server commits layout changes and persists them in `session.json`.
+The server commits each layout change to `state.db`, its SQLite database under
+`PANEFLOW_HOME`, before it answers. Only the server opens that file. A
+`session.json` from an older version is imported once and kept as it is.
 Windows apply the confirmed workspace view and keep their local window state
 in `window-state.json`. A tab holds one tiled tree and an ordered list of
 floating windows, each with its own tree, its bounds as shares of the tab, and

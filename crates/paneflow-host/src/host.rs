@@ -3009,6 +3009,11 @@ impl SessionHost {
         self.inspect(session)
     }
 
+    pub fn stop_and_keep_record(&self, session: &SessionId) -> Result<SessionSummary, HostError> {
+        let deadline = Instant::now() + self.timings.stop_action_budget;
+        self.stop_until(session, None, deadline)
+    }
+
     pub fn stop_and_remove_all(
         &self,
         sessions: &[(SessionId, Option<SessionGeneration>)],

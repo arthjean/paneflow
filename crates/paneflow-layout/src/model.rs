@@ -552,6 +552,14 @@ impl State {
             .find(|pane| pane.id == id)
     }
 
+    pub fn find_layer(&self, id: LayerId) -> Option<&Layer> {
+        self.workspaces
+            .iter()
+            .flat_map(|ws| &ws.tabs)
+            .flat_map(|tab| &tab.floating)
+            .find(|layer| layer.id == id)
+    }
+
     pub fn find_surface(&self, id: SurfaceId) -> Option<SurfaceLocation> {
         self.workspaces.iter().enumerate().find_map(|(ws_idx, ws)| {
             ws.tabs.iter().enumerate().find_map(|(tab_idx, tab)| {

@@ -1185,6 +1185,14 @@ fn error_to_envelope(id: &Value, error: DispatchError) -> Value {
                     );
                 }
                 HostError::SurfaceGone(_) => ERR_SURFACE_GONE,
+                HostError::LayoutNotSaved(_) => {
+                    return error_envelope(
+                        id,
+                        paneflow_api::methods::layout::ERR_LAYOUT_REFUSED,
+                        error.to_string(),
+                        Some(json!({"reason": paneflow_api::methods::layout::NOT_SAVED})),
+                    );
+                }
             };
             error_envelope(id, code, error.to_string(), None)
         }
@@ -1305,6 +1313,7 @@ fn dispatch(
                     "sessions_omitted": resources.sessions_omitted,
                 },
                 "counters": host.work_counters(),
+                "layout": host.worker_lane().map(|lane| lane.layout_status()),
             }))
         }
         "session.list" => {

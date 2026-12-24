@@ -909,8 +909,6 @@ impl HeaderHoverMotion {
 }
 
 pub struct Pane {
-    pub(crate) restored_layout_id: Option<u64>,
-    pub(crate) restored_pane_ids: std::collections::HashMap<u64, u64>,
     surfaces: Vec<PaneSurface>,
     active_surface: usize,
     attention: bool,
@@ -978,8 +976,6 @@ impl Pane {
         let active_surface = active_surface.min(surfaces.len().saturating_sub(1));
         Self {
             surfaces,
-            restored_layout_id: None,
-            restored_pane_ids: std::collections::HashMap::new(),
             active_surface,
             attention: false,
             errored: false,

@@ -34,11 +34,7 @@ struct Instance {
 impl Instance {
     fn open(with_worker: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
-        for (name, contents) in [
-            ("paneflow.json", "{}"),
-            ("session.json", "{}"),
-            ("window-state.json", "{}"),
-        ] {
+        for (name, contents) in [("paneflow.json", "{}"), ("window-state.json", "{}")] {
             std::fs::write(home.path().join(name), contents).unwrap();
         }
         std::fs::write(paneflow_home::init_lua_path_in(home.path()), INIT_LUA).unwrap();

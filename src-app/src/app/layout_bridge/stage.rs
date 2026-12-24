@@ -13,7 +13,7 @@ use crate::workspace::{Tab, Workspace};
 
 impl LayoutBridge {
     fn stage_pane(&mut self, pane: &Entity<Pane>, cx: &App) -> NewPane {
-        let id = SlotId(self.own_or_reserved(pane.read(cx).restored_layout_id));
+        let id = SlotId(self.model.reserve());
         self.register_pane(id, pane.clone());
         let pane_ref = pane.read(cx);
         let active = pane_ref.active_surface_idx();

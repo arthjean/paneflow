@@ -183,17 +183,6 @@ pub(crate) fn display_neighbor(order: &[usize], idx: usize) -> Option<usize> {
         .copied()
 }
 
-pub(crate) fn restored_active_idx(
-    workspaces: &[Workspace],
-    active_workspace: usize,
-    active_space: Option<&SpaceId>,
-) -> usize {
-    let saved = active_workspace.min(workspaces.len().saturating_sub(1));
-    shown_index(workspaces, saved, active_space)
-        .or_else(|| first_in_space(workspaces, active_space))
-        .unwrap_or(saved)
-}
-
 impl PaneFlowApp {
     pub(crate) fn shown_workspace_idx(&self) -> Option<usize> {
         shown_index(
@@ -604,17 +593,6 @@ mod tests {
         assert_eq!(workspaces[3].space, None);
         assert_eq!(workspaces[0].space, Some(space(1)));
         assert!(!memory.contains_key(&Some(space(2))));
-    }
-
-    #[test]
-    fn a_restored_active_workspace_outside_the_active_space_yields_its_first() {
-        let workspaces = mixed();
-        assert_eq!(restored_active_idx(&workspaces, 2, Some(&space(1))), 2);
-        assert_eq!(restored_active_idx(&workspaces, 3, None), 1);
-        assert_eq!(restored_active_idx(&workspaces, 99, Some(&space(2))), 3);
-        let empty_space = restored_active_idx(&workspaces, 0, Some(&space(3)));
-        assert_eq!(shown_index(&workspaces, empty_space, Some(&space(3))), None);
-        assert_eq!(restored_active_idx(&[], 4, None), 0);
     }
 
     #[test]

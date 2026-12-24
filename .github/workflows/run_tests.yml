@@ -453,20 +453,22 @@ jobs:
           printf 'PANEFLOW_HOME=%s\n' "$PANEFLOW_HOME" >> "$GITHUB_ENV"
           mkdir -p "$PANEFLOW_HOME"
           printf '%s' '{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}' > "$PANEFLOW_HOME/paneflow.json"
-          printf '%s' '{"version":3,"active_workspace":0,"workspaces":[]}' > "$PANEFLOW_HOME/session.json"
           printf '%s' '{"width":1200,"height":800}' > "$PANEFLOW_HOME/window-state.json"
           printf '%s' '7f03d6ba-1249-4a78-92dc-96f77e8d10a2' > "$PANEFLOW_HOME/telemetry_id"
-          "$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow" host start
-          "$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow-server" --home "$PANEFLOW_HOME" session create \
-            --cwd "$GITHUB_WORKSPACE" --shell "$GITHUB_WORKSPACE/target/aarch64-apple-darwin/release/paneflow-session-fixture" -- idle > created-session.json
           python3 - <<'PY'
-          import json, os
+          import json, os, uuid
           from pathlib import Path
-          session_id = json.loads(Path("created-session.json").read_text())["session"]
+          session_id = str(uuid.uuid4())
+          cwd = os.environ["GITHUB_WORKSPACE"]
           surface = {"surface_type": "terminal", "name": "Fixture", "session": session_id}
-          workspace = {"title": "smoke", "cwd": os.environ["GITHUB_WORKSPACE"], "tabs": [{"title": "Fixture", "layout": {"type": "pane", "surfaces": [surface]}}]}
+          workspace = {"title": "smoke", "cwd": cwd, "tabs": [{"title": "Fixture", "layout": {"type": "pane", "surfaces": [surface]}}]}
           Path(os.environ["PANEFLOW_HOME"], "session.json").write_text(json.dumps({"version": 3, "active_workspace": 0, "workspaces": [workspace]}))
+          fixture = f"{cwd}/target/aarch64-apple-darwin/release/paneflow-session-fixture"
+          Path("fixture-session.json").write_text(json.dumps({"session": session_id, "cwd": cwd, "shell": fixture, "args": ["idle"]}))
           PY
+          paneflow="$GITHUB_WORKSPACE/dist/PaneFlow.app/Contents/MacOS/paneflow"
+          "$paneflow" host start
+          "$paneflow" api call session.create --args "$(cat fixture-session.json)" > created-session.json
 
       - name: Launch .app and capture screenshot
         run: |
@@ -735,19 +737,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
           $cwd = $env:GITHUB_WORKSPACE
           '{"telemetry":{"enabled":false},"terminal":{"cursor_blink":"off"}}' | Set-Content (Join-Path $home_dir 'paneflow.json')
-          '{"version":3,"active_workspace":0,"workspaces":[]}' | Set-Content (Join-Path $home_dir 'session.json')
           '{"width":1200,"height":800}' | Set-Content (Join-Path $home_dir 'window-state.json')
           '7f03d6ba-1249-4a78-92dc-96f77e8d10a2' | Set-Content (Join-Path $home_dir 'telemetry_id')
           $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow.exe').Path
-          $serverExe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow-server.exe').Path
           $fixtureExe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paneflow-session-fixture.exe').Path
-          & $exe host start
-          if ($LASTEXITCODE -ne 0) { throw 'The isolated server could not start' }
-          $created = & $serverExe --home $home_dir session create --cwd $cwd --shell $fixtureExe -- idle
-          if ($LASTEXITCODE -ne 0) { throw 'The owned fixture session could not start' }
-          $created | Set-Content created-session.json
-          $sessionId = ($created | ConvertFrom-Json).session
-          if (-not $sessionId) { throw 'The host did not return a persistent session identity' }
+          $sessionId = [guid]::NewGuid().ToString()
           $session = @{
             version = 3
             active_workspace = 0
@@ -772,6 +766,11 @@ jobs:
             })
           }
           $session | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $home_dir 'session.json') -Encoding utf8
+          & $exe host start
+          if ($LASTEXITCODE -ne 0) { throw 'The isolated server could not start' }
+          $fixture = @{ session = $sessionId; cwd = $cwd; shell = $fixtureExe; args = @('idle') }
+          & $exe api call session.create --args ($fixture | ConvertTo-Json -Compress) | Set-Content created-session.json
+          if ($LASTEXITCODE -ne 0) { throw 'The owned fixture session could not start' }
 
       - name: Launch paneflow.exe and capture screenshot
         shell: pwsh

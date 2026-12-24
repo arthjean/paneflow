@@ -100,6 +100,12 @@ impl PaneFlowApp {
         cx.notify();
     }
 
+    fn put_back_floating_window(&mut self, layer: LayerId, start: Share, cx: &mut Context<Self>) {
+        self.layout.sync.hold_layer(layer, None);
+        self.floating_windows.hold(layer, start);
+        cx.notify();
+    }
+
     pub(super) fn floating_pointer_moved(
         &mut self,
         event: &MouseMoveEvent,
@@ -138,7 +144,7 @@ impl PaneFlowApp {
         if drag.follow(event.position, grid.size) {
             let window = drag.window;
             if let Some(place) = drag.due(Instant::now()) {
-                self.place_floating_window(window, place, cx);
+                self.layout.sync.hold_layer(window, Some(place));
             }
             cx.notify();
         }
@@ -170,8 +176,11 @@ impl PaneFlowApp {
         let Some(drag) = self.floating_windows.drag.take() else {
             return false;
         };
+        let start = drag.start();
         let dropped = drag.drop();
-        if let Some(place) = dropped.place {
+        if dropped.place == Some(start) {
+            self.put_back_floating_window(dropped.window, start, cx);
+        } else if let Some(place) = dropped.place {
             self.place_floating_window(dropped.window, place, cx);
         }
         if let (Some(click), Some(release)) = (dropped.click, release) {
@@ -239,7 +248,7 @@ impl PaneFlowApp {
         }
         if let Some(drag) = self.floating_windows.drag.take() {
             let (window, start) = (drag.window, drag.start());
-            self.place_floating_window(window, start, cx);
+            self.put_back_floating_window(window, start, cx);
         }
         true
     }

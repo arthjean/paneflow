@@ -181,7 +181,17 @@ pub fn delete_saved_sessions(home: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
     };
-    gone(std::fs::remove_file(home.join(SESSION_FILE_NAME)))?;
+    let mut layouts: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(home)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(holds_a_saved_layout) {
+            layouts.push(entry.path());
+        }
+    }
+    layouts.sort_by_key(|path| path.ends_with(STATE_DATABASE_NAME));
+    for layout in layouts {
+        gone(std::fs::remove_file(layout))?;
+    }
     let host = host_dir_in(home);
     for folder in [HOST_SESSIONS_DIR_NAME, HOST_SESSION_DATA_DIR_NAME] {
         gone(std::fs::remove_dir_all(host.join(folder)))?;
@@ -239,10 +249,34 @@ pub fn config_path_in(home: &Path) -> PathBuf {
 
 const SESSION_FILE_NAME: &str = "session.json";
 
+const STATE_DATABASE_NAME: &str = "state.db";
+
+fn saved_layout_dir_in(home: &Path) -> PathBuf {
+    chosen_for(&UNSAVED_SESSIONS, home).unwrap_or_else(|| home.to_path_buf())
+}
+
 pub fn session_path_in(home: &Path) -> PathBuf {
-    chosen_for(&UNSAVED_SESSIONS, home)
-        .unwrap_or_else(|| home.to_path_buf())
-        .join(SESSION_FILE_NAME)
+    saved_layout_dir_in(home).join(SESSION_FILE_NAME)
+}
+
+pub fn state_database_path_in(home: &Path) -> PathBuf {
+    saved_layout_dir_in(home).join(STATE_DATABASE_NAME)
+}
+
+fn holds_a_saved_layout(name: &str) -> bool {
+    let of_the_database = name.strip_prefix(STATE_DATABASE_NAME).is_some_and(|rest| {
+        matches!(rest, "" | "-wal" | "-shm" | "-journal")
+            || matches!(rest, ".new" | ".new-wal" | ".new-journal")
+            || rest.starts_with(".damaged-")
+            || rest.starts_with(".newer-")
+    });
+    let of_the_session = name.strip_prefix(SESSION_FILE_NAME).is_some_and(|rest| {
+        rest.is_empty()
+            || rest == ".pending"
+            || rest.starts_with(".partial-")
+            || rest.starts_with(".unreadable-")
+    });
+    of_the_database || of_the_session
 }
 
 pub fn window_state_path_in(home: &Path) -> PathBuf {
@@ -509,9 +543,10 @@ pub fn migrate_legacy_home() -> Vec<PathBuf> {
     let Some(home) = paneflow_home() else {
         return Vec::new();
     };
+    let legacy_session = legacy_session_path().filter(|_| !state_database_path_in(&home).exists());
     let pairs: Vec<(PathBuf, PathBuf)> = [
         (legacy_config_path(), home.join("paneflow.json")),
-        (legacy_session_path(), home.join("session.json")),
+        (legacy_session, home.join("session.json")),
         (legacy_window_state_path(), home.join("window-state.json")),
         (
             legacy_data_dir().map(|dir| dir.join("telemetry_id")),

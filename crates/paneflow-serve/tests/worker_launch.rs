@@ -528,25 +528,28 @@ fn a_terminal_the_worker_starts_is_never_shown_without_its_session() {
     let cell = Arc::new(std::sync::OnceLock::new());
     let reserved = Arc::new(std::sync::OnceLock::new());
     let sightings = Arc::new(Mutex::new(Vec::new()));
-    let authority = Arc::new(LayoutAuthority::open_with(
-        home.path(),
-        paneflow_serve::core::Core::new(
-            paneflow_host::SessionHost::open(
-                home.path(),
-                &paneflow_home::host_endpoint_path(home.path()),
-                paneflow_host::HostTimings::default(),
-            )
-            .unwrap(),
-        ),
-        "epoch".to_string(),
-        paneflow_serve::launcher::LaunchSupport::default(),
-        Arc::new(Observing {
-            authority: Arc::clone(&cell),
-            surface: Arc::clone(&reserved),
-            sightings: Arc::clone(&sightings),
-        }),
-        Arc::new(paneflow_serve::surface_types::Surfaces::with(Vec::new())),
-    ));
+    let authority = Arc::new(
+        LayoutAuthority::open_with(
+            home.path(),
+            paneflow_serve::core::Core::new(
+                paneflow_host::SessionHost::open(
+                    home.path(),
+                    &paneflow_home::host_endpoint_path(home.path()),
+                    paneflow_host::HostTimings::default(),
+                )
+                .unwrap(),
+            ),
+            "epoch".to_string(),
+            paneflow_serve::launcher::LaunchSupport::default(),
+            Arc::new(Observing {
+                authority: Arc::clone(&cell),
+                surface: Arc::clone(&reserved),
+                sightings: Arc::clone(&sightings),
+            }),
+            Arc::new(paneflow_serve::surface_types::Surfaces::with(Vec::new())),
+        )
+        .expect("the layout opens"),
+    );
     cell.set(Arc::downgrade(&authority)).unwrap();
     let pane = authority.reserve_id();
     let surface = paneflow_layout::SurfaceId(authority.reserve_id());

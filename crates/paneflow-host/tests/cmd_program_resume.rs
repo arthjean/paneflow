@@ -86,6 +86,18 @@ struct Lost {
     unsettled: bool,
 }
 
+fn save_layout(home: &std::path::Path, layout: &serde_json::Value) {
+    let database = paneflow_home::state_database_path_in(home);
+    for file in [database.with_extension("db-wal"), database] {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("{}: {error}", file.display()),
+        }
+    }
+    std::fs::write(paneflow_home::session_path_in(home), layout.to_string()).unwrap();
+}
+
 impl Bench {
     fn new() -> Self {
         Self::under("home")
@@ -162,11 +174,7 @@ impl Bench {
                 {"layout": {"type": "pane", "surfaces": [{"surface_type": "terminal", "session": session}]}}
             ]}]
         });
-        std::fs::write(
-            paneflow_home::session_path_in(&self.home),
-            layout.to_string(),
-        )
-        .unwrap();
+        save_layout(&self.home, &layout);
         let process = std::process::Command::new(env!("CARGO_BIN_EXE_paneflow-server"))
             .arg("--home")
             .arg(&self.home)
@@ -453,11 +461,7 @@ fn failed_restore_keeps_the_trusted_record_for_a_repaired_retry() {
             {"layout":{"type":"pane","surfaces":[{"surface_type":"terminal","session":second}]}}
         ]}]
     });
-    std::fs::write(
-        paneflow_home::session_path_in(&bench.home),
-        layout.to_string(),
-    )
-    .unwrap();
+    save_layout(&bench.home, &layout);
     let path_a = manifest_path(&bench.home, &first);
     let path_b = manifest_path(&bench.home, &second);
     let repaired = read_manifest(&path_b).unwrap();

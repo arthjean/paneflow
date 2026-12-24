@@ -21,6 +21,7 @@ mod prompt_tokens;
 mod revision_translation;
 mod sandbox_inheritance;
 mod sandboxed_pane_endpoint;
+mod state_store;
 mod surface_streams;
 mod surface_types;
 mod worker_agent_actions;

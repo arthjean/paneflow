@@ -30,7 +30,6 @@ impl Instance {
         let home = tempfile::tempdir().expect("a temporary home");
         for (name, contents) in [
             ("paneflow.json", "{}"),
-            ("session.json", "{}"),
             ("window-state.json", "{}"),
             ("telemetry_id", "7f03d6ba-1249-4a78-92dc-96f77e8d10a2"),
         ] {

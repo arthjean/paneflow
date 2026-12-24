@@ -103,6 +103,10 @@ pub struct SurfaceStream {
 pub trait WorkerLane: Send + Sync {
     fn save_layout(&self) -> Result<(), String>;
 
+    fn layout_status(&self) -> Value;
+
+    fn note_layout_notices_shown(&self);
+
     fn layouts(&self) -> Layouts;
 
     fn terminal_address(&self, session: &str) -> Option<(u64, u64)>;

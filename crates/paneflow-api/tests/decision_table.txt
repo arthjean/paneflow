@@ -388,6 +388,10 @@ layout.hold_unsaved worker window allowed:instance allowed:instance none
 layout.hold_unsaved worker pane refused:principal_refused refused:principal_refused none
 layout.hold_unsaved worker external refused:principal_refused refused:principal_refused none
 layout.hold_unsaved worker unverified refused:unverified_caller refused:unverified_caller none
+layout.hold_layer worker window allowed:instance allowed:instance none
+layout.hold_layer worker pane refused:principal_refused refused:principal_refused none
+layout.hold_layer worker external refused:principal_refused refused:principal_refused none
+layout.hold_layer worker unverified refused:unverified_caller refused:unverified_caller none
 host.hello host window allowed:instance allowed:instance none
 host.hello host pane allowed:instance allowed:instance none
 host.hello host external allowed:instance allowed:instance none

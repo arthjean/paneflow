@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use gpui::Context;
 use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::ports::TerminalPorts;
-use paneflow_api::methods::workspace::{WorkspaceRow, WorkspaceView};
+use paneflow_api::methods::workspace::{ViewBounds, WorkspaceRow, WorkspaceView};
 use paneflow_config::schema::SessionId;
-use paneflow_layout::{Op, Snapshot, State, SurfaceId};
+use paneflow_layout::{Bounds, LayerId, Op, Snapshot, State, SurfaceId};
 use serde_json::Value;
 
-use super::client::{Connected, Incoming, LayoutLink, Request};
+use super::client::{Connected, Incoming, LayoutLink, LayoutNotice, Request};
 use crate::PaneFlowApp;
 use crate::layout::MAX_PANES;
 use crate::workspace::{PortEntry, one_per_port};
@@ -60,6 +60,12 @@ struct UnsavedHold {
 }
 
 #[derive(Debug, Default)]
+struct LayerDrag {
+    in_flight: bool,
+    queued: Option<(LayerId, Option<Bounds>)>,
+}
+
+#[derive(Debug, Default)]
 struct Divider {
     in_flight: Option<u64>,
     queued: Option<(Value, Option<u64>)>,
@@ -78,6 +84,7 @@ pub(crate) struct LayoutSync {
     list_reading: bool,
     closing_tabs: BTreeSet<u64>,
     divider: Divider,
+    layer_drag: LayerDrag,
     unsaved: UnsavedHold,
     #[cfg(test)]
     sent: Vec<Request>,
@@ -89,6 +96,12 @@ pub(crate) struct LayoutSync {
     views_until_the_focus: BTreeMap<u64, u8>,
     ports: BTreeMap<String, Vec<PortEntry>>,
     ports_asked: BTreeSet<String>,
+    opening: Option<Opening>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Opening {
+    probes_folders: bool,
 }
 
 fn ids_the_server_settles(op: &Op) -> Vec<u64> {
@@ -113,6 +126,7 @@ impl Default for LayoutSync {
             list_reading: false,
             closing_tabs: BTreeSet::new(),
             divider: Divider::default(),
+            layer_drag: LayerDrag::default(),
             unsaved: UnsavedHold::default(),
             #[cfg(test)]
             sent: Vec::new(),
@@ -124,6 +138,7 @@ impl Default for LayoutSync {
             views_until_the_focus: BTreeMap::new(),
             ports: BTreeMap::new(),
             ports_asked: BTreeSet::new(),
+            opening: None,
         }
     }
 }
@@ -147,10 +162,6 @@ impl Pending {
 impl LayoutSync {
     pub(crate) fn is_live(&self) -> bool {
         self.link.is_some()
-    }
-
-    pub(crate) fn has_the_server_layout(&self) -> bool {
-        self.phase == Phase::Live
     }
 
     pub(crate) fn is_drained(&self) -> bool {
@@ -209,6 +220,7 @@ impl LayoutSync {
     #[cfg(test)]
     pub(crate) fn is_settled(&self) -> bool {
         self.holds_every_view()
+            && !self.layer_drag.in_flight
             && !self.unsaved.in_flight
             && self.unsaved.sent == self.unsaved.wanted
     }
@@ -253,6 +265,9 @@ impl LayoutSync {
             Op::CloseTab { tab, .. } => Some(tab.0),
             _ => None,
         };
+        if let Op::PlaceLayer { layer, .. } = op {
+            self.layer_drag.queued.take_if(|(held, _)| held == layer);
+        }
         let token = self.token();
         self.pending.insert(
             token,
@@ -368,6 +383,32 @@ impl LayoutSync {
             self.ports.insert(session.to_owned(), now);
         }
         closed
+    }
+
+    pub(crate) fn hold_layer(&mut self, layer: LayerId, bounds: Option<Bounds>) {
+        if self.phase != Phase::Live {
+            return;
+        }
+        if self.layer_drag.in_flight {
+            self.layer_drag.queued = Some((layer, bounds));
+            return;
+        }
+        self.layer_drag.in_flight = self.push(Request::HoldLayer {
+            layer: layer.get(),
+            bounds: bounds.map(|held| ViewBounds {
+                x: held.x,
+                y: held.y,
+                width: held.width,
+                height: held.height,
+            }),
+        });
+    }
+
+    fn layer_answered(&mut self) {
+        self.layer_drag.in_flight = false;
+        if let Some((layer, bounds)) = self.layer_drag.queued.take() {
+            self.hold_layer(layer, bounds);
+        }
     }
 
     pub(crate) fn hold_unsaved(&mut self, tabs: BTreeMap<u64, Vec<String>>) {
@@ -681,7 +722,7 @@ pub(crate) fn refusal_message(kind: &str, reason: &str) -> Option<String> {
 }
 
 impl PaneFlowApp {
-    pub(crate) fn start_layout_client(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_layout_client(&mut self, probes_folders: bool, cx: &mut Context<Self>) {
         if self.layout.sync.link.is_some() {
             return;
         }
@@ -699,6 +740,7 @@ impl PaneFlowApp {
             return;
         };
         self.layout.sync.attach_link(link);
+        self.layout.sync.opening = Some(Opening { probes_folders });
         let deadline = Instant::now() + BOOTSTRAP_WAIT;
         while self.layout.sync.phase == Phase::Connecting && Instant::now() < deadline {
             let first = self
@@ -833,7 +875,11 @@ impl PaneFlowApp {
                     pending.kind
                 );
                 self.layout.sync.reread(pending.workspace);
-                if let Some(text) = refusal_message(pending.kind, &reason) {
+                let text = match reason.as_str() {
+                    paneflow_api::methods::layout::NOT_SAVED => Some(message),
+                    _ => refusal_message(pending.kind, &reason),
+                };
+                if let Some(text) = text {
                     self.show_toast(text, cx);
                 }
                 if pending.closing_tab.is_some() {
@@ -846,6 +892,7 @@ impl PaneFlowApp {
                 }
                 self.layout.sync.unsaved_answered();
             }
+            Incoming::LayerAnswered => self.layout.sync.layer_answered(),
             Incoming::Viewed(view) => {
                 if self.layout.sync.absorb_view(*view) {
                     self.layout.sync.render_due = true;
@@ -907,6 +954,7 @@ impl PaneFlowApp {
         sync.pending.clear();
         sync.closing_tabs.clear();
         sync.divider = Divider::default();
+        sync.layer_drag = LayerDrag::default();
         sync.unsaved.in_flight = false;
         sync.unsaved.sent.clear();
         sync.wanted.clear();
@@ -924,6 +972,18 @@ impl PaneFlowApp {
         sync.rows = connected.rows;
         sync.ask_for_the_ports();
         self.draw_layout_views(UnstartedTerminals::Offer, cx);
+        if let Some(opening) = self.layout.sync.opening.take() {
+            self.settle_the_opened_layout(opening.probes_folders, cx);
+        }
+        for notice in connected.notices {
+            self.show_layout_notice(&notice, cx);
+        }
+        if let Some(cause) = connected.write_error {
+            self.show_toast(
+                format!("Paneflow cannot save your layout ({cause}). Changes to it are refused until it can."),
+                cx,
+            );
+        }
         self.reread_surface_states(cx);
         self.refresh_owned_sessions(cx);
     }
@@ -1026,6 +1086,17 @@ impl PaneFlowApp {
                 view.update(cx, |view, cx| view.follow_session(session, cx));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_layout_for_test(&mut self, view: Snapshot, cx: &mut Context<Self>) {
+        self.reconcile_layout_with(view, UnstartedTerminals::Offer, cx);
+        self.settle_the_opened_layout(false, cx);
+    }
+
+    fn show_layout_notice(&mut self, notice: &LayoutNotice, cx: &mut Context<Self>) {
+        self.emit_session_corrupted(notice);
+        crate::app::session::show_session_message(notice.title(), &notice.message, cx);
     }
 
     #[cfg(test)]

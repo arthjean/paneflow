@@ -40,7 +40,6 @@ impl HostRequest {
 #[derive(Clone, Default)]
 pub(crate) struct FakeHost {
     requests: Arc<Mutex<Vec<HostRequest>>>,
-    spawned_surfaces: Arc<Mutex<std::collections::HashMap<SessionId, u64>>>,
     refused: Arc<Mutex<std::collections::HashSet<SessionId>>>,
 }
 
@@ -58,25 +57,6 @@ impl FakeHost {
         if let Ok(mut refused) = self.refused.lock() {
             refused.insert(session);
         }
-    }
-
-    pub(crate) fn spawned_with_surface(&self, session: SessionId, surface: u64) {
-        if let Ok(mut spawned) = self.spawned_surfaces.lock() {
-            spawned.insert(session, surface);
-        }
-    }
-
-    pub(crate) fn spawned_surface_ids(
-        &self,
-        sessions: &[SessionId],
-    ) -> std::collections::HashMap<SessionId, u64> {
-        let Ok(spawned) = self.spawned_surfaces.lock() else {
-            return std::collections::HashMap::new();
-        };
-        sessions
-            .iter()
-            .filter_map(|session| spawned.get(session).map(|id| (session.clone(), *id)))
-            .collect()
     }
 
     fn push(&self, request: HostRequest) {

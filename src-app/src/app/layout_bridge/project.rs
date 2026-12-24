@@ -49,6 +49,9 @@ impl PaneFlowApp {
                 Self::spawn_initial_git_stats(ws.id, ws.cwd.clone(), cx);
             }
             adopt_recorded_worktrees(&mut ws, &model_ws.extras.managed_worktrees);
+            if minted {
+                take_saved_settings(&mut ws, model_ws);
+            }
             if ws.space != model_ws.space {
                 ws.set_space(model_ws.space.clone());
             }
@@ -73,18 +76,16 @@ impl PaneFlowApp {
                     .app_tab_id(model_tab.id)
                     .and_then(|id| old_tabs.remove(&id));
                 let mut tab = known.unwrap_or_else(|| {
-                    let mut tab = Tab::restored(
-                        model_tab.name.clone(),
-                        None,
-                        model_tab.worktree.as_ref().map(std::path::PathBuf::from),
-                    );
+                    let mut tab =
+                        Tab::restored(model_tab.name.clone(), None, saved_worktree(model_tab));
                     tab.id = model_tab.id.0;
+                    tab.muted = model_tab.extras.muted;
                     tab
                 });
                 self.layout.tab_ids.insert(tab.id, model_tab.id);
                 self.layout.tabs.insert(model_tab.id, tab.id);
                 tab.project_name(model_tab.name.as_deref());
-                tab.bind_worktree(model_tab.worktree.as_ref().map(std::path::PathBuf::from));
+                tab.bind_worktree(saved_worktree(model_tab));
                 let (root, saved) = self.project_tab_tree(model_tab, app_ws, cx);
                 tab.root = root;
                 tab.saved_layout = saved;
@@ -274,13 +275,50 @@ fn adopt_recorded_worktrees(
             continue;
         }
         ws.managed_worktrees
-            .push(crate::workspace::worktree::ManagedWorktree {
-                path,
-                repo_root: std::path::PathBuf::from(&def.repo_root),
-                branch: def.branch.clone(),
-                teardown: crate::workspace::worktree::TeardownPolicy::from_record(&def.teardown),
-            });
+            .extend(crate::workspace::worktree::managed_worktree_from_record(
+                &def.path,
+                &def.repo_root,
+                &def.branch,
+                &def.teardown,
+            ));
     }
+}
+
+fn take_saved_settings(ws: &mut Workspace, saved: &paneflow_layout::Workspace) {
+    let extras = &saved.extras;
+    ws.sidebar_expanded = !extras.sidebar_collapsed;
+    ws.muted = extras.muted;
+    ws.custom_buttons.clone_from(&extras.custom_buttons);
+    ws.files_expanded = extras
+        .expanded_paths
+        .iter()
+        .filter_map(|rel| crate::app::session::rehydrate_expanded_path(&saved.cwd, rel))
+        .collect();
+    ws.pending_pull_requests = saved
+        .tabs
+        .iter()
+        .filter_map(|tab| tab.extras.pull_request.as_ref())
+        .filter(|request| !request.branch.is_empty())
+        .filter_map(|request| {
+            Some((
+                request.branch.clone(),
+                crate::app::pull_request::PullRequest {
+                    number: request.number,
+                    state: crate::app::pull_request::PrState::from_wire(&request.state)?,
+                },
+            ))
+        })
+        .collect();
+}
+
+fn saved_worktree(tab: &paneflow_layout::Tab) -> Option<std::path::PathBuf> {
+    let shown = tab.worktree.as_deref().filter(|path| !path.is_empty())?;
+    tab.extras
+        .worktree_raw
+        .as_deref()
+        .and_then(crate::runtime_paths::path_from_raw)
+        .filter(|exact| exact.to_string_lossy() == shown)
+        .or_else(|| Some(shown.into()))
 }
 
 #[cfg(test)]
@@ -289,5 +327,141 @@ impl Tab {
         let mut tab = Tab::new(title, Some(LayoutTree::Leaf(shown)));
         tab.saved_layout = Some(full);
         tab
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recorded(
+        def: &paneflow_config::schema::ManagedWorktreeDef,
+    ) -> Option<crate::workspace::worktree::ManagedWorktree> {
+        let mut ws = Workspace::empty_with_cwd_and_id(1, "ws", std::path::PathBuf::new());
+        adopt_recorded_worktrees(&mut ws, std::slice::from_ref(def));
+        ws.managed_worktrees.pop()
+    }
+
+    #[test]
+    fn restored_managed_worktree_must_be_a_paneflow_worktree_of_the_repo() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _root =
+            crate::workspace::worktree::test_support::scoped_root(tmp.path().join("worktrees"));
+        let repo_root = tmp.path().join("repo");
+        let branch = "feat/session-hardening";
+        let owned_path = crate::workspace::worktree::worktree_dir(&repo_root, branch);
+        let git_dir = repo_root.join(".git/worktrees/feat-session-hardening");
+        std::fs::create_dir_all(&owned_path).expect("owned worktree dir");
+        std::fs::create_dir_all(&git_dir).expect("worktree git dir");
+        std::fs::write(
+            owned_path.join(".git"),
+            format!("gitdir: {}\n", git_dir.display()),
+        )
+        .expect("gitdir pointer");
+        std::fs::write(
+            crate::workspace::worktree::owner_marker_path(&owned_path).expect("marker path"),
+            "owner=paneflow\n",
+        )
+        .expect("owner marker");
+        let valid = paneflow_config::schema::ManagedWorktreeDef {
+            path: owned_path.to_string_lossy().into_owned(),
+            repo_root: repo_root.to_string_lossy().into_owned(),
+            branch: branch.to_string(),
+            teardown: "auto".to_string(),
+        };
+
+        let restored = recorded(&valid).expect("valid owned worktree restores");
+        assert_eq!(restored.path, owned_path);
+        assert_eq!(
+            restored.teardown,
+            crate::workspace::worktree::TeardownPolicy::Auto
+        );
+
+        let plain_path = tmp.path().join("external");
+        std::fs::create_dir_all(&plain_path).expect("plain dir");
+        let plain = paneflow_config::schema::ManagedWorktreeDef {
+            path: plain_path.to_string_lossy().into_owned(),
+            ..valid.clone()
+        };
+        assert!(
+            recorded(&plain).is_none(),
+            "a restored path that is not a worktree at all is dropped"
+        );
+
+        let foreign_path = tmp.path().join("foreign");
+        let foreign_git_dir = tmp.path().join("other/.git/worktrees/foreign");
+        std::fs::create_dir_all(&foreign_path).expect("foreign worktree dir");
+        std::fs::create_dir_all(&foreign_git_dir).expect("foreign git dir");
+        std::fs::write(
+            foreign_path.join(".git"),
+            format!("gitdir: {}\n", foreign_git_dir.display()),
+        )
+        .expect("gitdir pointer");
+        std::fs::write(
+            crate::workspace::worktree::owner_marker_path(&foreign_path).expect("marker path"),
+            "owner=paneflow\n",
+        )
+        .expect("owner marker");
+        let foreign = paneflow_config::schema::ManagedWorktreeDef {
+            path: foreign_path.to_string_lossy().into_owned(),
+            ..valid.clone()
+        };
+        assert!(
+            recorded(&foreign).is_none(),
+            "a restored worktree of another repository is dropped"
+        );
+
+        crate::workspace::worktree::set_worktrees_root(Some(
+            tmp.path().join("relocated-worktrees"),
+        ));
+        assert!(
+            recorded(&valid).is_some(),
+            "a worktree created under the previous root still restores"
+        );
+
+        let unknown_policy = paneflow_config::schema::ManagedWorktreeDef {
+            teardown: "delete".to_string(),
+            ..valid
+        };
+        let restored = recorded(&unknown_policy).expect("shape-valid worktree restores");
+        assert_eq!(
+            restored.teardown,
+            crate::workspace::worktree::TeardownPolicy::Keep,
+            "unknown restored policy must not become auto-remove"
+        );
+    }
+
+    #[test]
+    fn a_tab_worktree_with_a_non_utf8_path_is_restored_exactly() {
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"feat-caf\xe9").to_os_string()
+        };
+        #[cfg(windows)]
+        let name = {
+            use std::os::windows::ffi::OsStringExt;
+            let mut wide: Vec<u16> = "feat-caf".encode_utf16().collect();
+            wide.push(0xD800);
+            std::ffi::OsString::from_wide(&wide)
+        };
+        let worktree = tmp.path().join(name);
+        if std::fs::create_dir(&worktree).is_err() {
+            return;
+        }
+        let mut saved: paneflow_layout::Tab =
+            serde_json::from_value(serde_json::json!({"id": 1, "extras": {}}))
+                .expect("a tab without a worktree");
+        saved.worktree = Some(worktree.to_string_lossy().into_owned());
+        saved.extras.worktree_raw = Some(crate::runtime_paths::path_to_raw(&worktree));
+
+        assert_eq!(saved_worktree(&saved), Some(worktree));
+        saved.worktree = Some("/elsewhere".to_string());
+        assert_eq!(
+            saved_worktree(&saved),
+            Some("/elsewhere".into()),
+            "the exact path of an earlier folder never replaces the folder the tab moved to"
+        );
     }
 }

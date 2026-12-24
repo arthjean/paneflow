@@ -497,6 +497,8 @@ pub enum HostError {
     SurfaceTaken { surface: u64, session: SessionId },
     #[error("surface {0} is no longer a terminal of the layout")]
     SurfaceGone(u64),
+    #[error("{0}")]
+    LayoutNotSaved(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

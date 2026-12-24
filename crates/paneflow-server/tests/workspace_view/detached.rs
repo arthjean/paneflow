@@ -1,4 +1,4 @@
-use paneflow_wire::client::hello;
+use paneflow_wire::client::{Received, hello};
 
 use super::*;
 
@@ -249,6 +249,35 @@ fn a_terminal_that_ends_outside_a_tab_stays_readable_until_it_is_closed() {
     link.close();
 }
 
+fn heard_until(control: &mut Control, last: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut heard = Vec::new();
+    loop {
+        match control.next_message() {
+            Received::Json(message) => {
+                let done = last(&message);
+                heard.push(message);
+                if done {
+                    return heard;
+                }
+            }
+            other => panic!("the connection went silent: {other:?}, after {heard:?}"),
+        }
+    }
+}
+
+fn answered(control: &mut Control, method: &str, params: Value) -> Value {
+    let id = control.send_request(method, params).unwrap();
+    let mut heard = heard_until(control, |message| message["id"] == id);
+    heard.pop().unwrap()
+}
+
+fn shows(message: &Value, workspace: u64, revision: &Value) -> bool {
+    let event = &message["payload"];
+    event["type"] == "workspace_view_changed"
+        && event["payload"]["workspace_id"] == workspace
+        && event["payload"]["data"]["revision"].as_u64() >= revision.as_u64()
+}
+
 #[test]
 fn a_client_that_leaves_a_workspace_hears_no_more_of_it_and_stays_connected() {
     let home = configured_home();
@@ -256,70 +285,73 @@ fn a_client_that_leaves_a_workspace_hears_no_more_of_it_and_stays_connected() {
     let (setup, _) = open_link(&server, "cli");
     let left = create_workspace(&setup, "left", None);
     let kept = create_workspace(&setup, "kept", None);
-    let (link, received) = open_link(&server, "app");
+    let hello = LinkHello::new("app", "workspace-view-test", "0").message(None);
+    let Ok(Opened::Welcome(mut client)) = Control::open(&server.endpoint(), &hello, PATIENCE)
+    else {
+        panic!("the server refused the client");
+    };
+    let id = client.client_id().to_owned();
     for workspace in [left, kept] {
-        let attached = call(
-            &link,
+        let attached = answered(
+            &mut client,
             "workspace.attach",
             json!({"workspace_id": workspace}),
         );
-        assert_eq!(attached["client_id"], link.client_id(), "{attached}");
-        assert_eq!(attached["view"]["workspace_id"], workspace, "{attached}");
+        assert_eq!(attached["payload"]["client_id"], id, "{attached}");
+        let shown = &attached["payload"]["view"]["workspace_id"];
+        assert_eq!(*shown, workspace, "{attached}");
     }
-    let id = link.client_id();
-    let owned: Vec<String> = [left, kept]
-        .map(|workspace| bound_session(&link, workspace))
-        .to_vec();
     for workspace in [left, kept] {
-        call(&link, "surface.own", json!({"workspace_id": workspace}));
+        bound_session(&setup, workspace);
+        let owned = answered(
+            &mut client,
+            "surface.own",
+            json!({"workspace_id": workspace}),
+        );
+        assert!(owned["error"].is_null(), "{owned}");
     }
-    let taken = view(&setup, kept)["revision"].clone();
-    next_event(&received, |kind, payload| {
-        kind == "workspace_view_changed"
-            && payload["workspace_id"] == kept
-            && payload["data"]["revision"] == taken
-    });
-
-    let leave = json!({"workspace_id": left});
-    assert_eq!(
-        call(&link, "workspace.detach", leave.clone())["detached"],
-        true
-    );
-    assert_eq!(
-        call(&link, "workspace.detach", leave.clone())["detached"],
-        false
-    );
-    let owners = [left, kept].map(|workspace| {
-        view(&setup, workspace)["tabs"][0]["panes"][0]["surface"]["owner"].clone()
-    });
-    assert_eq!(owners, [Value::Null, json!(id)], "{owned:?}");
-    assert_eq!(refusal(&link, "surface.own", leave).code, "bad_request");
-
     let rename = |workspace: u64, title: &str| {
         call(
             &setup,
             "layout.apply",
             json!({"ops": [{"op": "rename_workspace", "workspace": workspace, "title": title}]}),
         );
+        let revision = view(&setup, workspace)["revision"].clone();
+        assert!(revision.is_u64(), "{revision}");
+        revision
     };
+    rename(left, "heard or dropped");
+
+    let leave = json!({"workspace_id": left});
+    let detached = answered(&mut client, "workspace.detach", leave.clone());
+    assert_eq!(detached["payload"]["detached"], true, "{detached}");
     rename(left, "unheard");
-    rename(kept, "heard");
-    let seen = events_until(&received, |kind, payload| {
-        kind == "workspace_view_changed" && payload["workspace_id"] == kept
-    });
+    let revision = rename(kept, "heard");
+    let after = heard_until(&mut client, |message| shows(message, kept, &revision));
     assert!(
-        seen.iter()
-            .all(|(_, payload)| payload["workspace_id"] != left),
-        "{seen:?}"
+        after
+            .iter()
+            .all(|message| message["payload"]["payload"]["workspace_id"] != left),
+        "{after:?}"
     );
-    assert_eq!(link.client_id(), id);
-    call(&link, "workspace.detach", json!({"workspace_id": kept}));
-    call(&link, "workspace.attach", json!({"workspace_id": left}));
-    rename(left, "heard again");
-    next_event(&received, |kind, payload| {
-        kind == "workspace_view_changed" && payload["workspace_id"] == left
+
+    let again = answered(&mut client, "workspace.detach", leave.clone());
+    assert_eq!(again["payload"]["detached"], false, "{again}");
+    let owners = [left, kept].map(|workspace| {
+        view(&setup, workspace)["tabs"][0]["panes"][0]["surface"]["owner"].clone()
     });
-    link.close();
+    assert_eq!(owners, [Value::Null, json!(id)]);
+    let refused = answered(&mut client, "surface.own", leave.clone());
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    answered(
+        &mut client,
+        "workspace.detach",
+        json!({"workspace_id": kept}),
+    );
+    answered(&mut client, "workspace.attach", leave);
+    let revision = rename(left, "heard again");
+    heard_until(&mut client, |message| shows(message, left, &revision));
+    client.close();
     setup.close();
 }
 

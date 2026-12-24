@@ -292,11 +292,6 @@ impl PaneFlowApp {
         held
     }
 
-    pub(crate) fn sweep_live_orphans_on_next_refresh(&mut self, cx: &mut Context<Self>) {
-        self.owned_sessions.live_sweep_pending = true;
-        self.refresh_owned_sessions(cx);
-    }
-
     pub(crate) fn refresh_owned_sessions(&mut self, cx: &mut Context<Self>) {
         self.owned_sessions.refresh_generation =
             self.owned_sessions.refresh_generation.wrapping_add(1);
@@ -341,7 +336,7 @@ impl PaneFlowApp {
                 generation: record.generation,
             })
             .collect();
-        if self.session_restore_failed || !self.layout.sync.is_live() {
+        if !self.layout.sync.is_live() {
             return;
         }
         let Some(endpoint) = crate::control_link::current_endpoint() else {
@@ -395,15 +390,6 @@ impl PaneFlowApp {
                 _ => None,
             }))
             .collect()
-    }
-
-    pub(crate) fn launch_unclaimed_restores(&mut self, cx: &mut Context<Self>) {
-        if self.layout.sync.has_the_server_layout() {
-            return;
-        }
-        for terminal in self.attached_terminals(cx) {
-            terminal.update(cx, |view, cx| view.launch_unclaimed_restore(cx));
-        }
     }
 
     pub(crate) fn live_owned_sessions(&self) -> impl Iterator<Item = &OwnedSession> {

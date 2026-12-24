@@ -92,7 +92,7 @@ debug build in its own home. Linux and macOS have not been run by hand yet.
 - [x] Drag a surface tab onto an edge: a new pane opens on that edge with it.
 - [x] Drag a surface tab onto a full pane: refused with the tab limit toast.
 - [x] Drag a divider and release it: the panes keep the new sizes, and only the
-  release is saved (one `session.json` write).
+  release is saved (one write to `state.db`).
 - [x] Drag two nested dividers one after the other: each keeps its own sizes.
 - [ ] Start a divider drag, then float a pane with its shortcut before
   releasing: the drag is cancelled and the sizes go back.

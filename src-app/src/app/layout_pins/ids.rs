@@ -104,52 +104,6 @@ fn pin_wire_ids_are_the_model_ids_and_survive_a_restart(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn pin_a_session_without_ids_takes_the_surface_id_its_host_recorded(cx: &mut TestAppContext) {
-    if super::ran_in_its_own_home(pin_a_session_without_ids_takes_the_surface_id_its_host_recorded)
-    {
-        return;
-    }
-    let (mut state, names, a, b) = {
-        let mut rig = Rig::mount(cx);
-        rig.workspace("alpha");
-        rig.focus("a");
-        split_v(&mut rig);
-        let a = rig.session_of("a");
-        let b = rig.session_of("b");
-        (rig.state(), rig.names(), a, b)
-    };
-    state.next_layout_id = None;
-    for ws in &mut state.workspaces {
-        ws.layout_id = None;
-        for tab in &mut ws.tabs {
-            tab.layout_ids = None;
-        }
-    }
-    let recorded = 9_000_000u64;
-    let host = crate::app::fake_host::FakeHost::default();
-    host.spawned_with_surface(a, recorded);
-    host.spawned_with_surface(b, recorded);
-    let mut rig = Rig::mount_restored_on(cx, &state, names, host);
-    assert_eq!(rig.shape(0, 0), "V(0.500 a, 0.500 b)");
-    assert_eq!(
-        rig.surface_id("a"),
-        recorded,
-        "a takes the id it was spawned with"
-    );
-    let b = rig.surface_id("b");
-    assert_ne!(b, recorded, "an id already claimed is not taken twice");
-    assert!(rig.model_surface_ids().contains(&recorded));
-    assert!(rig.model_surface_ids().contains(&b));
-    rig.requests();
-    rig.focus("a");
-    split_v(&mut rig);
-    assert!(
-        rig.surface_id("c") > recorded,
-        "the counter starts above the highest id"
-    );
-}
-
-#[gpui::test]
 fn pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(
         pin_retired_window_coordinates_keep_the_dock_and_both_panes_inline,

@@ -9,8 +9,11 @@ use paneflow_api::methods::config::{ClientKeymap, KEYMAP_CHANGED};
 use paneflow_api::methods::events::TERMINAL_PORTS_CHANGED;
 use paneflow_api::methods::hosts::HostList;
 use paneflow_api::methods::ports::TerminalPorts;
-use paneflow_api::methods::workspace::{Bootstrap, WorkspaceList, WorkspaceRow, WorkspaceView};
+use paneflow_api::methods::workspace::{
+    Bootstrap, ViewBounds, WorkspaceList, WorkspaceRow, WorkspaceView,
+};
 use paneflow_config::schema::HostInstanceToken;
+use paneflow_serve::state_store::{Notice, NoticeReason};
 use paneflow_wire::link::{Link, LinkError};
 use serde_json::{Value, json};
 
@@ -39,6 +42,10 @@ pub(crate) enum Request {
     HoldUnsaved {
         tabs: Vec<paneflow_api::methods::layout::UnsavedTab>,
     },
+    HoldLayer {
+        layer: u64,
+        bounds: Option<ViewBounds>,
+    },
     View {
         workspace: u64,
     },
@@ -61,6 +68,10 @@ impl Request {
                     .join("+"),
             ),
             Self::HoldUnsaved { .. } => Some("hold_unsaved".to_string()),
+            Self::HoldLayer { bounds, .. } => {
+                let kind = bounds.map_or("release_layer", |_| "hold_layer");
+                Some(kind.to_string())
+            }
             Self::View { .. } | Self::List | Self::Hosts | Self::Keymap | Self::Ports { .. } => {
                 None
             }
@@ -73,6 +84,28 @@ pub(crate) struct Connected {
     pub(crate) server: Option<HostInstanceToken>,
     pub(crate) rows: Vec<WorkspaceRow>,
     pub(crate) views: Vec<WorkspaceView>,
+    pub(crate) notices: Vec<LayoutNotice>,
+    pub(crate) write_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LayoutNotice {
+    pub(crate) reason: NoticeReason,
+    pub(crate) message: String,
+    pub(crate) kept_bytes: u64,
+    pub(crate) kept_age_seconds: Option<u64>,
+}
+
+impl LayoutNotice {
+    pub(crate) fn title(&self) -> &'static str {
+        match self.reason {
+            NoticeReason::Damaged | NoticeReason::UnreadableSession => {
+                "Your previous layout could not be fully restored"
+            }
+            NoticeReason::Newer => "Your layout was saved by a newer Paneflow",
+            NoticeReason::SessionFileChanged => "An older Paneflow changed your layout",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +139,7 @@ pub(crate) enum Incoming {
     UnsavedAnswered {
         refused: Option<String>,
     },
+    LayerAnswered,
     Viewed(Box<WorkspaceView>),
     ViewGone {
         workspace: u64,
@@ -428,6 +462,10 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
     check_open()?;
     call(link, "workspace.attach_all", json!({"event_scope": "all"}))?;
     crate::terminal::note_ownership_scope_change();
+    let notices = unshown_notices(&bootstrap.status);
+    let write_error = bootstrap.status["layout"]["write_error"]
+        .as_str()
+        .map(str::to_owned);
     let mut views = Vec::with_capacity(bootstrap.workspaces.len());
     let first = bootstrap.view.as_ref().map(|view| view.workspace_id);
     if let Some(view) = bootstrap.view {
@@ -448,7 +486,32 @@ fn bootstrap(link: &Link, preferred: Option<u64>, shared: &Shared) -> Result<Con
         server: None,
         rows,
         views,
+        notices,
+        write_error,
     })
+}
+
+fn unshown_notices(status: &Value) -> Vec<LayoutNotice> {
+    let layout = &status["layout"];
+    if layout["shown"] == true {
+        return Vec::new();
+    }
+    let notices: Vec<Notice> =
+        serde_json::from_value(layout["notices"].clone()).unwrap_or_default();
+    notices
+        .into_iter()
+        .map(|notice| {
+            let kept = std::fs::metadata(&notice.kept).ok();
+            LayoutNotice {
+                reason: notice.reason,
+                message: notice.message,
+                kept_bytes: kept.as_ref().map_or(0, std::fs::Metadata::len),
+                kept_age_seconds: kept
+                    .and_then(|kept| kept.modified().ok()?.elapsed().ok())
+                    .map(|age| age.as_secs()),
+            }
+        })
+        .collect()
 }
 
 fn read_keymap(link: &Link) -> Result<ClientKeymap, LinkError> {
@@ -568,6 +631,20 @@ fn drain(shared: &Shared, link: &Link, client_id: &str, inbox: &Inbox) -> bool {
                         refused: Some(error.message),
                     },
                 }
+            }
+            Request::HoldLayer { layer, bounds } => {
+                let params = json!({"layer_id": layer, "bounds": bounds});
+                match call(link, "layout.hold_layer", params) {
+                    Err(error) if error.is_transport() => {
+                        let _ = inbox.send(Incoming::LayerAnswered);
+                        return true;
+                    }
+                    Err(error) => {
+                        log::debug!("paneflow: the server did not hold a floating layer: {error}");
+                    }
+                    Ok(_) => {}
+                }
+                Incoming::LayerAnswered
             }
             Request::View { workspace } => match read_view(link, workspace) {
                 Ok(Some(view)) => Incoming::Viewed(Box::new(view)),

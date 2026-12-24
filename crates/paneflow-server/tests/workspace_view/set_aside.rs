@@ -14,19 +14,24 @@ fn open_tab(link: &Link, workspace: u64, placeholder: u64) -> String {
 }
 
 fn spoil(home: &Path, session: &str, whole_file: bool) {
-    let path = home.join("session.json");
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let tabs = saved["workspaces"][0]["tabs"].as_array_mut().unwrap();
-    let tab = tabs
-        .iter_mut()
-        .find(|tab| tab.to_string().contains(session))
-        .expect("the tab is saved");
-    tab["layout"]["type"] = json!("panel");
-    let mut text = saved.to_string();
+    let path = home.join("state.db");
+    let mut saved = std::fs::read(&path).unwrap();
     if whole_file {
-        text.push('}');
+        saved[..16].fill(b'?');
+    } else {
+        let quoted = format!("\"{session}\"").into_bytes();
+        let places: Vec<usize> = saved
+            .windows(quoted.len())
+            .enumerate()
+            .filter(|(_, found)| *found == quoted)
+            .map(|(place, _)| place)
+            .collect();
+        assert!(!places.is_empty(), "the tab is saved");
+        for place in places {
+            saved[place] = b' ';
+        }
     }
-    std::fs::write(path, text).unwrap();
+    std::fs::write(path, saved).unwrap();
 }
 
 fn files_aside(home: &Path) -> Vec<PathBuf> {
@@ -35,7 +40,7 @@ fn files_aside(home: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
             let name = path.file_name().unwrap().to_string_lossy();
-            name.contains(".partial-") || name.contains(".unreadable-")
+            name.starts_with("state.db.damaged-") && !name.ends_with("-wal")
         })
         .collect()
 }
@@ -56,14 +61,6 @@ fn assert_named(link: &Link, session: &str) {
     );
 }
 
-fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !holds() {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn a_layout_set_aside_keeps_its_programs(whole_file: bool) {
     let home = configured_home();
     let mut server = start_server(home.path());
@@ -71,51 +68,32 @@ fn a_layout_set_aside_keeps_its_programs(whole_file: bool) {
     let workspace = create_workspace(&link, "aside", None);
     bound_session(&link, workspace);
     let running = open_tab(&link, workspace, PLACEHOLDER + 10);
-    let ended = open_tab(&link, workspace, PLACEHOLDER + 20);
-    let saved = home.path().join("session.json");
-    wait_until("the layout is saved", || {
-        std::fs::read_to_string(&saved)
-            .is_ok_and(|text| text.contains(&running) && text.contains(&ended))
-            && call(&link, "worker.status", json!({}))["layout"]["pending_write"] == false
-    });
-    let pid = session_row(&link, &running).unwrap()["pid"].clone();
-    link.close();
-    spoil(home.path(), &running, whole_file);
-
-    let (link, _events) = open_link(&server, "app");
-    let attached = call(&link, "layout.attach", json!({"client": "window"}));
-    assert!(!attached.to_string().contains(&running), "{attached}");
-    call(&link, "session.stop", json!({"session": ended}));
-    wait_until("the program ends", || {
-        session_row(&link, &ended).is_none_or(|row| row["live"] == false)
-    });
-    let nothing = json!({"forgotten": [], "stopped": []});
-    for live in [false, true] {
-        assert_eq!(sweep(&link, live), nothing, "live {live}");
-    }
-    assert_named(&link, &running);
-
-    create_workspace(&link, "written after", None);
-    wait_until("the replaced file is kept", || {
-        files_aside(home.path()).len() == 1
-    });
-    for live in [false, true] {
-        assert_eq!(sweep(&link, live), nothing, "after the write, live {live}");
-    }
-    let row = session_row(&link, &running).expect("the program is still listed");
-    assert_eq!((&row["live"], &row["pid"]), (&json!(true), &pid), "{row}");
+    let other = open_tab(&link, workspace, PLACEHOLDER + 20);
     link.close();
     server.stop();
+    spoil(home.path(), &running, whole_file);
+
+    for start in ["after the damage", "after another restart"] {
+        let mut server = restart_server(home.path());
+        assert_eq!(files_aside(home.path()).len(), 1, "{start}");
+        let (link, _events) = open_link(&server, "app");
+        let attached = call(&link, "layout.attach", json!({"client": "window"}));
+        assert!(!attached.to_string().contains(&running), "{attached}");
+        assert_eq!(attached.to_string().contains(&other), !whole_file);
+        let nothing = json!({"forgotten": [], "stopped": []});
+        for live in [false, true] {
+            assert_eq!(sweep(&link, live), nothing, "{start}, live {live}");
+        }
+        assert_named(&link, &running);
+        assert!(session_row(&link, &running).is_some(), "{start}");
+        create_workspace(&link, start, None);
+        link.close();
+        server.stop();
+    }
 
     let server = restart_server(home.path());
     let (link, _events) = open_link(&server, "app");
     call(&link, "layout.attach", json!({"client": "window"}));
-    for live in [false, true] {
-        assert_eq!(sweep(&link, live), nothing, "after a restart, live {live}");
-    }
-    assert_named(&link, &running);
-    assert!(session_row(&link, &running).is_some());
-
     for file in files_aside(home.path()) {
         std::fs::remove_file(file).unwrap();
     }
@@ -138,12 +116,12 @@ fn a_whole_layout_set_aside_keeps_its_programs_until_its_file_is_moved_away() {
 }
 
 #[test]
-fn a_detached_terminal_set_aside_keeps_its_program_until_its_file_is_moved_away() {
+fn a_detached_terminal_set_aside_costs_only_itself_and_keeps_its_record() {
     let home = configured_home();
-    let server = start_server(home.path());
+    let mut server = start_server(home.path());
     let (link, _events) = open_link(&server, "app");
     let workspace = create_workspace(&link, "aside", None);
-    bound_session(&link, workspace);
+    let shown = bound_session(&link, workspace);
     let detached = || {
         let created = call(
             &link,
@@ -153,51 +131,36 @@ fn a_detached_terminal_set_aside_keeps_its_program_until_its_file_is_moved_away(
         created["session"].as_str().unwrap().to_string()
     };
     let (unreadable, readable) = (detached(), detached());
-    let path = home.path().join("session.json");
-    wait_until("the layout is saved", || {
-        std::fs::read_to_string(&path)
-            .is_ok_and(|text| text.contains(&unreadable) && text.contains(&readable))
-            && call(&link, "worker.status", json!({}))["layout"]["pending_write"] == false
-    });
-    let pid = |link: &Link, session: &str| {
-        let row = session_row(link, session).expect("the program is listed");
-        assert_eq!(row["live"], true, "{row}");
-        row["pid"].clone()
-    };
-    let before = [&unreadable, &readable].map(|session| pid(&link, session));
     link.close();
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let part = saved["workspaces"][0]["detached"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|part| part.to_string().contains(&unreadable))
-        .unwrap();
-    part["surface"] = json!("broken");
-    std::fs::write(&path, saved.to_string()).unwrap();
+    server.stop();
+    spoil(home.path(), &unreadable, false);
 
-    let (link, _events) = open_link(&server, "app");
-    let attached = call(&link, "layout.attach", json!({"client": "window"}));
-    assert!(!attached.to_string().contains(&unreadable), "{attached}");
-    let nothing = json!({"forgotten": [], "stopped": []});
-    for live in [false, true] {
-        assert_eq!(sweep(&link, live), nothing, "live {live}");
+    for start in ["after the damage", "after another restart"] {
+        let mut server = restart_server(home.path());
+        assert_eq!(files_aside(home.path()).len(), 1, "{start}");
+        let (link, _events) = open_link(&server, "app");
+        let attached = call(&link, "layout.attach", json!({"client": "window"}));
+        let kept = &attached["view"]["state"]["workspaces"][0]["detached"];
+        assert_eq!(kept.as_array().unwrap().len(), 1, "{attached}");
+        assert_eq!(kept[0]["definition"]["session"], readable, "{attached}");
+        assert!(attached.to_string().contains(&shown), "{attached}");
+        let nothing = json!({"forgotten": [], "stopped": []});
+        for live in [false, true] {
+            assert_eq!(sweep(&link, live), nothing, "{start}, live {live}");
+        }
+        assert_named(&link, &unreadable);
+        assert!(session_row(&link, &unreadable).is_some(), "{start}");
+        link.close();
+        server.stop();
     }
-    assert_named(&link, &unreadable);
-    create_workspace(&link, "written after", None);
-    wait_until("the replaced file is kept", || {
-        files_aside(home.path()).len() == 1
-    });
-    for live in [false, true] {
-        assert_eq!(sweep(&link, live), nothing, "after the write, live {live}");
-    }
-    let after = [&unreadable, &readable].map(|session| pid(&link, session));
-    assert_eq!(after, before);
 
     for file in files_aside(home.path()) {
         std::fs::remove_file(file).unwrap();
     }
-    assert_eq!(sweep(&link, true)["stopped"], json!([unreadable]));
-    assert_eq!(pid(&link, &readable), before[1]);
+    let server = restart_server(home.path());
+    let (link, _events) = open_link(&server, "app");
+    call(&link, "layout.attach", json!({"client": "window"}));
+    assert_eq!(sweep(&link, true)["forgotten"], json!([unreadable]));
+    assert!(session_row(&link, &readable).is_some());
     link.close();
 }

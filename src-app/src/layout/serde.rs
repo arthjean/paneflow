@@ -1,20 +1,9 @@
-use std::cell::Cell;
-use std::collections::VecDeque;
-use std::rc::Rc;
-
-#[cfg(test)]
 use gpui::App;
-use gpui::Entity;
-use paneflow_config::schema::LayoutNode;
-#[cfg(test)]
-use paneflow_config::schema::SurfaceDefinition;
+use paneflow_config::schema::{LayoutNode, SurfaceDefinition};
 
-use crate::pane::Pane;
-
-use super::tree::{LayoutChild, LayoutTree, SplitDirection};
+use super::tree::{LayoutTree, SplitDirection};
 
 impl LayoutTree {
-    #[cfg(test)]
     pub fn serialize_without_scrollback(&self, cx: &App) -> LayoutNode {
         match self {
             LayoutTree::Leaf(pane) => {
@@ -90,56 +79,10 @@ impl LayoutTree {
             }
         }
     }
-
-    pub fn from_layout_node(
-        node: &LayoutNode,
-        panes: &mut VecDeque<Entity<Pane>>,
-        spawn: &mut impl FnMut(&LayoutNode) -> Entity<Pane>,
-    ) -> Self {
-        match node {
-            LayoutNode::Pane { .. } => {
-                let pane = panes.pop_front().unwrap_or_else(|| spawn(node));
-                LayoutTree::Leaf(pane)
-            }
-            LayoutNode::Split {
-                direction,
-                children,
-                ..
-            } => {
-                let dir = match direction.as_str() {
-                    "vertical" => SplitDirection::Vertical,
-                    _ => SplitDirection::Horizontal,
-                };
-                let resolved = node.resolved_ratios();
-                let child_trees: Vec<LayoutChild> = children
-                    .iter()
-                    .enumerate()
-                    .map(|(i, child_node)| {
-                        let ratio = resolved
-                            .get(i)
-                            .copied()
-                            .unwrap_or(1.0 / children.len() as f64);
-                        LayoutChild {
-                            node: LayoutTree::from_layout_node(child_node, panes, spawn),
-                            ratio: Rc::new(Cell::new(ratio as f32)),
-                        }
-                    })
-                    .collect();
-                LayoutTree::Container {
-                    direction: dir,
-                    children: child_trees,
-                    drag: Rc::new(Cell::new(None)),
-                    container_size: Rc::new(Cell::new(0.0)),
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-
     use gpui::{AppContext, Entity, TestAppContext};
     use paneflow_config::schema::LayoutNode;
 
@@ -154,13 +97,6 @@ mod tests {
         cx.new(|cx| Pane::new(terminal, 1, cx))
     }
 
-    fn leaf_ids(tree: &LayoutTree) -> Vec<gpui::EntityId> {
-        tree.collect_leaves()
-            .into_iter()
-            .map(|pane| pane.entity_id())
-            .collect()
-    }
-
     fn pane_leaf_count(node: &LayoutNode) -> usize {
         match node {
             LayoutNode::Pane { .. } => 1,
@@ -169,7 +105,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn two_tab_workspace_with_one_zoomed_round_trips(cx: &mut TestAppContext) {
+    fn a_zoomed_tab_is_written_with_every_pane(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let (a, b, c, d) = (test_pane(cx), test_pane(cx), test_pane(cx), test_pane(cx));
 
@@ -210,16 +146,6 @@ mod tests {
             pane_leaf_count(&nodes[1]),
             2,
             "zoomed tab serializes its saved layout, not the zoomed leaf"
-        );
-
-        let mut panes: VecDeque<Entity<Pane>> = VecDeque::from(vec![c.clone(), d.clone()]);
-        let restored = LayoutTree::from_layout_node(&nodes[1], &mut panes, &mut |_| {
-            panic!("round-trip must not need to spawn a pane")
-        });
-        assert_eq!(
-            leaf_ids(&restored),
-            vec![c.entity_id(), d.entity_id()],
-            "round-trip preserves the saved arrangement"
         );
 
         ws.set_active_tab(0);

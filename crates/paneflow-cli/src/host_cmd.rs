@@ -154,6 +154,7 @@ fn status_report(home: &Path) -> Result<(Value, i32), CliError> {
             let status = client.call("host.status", json!({})).unwrap_or(Value::Null);
             let helpers = status["helpers"].clone();
             let resources = status["resources"].clone();
+            let layout = status["layout"].clone();
             let listed = client
                 .call("session.list", json!({}))
                 .map_err(|e| CliError::runtime(e.to_string()))?;
@@ -175,6 +176,7 @@ fn status_report(home: &Path) -> Result<(Value, i32), CliError> {
                 "identity": *identity,
                 "helpers": helpers,
                 "resources": resources,
+                "layout": layout,
                 "live_sessions": live,
                 "sessions": sessions,
             })

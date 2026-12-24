@@ -28,6 +28,8 @@ pub enum WorkerError {
     AlreadyRunning(String),
     #[error("cannot prepare the worker directory: {0}")]
     Storage(String),
+    #[error(transparent)]
+    Layout(#[from] crate::state_store::StoreError),
 }
 
 pub struct RunningWorker {
@@ -189,7 +191,7 @@ pub(crate) fn assemble(
         launching.support,
         starter,
         Arc::clone(&surfaces),
-    ));
+    )?);
     layout.start();
     let worker = Arc::new(Worker {
         identity,

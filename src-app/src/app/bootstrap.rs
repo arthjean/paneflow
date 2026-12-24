@@ -114,39 +114,8 @@ impl PaneFlowApp {
         let cached_config = paneflow_config::loader::load_config();
         crate::config_snapshot::publish(&cached_config, cx);
         crate::terminal::element::apply_font_config(&cached_config);
-        let (saved_session, session_corruption) = Self::load_session();
-        let session_restore_failed = session_corruption.is_some();
-        crate::startup_trace::mark("session_loaded");
 
-        let file_revision = saved_session
-            .as_ref()
-            .and_then(|session| session.layout_revision)
-            .unwrap_or(0);
-        let (workspaces, active_idx, active_space, session_restored) = match saved_session {
-            Some(session) => {
-                log::info!(
-                    "restoring session: {} workspace(s)",
-                    session.workspaces.len()
-                );
-                let (workspaces, active_idx, active_space) =
-                    crate::layout_ids::awaiting_server_layout(|| {
-                        Self::restore_workspaces(&session, &cached_config, cx)
-                    });
-                if workspaces.is_empty() {
-                    log::info!(
-                        "session restore: no restorable workspace; opening the welcome screen"
-                    );
-                    (workspaces, 0, active_space, false)
-                } else {
-                    (workspaces, active_idx, active_space, true)
-                }
-            }
-            None => (Vec::new(), 0, None, false),
-        };
-        crate::startup_trace::mark("workspaces_restored");
-        crate::app::spaces::publish_space_directories(&workspaces, &cached_config);
-
-        let (git_watcher, git_events, git_watch_counts) = Self::start_git_watcher(&workspaces);
+        let (git_watcher, git_events, git_watch_counts) = Self::start_git_watcher(&[]);
 
         Self::spawn_git_event_refresh(git_events, cx);
         Self::spawn_wake_dispatch(wake_rx, running_config_watcher, cx);
@@ -351,9 +320,9 @@ impl PaneFlowApp {
 
         crate::startup_trace::mark("app_fields_prepared");
         let mut app = Self {
-            workspaces,
-            active_idx,
-            active_space,
+            workspaces: Vec::new(),
+            active_idx: 0,
+            active_space: None,
             space_last_shown: Default::default(),
             renaming_tab: None,
             sidebar_tab_drag: Default::default(),
@@ -371,7 +340,6 @@ impl PaneFlowApp {
             agents_resize_focus: cx.focus_handle(),
             rename_focus_live: false,
             pending_config,
-            session_restore_failed,
             session_exit_pending: false,
             cached_config,
             app_wake,
@@ -650,40 +618,22 @@ impl PaneFlowApp {
             sidebar_order_cache: std::cell::RefCell::new(Default::default()),
         };
 
-        if session_restored {
-            let restored_paths =
-                crate::app::recents::restored_session_paths(&app.workspaces, app.active_idx);
-            app.record_recent_workspaces(&restored_paths, cx);
-        }
-
-        let _ = file_revision;
-        app.restore_dock_sessions(cx);
         if startup.runs_desktop_services() {
-            app.spawn_restore_probe(cx);
             app.report_an_unreadable_sandbox_list(cx);
             app.spawn_recents_prune(cx);
-            app.refresh_pull_requests(cx);
             app.refresh_owned_sessions(cx);
             app.refresh_space_integrations_at_launch(cx);
             app.start_lua_config_stream();
             app.start_prompt_stream();
-            app.start_layout_client(cx);
+            app.start_layout_client(true, cx);
             app.refresh_usage_inventory(false, cx);
             app.start_usage_auto_refresh(cx);
 
             app.emit_app_started(is_first_run_for_telemetry);
-            if let Some(info) = session_corruption {
-                app.emit_session_corrupted(&info);
-            }
         }
         #[cfg(test)]
         if startup == Startup::ConformanceWithServer {
-            app.start_layout_client(cx);
-        }
-        app.launch_unclaimed_restores(cx);
-        if session_restored {
-            let shown_terminals = app.attached_terminals(cx);
-            app.track_resume_batch(shown_terminals, cx);
+            app.start_layout_client(false, cx);
         }
 
         crate::ui_primitives::set_reduce_motion(app.cached_config.reduce_motion_enabled(), cx);
@@ -701,7 +651,6 @@ impl PaneFlowApp {
             cx,
         );
 
-        app.adopt_layout(cx);
         app
     }
 

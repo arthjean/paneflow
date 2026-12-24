@@ -269,10 +269,24 @@ fn a_stop_if_idle_leaves_a_used_server_alone_and_a_discard_deletes_what_was_save
     let sessions = paneflow_home::host_sessions_dir_in(home);
     assert!(std::fs::read_dir(&sessions).unwrap().next().is_some());
     std::fs::write(home.join("paneflow.json"), "{}").unwrap();
+    assert!(home.join("state.db").exists());
+    for layout in [
+        "session.json",
+        "session.json.partial-1",
+        "state.db.damaged-1",
+        "state.db.bak",
+    ] {
+        std::fs::write(home.join(layout), "{}").unwrap();
+    }
     let discarded = stop(&["--discard", "--yes"]);
     assert!(discarded.status.success(), "{}", said(&discarded));
     assert!(!sessions.exists());
-    assert!(!home.join("session.json").exists());
+    let layouts: Vec<_> = std::fs::read_dir(home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("session.json") || name.starts_with("state.db"))
+        .collect();
+    assert_eq!(layouts, ["state.db.bak"], "a copy the user made is kept");
     assert!(home.join("paneflow.json").exists(), "settings are kept");
 }
 

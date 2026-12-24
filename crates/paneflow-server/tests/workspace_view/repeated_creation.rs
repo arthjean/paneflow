@@ -74,6 +74,53 @@ fn a_creation_sent_again_after_a_cut_makes_one_block_and_gives_the_same_answer()
 }
 
 #[test]
+fn a_creation_whose_answer_was_never_read_is_saved_once_and_its_repeat_gets_the_answer() {
+    let home = configured_home();
+    let mut server = start_server(home.path());
+    let (link, _received) = open_link(&server, "app");
+    let titled = |link: &Link, title: &str| {
+        call(link, "workspace.list", json!({}))["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["title"] == title)
+            .map(|row| row["workspace_id"].clone())
+            .collect::<Vec<Value>>()
+    };
+    let cwd = std::env::temp_dir().display().to_string();
+    let creation =
+        |name: &str| json!({"name": name, "cwd": cwd, "idempotency_key": format!("key of {name}")});
+    let sent_and_cut = |mut control: Control, name: &str| {
+        control
+            .send_request("workspace.create", creation(name))
+            .unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        while titled(&link, name).is_empty() {
+            assert!(Instant::now() < deadline, "{name} is never created");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let token = control.reconnect_token().to_string();
+        control.into_socket().drop_without_close();
+        token
+    };
+
+    let token = sent_and_cut(open_control(&server, None, true), "unread");
+    let mut control = open_control(&server, Some(&token), true);
+    let repeated = answered(&mut control, "workspace.create", creation("unread"));
+    let created = titled(&link, "unread");
+    assert_eq!((created.len(), &repeated["title"]), (1, &json!("unread")));
+    sent_and_cut(control, "unread before a kill");
+    link.close();
+    server.kill();
+
+    let server = restart_server(home.path());
+    let (link, _received) = open_link(&server, "app");
+    assert_eq!(titled(&link, "unread"), created);
+    assert_eq!(titled(&link, "unread before a kill").len(), 1);
+    link.close();
+}
+
+#[test]
 fn a_compressed_and_a_plain_client_read_the_same_answers() {
     let home = configured_home();
     let server = start_server(home.path());

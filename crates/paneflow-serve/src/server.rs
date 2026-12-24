@@ -400,7 +400,6 @@ impl Worker {
     }
 
     pub fn request_shutdown(&self) {
-        self.layout.flush();
         let _gate = self
             .shutdown_gate
             .lock()
@@ -800,6 +799,14 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
                     .layout
                     .hold_unsaved(call.connection, call.params.tabs)?,
             )
+        })
+        .ready::<layout::HoldLayer>(|worker, call| {
+            let held = worker
+                .layout
+                .hold_layer(call.connection, &call.params, &|events| {
+                    worker.log_layout_events(events);
+                })?;
+            to_value(held)
         })
         .ready::<layout::Adopt>(|worker, call| {
             let (adopted, events) =

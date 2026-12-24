@@ -112,12 +112,7 @@ impl LayoutBridge {
         let slot = match self.pane_ids.get(&pane.entity_id()) {
             Some(id) => *id,
             None => {
-                let id = pane
-                    .read(cx)
-                    .restored_layout_id
-                    .map(SlotId)
-                    .filter(|id| self.unclaimed(id.0))
-                    .unwrap_or_else(|| SlotId(self.model.reserve()));
+                let id = SlotId(self.model.reserve());
                 self.register_pane(id, pane.clone());
                 id
             }
@@ -133,14 +128,7 @@ impl LayoutBridge {
                     .model
                     .state()
                     .find_surface(surface.id)
-                    .map(|at| at.pane.0)
-                    .or_else(|| {
-                        pane_ref
-                            .restored_pane_ids
-                            .get(&surface.id.0)
-                            .copied()
-                            .filter(|id| self.unclaimed(*id))
-                    });
+                    .map(|at| at.pane.0);
                 Pane {
                     id: PaneId(known.unwrap_or_else(|| self.model.reserve())),
                     slot,

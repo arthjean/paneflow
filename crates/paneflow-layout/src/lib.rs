@@ -4,6 +4,7 @@ mod ids;
 mod model;
 mod ops;
 mod outcome;
+mod saved;
 mod session;
 mod tree;
 mod undo;
@@ -26,6 +27,7 @@ pub use ops::{
     Edge, NewNode, NewPane, NewSurface, NewTab, NewWorkspace, Op, Preset, explicit_name,
 };
 pub use outcome::{Outcome, Zoomed};
+pub use saved::{Resumed, resume};
 pub use session::{Loaded, export, export_node, load};
 pub use undo::{
     CLOSED_SESSION_GRACE_MS, ClosedLayer, ClosedPane, ClosedRecord, ClosedTab, ClosedWorkspace,

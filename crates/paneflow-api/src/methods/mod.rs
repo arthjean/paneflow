@@ -383,6 +383,7 @@ pub fn worker_declarations() -> Vec<Descriptor> {
         Descriptor::of::<layout::Launch>(),
         Descriptor::of::<layout::Sweep>(),
         Descriptor::of::<layout::HoldUnsaved>(),
+        Descriptor::of::<layout::HoldLayer>(),
     ]
 }
 

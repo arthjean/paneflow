@@ -6,7 +6,7 @@ use paneflow_layout::{Bounds as Share, LayerId};
 use super::geometry::{moved, resized, same_place, share_of};
 
 const HOLD_TRAVEL: f32 = 4.;
-const COMMIT_EVERY: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const SHOW_EVERY: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const HOLD_FOR: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +43,7 @@ pub(super) struct WindowDrag {
     held_click: Option<MouseDownEvent>,
     swallowed: bool,
     placed: Option<Share>,
-    committed: Option<(Share, Instant)>,
+    shown: Option<(Share, Instant)>,
 }
 
 pub(super) struct Dropped {
@@ -70,7 +70,7 @@ impl WindowDrag {
             held_click,
             swallowed,
             placed: None,
-            committed: None,
+            shown: None,
         }
     }
 
@@ -108,13 +108,13 @@ impl WindowDrag {
 
     pub(super) fn due(&mut self, now: Instant) -> Option<Share> {
         let place = self.placed?;
-        let waits = self.committed.is_some_and(|(known, at)| {
-            known == place || now.saturating_duration_since(at) < COMMIT_EVERY
+        let waits = self.shown.is_some_and(|(known, at)| {
+            known == place || now.saturating_duration_since(at) < SHOW_EVERY
         });
         if waits {
             return None;
         }
-        self.committed = Some((place, now));
+        self.shown = Some((place, now));
         Some(place)
     }
 
@@ -122,9 +122,7 @@ impl WindowDrag {
         Dropped {
             window: self.window,
             swallowed: self.swallowed,
-            place: self
-                .placed
-                .filter(|place| self.committed.is_none_or(|(known, _)| known != *place)),
+            place: self.placed,
             click: self.held_click.filter(|_| self.placed.is_none()),
         }
     }
@@ -207,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn commits_are_spaced_and_the_drop_sends_what_was_not_committed() {
+    fn the_places_shown_are_spaced_and_the_drop_always_gives_the_last_one() {
         let start = Instant::now();
         let mut held = drag(None);
         assert!(held.follow(point(px(350.), px(120.)), CONTENT));
@@ -218,6 +216,11 @@ mod tests {
         assert!(held.due(start + Duration::from_millis(90)).is_none());
         assert!(held.follow(point(px(370.), px(120.)), CONTENT));
         assert_eq!(held.drop().place.map(|place| place.x), Some(0.27));
+
+        let mut held = drag(None);
+        assert!(held.follow(point(px(350.), px(120.)), CONTENT));
+        assert_eq!(held.due(start), held.placed());
+        assert_eq!(held.drop().place.map(|place| place.x), Some(0.25));
     }
 
     #[test]

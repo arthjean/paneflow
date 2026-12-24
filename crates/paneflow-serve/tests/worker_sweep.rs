@@ -295,89 +295,7 @@ fn the_worker_sweeps_what_no_surface_holds_and_stops_live_orphans_only_when_aske
 }
 
 #[test]
-fn a_session_the_worker_started_is_swept_once_a_rewritten_layout_drops_it() {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        home.path().join("paneflow.json"),
-        serde_json::to_vec(&json!({"default_shell": "/bin/sh", "shell_integration": false}))
-            .unwrap(),
-    )
-    .unwrap();
-    let core_endpoint = paneflow_home::host_endpoint_path(home.path());
-    let core = paneflow_host::SessionHost::open(
-        home.path(),
-        &core_endpoint,
-        paneflow_host::HostTimings::default(),
-    )
-    .expect("a host");
-    let core_server = paneflow_host::ServerHandle::spawn(Arc::clone(&core), core_endpoint.clone())
-        .expect("the host serves its endpoint");
-    let worker = support::install(&core, Default::default()).expect("a worker");
-    let mut host = HostClient::connect(&core_endpoint, &ClientHello::local("sweep-test")).unwrap();
-    let session_file = paneflow_home::session_path_in(home.path());
-    let saved_with = |session: &SessionId| {
-        let deadline = Instant::now() + SETTLE;
-        loop {
-            let text = std::fs::read_to_string(&session_file).unwrap_or_default();
-            if text.contains(session.as_str()) {
-                return text;
-            }
-            assert!(Instant::now() < deadline, "the layout is never written");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    let new_session = |host: &mut HostClient, known: &mut Vec<SessionId>| {
-        let fresh: Vec<SessionId> = listed(host)
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !known.contains(id))
-            .collect();
-        assert_eq!(fresh.len(), 1, "the worker started one terminal");
-        known.push(fresh[0].clone());
-        fresh[0].clone()
-    };
-
-    let mut cli = connect(home.path());
-    let cwd = tempfile::tempdir().unwrap();
-    let mut known = Vec::new();
-    cli.request("workspace.up", json!({"panes": [{"cwd": cwd.path()}]}))
-        .expect("a headless pane");
-    let first = new_session(&mut host, &mut known);
-    let before_second = saved_with(&first);
-    cli.request("workspace.up", json!({"panes": [{"cwd": cwd.path()}]}))
-        .expect("a second headless pane");
-    let dropped = new_session(&mut host, &mut known);
-    saved_with(&dropped);
-    std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(&session_file, before_second).unwrap();
-    cli.request("workspace.select", json!({"index": 0}))
-        .expect("a structural call reads the rewritten layout");
-    let view = cli.request("layout.view", json!({})).unwrap().to_string();
-    assert!(
-        !view.contains(dropped.as_str()) && view.contains(first.as_str()),
-        "the worker reads the rewritten layout: {view}"
-    );
-
-    let mut window = attached_window(home.path());
-    let swept = window
-        .request("layout.sweep", json!({"live": true}))
-        .unwrap();
-    assert_eq!(strings(&swept["stopped"]), vec![dropped.to_string()]);
-    assert!(
-        live(&mut host, &first),
-        "the session the layout holds runs on"
-    );
-
-    let generation = host.inspect(&first).unwrap().manifest.generation;
-    let _ = host.stop(&first, Some(generation));
-    drop(host);
-    drop(window);
-    worker.stop();
-    core_server.stop().unwrap();
-}
-
-#[test]
-fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() {
+fn only_the_sweep_after_a_load_or_an_adoption_may_stop_live_sessions() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("paneflow.json"),
@@ -445,26 +363,7 @@ fn only_the_sweep_after_a_load_a_reread_or_an_adoption_may_stop_live_sessions() 
         .unwrap();
     assert_eq!(strings(&after_adopt["stopped"]), vec![second.to_string()]);
 
-    let third = create(&mut host);
-    let session_file = paneflow_home::session_path_in(home.path());
-    let deadline = Instant::now() + SETTLE;
-    while !session_file.exists() {
-        assert!(Instant::now() < deadline, "the layout is never written");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let text = std::fs::read_to_string(&session_file).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(&session_file, format!("{text}\n")).unwrap();
     drop(window);
-    let window = support::LaneClient::window(&worker);
-    window
-        .request("layout.attach", json!({"client": "window"}))
-        .unwrap();
-    let after_reread = window
-        .request("layout.sweep", json!({"live": true}))
-        .unwrap();
-    assert_eq!(strings(&after_reread["stopped"]), vec![third.to_string()]);
-
     drop(host);
     worker.stop();
     core_server.stop().unwrap();
