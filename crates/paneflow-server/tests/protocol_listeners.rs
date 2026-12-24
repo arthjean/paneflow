@@ -12,8 +12,7 @@ const LISTENER_CALLS: &[&str] = &[
 
 const SERVER_TRANSPORT: &[&str] = &[
     "crates/paneflow-host/src/server.rs",
-    "crates/paneflow-host/src/server/tcp.rs",
-    "crates/paneflow-host/src/pairing/transport.rs",
+    "crates/paneflow-host/src/server/network.rs",
 ];
 
 const PORT_PROBES: &[&str] = &["crates/paneflow-cli/src/up_cmd.rs"];
