@@ -82,6 +82,17 @@ pub(crate) fn may_exist(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn refuse_what_exists(path: &Path, what_to_do: &str) -> Result<(), String> {
+    match look(path, Path::metadata) {
+        Ok(_) => Err(format!("{} {what_to_do}", path.display())),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Err(format!(
+            "Paneflow cannot check whether {} exists: {error}. Give yourself access to it, then try again",
+            path.display()
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn place_of(path: &Path) -> FolderPlace {
     let _refused = refused_unless_on_a_share(path);
     FolderPlace::of(path)

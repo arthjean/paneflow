@@ -1216,13 +1216,38 @@ fn a_new_worktree_never_goes_through_a_link_hidden_by_its_access_rights() {
     let (link, _hidden) = hidden_link_out_of_a_pane(&bench);
     let _root = scoped_root(link);
 
-    let made = worktree::create_branch_checkout(&repo, "feat/x", None).map(drop);
+    for made in [
+        worktree::create_branch_checkout(&repo, "feat/x", None),
+        worktree::create_detached_checkout(&repo, None),
+    ] {
+        let made = made.map(drop);
+        assert_eq!(files_of(&bench.at("outside")), ["kept"], "{made:?}");
+        let refused = made.unwrap_err();
+        assert!(refused.contains("cannot check"), "{refused}");
+        let named = Path::new("pane").join("hidden").join("link");
+        assert!(refused.contains(&named.display().to_string()), "{refused}");
+    }
+}
 
-    assert_eq!(files_of(&bench.at("outside")), ["kept"], "{made:?}");
-    let refused = made.unwrap_err();
+#[test]
+fn a_restored_worktree_whose_place_is_unreadable_is_not_said_to_exist() {
+    let bench = Bench::new();
+    let _root = scoped_root(bench.at("worktrees"));
+    let repo = bench.repo("repo");
+    let made = worktree::create_branch_checkout(&repo, "feat/x", None).unwrap();
+    std::fs::write(made.path.join("new"), "saved").unwrap();
+    let snapshot = worktree::snapshot_and_remove(&repo, &made.path)
+        .unwrap()
+        .unwrap();
+    std::fs::create_dir_all(&made.path).unwrap();
+    let hidden = Hidden::link(&made.path);
+
+    let refused = worktree::restore_snapshot(&repo, &snapshot).unwrap_err();
+
     assert!(refused.contains("cannot check"), "{refused}");
-    let named = Path::new("pane").join("hidden").join("link");
-    assert!(refused.contains(&named.display().to_string()), "{refused}");
+    drop(hidden);
+    let refused = worktree::restore_snapshot(&repo, &snapshot).unwrap_err();
+    assert!(refused.contains("exists; remove it first"), "{refused}");
 }
 
 #[test]

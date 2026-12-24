@@ -826,12 +826,7 @@ pub fn restore_snapshot(repo_root: &Path, snapshot: &Snapshot) -> Result<PathBuf
     };
     let hold = work_tree::hold(repo_root, &path)?;
     let (held_repo, held_path) = (hold.repository(), hold.work_tree());
-    if pointers::may_exist(held_path) {
-        return Err(format!(
-            "{} exists; remove it first, then restore again",
-            path.display()
-        ));
-    }
+    pointers::refuse_what_exists(held_path, "exists; remove it first, then restore again")?;
     for written in [&snapshot.head, &snapshot.commit] {
         refuse_files_of_withheld_filters(
             held_repo,
@@ -1459,12 +1454,7 @@ pub fn prepare_branch_checkout(repo_root: &Path, branch: &str) -> Result<Prepare
             })
         }
         BranchCheckout::Create(path) => {
-            if pointers::may_exist(&path) {
-                return Err(format!(
-                    "{} exists but is not a registered worktree; remove it first",
-                    path.display()
-                ));
-            }
+            pointers::refuse_what_exists(&path, NOT_A_REGISTERED_WORKTREE)?;
             let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
             add_held_worktree(&hold, repo_root, branch, false, None)?;
             let include_failures = copy_included_files(&hold).failures;
@@ -1517,12 +1507,7 @@ pub fn create_branch_checkout(
     let path = match plan_branch_checkout(&entries, repo_root, branch)? {
         BranchCheckout::Existing(path) | BranchCheckout::Create(path) => path,
     };
-    if pointers::may_exist(&path) {
-        return Err(format!(
-            "{} exists but is not a registered worktree; remove it first",
-            path.display()
-        ));
-    }
+    pointers::refuse_what_exists(&path, NOT_A_REGISTERED_WORKTREE)?;
     let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
     add_held_worktree(&hold, repo_root, branch, true, base)?;
     let include_failures = copy_included_files(&hold).failures;
@@ -1574,12 +1559,10 @@ pub fn create_detached_checkout(
     let path = match plan_branch_checkout(&entries, repo_root, &label)? {
         BranchCheckout::Existing(path) | BranchCheckout::Create(path) => path,
     };
-    if pointers::may_exist(&path) {
-        return Err(format!(
-            "{} exists; remove it first or start from another commit",
-            path.display()
-        ));
-    }
+    pointers::refuse_what_exists(
+        &path,
+        "exists; remove it first or start from another commit",
+    )?;
     let hold = work_tree::hold_for_a_new_worktree(repo_root, &path)?;
     add_detached_worktree(&hold, repo_root, &sha, &label)?;
     let include_failures = copy_included_files(&hold).failures;
@@ -2143,6 +2126,7 @@ pub fn close_teardown(
 
 pub(crate) const HOW_TO_CLEAR_IT: &str = "To clear it, save what you need from that folder and delete the folder. If 'git worktree list' still shows it, run 'git worktree unlock <path>' with that path if it is locked, then 'git worktree prune'";
 pub(crate) const OWNER_MARKER_FILE: &str = "paneflow-owner";
+const NOT_A_REGISTERED_WORKTREE: &str = "exists but is not a registered worktree; remove it first";
 const LEGACY_OWNER_MARKER_FILE: &str = ".paneflow-worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
