@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use paneflow_peer::{LeaderStamp, Lineage, LineageReader, LiveLineage, process_start_time};
 
@@ -10,6 +11,12 @@ const LINKS: [&str; 3] = ["paneflow-shim", "claude", "agy"];
 #[ignore = "helper subprocess"]
 fn wait_for_the_end_of_standard_input() {
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+}
+
+fn output_once_it_runs(child: &mut Child) -> BufReader<ChildStdout> {
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert_ne!(output.read_line(&mut String::new()).unwrap(), 0);
+    output
 }
 
 fn executable_of(child: &Child) -> std::path::PathBuf {
@@ -36,10 +43,11 @@ fn processes_started_from_hard_links_of_one_program_keep_the_name_of_their_own_l
         Command::new(path)
             .args(["--ignored", "--exact", "wait_for_the_end_of_standard_input"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap()
     });
+    let _outputs = children.each_mut().map(output_once_it_runs);
     let executables = children.each_ref().map(executable_of);
     for child in &mut children {
         drop(child.stdin.take());
