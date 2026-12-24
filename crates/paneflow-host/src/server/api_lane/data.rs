@@ -1274,7 +1274,19 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let own = ticket();
-            let stream = open(own);
+            let stream = open(own).map(|mut stream| {
+                let deadline = Instant::now() + wait;
+                let snapshot_len = |token| {
+                    let record = Arc::clone(&lock(&book.streams)[&token]);
+                    let state = record.state();
+                    state.prefix.as_ref().map(|prefix| prefix.len)
+                };
+                while snapshot_len(stream.token()).is_none_or(|len| stream.received() < len) {
+                    assert!(Instant::now() < deadline, "the snapshot never arrived");
+                    stream.read(Duration::from_millis(100));
+                }
+                stream
+            });
             let reused = refusal(open(own));
             let passed_on = ticket();
             lock(&book.tickets).get_mut(&passed_on).unwrap().process =
