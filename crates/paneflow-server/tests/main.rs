@@ -9,6 +9,7 @@ mod resumed;
 mod caller_identity;
 #[path = "../../paneflow-host/tests/claude_hook_real.rs"]
 mod claude_hook_real;
+mod client_scripts;
 #[path = "../../paneflow-host/tests/cmd_program_resume.rs"]
 mod cmd_program_resume;
 mod cut_clients;
@@ -25,6 +26,7 @@ mod genuine_callers;
 mod hook_program_resume;
 #[path = "../../paneflow-host/tests/hook_program_resume_windows.rs"]
 mod hook_program_resume_windows;
+mod hostile_scripts;
 #[path = "../../paneflow-host/tests/lifecycle.rs"]
 mod lifecycle;
 #[path = "../../paneflow-host/tests/linux_kernel_matrix.rs"]

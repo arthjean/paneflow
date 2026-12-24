@@ -1,10 +1,13 @@
 mod bit;
 mod buffer;
+mod patterns;
 
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
 use crate::error::located;
 use crate::runtime::{Level, shared};
+
+pub(crate) use patterns::install as install_patterns;
 
 fn print(lua: &Lua, values: MultiValue) -> mlua::Result<()> {
     let mut line = String::new();
@@ -42,6 +45,11 @@ pub(crate) fn exit_status(lua: &Lua, what: &str, code: &LuaValue) -> mlua::Resul
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
+    if crate::isolated::is_confined(lua) {
+        let table = bit::table(lua)?;
+        crate::guard::plain_tree(lua, &table)?;
+        return globals.set("bit", table);
+    }
     if shared(lua)?.serving {
         globals.set("print", lua.create_function(print)?)?;
     }

@@ -6,11 +6,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use paneflow_api::Principal;
+use paneflow_api::methods::clients::{ClientScriptSource, ScriptSet};
+use paneflow_api::methods::config::KeyBindingRow;
+use paneflow_api::methods::host::{ClientActionParams, PerformOrigin};
 use paneflow_host::worker_lane::{
-    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, TeamSplit, WorkerLane,
+    BindingOutcome, BindingRequest, FrameSink, LaneCaller, LaneError, ScriptStopped, TeamSplit,
+    Voice, WorkerLane,
 };
 use serde_json::Value;
 
+use crate::client_scripts::Script;
+use crate::config_runtime::Shortcuts;
 use crate::layout_authority::ConnectionId;
 use crate::server::Worker;
 
@@ -152,7 +158,31 @@ fn lane_error(error: crate::registry::ServeError) -> LaneError {
     }
 }
 
+fn origin_name(origin: PerformOrigin) -> &'static str {
+    match origin {
+        PerformOrigin::Key => "key",
+        PerformOrigin::Palette => "palette",
+        PerformOrigin::Api => "api",
+        PerformOrigin::Cli => "cli",
+    }
+}
+
 impl ControlLane {
+    fn known_connection(&self, client_id: &str) -> Option<ConnectionId> {
+        self.clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(client_id)
+            .copied()
+    }
+
+    fn script_of(&self, worker: &Worker, client_id: &str) -> Option<(Arc<Script>, Arc<Shortcuts>)> {
+        let connection = self.known_connection(client_id)?;
+        let script = worker.config.scripts.of(connection)?;
+        let shortcuts = worker.config.shortcuts_with(&script, connection);
+        Some((script, shortcuts))
+    }
+
     fn worker(&self) -> Result<Arc<Worker>, LaneError> {
         self.worker.upgrade().ok_or_else(|| LaneError {
             code: crate::protocol::ERR_INTERNAL,
@@ -168,6 +198,7 @@ impl ControlLane {
         (workspace, surface): (u64, u64),
         revision: u64,
         binding: paneflow_api::methods::config::KeyBindingRow,
+        asked: Option<&ClientActionParams>,
     ) -> Result<BindingOutcome, LaneError> {
         use paneflow_api::methods::config::{
             BindingTarget, InvokeContext, InvokeParams, RunStatus,
@@ -188,13 +219,20 @@ impl ControlLane {
             return builtin::dispatch(worker, caller.principal, workspace, surface, binding);
         }
         let connection = self.connection_of(worker, caller);
+        let origin = asked
+            .and_then(|asked| asked.origin)
+            .unwrap_or(PerformOrigin::Key);
+        let servers = asked.map(|asked| asked.servers.clone()).unwrap_or_default();
         let params = InvokeParams {
             name: binding.action,
             args: binding.args,
             ctx: Some(InvokeContext {
-                origin: Some("key".into()),
+                origin: Some(origin_name(origin).into()),
                 workspace_id: Some(workspace),
-                surface_id: Some(surface),
+                surface_id: Some(surface).filter(|surface| *surface != 0),
+                client_id: (!servers.is_empty()).then(|| caller.client_id.to_string()),
+                server: asked.and_then(|asked| asked.server.clone()),
+                servers,
                 ..InvokeContext::default()
             }),
             wait_ms: None,
@@ -203,14 +241,16 @@ impl ControlLane {
             params,
             &worker.principal_of(connection),
             connection,
-            Some(revision),
+            (origin == PerformOrigin::Key).then_some(revision),
         ) {
             Ok(result) if result.status == Some(RunStatus::RateLimited) => Err(LaneError {
                 code: crate::config_runtime::ERR_ACTION_FAILED,
                 message: "agent action rate limit reached".into(),
                 data: Some(json!({"reason":"rate_limited"})),
             }),
-            Ok(_) => Ok(BindingOutcome::Handled),
+            Ok(result) => Ok(result
+                .result
+                .map_or(BindingOutcome::Handled, BindingOutcome::Returned)),
             Err(error) => Err(key_failed(worker, binding.source, binding.key, error)),
         }
     }
@@ -221,7 +261,7 @@ impl ControlLane {
         caller: &LaneCaller<'_>,
         (workspace, surface): (u64, u64),
         revision: u64,
-        functions: Vec<paneflow_api::methods::config::KeyBindingRow>,
+        (functions, script): (Vec<KeyBindingRow>, Option<&Script>),
         event: &paneflow_api::client_key::ClientKey,
     ) -> Result<BindingOutcome, LaneError> {
         let connection = self.connection_of(worker, caller);
@@ -243,9 +283,15 @@ impl ControlLane {
                 surface_id: Some(surface),
                 ..Default::default()
             };
-            let taken = worker
-                .run_key_function(index, press, context, &principal, connection, revision)
-                .map_err(|error| key_failed(worker, binding.source, binding.key, error))?;
+            let ran = if binding.of_the_client {
+                script.map_or(Ok(false), |script| {
+                    worker.run_script_function(script, index, press, context, connection)
+                })
+            } else {
+                worker.run_key_function(index, press, context, &principal, connection, revision)
+            };
+            let taken =
+                ran.map_err(|error| key_failed(worker, binding.source, binding.key, error))?;
             if taken {
                 return Ok(BindingOutcome::Handled);
             }
@@ -320,18 +366,32 @@ impl WorkerLane for ControlLane {
     ) -> Result<BindingOutcome, LaneError> {
         let worker = self.worker()?;
         let at = (workspace, surface);
+        let (script, shortcuts) = match self.script_of(&worker, caller.client_id) {
+            Some((script, shortcuts)) => (Some(script), Some(shortcuts)),
+            None => (None, None),
+        };
+        let mut asked = None;
         let (revision, binding) = match request {
             BindingRequest::Action(params) => {
-                let named = worker
-                    .config
-                    .action_binding(&params.action, params.key.as_deref());
-                let Some(found) = named else {
+                let named = worker.config.action_binding(
+                    &params.action,
+                    params.key.as_deref(),
+                    shortcuts.as_deref(),
+                );
+                let Some((revision, mut binding)) = named else {
                     return Ok(BindingOutcome::Unbound);
                 };
-                found
+                if params.args.is_some() {
+                    binding.args.clone_from(&params.args);
+                }
+                asked = Some(params);
+                (revision, binding)
             }
             BindingRequest::Key(typed) => {
-                let (revision, bindings) = worker.config.key_bindings(&typed);
+                let (revision, bindings) = match &shortcuts {
+                    Some(shortcuts) => (shortcuts.revision, shortcuts.lookup(&typed)),
+                    None => worker.config.key_bindings(&typed),
+                };
                 let Some(first) = bindings.first() else {
                     return Ok(BindingOutcome::Unbound);
                 };
@@ -347,13 +407,20 @@ impl WorkerLane for ControlLane {
                     };
                     let functions = bindings.into_iter().map(|row| row.binding).collect();
                     return self
-                        .offer_to_functions(&worker, caller, at, revision, functions, event)
+                        .offer_to_functions(
+                            &worker,
+                            caller,
+                            at,
+                            revision,
+                            (functions, script.as_deref()),
+                            event,
+                        )
                         .map_err(LaneError::of_action);
                 }
                 (revision, first.binding.clone())
             }
         };
-        self.run_binding(&worker, caller, at, revision, binding)
+        self.run_binding(&worker, caller, at, revision, binding, asked)
             .map_err(LaneError::of_action)
     }
 
@@ -556,13 +623,40 @@ impl WorkerLane for ControlLane {
             .map_err(lane_error)
     }
 
+    fn set_script(
+        &self,
+        caller: &LaneCaller<'_>,
+        scripts: Vec<ClientScriptSource>,
+        voice: Voice,
+        stopped: ScriptStopped,
+    ) -> Result<ScriptSet, LaneError> {
+        let worker = self.worker()?;
+        let connection = self.connection_of(&worker, caller);
+        worker
+            .config
+            .scripts
+            .set(
+                &worker,
+                connection,
+                caller.client_id,
+                scripts,
+                voice,
+                stopped,
+            )
+            .map_err(lane_error)
+    }
+
+    fn script_event(&self, client_id: &str, frame: &Value) -> Option<String> {
+        let connection = self.known_connection(client_id)?;
+        self.worker
+            .upgrade()?
+            .config
+            .scripts
+            .hear(connection, frame)
+    }
+
     fn client_interrupted(&self, client_id: &str) {
-        let interrupted = self
-            .clients
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(client_id)
-            .copied();
+        let interrupted = self.known_connection(client_id);
         if let (Some(connection), Some(worker)) = (interrupted, self.worker.upgrade()) {
             worker
                 .layout

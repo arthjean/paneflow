@@ -324,6 +324,10 @@ pub(crate) fn start_feed(shared: &Rc<Shared>) {
     }
     let inbox = events.inbox.clone();
     let stop = events.stop.clone();
+    let listening = shared
+        .confined
+        .as_ref()
+        .map(|confined| confined.listening.clone());
     let wake = shared.executor.wake_handle();
     let spawned = std::thread::Builder::new()
         .name("paneflow-script-events".to_string())
@@ -331,6 +335,11 @@ pub(crate) fn start_feed(shared: &Rc<Shared>) {
             while !stop.load(Ordering::Acquire) {
                 let frame = feed.next(FEED_POLL);
                 if matches!(frame, FeedFrame::Idle) {
+                    continue;
+                }
+                if let Some(listening) = &listening
+                    && !has_room(&inbox, listening, &stop)
+                {
                     continue;
                 }
                 let waker = {
@@ -355,6 +364,21 @@ pub(crate) fn start_feed(shared: &Rc<Shared>) {
         ));
         events.feed_started.set(false);
     }
+}
+
+fn has_room(inbox: &Mutex<Inbox>, listening: &AtomicBool, stop: &AtomicBool) -> bool {
+    while listening.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+        let waiting = inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frames
+            .len();
+        if waiting < crate::isolated::INBOX_CAPACITY {
+            return true;
+        }
+        std::thread::sleep(crate::isolated::SHORTEST_WAIT);
+    }
+    false
 }
 
 fn ensure_feed(shared: &Rc<Shared>) -> Option<CallError> {
@@ -433,7 +457,11 @@ async fn enrich(shared: &Rc<Shared>, event: &mut Delivered) {
 
 fn record(shared: &Shared, event: &Delivered) {
     let mut history = shared.events.history.borrow_mut();
-    if history.len() >= HISTORY_CAPACITY {
+    let most = match shared.confined {
+        Some(_) => crate::isolated::INBOX_CAPACITY,
+        None => HISTORY_CAPACITY,
+    };
+    if history.len() >= most {
         history.pop_front();
     }
     history.push_back(event.clone());
@@ -470,19 +498,21 @@ async fn run_handlers(lua: &Lua, shared: &Rc<Shared>, event: &Delivered) {
         if shared.halted() {
             return;
         }
-        let tables = event_tables(lua, event);
+        let tables = event_tables(lua, event).and_then(|(ev, ctx)| {
+            Ok((ev, ctx, crate::isolated::shielded(lua, &handler.function)?))
+        });
         let function = handler.function.clone();
         let task_shared = shared.clone();
         let kind = event.kind.clone();
         let task = shared.executor.spawn(TaskKind::Handler, async move {
             let result = match tables {
-                Ok((ev, ctx)) => {
+                Ok((ev, ctx, shielded)) => {
                     let place = crate::profile::place_of(&function);
                     let callback = format!("event {kind} {place}");
                     let called = crate::profile::placed(
                         &task_shared,
                         place,
-                        function.call_async::<()>((ctx, ev)),
+                        shielded.call_async::<()>((ctx, ev)),
                     );
                     crate::profile::measured(&task_shared, callback, called).await
                 }
@@ -514,6 +544,9 @@ fn ensure_pump(lua: &Lua, shared: &Rc<Shared>) {
     if shared.events.pump_running.replace(true) {
         shared.events.poke_pump();
         return;
+    }
+    if let Some(confined) = &shared.confined {
+        confined.hears(true);
     }
     let shared = shared.clone();
     let lua = lua.weak();
@@ -547,6 +580,9 @@ fn ensure_pump(lua: &Lua, shared: &Rc<Shared>) {
             }
         }
         shared.events.pump_running.set(false);
+        if let Some(confined) = &shared.confined {
+            confined.hears(false);
+        }
     });
 }
 
@@ -571,6 +607,15 @@ fn on(lua: &Lua, (event, function): (String, Function)) -> mlua::Result<bool> {
         return Err(located(
             lua,
             format!("paneflow.on: events cannot be followed: {}", error.message),
+        ));
+    }
+    if shared.confined.is_some() && shared.events.handler_count() >= crate::isolated::MAX_HANDLERS {
+        return Err(located(
+            lua,
+            format!(
+                "paneflow.on: a client script holds at most {} event handlers",
+                crate::isolated::MAX_HANDLERS
+            ),
         ));
     }
     shared

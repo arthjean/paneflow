@@ -354,7 +354,10 @@ fn every_client_is_listed_with_its_identity_and_an_older_client_keeps_the_old_li
     let mut idle = opened(endpoint.as_path(), &idle);
     let deadline = Instant::now() + PATIENCE;
     let listed = loop {
-        let listed = asked(&mut idle, "client.list", json!({}));
+        let mut listed = asked(&mut idle, "client.list", json!({}));
+        if let Some(clients) = listed["clients"].as_array_mut() {
+            clients.retain(|client| client["connection_state"] == "connected");
+        }
         if listed["clients"].as_array().unwrap().len() == 2 {
             break listed;
         }

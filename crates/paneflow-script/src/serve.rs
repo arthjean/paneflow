@@ -34,6 +34,7 @@ enum Target {
 
 enum Request {
     Invoke(Box<Invocation>),
+    Run(Box<dyn FnOnce() + Send>),
     Retire,
 }
 
@@ -102,6 +103,17 @@ impl Mailbox {
         }
     }
 
+    pub fn between_slices(&self, work: Box<dyn FnOnce() + Send>) {
+        let _ = self.send(Request::Run(work));
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
+    }
+
     pub fn retire(&self) {
         let _ = self.send(Request::Retire);
     }
@@ -149,18 +161,34 @@ fn retire(shared: &Rc<Shared>) {
 }
 
 impl Runtime {
+    pub fn stopped_by(&self) -> Option<String> {
+        match &*self.shared.halt.borrow() {
+            Some(Halt::Fatal(reason)) => Some(reason.clone()),
+            _ => None,
+        }
+    }
+
     pub fn mailbox(&self) -> Mailbox {
         self.shared.mailbox.clone()
     }
 
     pub fn serve(&self, chunk: Chunk, loaded: impl FnOnce(LoadReport) + 'static) {
+        self.serve_all(vec![chunk], loaded);
+    }
+
+    pub fn serve_all(&self, chunks: Vec<Chunk>, loaded: impl FnOnce(LoadReport) + 'static) {
         let shared = self.shared.clone();
-        let Chunk { function, place } = chunk;
         let load_shared = shared.clone();
         let lua = self.lua.weak();
         self.shared.executor.spawn(TaskKind::TopLevel, async move {
-            let called = function.call_async::<MultiValue>(());
-            let result = crate::profile::placed(&load_shared, place, called).await;
+            let mut result = Ok(MultiValue::new());
+            for Chunk { function, place } in chunks {
+                let called = function.call_async::<MultiValue>(());
+                result = crate::profile::placed(&load_shared, place, called).await;
+                if result.is_err() {
+                    break;
+                }
+            }
             let error = result.err().map(|error| match error::halt_of(&error) {
                 Some(halt) => halt.to_string(),
                 None => error::describe(&error),
@@ -207,6 +235,7 @@ impl Runtime {
                             ),
                         }
                     }
+                    Request::Run(work) => work(),
                     Request::Retire => {
                         refuse(pump_shared.mailbox.close());
                         retire(&pump_shared);
@@ -216,7 +245,16 @@ impl Runtime {
             }
         });
         let stop_shared = shared.clone();
-        let stop = move || stop_shared.halted();
+        let stop = move || {
+            if let Some(confined) = &stop_shared.confined {
+                let (started, ended) = stop_shared.executor.last_slice();
+                if let Some(halt) = confined.worked(started, ended) {
+                    stop_shared.sink.report(&halt.to_string());
+                    stop_shared.halt_with(halt);
+                }
+            }
+            stop_shared.halted()
+        };
         self.shared.executor.run(&stop);
         refuse(shared.mailbox.close());
         self.shutdown();

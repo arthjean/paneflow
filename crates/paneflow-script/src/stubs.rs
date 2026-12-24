@@ -487,6 +487,7 @@ function paneflow.log(level, message) end
 ---@class paneflow.action.ctx: paneflow.ctx
 ---@field origin "key"|"palette"|"cli"|"api"|"script"|"agent"|"timer"|"event"|string What started the run
 ---@field client_id string? The client the run belongs to, set by the server: the window that started it, or the caller that named its own id
+---@field server string? The name, for paneflow.client.server, of the server the client shows when it is not this one
 
 ---@class paneflow.action.spec
 ---@field name string Lowercase letters, digits and underscores
@@ -581,9 +582,28 @@ function paneflow.modes() end
 paneflow.client = {}
 
 ---Queue a built-in window action; inside an action it runs once run returns without error.
+---Without options the client that started the run performs it. Arguments and options are for init.lua: a client script only reaches its own client.
 ---@param name string A name from paneflow.client.list_actions
----@return boolean
-function paneflow.client.queue(name) end
+---@param args table? The named arguments of the action
+---@param options paneflow.client.queue.options?
+---@return boolean? queued
+---@return string? message
+function paneflow.client.queue(name, args, options) end
+
+---Name one client, or the window that attached last to a workspace or to the workspace of a surface.
+---@class paneflow.client.queue.options
+---@field client_id string? A client from paneflow.client.list
+---@field workspace_id integer?
+---@field surface_id integer?
+
+---@class paneflow.client.server.handle
+---@field name string
+---@field call fun(method: string, params: table?): any, string? The result, or nil and a message; it fails after 10 s without an answer
+
+---Reach another server through the client that started the action with client.action, which names its servers.
+---@param name string One of the names the client gave
+---@return paneflow.client.server.handle
+function paneflow.client.server(name) end
 
 ---@class paneflow.ui
 paneflow.ui = {}

@@ -426,6 +426,11 @@ pub struct ReplyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Dismiss the prompt; the asker receives cancelled")]
     pub cancel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Say that this client cannot show the prompt. It needs the token of the requested frame. The prompt stays open for the other clients, and ends as unsupported once none is left"
+    )]
+    pub not_supported: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -436,6 +441,7 @@ pub enum EndReason {
     Timeout,
     NoClient,
     Failed,
+    Unsupported,
 }
 
 impl EndReason {
@@ -445,6 +451,7 @@ impl EndReason {
             Self::Cancelled => PromptStatus::Cancelled,
             Self::Timeout => PromptStatus::Timeout,
             Self::NoClient => PromptStatus::NoClient,
+            Self::Unsupported => PromptStatus::Unsupported,
             Self::Failed => PromptStatus::Failed,
         }
     }
@@ -454,7 +461,9 @@ impl EndReason {
 #[serde(deny_unknown_fields)]
 pub struct Replied {
     pub id: u64,
-    #[schemars(description = "answered or cancelled")]
+    #[schemars(
+        description = "answered, cancelled, or unsupported when the client said it cannot show the prompt"
+    )]
     pub reason: EndReason,
 }
 

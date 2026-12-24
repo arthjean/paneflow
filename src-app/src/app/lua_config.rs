@@ -9,6 +9,7 @@ use paneflow_api::methods::config::{
     CONFIG_RELOADED, ClientKeymap, ConfigProblem, ConfigStatus, InvokeContext, KEYMAP_CHANGED,
     Keymap, Severity, is_a_mode_action,
 };
+use paneflow_api::methods::events::CLIENT_SCRIPT_STOPPED;
 use serde_json::{Map, Value, json};
 
 use crate::PaneFlowApp;
@@ -327,7 +328,7 @@ impl PaneFlowApp {
         self.lua_config.client_actions = crate::control_link::current_endpoint().map(|endpoint| {
             crate::control_link::listen(
                 &endpoint,
-                &["client_action", "client_shown"],
+                &["client_action", "client_shown", CLIENT_SCRIPT_STOPPED],
                 Some(self.app_wake.clone()),
             )
         });
@@ -337,6 +338,7 @@ impl PaneFlowApp {
     pub(crate) fn process_lua_config_frames(&mut self, cx: &mut Context<Self>) {
         self.settle_key_modes(cx);
         let mut mode_actions = Vec::new();
+        let mut stopped_scripts = Vec::new();
         if let Some(stream) = &self.lua_config.client_actions {
             for index in 0..DRAIN_MAX_PER_TICK {
                 let Some(frame) = stream.try_recv() else {
@@ -349,6 +351,10 @@ impl PaneFlowApp {
                     continue;
                 };
                 let payload = &event["payload"];
+                if event["event"] == CLIENT_SCRIPT_STOPPED {
+                    stopped_scripts.push(payload.clone());
+                    continue;
+                }
                 let Some(id) = payload["window_id"].as_u64() else {
                     continue;
                 };
@@ -403,6 +409,9 @@ impl PaneFlowApp {
                 }
             }
         }
+        for stopped in stopped_scripts {
+            self.notice_stopped_script(&stopped, cx);
+        }
         for (action, args) in mode_actions {
             self.run_mode_action(&action, args.as_ref(), cx);
         }
@@ -447,6 +456,34 @@ impl PaneFlowApp {
                 cx.notify();
             }
         }
+    }
+
+    fn notice_stopped_script(&mut self, stopped: &Value, cx: &mut Context<Self>) {
+        let Some(endpoint) = crate::control_link::current_endpoint() else {
+            return;
+        };
+        let is_ours = crate::control_link::link(&endpoint)
+            .is_ok_and(|link| stopped["client_id"] == link.client_id());
+        if !is_ours {
+            return;
+        }
+        let reason = stopped["reason"].as_str().unwrap_or_default();
+        self.push_toast(
+            format!("Client script: {}", first_line(reason)),
+            Vec::new(),
+            crate::app::constants::TOAST_HOLD_MS * 3,
+            cx,
+        );
+        let keymap = cx.background_executor().spawn(async move {
+            fetch_keymap(|method| {
+                crate::control_link::request(&endpoint, method, json!({}), REQUEST_DEADLINE)
+            })
+        });
+        cx.spawn(async move |app, cx| {
+            let keymap = keymap.await;
+            let _ = app.update(cx, |app, cx| app.apply_lua_config_frame(keymap, cx));
+        })
+        .detach();
     }
 
     fn notify_config_status(
@@ -596,12 +633,12 @@ impl PaneFlowApp {
             return;
         };
         let params = paneflow_api::methods::host::ClientActionParams {
-            grant: None,
             action: binding.action,
             key: Some(binding.key),
             workspace_id,
             surface_id,
             window_id: Some(window.window_handle().window_id().as_u64()),
+            ..Default::default()
         };
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let result = smol::unblock(move || {
@@ -631,12 +668,12 @@ impl PaneFlowApp {
             return;
         };
         let params = paneflow_api::methods::host::ClientActionParams {
-            grant: None,
             action: binding.action,
             key: Some(binding.key),
             workspace_id: Some(target.workspace),
             surface_id: Some(target.surface),
             window_id: Some(target.window),
+            ..Default::default()
         };
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             let result = smol::unblock(move || {

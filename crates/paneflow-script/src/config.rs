@@ -20,7 +20,8 @@ pub use paneflow_api::methods::config::{
 use crate::error::{self, located};
 use crate::executor::{TaskId, TaskKind};
 use crate::json::{to_json, to_lua};
-use crate::runtime::{PaneContext, Shared, shared};
+use crate::runtime::{PaneContext, QueueTarget, Queued, Shared, shared};
+use paneflow_api::methods::host::ActionServer;
 
 pub const MAX_INVOKE_DEPTH: usize = 16;
 const KEY_TIME_LIMIT: Duration = Duration::from_secs(5);
@@ -159,6 +160,23 @@ impl Config {
         self.functions.borrow().get(index).cloned()
     }
 
+    fn forget_actions(&self) {
+        let actions = std::mem::take(&mut *self.actions.borrow_mut());
+        let Some(first) = actions.first() else {
+            return;
+        };
+        self.report(
+            Severity::Warning,
+            &first.summary.source,
+            format!(
+                "{} action{} defined here {} not offered anywhere: declare actions in the server's init.lua",
+                actions.len(),
+                if actions.len() == 1 { "" } else { "s" },
+                if actions.len() == 1 { "is" } else { "are" },
+            ),
+        );
+    }
+
     pub fn finalize(&self) {
         let mut rows = Vec::new();
         for binding in self.bindings.borrow().iter() {
@@ -259,7 +277,9 @@ pub(crate) struct TaskScope {
     pub deadline: Option<Duration>,
     key: bool,
     pub depth: usize,
-    pub queue: Vec<String>,
+    pub queue: Vec<Queued>,
+    pub server: Option<String>,
+    pub servers: Vec<ActionServer>,
     pub dispatches_at_once: bool,
     pub agent: Option<String>,
 }
@@ -357,11 +377,21 @@ pub(crate) fn at_load(shared: &Shared) -> bool {
     matches!(shared.executor.current(), Some((_, TaskKind::TopLevel)))
 }
 
+pub(crate) fn loaded_from(shared: &Shared) -> &'static str {
+    match shared.confined {
+        Some(_) => "the client script",
+        None => paneflow_home::INIT_LUA_FILE_NAME,
+    }
+}
+
 pub(crate) fn loaded_error(lua: &Lua, what: &str) -> mlua::Error {
+    let loaded = shared(lua).map_or(paneflow_home::INIT_LUA_FILE_NAME, |shared| {
+        loaded_from(&shared)
+    });
     located(
         lua,
         format!(
-            "{what} can only be called while init.lua loads, not from an action, a handler or a timer"
+            "{what} can only be called while {loaded} loads, not from an action, a handler or a timer"
         ),
     )
 }
@@ -551,6 +581,7 @@ fn declare(lua: &Lua, spec: LuaValue) -> mlua::Result<LuaValue> {
     if !at_load(&shared) {
         return Err(loaded_error(lua, "paneflow.action"));
     }
+    crate::isolated::count_declaration(lua, &shared)?;
     let source = source_of(lua);
     let LuaValue::Table(spec) = spec else {
         shared.config.report(
@@ -682,6 +713,7 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
     if !at_load(&shared) {
         return Err(loaded_error(lua, "paneflow.bind"));
     }
+    crate::isolated::count_declaration(lua, &shared)?;
     let source = source_of(lua);
     let refuse = |message: String| {
         shared.config.report(Severity::Error, &source, message);
@@ -773,6 +805,7 @@ fn bind(lua: &Lua, (key, target, args): (LuaValue, LuaValue, LuaValue)) -> mlua:
                 BindingTarget::Builtin
             },
             function,
+            of_the_client: shared.confined.is_some(),
         },
         written,
     });
@@ -858,6 +891,7 @@ fn unbind(lua: &Lua, (key, action): (LuaValue, Option<String>)) -> mlua::Result<
     if !at_load(&shared) {
         return Err(loaded_error(lua, "paneflow.unbind"));
     }
+    crate::isolated::count_declaration(lua, &shared)?;
     let source = source_of(lua);
     let Removal {
         key,
@@ -919,6 +953,7 @@ fn declare_mode(lua: &Lua, (name, options): (LuaValue, LuaValue)) -> mlua::Resul
     if !at_load(&shared) {
         return Err(loaded_error(lua, "paneflow.mode"));
     }
+    crate::isolated::count_declaration(lua, &shared)?;
     let source = source_of(lua);
     match parse_mode(name, options) {
         Ok((name, exclusive)) => {
@@ -1089,6 +1124,7 @@ fn bindings(lua: &Lua, filter: Option<Table>) -> mlua::Result<Table> {
 pub(crate) fn scope_table(lua: &Lua, scope: &TaskScope) -> mlua::Result<Table> {
     let table = crate::runtime::context_table(lua, &scope.ids, &scope.origin)?;
     table.set("client_id", scope.client_id.as_deref())?;
+    table.set("server", scope.server.as_deref())?;
     Ok(table)
 }
 
@@ -1118,10 +1154,12 @@ pub(crate) async fn call_action(
         .unwrap_or_default();
     let ctx = scope_table(lua, &scope).map_err(|error| error::describe(&error))?;
     let args = to_lua(lua, &args).map_err(|error| error::describe(&error))?;
+    let run =
+        crate::isolated::shielded(lua, &action.run).map_err(|error| error::describe(&error))?;
     let called = crate::profile::placed(
         shared,
         crate::profile::place_of(&action.run),
-        action.run.call_async::<MultiValue>((ctx, args)),
+        run.call_async::<MultiValue>((ctx, args)),
     );
     let callback = format!("action {}", action.summary.name);
     let returned = crate::profile::measured(shared, callback, called)
@@ -1211,9 +1249,7 @@ async fn invoke(lua: Lua, (name, args): (String, LuaValue)) -> mlua::Result<Mult
             tab_id: scope.ids.tab_id,
             workspace_id: scope.ids.workspace_id,
             client_id: scope.client_id.clone(),
-            grant: None,
-            session: None,
-            agent: None,
+            ..InvokeContext::default()
         })
         .unwrap_or_else(|_| json!({})),
     });
@@ -1235,58 +1271,169 @@ async fn invoke(lua: Lua, (name, args): (String, LuaValue)) -> mlua::Result<Mult
     }
 }
 
-async fn queue(lua: Lua, (name, args): (String, LuaValue)) -> mlua::Result<MultiValue> {
-    let shared = shared(&lua)?;
-    if !matches!(&args, LuaValue::Nil)
-        && !matches!(arguments_of(&lua, &args), Ok(Value::Object(map)) if map.is_empty())
-    {
-        return Err(located(
-            &lua,
-            format!("paneflow.client.queue {name}: built-in actions take no arguments"),
-        ));
+fn queue_target(options: LuaValue) -> Result<QueueTarget, String> {
+    const EXPECTED: &str = "give client_id, workspace_id or surface_id, and only one of them";
+    let options = match options {
+        LuaValue::Nil => return Ok(QueueTarget::Asker),
+        LuaValue::Table(options) => options,
+        other => {
+            return Err(format!(
+                "the options must be a table, not a {}",
+                other.type_name()
+            ));
+        }
+    };
+    let mut target = QueueTarget::Asker;
+    for option in options.pairs::<String, LuaValue>() {
+        let (name, value) = option.map_err(|error| error::describe(&error))?;
+        if target != QueueTarget::Asker {
+            return Err(EXPECTED.to_string());
+        }
+        let id = value.as_integer().and_then(|id| u64::try_from(id).ok());
+        target = match (name.as_str(), &value, id) {
+            ("client_id", LuaValue::String(client), _) => {
+                QueueTarget::Client(client.to_string_lossy())
+            }
+            ("workspace_id", _, Some(id)) => QueueTarget::Workspace(id),
+            ("surface_id", _, Some(id)) => QueueTarget::Surface(id),
+            _ => return Err(EXPECTED.to_string()),
+        };
     }
+    Ok(target)
+}
+
+async fn queue(
+    lua: Lua,
+    (name, args, options): (String, LuaValue, LuaValue),
+) -> mlua::Result<MultiValue> {
+    let shared = shared(&lua)?;
+    let refuse =
+        |message: String| located(&lua, format!("paneflow.client.queue {name}: {message}"));
+    let args = match arguments_of(&lua, &args).map_err(&refuse)? {
+        Value::Object(args) if args.is_empty() => None,
+        Value::Object(args) => Some(args),
+        _ => return Err(refuse("the arguments must be named fields".to_string())),
+    };
+    let queued = Queued {
+        name: name.clone(),
+        args,
+        target: queue_target(options).map_err(&refuse)?,
+    };
     let grant = current_grant(&shared);
-    let backend = shared.backend.clone();
-    let asked = grant.clone();
-    let attached = shared
+    if queued.target == QueueTarget::Asker {
+        let backend = shared.backend.clone();
+        let asked = grant.clone();
+        let attached = shared
+            .executor
+            .offload("window", move || backend.window_attached(asked.as_deref()))
+            .await
+            .unwrap_or(false);
+        if !attached {
+            return Err(refuse(
+                "no Paneflow window is attached to run built-in actions; pass client_id to name a client"
+                    .to_string(),
+            ));
+        }
+    }
+    let (backend, asked, checked) = (shared.backend.clone(), grant.clone(), queued.clone());
+    let answer = shared
         .executor
-        .offload("window", move || backend.window_attached(asked.as_deref()))
-        .await
-        .unwrap_or(false);
-    if !attached {
-        return Err(located(
-            &lua,
-            format!(
-                "paneflow.client.queue {name}: no Paneflow window is attached to run built-in actions"
-            ),
-        ));
+        .offload("client", move || {
+            backend.check_queue(&checked, asked.as_deref())
+        })
+        .await;
+    if let Some(Err(message)) = answer {
+        return Err(refuse(message));
     }
     let task = current_task(&shared);
-    let queued = task.is_some_and(|task| {
+    let full = shared.confined.is_some()
+        && task.is_some_and(|task| {
+            shared
+                .tasks
+                .borrow()
+                .get(&task)
+                .is_some_and(|scope| scope.queue.len() >= crate::isolated::MAX_QUEUED)
+        });
+    if full {
+        return Err(refuse(format!(
+            "one function queues at most {} actions",
+            crate::isolated::MAX_QUEUED
+        )));
+    }
+    let waits = task.is_some_and(|task| {
         shared
             .tasks
             .borrow_mut()
             .get_mut(&task)
             .filter(|scope| !scope.dispatches_at_once)
-            .map(|scope| scope.queue.push(name.clone()))
+            .map(|scope| scope.queue.push(queued.clone()))
             .is_some()
     });
-    if queued {
+    if waits {
         return Ok(MultiValue::from_iter([LuaValue::Boolean(true)]));
     }
     let backend = shared.backend.clone();
     let answer = shared
         .executor
-        .offload("dispatch", move || {
-            backend.call_granted(
-                "client.dispatch_action",
-                json!({"name": name}),
-                grant.as_deref(),
-            )
+        .offload("dispatch", move || backend.queue(queued, grant.as_deref()))
+        .await;
+    match answer {
+        Some(Ok(())) => Ok(MultiValue::from_iter([LuaValue::Boolean(true)])),
+        Some(Err(error)) => nil_and(&lua, error.message),
+        None => nil_and(&lua, "no thread could be started for the call".to_string()),
+    }
+}
+
+fn server(lua: &Lua, name: String) -> mlua::Result<Table> {
+    let shared = shared(lua)?;
+    let found = current_task(&shared).and_then(|task| {
+        let tasks = shared.tasks.borrow();
+        let scope = tasks.get(&task)?;
+        let server = scope.servers.iter().find(|server| server.name == name)?;
+        Some((scope.client_id.clone()?, server.id.clone()))
+    });
+    let Some((client_id, id)) = found else {
+        return Err(located(
+            lua,
+            format!(
+                "paneflow.client.server: the client that started this action is connected to no other server named '{name}'"
+            ),
+        ));
+    };
+    let call = lua.create_async_function(move |lua, (method, args): (String, LuaValue)| {
+        call_server(lua, client_id.clone(), id.clone(), method, args)
+    })?;
+    let guard: Function = lua.named_registry_value(crate::guard::REGISTRY_KEY)?;
+    let table = lua.create_table()?;
+    table.set("name", name)?;
+    table.set(
+        "call",
+        crate::guard::guarded(&guard, "paneflow.client.server call", call)?,
+    )?;
+    Ok(table)
+}
+
+async fn call_server(
+    lua: Lua,
+    client_id: String,
+    server: String,
+    method: String,
+    args: LuaValue,
+) -> mlua::Result<MultiValue> {
+    let shared = shared(&lua)?;
+    let args = match arguments_of(&lua, &args) {
+        Ok(args) => args,
+        Err(message) => return nil_and(&lua, format!("{method}: {message}")),
+    };
+    let backend = shared.backend.clone();
+    let answer = shared
+        .executor
+        .offload("server", move || {
+            backend.call_server(&client_id, &server, &method, args)
         })
         .await;
     match answer {
-        Some(Ok(_)) => Ok(MultiValue::from_iter([LuaValue::Boolean(true)])),
+        Some(Ok(result)) => Ok(MultiValue::from_iter([to_lua(&lua, &result)?])),
         Some(Err(error)) => nil_and(&lua, error.message),
         None => nil_and(&lua, "no thread could be started for the call".to_string()),
     }
@@ -1316,6 +1463,7 @@ pub(crate) fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Re
         "queue",
         crate::guard::guarded(guard, "paneflow.client.queue", queue)?,
     )?;
+    client.set("server", lua.create_function(server)?)?;
     paneflow.set("client", client)?;
     Ok(())
 }
@@ -1371,9 +1519,6 @@ impl PausedDeadline {
         let task = current_task(shared)?;
         let mut tasks = shared.tasks.borrow_mut();
         let scope = tasks.get_mut(&task)?;
-        if scope.key {
-            return None;
-        }
         let at = scope.deadline.take()?;
         Some(Self {
             shared: shared.clone(),
@@ -1392,7 +1537,7 @@ impl Drop for PausedDeadline {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionFailure {
     pub message: String,
     pub timeout: bool,
@@ -1433,7 +1578,7 @@ pub(crate) fn spawn_action(
     spawn(lua, shared, Work::Action(action, args), context, reply, key);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct KeyPress {
     pub event: ClientKey,
     pub keybinding: String,
@@ -1522,10 +1667,11 @@ async fn call_function(
         .unwrap_or_default();
     let ctx = scope_table(lua, &scope).map_err(|error| error::describe(&error))?;
     let event = press.table(lua).map_err(|error| error::describe(&error))?;
+    let run = crate::isolated::shielded(lua, function).map_err(|error| error::describe(&error))?;
     let called = crate::profile::placed(
         shared,
         crate::profile::place_of(function),
-        function.call_async::<LuaValue>((ctx, event)),
+        run.call_async::<LuaValue>((ctx, event)),
     );
     let callback = format!("key {}", press.keybinding);
     match crate::profile::measured(shared, callback, called).await {
@@ -1575,6 +1721,8 @@ fn spawn(
                 key,
                 depth: 1,
                 queue: Vec::new(),
+                server: context.server.clone(),
+                servers: context.servers.clone(),
                 dispatches_at_once: false,
                 agent: (context.origin.as_deref() == Some("agent"))
                     .then(|| context.agent.clone())
@@ -1595,11 +1743,11 @@ fn spawn(
         }
         .await;
         let scope = shared.tasks.borrow_mut().remove(&task);
-        let outcome = if key && executor.now() >= deadline {
-            None
-        } else {
-            outcome
-        };
+        let late = scope
+            .as_ref()
+            .and_then(|scope| scope.deadline)
+            .is_some_and(|deadline| executor.now() >= deadline);
+        let outcome = if key && late { None } else { outcome };
         let result = match outcome {
             Some(Ok(value)) => {
                 let (queue, grant) = scope
@@ -1609,13 +1757,7 @@ fn spawn(
                     let backend = shared.backend.clone();
                     let grant = grant.clone();
                     let answer = executor
-                        .offload("dispatch", move || {
-                            backend.call_granted(
-                                "client.dispatch_action",
-                                json!({"name": queued}),
-                                grant.as_deref(),
-                            )
-                        })
+                        .offload("dispatch", move || backend.queue(queued, grant.as_deref()))
                         .await;
                     if let Some(Err(error)) = answer {
                         shared.sink.report(&format!(
@@ -1674,6 +1816,9 @@ impl LoadReport {
 }
 
 pub(crate) fn report(shared: &Shared, error: Option<String>) -> LoadReport {
+    if shared.confined.is_some() {
+        shared.config.forget_actions();
+    }
     shared.config.finalize();
     shared.hosts.summarize(&shared.config);
     let mut problems = shared.config.problems();

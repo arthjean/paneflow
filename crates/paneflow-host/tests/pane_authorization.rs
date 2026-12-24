@@ -305,7 +305,12 @@ fn a_pane_finds_the_window_through_client_list_and_reads_its_counters() {
     assert_eq!(performed["action"], "counters", "{performed}");
     assert_eq!(
         line(&screen, "call ok=").as_deref(),
-        Some(r#"{"counters":{"root_renders":7}}"#),
+        Some(
+            format!(
+                r#"{{"result":{{"counters":{{"root_renders":7}}}},"performed_by":"{window}"}}"#
+            )
+            .as_str()
+        ),
         "{screen} (window {window})"
     );
 }

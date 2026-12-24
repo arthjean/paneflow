@@ -35,11 +35,249 @@
             "lines": 50,
             "surface_id": 7
           },
-          "request_id": "perform-1"
+          "origin": "api",
+          "request_id": "perform-1",
+          "requester": {
+            "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+            "info": {
+              "kind": "app",
+              "label": "Desk"
+            }
+          }
         }
       ],
       "name": "client.perform",
       "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "PerformOrigin": {
+            "enum": [
+              "key",
+              "palette",
+              "api",
+              "cli"
+            ],
+            "type": "string"
+          },
+          "PerformRequester": {
+            "properties": {
+              "client_id": {
+                "description": "A client of client.list, or an id of its own for a single HTTP call or the server's configuration",
+                "type": "string"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the caller to be"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the caller said about itself"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
@@ -48,19 +286,1668 @@
           "args": {
             "description": "The arguments of client.perform, null when it had none"
           },
+          "origin": {
+            "$ref": "#/$defs/PerformOrigin",
+            "default": "api"
+          },
           "request_id": {
             "description": "Name it in client.reply",
             "type": "string"
+          },
+          "requester": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PerformRequester"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who called client.perform"
+          },
+          "surface_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "request_id",
           "action",
-          "args"
+          "args",
+          "origin"
         ],
         "type": "object"
       },
       "since_revision": 1,
+      "stream": false
+    },
+    {
+      "description": "An action this client started with client.action calls another server the client is connected to. Make the call there and answer with client.reply {request_id, result} or {request_id, error}. Without an answer within 10 seconds, the call fails in the action.",
+      "examples": [
+        {
+          "args": {},
+          "method": "workspace.list",
+          "request_id": "call-1",
+          "server": "studio"
+        }
+      ],
+      "name": "client_call_requested",
+      "payload": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": true,
+          "method": {
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Name it in client.reply",
+            "type": "string"
+          },
+          "server": {
+            "description": "The id this client gave the server in client.action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "server",
+          "method",
+          "args"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "A client connected. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "client": {
+            "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+            "connected_at": "2026-12-24T09:30:00Z",
+            "connection_state": "connected",
+            "info": {
+              "kind": "app",
+              "label": "Desk"
+            },
+            "workspace_ids": [
+              1
+            ]
+          }
+        }
+      ],
+      "name": "client_joined",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "ListedClient": {
+            "properties": {
+              "client_id": {
+                "description": "The id client.perform takes; it stays the same when the client reconnects",
+                "type": "string"
+              },
+              "connected_at": {
+                "default": "",
+                "description": "When the client first connected, as an RFC 3339 time in UTC",
+                "type": "string"
+              },
+              "connection_lost_at": {
+                "description": "When the connection was lost; absent while it is connected",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "connection_state": {
+                "$ref": "#/$defs/ConnectionState",
+                "default": "connected",
+                "description": "lost while the server waits, for up to 60 seconds, for the client to come back"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the client said about itself in its hello; left out when it said nothing"
+              },
+              "pid": {
+                "description": "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_ids": {
+                "description": "The workspaces the client is attached to, sorted; absent when it is attached to every workspace",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "client_id",
+              "connected_at",
+              "connection_state"
+            ],
+            "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client": {
+            "$ref": "#/$defs/ListedClient"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "What client.list says about a client changed: its label, its connection or its workspaces. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "client": {
+            "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+            "connected_at": "2026-12-24T09:30:00Z",
+            "connection_state": "connected",
+            "info": {
+              "kind": "app",
+              "label": "Desk"
+            },
+            "workspace_ids": [
+              1
+            ]
+          }
+        }
+      ],
+      "name": "client_changed",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "ListedClient": {
+            "properties": {
+              "client_id": {
+                "description": "The id client.perform takes; it stays the same when the client reconnects",
+                "type": "string"
+              },
+              "connected_at": {
+                "default": "",
+                "description": "When the client first connected, as an RFC 3339 time in UTC",
+                "type": "string"
+              },
+              "connection_lost_at": {
+                "description": "When the connection was lost; absent while it is connected",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "connection_state": {
+                "$ref": "#/$defs/ConnectionState",
+                "default": "connected",
+                "description": "lost while the server waits, for up to 60 seconds, for the client to come back"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the client said about itself in its hello; left out when it said nothing"
+              },
+              "pid": {
+                "description": "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_ids": {
+                "description": "The workspaces the client is attached to, sorted; absent when it is attached to every workspace",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "client_id",
+              "connected_at",
+              "connection_state"
+            ],
+            "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client": {
+            "$ref": "#/$defs/ListedClient"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "A client left, or stayed lost for 60 seconds. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f"
+        }
+      ],
+      "name": "client_left",
+      "payload": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "A client.perform ended. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "action": "surface_read",
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "outcome": "performed",
+          "requester": {
+            "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+            "info": {
+              "kind": "app",
+              "label": "Desk"
+            }
+          }
+        }
+      ],
+      "name": "client_performed",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientCallError": {
+            "properties": {
+              "code": {
+                "description": "A short name for the kind of error, such as failed, not_found or not_supported",
+                "type": "string"
+              },
+              "message": {
+                "description": "Text to show a person; the server keeps its first 4096 bytes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "PerformOutcome": {
+            "enum": [
+              "performed",
+              "refused",
+              "failed",
+              "timeout"
+            ],
+            "type": "string"
+          },
+          "PerformRequester": {
+            "properties": {
+              "client_id": {
+                "description": "A client of client.list, or an id of its own for a single HTTP call or the server's configuration",
+                "type": "string"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the caller to be"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the caller said about itself"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "client_id": {
+            "description": "The client that was asked",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ClientCallError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it was not performed; absent when it was"
+          },
+          "outcome": {
+            "$ref": "#/$defs/PerformOutcome"
+          },
+          "requester": {
+            "$ref": "#/$defs/PerformRequester"
+          }
+        },
+        "required": [
+          "client_id",
+          "action",
+          "requester",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "A client attached to a workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "connected_at": "2026-12-24T09:30:00Z",
+          "workspace_id": 1
+        }
+      ],
+      "name": "client_connected",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "connected_at": {
+            "description": "When it attached, as an RFC 3339 time in UTC",
+            "type": "string"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CallerIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who the server knows the client to be"
+          },
+          "workspace_id": {
+            "description": "Absent when the client attached to every workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id",
+          "connected_at"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "The connection of a client attached to a workspace was lost, or came back. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "connection_lost_at": "2026-12-24T09:30:00Z",
+          "connection_state": "lost",
+          "workspace_id": 1
+        }
+      ],
+      "name": "client_connection_changed",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "connection_lost_at": {
+            "description": "Absent once the client is connected again",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "connection_state": {
+            "$ref": "#/$defs/ConnectionState"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CallerIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who the server knows the client to be"
+          },
+          "workspace_id": {
+            "description": "Absent when the client is attached to every workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id",
+          "connection_state"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "A client is no longer attached to a workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "workspace_id": 1
+        }
+      ],
+      "name": "client_disconnected",
+      "payload": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CallerIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who the server knows the client to be"
+          },
+          "workspace_id": {
+            "description": "Absent when the client was attached to every workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "The scripts of a client fell too far behind to receive an event. Sent once until they catch up, to the client itself. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "event_name": "terminal.title_changed",
+          "workspace_id": 1
+        }
+      ],
+      "name": "client_script_events_dropped",
+      "payload": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "event_name": {
+            "description": "The first event its scripts missed, such as terminal.exited",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "The workspace of the first event its scripts missed",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id",
+          "event_name"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
+      "stream": false
+    },
+    {
+      "description": "The scripts of a client ended on their own: they took too much time or memory, or stopped answering. Their shortcuts are gone: read client.keymap again, and give them back with client.set_script. Sent to the client itself. Sent to the clients attached with workspace.attach_all and event_scope all.",
+      "examples": [
+        {
+          "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+          "reason": "the script was stopped: it took too much memory"
+        }
+      ],
+      "name": "client_script_stopped",
+      "payload": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, in one sentence; empty for a sandboxed program told about another client",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "since_revision": 19,
       "stream": false
     },
     {
@@ -10299,7 +12186,8 @@
               "cancelled",
               "timeout",
               "no_client",
-              "failed"
+              "failed",
+              "unsupported"
             ],
             "type": "string"
           },
@@ -16843,6 +18731,8 @@
             "clients": [
               {
                 "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+                "connected_at": "2026-12-24T09:30:00Z",
+                "connection_state": "connected",
                 "identity": {
                   "kind": "process",
                   "pid": 4242,
@@ -16860,7 +18750,10 @@
                   "platform": "windows",
                   "version": "0.20.0"
                 },
-                "pid": 4242
+                "pid": 4242,
+                "workspace_ids": [
+                  1
+                ]
               }
             ]
           }
@@ -16886,9 +18779,18 @@
             ]
           },
           "performs": {
-            "description": "List only the clients whose hello named this client.perform action, such as counters",
+            "description": "List only the clients whose hello named this client.perform action, such as counters, and whose connection is not lost",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "description": "List only the clients attached to this workspace",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -17074,11 +18976,35 @@
             },
             "type": "object"
           },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
           "ListedClient": {
             "properties": {
               "client_id": {
                 "description": "The id client.perform takes; it stays the same when the client reconnects",
                 "type": "string"
+              },
+              "connected_at": {
+                "default": "",
+                "description": "When the client first connected, as an RFC 3339 time in UTC",
+                "type": "string"
+              },
+              "connection_lost_at": {
+                "description": "When the connection was lost; absent while it is connected",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "connection_state": {
+                "$ref": "#/$defs/ConnectionState",
+                "default": "connected",
+                "description": "lost while the server waits, for up to 60 seconds, for the client to come back"
               },
               "identity": {
                 "anyOf": [
@@ -17110,10 +19036,24 @@
                   "integer",
                   "null"
                 ]
+              },
+              "workspace_ids": {
+                "description": "The workspaces the client is attached to, sorted; absent when it is attached to every workspace",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
               }
             },
             "required": [
-              "client_id"
+              "client_id",
+              "connected_at",
+              "connection_state"
             ],
             "type": "object"
           },
@@ -17131,7 +19071,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "clients": {
-            "description": "Every connected client, in the order their connections opened. client.perform reaches only those whose hello named an action",
+            "description": "Every client, in the order they first connected. client.perform reaches only those whose hello named an action",
             "items": {
               "$ref": "#/$defs/ListedClient"
             },
@@ -17154,12 +19094,967 @@
       "examples": [
         {
           "params": {
+            "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f"
+          },
+          "result": {
+            "actions": [
+              {
+                "name": "open_settings"
+              }
+            ],
+            "client": {
+              "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+              "connected_at": "2026-12-24T09:30:00Z",
+              "connection_state": "connected",
+              "info": {
+                "kind": "app",
+                "label": "Desk"
+              },
+              "workspace_ids": [
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "client.inspect",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "description": "The client_id client.list names",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "InspectClientParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientDeclaredAction": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "repeats": {
+                "description": "Whether holding its key down runs it again",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "ListedClient": {
+            "properties": {
+              "client_id": {
+                "description": "The id client.perform takes; it stays the same when the client reconnects",
+                "type": "string"
+              },
+              "connected_at": {
+                "default": "",
+                "description": "When the client first connected, as an RFC 3339 time in UTC",
+                "type": "string"
+              },
+              "connection_lost_at": {
+                "description": "When the connection was lost; absent while it is connected",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "connection_state": {
+                "$ref": "#/$defs/ConnectionState",
+                "default": "connected",
+                "description": "lost while the server waits, for up to 60 seconds, for the client to come back"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the client said about itself in its hello; left out when it said nothing"
+              },
+              "pid": {
+                "description": "The process the server read on the client's local connection, shown to a caller on the same computer outside every sandbox; left out for a sandboxed or remote caller, a remote client or an unread peer",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "workspace_ids": {
+                "description": "The workspaces the client is attached to, sorted; absent when it is attached to every workspace",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "client_id",
+              "connected_at",
+              "connection_state"
+            ],
+            "type": "object"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "actions": {
+            "description": "The actions the client performs itself, as its latest client.keymap call that listed any gave them; absent when it never did",
+            "items": {
+              "$ref": "#/$defs/ClientDeclaredAction"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client": {
+            "$ref": "#/$defs/ListedClient"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "title": "InspectedClient",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Read one client: what client.list says about it, and the actions it performs itself."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "label": "Desk"
+          },
+          "result": {
+            "label": "Desk"
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "client.set_label",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "A short name for a person to tell the clients apart, at most 64 bytes without control characters. Spaces around it are removed, and an empty label removes it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "SetLabelParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "label": {
+            "description": "The label the client now has; absent when it has none",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "LabelSet",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Name the calling client. The label shows in client.list and client.inspect until the client leaves."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "scripts": [
+              {
+                "name": "keys.lua",
+                "source": "paneflow.bind('ctrl-alt-h', function() return true end)"
+              }
+            ]
+          },
+          "result": {
+            "bindings": [
+              {
+                "action": "client.key.forward",
+                "key": "ctrl-alt-h",
+                "keys": [
+                  "ctrl-alt-h"
+                ],
+                "source": "keys.lua:1",
+                "target": "function"
+              }
+            ],
+            "diagnostics": []
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "client.set_script",
+      "ordered": true,
+      "owner": "host",
+      "params": {
+        "$defs": {
+          "ClientScriptSource": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The name errors and bindings give as their source, such as keys.lua; client.lua by default",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "description": "Lua source text; bytecode is refused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "scripts": {
+            "description": "The scripts to load, in order, in one Lua state: at most 16, of 512 KiB together. They replace the scripts given before, and an empty list removes them",
+            "items": {
+              "$ref": "#/$defs/ClientScriptSource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "scripts"
+        ],
+        "title": "SetScriptParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "BindingTarget": {
+            "enum": [
+              "lua",
+              "builtin",
+              "function"
+            ],
+            "type": "string"
+          },
+          "ConfigProblem": {
+            "properties": {
+              "action": {
+                "description": "The action the problem is about, as written",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "file": {
+                "description": "The file the problem is in, such as init.lua or lua/dev.lua",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The key the problem is about, a sequence with its keys joined by spaces, such as ctrl-b c",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "mode": {
+                "description": "The key mode the problem is about",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "severity": {
+                "$ref": "#/$defs/Severity"
+              }
+            },
+            "required": [
+              "severity",
+              "message"
+            ],
+            "type": "object"
+          },
+          "KeyBindingRow": {
+            "properties": {
+              "action": {
+                "description": "The action's name; client.key.forward when a Lua function takes the key, which only client.key can run",
+                "type": "string"
+              },
+              "args": {
+                "additionalProperties": true,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The key as written, in the syntax of paneflow.json shortcuts: ctrl-b>c for a sequence, resize/left for a key of the mode resize",
+                "type": "string"
+              },
+              "keys": {
+                "default": [],
+                "description": "The keys to press, in order and in their standard spelling: one for a key alone, more for a sequence",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mode": {
+                "description": "The mode the binding belongs to; it applies only while that mode is active",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/BindingTarget",
+                "description": "lua for an action of init.lua, function for a Lua function bound to the key, builtin for a name the window resolves"
+              }
+            },
+            "required": [
+              "key",
+              "keys",
+              "action",
+              "source",
+              "target"
+            ],
+            "type": "object"
+          },
+          "Severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "all_keys": {
+            "description": "Would tell the client to send every key. Never sent by this server: a script binds the keys it wants",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "bindings": {
+            "description": "What the scripts bind a Lua function to. Send these keys with client.key",
+            "items": {
+              "$ref": "#/$defs/KeyBindingRow"
+            },
+            "type": "array"
+          },
+          "diagnostics": {
+            "description": "Problems in the scripts that did not stop them from loading",
+            "items": {
+              "$ref": "#/$defs/ConfigProblem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings",
+          "diagnostics"
+        ],
+        "title": "ScriptSet",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "Give the server Lua scripts that apply to the calling client only, in every workspace it is attached to. Their shortcuts come above the configuration of the server and beneath the client's own overrides in client.keymap. They run in a process of their own, without files, programs, environment or network, within limits of time and memory, and call the API as the client that gave them. They end when the client leaves."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
+            "workspace_id": 1
+          },
+          "result": {
+            "clients": [
+              {
+                "client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f",
+                "connected_at": "2026-12-24T09:30:00Z",
+                "connection_state": "connected",
+                "info": {
+                  "kind": "app"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "fallback": null,
+      "in_capabilities": false,
+      "name": "workspace.list_clients",
+      "ordered": false,
+      "owner": "host",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "WorkspaceClientsParams",
+        "type": "object"
+      },
+      "reply": "ready",
+      "result": {
+        "$defs": {
+          "CallerIdentity": {
+            "properties": {
+              "device_id": {
+                "description": "The ID of the paired device, or the stable ID of the Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "display": {
+                "description": "A name to show a person: the account, the device or the address. Never use it to decide what a caller may do",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "gid": {
+                "description": "The Unix group ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/CallerKind"
+              },
+              "login_name": {
+                "description": "The Tailscale login name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "The name of the calling Tailscale node",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "What the server checked to identify the caller, in order, for troubleshooting",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remote_addr": {
+                "description": "The network address and port the connection came from",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sid": {
+                "description": "The Windows security identifier of the calling process's account",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "The Tailscale tags of the calling node",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "$ref": "#/$defs/Transport",
+                "description": "How the caller reached the server"
+              },
+              "uid": {
+                "description": "The Unix user ID of the calling process",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_id": {
+                "description": "The Tailscale user ID",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "CallerKind": {
+            "oneOf": [
+              {
+                "const": "process",
+                "description": "A process of this computer that the operating system identified",
+                "type": "string"
+              },
+              {
+                "const": "tailnet",
+                "description": "A device of the owner's Tailscale network",
+                "type": "string"
+              },
+              {
+                "const": "paired_device",
+                "description": "A device paired with this server",
+                "type": "string"
+              },
+              {
+                "const": "anonymous",
+                "description": "Nothing proves who the caller is",
+                "type": "string"
+              }
+            ]
+          },
+          "ClientDescription": {
+            "properties": {
+              "actions": {
+                "description": "The client.perform actions the client said it runs",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "What sort of program the client is, such as app or cli",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "platform": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ConnectionState": {
+            "enum": [
+              "connected",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "Transport": {
+            "enum": [
+              "unix",
+              "named_pipe",
+              "tcp",
+              "tailnet",
+              "pairing"
+            ],
+            "type": "string"
+          },
+          "WorkspaceClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "connected_at": {
+                "description": "When the client attached to the workspace, as an RFC 3339 time",
+                "type": "string"
+              },
+              "connection_lost_at": {
+                "description": "When the connection was lost; absent while it is connected",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "connection_state": {
+                "$ref": "#/$defs/ConnectionState"
+              },
+              "identity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CallerIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the server knows the client to be"
+              },
+              "info": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ClientDescription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the client said about itself"
+              }
+            },
+            "required": [
+              "client_id",
+              "connected_at",
+              "connection_state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "clients": {
+            "description": "The clients attached to the workspace, in the order they attached, with those attached to every workspace",
+            "items": {
+              "$ref": "#/$defs/WorkspaceClient"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "title": "WorkspaceClients",
+        "type": "object"
+      },
+      "scope": "none",
+      "scope_note": null,
+      "stream": false,
+      "summary": "List the clients attached to one workspace, in the order they attached. A client whose connection was lost stays listed for up to 60 seconds, while it may still come back."
+    },
+    {
+      "audience": "anyone",
+      "examples": [
+        {
+          "params": {
             "action": "counters",
             "client_id": "c-3"
           },
           "result": {
-            "counters": {
-              "root_renders": 12
+            "performed_by": "c-3",
+            "result": {
+              "counters": {
+                "root_renders": 12
+              }
             }
           }
         }
@@ -17170,6 +20065,17 @@
       "ordered": false,
       "owner": "host",
       "params": {
+        "$defs": {
+          "PerformOrigin": {
+            "enum": [
+              "key",
+              "palette",
+              "api",
+              "cli"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
@@ -17181,8 +20087,37 @@
             "description": "The client_id client.list names, or that a client received in its welcome",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PerformOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the request comes from, told to the client; api by default"
+          },
+          "surface_id": {
+            "description": "The surface the action is about, told to the client",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "timeout_ms": {
             "description": "How long to wait for the answer, 10000 by default and 30000 at most",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "description": "The workspace the action is about, told to the client",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -17201,7 +20136,20 @@
       "reply": "deferred",
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "AnyValue"
+        "properties": {
+          "performed_by": {
+            "description": "The client that ran the action",
+            "type": "string"
+          },
+          "result": {
+            "description": "What the client answered; absent when it answered nothing"
+          }
+        },
+        "required": [
+          "performed_by"
+        ],
+        "title": "Performed",
+        "type": "object"
       },
       "scope": "none",
       "scope_note": null,
@@ -17231,17 +20179,40 @@
       "ordered": false,
       "owner": "host",
       "params": {
+        "$defs": {
+          "ClientCallError": {
+            "properties": {
+              "code": {
+                "description": "A short name for the kind of error, such as failed, not_found or not_supported",
+                "type": "string"
+              },
+              "message": {
+                "description": "Text to show a person; the server keeps its first 4096 bytes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "error": {
-            "description": "Why the client could not run the action",
-            "type": [
-              "string",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ClientCallError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the client could not run the action or make the call"
           },
           "request_id": {
-            "description": "The request_id of the client.perform event being answered",
+            "description": "The request_id of the client.perform or client_call_requested event being answered",
             "type": "string"
           },
           "result": true
@@ -17269,7 +20240,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "Answer a client.perform event this client received."
+      "summary": "Answer a client.perform or client_call_requested event this client received."
     },
     {
       "audience": "anyone",
@@ -17760,11 +20731,48 @@
       "ordered": true,
       "owner": "host",
       "params": {
+        "$defs": {
+          "ActionServer": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Any text that is not empty, given back in client_call_requested",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the action uses in paneflow.client.server and reads in ctx.server; unique in the call and not empty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "id"
+            ],
+            "type": "object"
+          },
+          "PerformOrigin": {
+            "enum": [
+              "key",
+              "palette",
+              "api",
+              "cli"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
           "action": {
             "type": "string"
+          },
+          "args": {
+            "additionalProperties": true,
+            "description": "The action's arguments, instead of those of its shortcut",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "grant": {
             "description": "Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does",
@@ -17778,6 +20786,31 @@
               "string",
               "null"
             ]
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PerformOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What started the action, read in ctx.origin; key by default"
+          },
+          "server": {
+            "description": "The name, among servers, of the server the client shows; the action reads it in ctx.server",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "servers": {
+            "description": "The other servers this client is connected to. An action of init.lua can call one with paneflow.client.server: the server then sends this client client_call_requested",
+            "items": {
+              "$ref": "#/$defs/ActionServer"
+            },
+            "type": "array"
           },
           "surface_id": {
             "format": "uint64",
@@ -17816,6 +20849,16 @@
         "properties": {
           "handled": {
             "type": "boolean"
+          },
+          "ordered_after": {
+            "description": "The id of the request this connection ran just before this one, among the methods that run in order, such as client.key; absent when there was none",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "description": "What an action of init.lua returned; absent when it returned nothing"
           }
         },
         "required": [
@@ -23652,7 +26695,7 @@
             ]
           },
           "overrides": {
-            "description": "Layers above init.lua and paneflow.json, lowest first",
+            "description": "Layers above init.lua, paneflow.json and the scripts this client gave with client.set_script, lowest first",
             "items": {
               "$ref": "#/$defs/KeymapLayer"
             },
@@ -23996,7 +27039,7 @@
       "scope": "none",
       "scope_note": null,
       "stream": false,
-      "summary": "List the active shortcuts after applying init.lua and paneflow.json, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix."
+      "summary": "List the active shortcuts after applying init.lua, paneflow.json and the scripts this client gave with client.set_script, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix."
     },
     {
       "audience": "anyone",
@@ -24795,6 +27838,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "not_supported": {
+            "description": "Say that this client cannot show the prompt. It needs the token of the requested frame. The prompt stays open for the other clients, and ends as unsupported once none is left",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "token": {
             "description": "The requested frame's token; required for an agent's prompt and to answer a private one",
             "type": [
@@ -24818,7 +27868,8 @@
               "cancelled",
               "timeout",
               "no_client",
-              "failed"
+              "failed",
+              "unsupported"
             ],
             "type": "string"
           }
@@ -24833,7 +27884,7 @@
           },
           "reason": {
             "$ref": "#/$defs/EndReason",
-            "description": "answered or cancelled"
+            "description": "answered, cancelled, or unsupported when the client said it cannot show the prompt"
           }
         },
         "required": [

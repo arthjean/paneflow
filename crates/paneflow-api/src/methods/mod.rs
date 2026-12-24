@@ -85,6 +85,7 @@ macro_rules! method {
     };
 }
 
+pub mod clients;
 pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug;
@@ -287,6 +288,10 @@ pub fn host_declarations() -> Vec<Descriptor> {
         Descriptor::of::<host::PeerClassify>(),
         Descriptor::of::<ports::Ports>(),
         Descriptor::of::<host::ClientListing>(),
+        Descriptor::of::<clients::ClientInspect>(),
+        Descriptor::of::<clients::ClientSetLabel>(),
+        Descriptor::of::<clients::ClientSetScript>(),
+        Descriptor::of::<clients::WorkspaceListClients>(),
         Descriptor::of::<host::ClientPerform>(),
         Descriptor::of::<host::ClientReply>(),
         Descriptor::of::<host::ClientKey>(),

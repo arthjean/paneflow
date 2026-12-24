@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mlua::{Function, HookTriggers, Lua, MultiValue, Table, Value as LuaValue, VmState};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{Clock, SystemClock, Wake};
@@ -27,7 +28,7 @@ pub struct PaneContext {
     pub workspace_id: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
     pub message: String,
     pub code: i64,
@@ -65,7 +66,7 @@ pub trait EventFeed: Send {
     fn next(&mut self, timeout: Duration) -> FeedFrame;
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionIds {
     pub surface_id: Option<u64>,
     pub pane_id: Option<u64>,
@@ -88,6 +89,60 @@ pub trait Backend: Send + Sync {
     fn resolve_session(&self, session: &str) -> Option<SessionIds>;
     fn window_attached(&self, _grant: Option<&str>) -> bool {
         true
+    }
+    fn ask(&self, method: &str, params: Value, _grant: Option<&str>) -> Result<Value, CallError> {
+        self.call(method, params)
+    }
+    fn check_queue(&self, _queued: &Queued, _grant: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+    fn queue(&self, queued: Queued, grant: Option<&str>) -> Result<(), CallError> {
+        if !queued.is_plain() {
+            return Err(CallError::new(
+                "only the server's init.lua queues an action with arguments or for a named client",
+                CallError::UNAVAILABLE,
+            ));
+        }
+        self.call_granted(
+            "client.dispatch_action",
+            serde_json::json!({"name": queued.name}),
+            grant,
+        )
+        .map(drop)
+    }
+    fn call_server(
+        &self,
+        _client_id: &str,
+        _server: &str,
+        _method: &str,
+        _args: Value,
+    ) -> Result<Value, CallError> {
+        Err(CallError::new(
+            "no client reaches another server from here",
+            CallError::UNAVAILABLE,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueueTarget {
+    #[default]
+    Asker,
+    Client(String),
+    Workspace(u64),
+    Surface(u64),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub name: String,
+    pub args: Option<serde_json::Map<String, Value>>,
+    pub target: QueueTarget,
+}
+
+impl Queued {
+    pub fn is_plain(&self) -> bool {
+        self.args.is_none() && self.target == QueueTarget::Asker
     }
 }
 
@@ -147,6 +202,7 @@ pub struct Options {
     pub serving: bool,
     pub script_name: Option<String>,
     pub term_grace: Duration,
+    pub isolated: bool,
 }
 
 impl Options {
@@ -167,6 +223,7 @@ impl Options {
             serving: false,
             script_name: None,
             term_grace: crate::exec::TERM_GRACE,
+            isolated: false,
         }
     }
 }
@@ -236,6 +293,7 @@ pub(crate) struct Shared {
     pub profile: crate::profile::Profile,
     pub settings: crate::settings::Settings,
     pub hosts: crate::hosts::Hosts,
+    pub confined: Option<crate::isolated::Confined>,
 }
 
 impl Shared {
@@ -317,41 +375,48 @@ fn main_place(name: &str, source: &[u8]) -> String {
     }
 }
 
+fn overrun(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
+    if shared.interrupt.load(Ordering::Acquire) {
+        return Err(error::halt(Halt::Interrupted));
+    }
+    if let Some(halt) = shared.halt.borrow().clone() {
+        return Err(error::halt(halt));
+    }
+    if shared
+        .expires_at
+        .get()
+        .is_some_and(|at| shared.executor.now() >= at)
+    {
+        shared.halt_with(Halt::Expired);
+        return Err(error::halt(Halt::Expired));
+    }
+    crate::profile::on_instructions(lua, shared);
+    if let Some(limit) = crate::config::expired_limit(shared) {
+        return Err(crate::config::deadline_error_after(lua, limit));
+    }
+    if let Some(limit) = shared.deadline {
+        let ran = shared
+            .executor
+            .now()
+            .saturating_sub(shared.executor.slice_started());
+        if ran > limit {
+            return Err(mlua::Error::RuntimeError(format!(
+                "timeout: the Lua code ran for more than {} s without waiting",
+                crate::timers::seconds_label(limit)
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
+    if shared.confined.is_some() {
+        return crate::isolated::install_hook(lua, shared);
+    }
     let weak = Rc::downgrade(shared);
     let hook = move |lua: &Lua, _debug: &mlua::debug::Debug| -> mlua::Result<VmState> {
-        let Some(shared) = weak.upgrade() else {
-            return Ok(VmState::Continue);
-        };
-        if shared.interrupt.load(Ordering::Acquire) {
-            return Err(error::halt(Halt::Interrupted));
-        }
-        if let Some(halt) = shared.halt.borrow().clone() {
-            return Err(error::halt(halt));
-        }
-        if shared
-            .expires_at
-            .get()
-            .is_some_and(|at| shared.executor.now() >= at)
-        {
-            shared.halt_with(Halt::Expired);
-            return Err(error::halt(Halt::Expired));
-        }
-        crate::profile::on_instructions(lua, &shared);
-        if let Some(limit) = crate::config::expired_limit(&shared) {
-            return Err(crate::config::deadline_error_after(lua, limit));
-        }
-        if let Some(limit) = shared.deadline {
-            let ran = shared
-                .executor
-                .now()
-                .saturating_sub(shared.executor.slice_started());
-            if ran > limit {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "timeout: the Lua code ran for more than {} s without waiting",
-                    crate::timers::seconds_label(limit)
-                )));
-            }
+        if let Some(shared) = weak.upgrade() {
+            overrun(lua, &shared)?;
         }
         Ok(VmState::Continue)
     };
@@ -360,8 +425,12 @@ fn install_hook(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
 }
 
 impl Runtime {
-    pub fn new(backend: Arc<dyn Backend>, options: Options) -> Result<Self, String> {
-        let lua = crate::stdlib::new_state().map_err(|error| error::describe(&error))?;
+    pub fn new(backend: Arc<dyn Backend>, mut options: Options) -> Result<Self, String> {
+        if options.isolated {
+            crate::isolated::confine(&mut options);
+        }
+        let lua =
+            crate::stdlib::new_state(options.isolated).map_err(|error| error::describe(&error))?;
         let wake = Arc::new(Wake::default());
         let executor = Executor::new(options.clock.clone(), wake.clone());
         let shared = Rc::new(Shared {
@@ -400,33 +469,46 @@ impl Runtime {
             profile: crate::profile::Profile::default(),
             settings: crate::settings::Settings::default(),
             hosts: crate::hosts::Hosts::default(),
+            confined: options.isolated.then(crate::isolated::Confined::default),
         });
         lua.set_app_data(shared.clone());
         let setup = || -> mlua::Result<()> {
             if let Some(limit) = options.memory_limit {
                 lua.set_memory_limit(limit)?;
             }
-            crate::stdlib::restrict(
-                &lua,
-                options.script_dir.as_deref(),
-                options.lua_dir.as_deref(),
-            )?;
+            if options.isolated {
+                crate::isolated::restrict(&lua)?;
+            } else {
+                crate::stdlib::restrict(
+                    &lua,
+                    options.script_dir.as_deref(),
+                    options.lua_dir.as_deref(),
+                )?;
+            }
             install_hook(&lua, &shared)?;
             let paneflow = lua.create_table()?;
             let (guard, plain) = crate::guard::install(&lua)?;
+            if options.isolated {
+                crate::isolated::install_library(&lua, &plain)?;
+            }
             lua.set_named_registry_value(crate::guard::PLAIN_KEY, plain)?;
             crate::library::install(&lua)?;
             crate::json::install(&lua, &paneflow)?;
             crate::text::install(&lua, &paneflow)?;
             crate::time::install(&lua, &paneflow)?;
-            crate::fs::install(&lua, &paneflow, &guard)?;
-            crate::lock::install(&lua, &paneflow)?;
-            crate::profile::install(&lua, &paneflow)?;
-            crate::settings::install(&lua, &paneflow)?;
-            crate::hosts::install(&lua, &paneflow)?;
+            if options.isolated {
+                crate::isolated::install_refusals(&lua, &paneflow)?;
+            } else {
+                crate::fs::install(&lua, &paneflow, &guard)?;
+                crate::lock::install(&lua, &paneflow)?;
+                crate::profile::install(&lua, &paneflow)?;
+                crate::settings::install(&lua, &paneflow)?;
+                crate::hosts::install(&lua, &paneflow)?;
+                crate::exec::install(&lua, &paneflow, &guard)?;
+                install_stop(&lua, &paneflow)?;
+            }
             crate::layout::install(&lua, &paneflow)?;
             install_log(&lua, &paneflow)?;
-            install_stop(&lua, &paneflow)?;
             paneflow.set("args", crate::json::to_lua(&lua, &options.args)?)?;
             paneflow.set(
                 "ctx",
@@ -434,7 +516,6 @@ impl Runtime {
             )?;
             crate::timers::install(&lua, &paneflow, &guard)?;
             crate::events::install(&lua, &paneflow, &guard)?;
-            crate::exec::install(&lua, &paneflow, &guard)?;
             crate::api::install_call(&lua, &paneflow, &guard)?;
             crate::surface::install(&lua, &paneflow, &guard)?;
             crate::config::install(&lua, &paneflow, &guard)?;
@@ -444,7 +525,9 @@ impl Runtime {
             }
             lua.set_named_registry_value(crate::guard::REGISTRY_KEY, guard)?;
             crate::guard::plain_tree(&lua, &paneflow)?;
-            crate::fs::install_script_dir(&lua, &paneflow)?;
+            if !options.isolated {
+                crate::fs::install_script_dir(&lua, &paneflow)?;
+            }
             lua.globals().set("paneflow", paneflow)?;
             Ok(())
         };
@@ -485,7 +568,9 @@ impl Runtime {
         self.lua
             .load(source)
             .set_name(name)
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .into_function()
+            .and_then(|function| crate::isolated::shielded(&self.lua, &function))
             .map(|function| Chunk {
                 function,
                 place: main_place(name, source),

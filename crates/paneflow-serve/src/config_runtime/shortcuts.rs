@@ -97,7 +97,7 @@ struct Blocked {
 }
 
 #[derive(Default)]
-pub(super) struct Shortcuts {
+pub(crate) struct Shortcuts {
     pub revision: u64,
     pub settings: HashMap<String, String>,
     entries: Vec<Entry>,
@@ -125,6 +125,14 @@ fn row(written: &str, keys: WrittenKeys, action: &str, source: &str) -> KeyBindi
         target: BindingTarget::Builtin,
         args: None,
         function: None,
+        of_the_client: false,
+    }
+}
+
+pub(super) fn unbound(action: &str, target: BindingTarget) -> KeyBindingRow {
+    KeyBindingRow {
+        target,
+        ..row("", WrittenKeys::default(), action, "client.action")
     }
 }
 
@@ -162,7 +170,7 @@ fn check_layer(layer: &KeymapLayer, names: &mut HashSet<String>) -> Result<(), S
 }
 
 impl Shortcuts {
-    pub fn build(revision: u64, sources: &Sources<'_>) -> Self {
+    pub(super) fn build(revision: u64, sources: &Sources<'_>) -> Self {
         let mut map = Self {
             revision,
             settings: sources.settings.clone(),
@@ -175,10 +183,11 @@ impl Shortcuts {
         map
     }
 
-    pub fn for_client(
+    pub(super) fn for_client(
         revision: u64,
         sources: &Sources<'_>,
         params: &ClientKeymapParams,
+        script: Option<&Keymap>,
     ) -> Result<Self, String> {
         let mut names = HashSet::new();
         let layers = |list: &Option<Vec<KeymapLayer>>| list.clone().unwrap_or_default();
@@ -203,6 +212,9 @@ impl Shortcuts {
             None => map.lay_window_defaults(),
         }
         map.lay_configuration(sources);
+        if let Some(script) = script {
+            map.lay_lua(script, sources.actions);
+        }
         for layer in &overrides {
             map.lay(layer, sources.actions, false);
         }
@@ -239,7 +251,17 @@ impl Shortcuts {
     }
 
     fn lay_configuration(&mut self, sources: &Sources<'_>) {
-        for removal in &sources.lua.unbound {
+        self.lay_lua(sources.lua, sources.actions);
+        let mut sorted: Vec<_> = sources.settings.iter().collect();
+        sorted.sort_unstable();
+        for (key, action) in sorted {
+            let keys = WrittenKeys::parse(key);
+            self.apply(row(key, keys, action, SETTINGS_SOURCE), true);
+        }
+    }
+
+    fn lay_lua(&mut self, lua: &Keymap, actions: &[ActionSummary]) {
+        for removal in &lua.unbound {
             let written = WrittenKeys::parse(&removal.key);
             let (mode, keys) = match &removal.mode {
                 Some(mode) => (Some(mode.clone()), Vec::new()),
@@ -259,15 +281,15 @@ impl Shortcuts {
                 self.warn_of_a_vain_removal(&removal_of, &removal.source, &removal.key);
             }
         }
-        self.declared.extend(sources.lua.modes.iter().cloned());
-        for binding in &sources.lua.bindings {
-            self.apply(binding.clone(), false);
-        }
-        let mut sorted: Vec<_> = sources.settings.iter().collect();
-        sorted.sort_unstable();
-        for (key, action) in sorted {
-            let keys = WrittenKeys::parse(key);
-            self.apply(row(key, keys, action, SETTINGS_SOURCE), true);
+        self.declared.extend(lua.modes.iter().cloned());
+        for binding in &lua.bindings {
+            let mut binding = binding.clone();
+            if binding.target == BindingTarget::Builtin
+                && actions.iter().any(|action| action.name == binding.action)
+            {
+                binding.target = BindingTarget::Lua;
+            }
+            self.apply(binding, false);
         }
     }
 

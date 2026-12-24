@@ -15,6 +15,7 @@ pub mod agent_caller;
 pub mod agent_prompts;
 mod authority;
 pub mod bootstrap;
+pub mod client_scripts;
 pub mod config_runtime;
 pub mod control_follow;
 pub mod control_lane;

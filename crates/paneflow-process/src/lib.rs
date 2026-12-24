@@ -1352,6 +1352,62 @@ pub fn spawn_stdio_session(mut cmd: Command) -> Result<StdioSession, ProcError> 
         .take()
         .ok_or_else(|| supervision_error("stderr pipe unavailable after spawn"))?;
     let process = RunningProcess::new(child, cleanup)?;
+    session_of(process, stdin, stdout, stderr_pipe)
+}
+
+pub fn spawn_with_only_its_pipes(cmd: Command) -> Result<PipedSession, ProcError> {
+    #[cfg(windows)]
+    {
+        let cleanup = spawn_cleanup_worker()?;
+        count_spawn(&cmd);
+        let tree = ProcessTree {
+            job: windows_job::Job::new().map_err(ProcError::ProcessTree)?,
+        };
+        let started = without_shares::start_in(&tree.job, &cmd, true).map_err(ProcError::Spawn)?;
+        let process = RunningProcess {
+            child: Some(Process::WithoutShares(started.process)),
+            tree,
+            reader: None,
+            cleanup,
+        };
+        Ok(PipedSession {
+            stdin: started
+                .stdin
+                .ok_or_else(|| supervision_error("stdin pipe unavailable after spawn"))?,
+            stdout: started.stdout,
+            session: session_of(process, None, None, started.stderr)?,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::fd::OwnedFd;
+        let mut session = spawn_stdio_session(cmd)?;
+        let stdin = session
+            .take_stdin()
+            .ok_or_else(|| supervision_error("stdin pipe unavailable after spawn"))?;
+        let stdout = session
+            .take_stdout()
+            .ok_or_else(|| supervision_error("stdout pipe unavailable after spawn"))?;
+        Ok(PipedSession {
+            stdin: OwnedFd::from(stdin).into(),
+            stdout: OwnedFd::from(stdout).into(),
+            session,
+        })
+    }
+}
+
+pub struct PipedSession {
+    pub session: StdioSession,
+    pub stdin: io::PipeWriter,
+    pub stdout: io::PipeReader,
+}
+
+fn session_of(
+    process: RunningProcess,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    stderr_pipe: impl Read + Send + 'static,
+) -> Result<StdioSession, ProcError> {
     let stderr = StderrTail::new();
     let tail = stderr.clone();
     thread::Builder::new()
@@ -2300,6 +2356,48 @@ mod tests {
         fn drop(&mut self) {
             unsafe { windows_sys::Win32::Foundation::CloseHandle(self.handle) };
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_with_only_its_pipes_talks_and_never_holds_another_inheritable_handle() {
+        use std::io::BufRead;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+
+        let (mut kept, given) = io::pipe().unwrap();
+        assert_ne!(
+            unsafe {
+                SetHandleInformation(
+                    given.as_raw_handle(),
+                    HANDLE_FLAG_INHERIT,
+                    HANDLE_FLAG_INHERIT,
+                )
+            },
+            0
+        );
+        let mut command = Command::new("findstr.exe");
+        command.arg("h");
+        let PipedSession {
+            mut session,
+            mut stdin,
+            stdout,
+        } = spawn_with_only_its_pipes(command).unwrap();
+        drop(given);
+        let (sender, closed) = mpsc::channel();
+        thread::spawn(move || sender.send(kept.read(&mut [0]).unwrap()));
+        assert_eq!(closed.recv_timeout(Duration::from_secs(60)), Ok(0));
+        stdin.write_all(b"hello\r\n").unwrap();
+        drop(stdin);
+        let mut line = String::new();
+        std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "hello");
+        assert!(session
+            .wait_for_exit(Duration::from_secs(60))
+            .unwrap()
+            .success());
     }
 
     #[cfg(windows)]

@@ -175,6 +175,7 @@ function paneflow.log(level, message) end
 ---@class paneflow.action.ctx: paneflow.ctx
 ---@field origin "key"|"palette"|"cli"|"api"|"script"|"agent"|"timer"|"event"|string What started the run
 ---@field client_id string? The client the run belongs to, set by the server: the window that started it, or the caller that named its own id
+---@field server string? The name, for paneflow.client.server, of the server the client shows when it is not this one
 
 ---@class paneflow.action.spec
 ---@field name string Lowercase letters, digits and underscores
@@ -269,9 +270,28 @@ function paneflow.modes() end
 paneflow.client = {}
 
 ---Queue a built-in window action; inside an action it runs once run returns without error.
+---Without options the client that started the run performs it. Arguments and options are for init.lua: a client script only reaches its own client.
 ---@param name string A name from paneflow.client.list_actions
----@return boolean
-function paneflow.client.queue(name) end
+---@param args table? The named arguments of the action
+---@param options paneflow.client.queue.options?
+---@return boolean? queued
+---@return string? message
+function paneflow.client.queue(name, args, options) end
+
+---Name one client, or the window that attached last to a workspace or to the workspace of a surface.
+---@class paneflow.client.queue.options
+---@field client_id string? A client from paneflow.client.list
+---@field workspace_id integer?
+---@field surface_id integer?
+
+---@class paneflow.client.server.handle
+---@field name string
+---@field call fun(method: string, params: table?): any, string? The result, or nil and a message; it fails after 10 s without an answer
+
+---Reach another server through the client that started the action with client.action, which names its servers.
+---@param name string One of the names the client gave
+---@return paneflow.client.server.handle
+function paneflow.client.server(name) end
 
 ---@class paneflow.ui
 paneflow.ui = {}
@@ -1270,11 +1290,15 @@ function paneflow.on(event, fn) end
 ---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A client.perform names this client: run the action and answer with client.reply {request_id, result} or {request_id, error}.
----Example: `{ action = "surface_read", args = { lines = 50, surface_id = 7 }, request_id = "perform-1" }`
+---Example: `{ action = "surface_read", args = { lines = 50, surface_id = 7 }, origin = "api", request_id = "perform-1", requester = { client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", info = { kind = "app", label = "Desk" } } }`
 ---@class paneflow.sent.client.perform
 ---@field action string
 ---@field args any The arguments of client.perform, null when it had none
+---@field origin "key"|"palette"|"api"|"cli"
 ---@field request_id string Name it in client.reply
+---@field requester? table Who called client.perform
+---@field surface_id? integer
+---@field workspace_id? integer
 
 ---The payload a connected client receives; a script does not hear it. A key this client sent with client.key, client.keys or client.action runs a window action: run it.
 ---Example: `{ action = "toggle_zoom", args = nil, ["repeat"] = false, user = true, window_id = 1 }`
@@ -1284,6 +1308,75 @@ function paneflow.on(event, fn) end
 ---@field ["repeat"] boolean Whether the key was held down
 ---@field user boolean Whether the user pressed the key, not a program
 ---@field window_id? integer The window_id the client gave with the key
+
+---The payload a connected client receives; a script does not hear it. An action this client started with client.action calls another server the client is connected to. Make the call there and answer with client.reply {request_id, result} or {request_id, error}. Without an answer within 10 seconds, the call fails in the action.
+---Example: `{ args = {}, method = "workspace.list", request_id = "call-1", server = "studio" }`
+---@class paneflow.sent.client_call_requested
+---@field args any
+---@field method string
+---@field request_id string Name it in client.reply
+---@field server string The id this client gave the server in client.action
+
+---The payload a connected client receives; a script does not hear it. What client.list says about a client changed: its label, its connection or its workspaces. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ client = { client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", connected_at = "2026-12-24T09:30:00Z", connection_state = "connected", info = { kind = "app", label = "Desk" }, workspace_ids = { 1 } } }`
+---@class paneflow.sent.client_changed
+---@field client table
+
+---The payload a connected client receives; a script does not hear it. A client attached to a workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", connected_at = "2026-12-24T09:30:00Z", workspace_id = 1 }`
+---@class paneflow.sent.client_connected
+---@field client_id string
+---@field connected_at string When it attached, as an RFC 3339 time in UTC
+---@field identity? table Who the server knows the client to be
+---@field workspace_id? integer Absent when the client attached to every workspace
+
+---The payload a connected client receives; a script does not hear it. The connection of a client attached to a workspace was lost, or came back. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", connection_lost_at = "2026-12-24T09:30:00Z", connection_state = "lost", workspace_id = 1 }`
+---@class paneflow.sent.client_connection_changed
+---@field client_id string
+---@field connection_lost_at? string Absent once the client is connected again
+---@field connection_state "connected"|"lost"
+---@field identity? table Who the server knows the client to be
+---@field workspace_id? integer Absent when the client is attached to every workspace
+
+---The payload a connected client receives; a script does not hear it. A client is no longer attached to a workspace. Sent to the clients attached to the workspace with workspace.attach or workspace.attach_all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", workspace_id = 1 }`
+---@class paneflow.sent.client_disconnected
+---@field client_id string
+---@field identity? table Who the server knows the client to be
+---@field workspace_id? integer Absent when the client was attached to every workspace
+
+---The payload a connected client receives; a script does not hear it. A client connected. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ client = { client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", connected_at = "2026-12-24T09:30:00Z", connection_state = "connected", info = { kind = "app", label = "Desk" }, workspace_ids = { 1 } } }`
+---@class paneflow.sent.client_joined
+---@field client table
+
+---The payload a connected client receives; a script does not hear it. A client left, or stayed lost for 60 seconds. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f" }`
+---@class paneflow.sent.client_left
+---@field client_id string
+
+---The payload a connected client receives; a script does not hear it. A client.perform ended. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ action = "surface_read", client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", outcome = "performed", requester = { client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", info = { kind = "app", label = "Desk" } } }`
+---@class paneflow.sent.client_performed
+---@field action string
+---@field client_id string The client that was asked
+---@field error? table Why it was not performed; absent when it was
+---@field outcome "performed"|"refused"|"failed"|"timeout"
+---@field requester table
+
+---The payload a connected client receives; a script does not hear it. The scripts of a client fell too far behind to receive an event. Sent once until they catch up, to the client itself. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", event_name = "terminal.title_changed", workspace_id = 1 }`
+---@class paneflow.sent.client_script_events_dropped
+---@field client_id string
+---@field event_name string The first event its scripts missed, such as terminal.exited
+---@field workspace_id? integer The workspace of the first event its scripts missed
+
+---The payload a connected client receives; a script does not hear it. The scripts of a client ended on their own: they took too much time or memory, or stopped answering. Their shortcuts are gone: read client.keymap again, and give them back with client.set_script. Sent to the client itself. Sent to the clients attached with workspace.attach_all and event_scope all.
+---Example: `{ client_id = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", reason = "the script was stopped: it took too much memory" }`
+---@class paneflow.sent.client_script_stopped
+---@field client_id string
+---@field reason string Why, in one sentence; empty for a sandboxed program told about another client
 
 ---The payload a connected client receives; a script does not hear it. A key this client sent showed another surface: bring it into view.
 ---Example: `{ surface_id = 7, user = true, window_id = 1 }`
@@ -1441,7 +1534,7 @@ function paneflow.on(event, fn) end
 ---@class paneflow.sent.prompt.follow
 ---@field id? integer
 ---@field origin? table
----@field reason? "answered"|"cancelled"|"timeout"|"no_client"|"failed"|string
+---@field reason? "answered"|"cancelled"|"timeout"|"no_client"|"failed"|"unsupported"|string
 ---@field remaining_ms? integer Milliseconds left before the prompt ends with timeout
 ---@field requested_at_ms? integer
 ---@field spec? table
@@ -1794,14 +1887,20 @@ paneflow.agent_prompt.resolve = function(params) end
 
 ---@class paneflow.client.action.params
 ---@field action string
+---@field args? table The action's arguments, instead of those of its shortcut
 ---@field grant? string Accepted from earlier windows and ignored: the server authorizes what a Lua shortcut's run does
 ---@field key? string
+---@field origin? "key"|"palette"|"api"|"cli" What started the action, read in ctx.origin; key by default
+---@field server? string The name, among servers, of the server the client shows; the action reads it in ctx.server
+---@field servers? table[] The other servers this client is connected to. An action of init.lua can call one with paneflow.client.server: the server then sends this client client_call_requested
 ---@field surface_id? integer
 ---@field window_id? integer
 ---@field workspace_id? integer
 
 ---@class paneflow.client.action.result
 ---@field handled boolean
+---@field ordered_after? string
+---@field result? any
 
 ---Run an action from the current keymap. Window actions return to the caller as client_action events with action, args, window_id, user, which is true only when the caller has the window principal, and repeat, which is true only when client.key matched a held key's repeat. A server action that brings a terminal into view (new_tab, next_tab, previous_tab, undo_close_pane, toggle_zoom) returns a client_shown event with surface_id, window_id, and the same user flag.
 ---@param params paneflow.client.action.params
@@ -1859,6 +1958,20 @@ paneflow.client.dispatch_action = function(params) end
 ---@return integer? code
 paneflow.client.follow = function(params) end
 
+---@class paneflow.client.inspect.params
+---@field client_id string The client_id client.list names
+
+---@class paneflow.client.inspect.result
+---@field actions? table[]
+---@field client table
+
+---Read one client: what client.list says about it, and the actions it performs itself.
+---@param params paneflow.client.inspect.params
+---@return paneflow.client.inspect.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.inspect = function(params) end
+
 ---@class paneflow.client.key.params
 ---@field attachment? table
 ---@field binding? string Run the binding client.keymap lists under this key, instead of matching the key itself. For a client that resolved a mode, a sequence or a keyboard layout
@@ -1887,7 +2000,7 @@ paneflow.client.key = function(params) end
 ---@class paneflow.client.keymap.params
 ---@field actions? table[] The actions the client performs itself. With them, a binding of any layer to an action nobody has is reported in diagnostics
 ---@field defaults? table[] The client's own default layers, lowest first, instead of the defaults of the Paneflow window. They sit beneath init.lua
----@field overrides? table[] Layers above init.lua and paneflow.json, lowest first
+---@field overrides? table[] Layers above init.lua, paneflow.json and the scripts this client gave with client.set_script, lowest first
 ---@field server_actions? "all"|"configured"|"none" Which actions the answer lists: all by default, configured for those of init.lua, or none
 
 ---@class paneflow.client.keymap.result
@@ -1898,7 +2011,7 @@ paneflow.client.key = function(params) end
 ---@field modes table[]
 ---@field revision integer
 
----List the active shortcuts after applying init.lua and paneflow.json, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.
+---List the active shortcuts after applying init.lua, paneflow.json and the scripts this client gave with client.set_script, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.
 ---@param params paneflow.client.keymap.params?
 ---@return paneflow.client.keymap.result? result
 ---@return string? message
@@ -1927,7 +2040,8 @@ paneflow.client.keys = function(params) end
 
 ---@class paneflow.client.list.params
 ---@field kinds? string[] List only the clients of these kinds, such as app; a client whose hello named no kind matches none
----@field performs? string List only the clients whose hello named this client.perform action, such as counters
+---@field performs? string List only the clients whose hello named this client.perform action, such as counters, and whose connection is not lost
+---@field workspace_id? integer List only the clients attached to this workspace
 
 ---@class paneflow.client.list.result
 ---@field clients table[]
@@ -1955,9 +2069,14 @@ paneflow.client.list_actions = function(params) end
 ---@field action string The client action to run: counters, list_actions, surface_read or dispatch_action, plus scroll_replay in a debug build, each authorized as the method it stands for
 ---@field args? any
 ---@field client_id string The client_id client.list names, or that a client received in its welcome
+---@field origin? "key"|"palette"|"api"|"cli" What the request comes from, told to the client; api by default
+---@field surface_id? integer The surface the action is about, told to the client
 ---@field timeout_ms? integer How long to wait for the answer, 10000 by default and 30000 at most
+---@field workspace_id? integer The workspace the action is about, told to the client
 
 ---@class paneflow.client.perform.result
+---@field performed_by string
+---@field result? any
 
 ---Ask a connected client to run one of its own actions and return its answer.
 ---@param params paneflow.client.perform.params
@@ -1967,19 +2086,47 @@ paneflow.client.list_actions = function(params) end
 paneflow.client.perform = function(params) end
 
 ---@class paneflow.client.reply.params
----@field error? string Why the client could not run the action
----@field request_id string The request_id of the client.perform event being answered
+---@field error? table Why the client could not run the action or make the call
+---@field request_id string The request_id of the client.perform or client_call_requested event being answered
 ---@field result? any
 
 ---@class paneflow.client.reply.result
 ---@field delivered boolean
 
----Answer a client.perform event this client received.
+---Answer a client.perform or client_call_requested event this client received.
 ---@param params paneflow.client.reply.params
 ---@return paneflow.client.reply.result? result
 ---@return string? message
 ---@return integer? code
 paneflow.client.reply = function(params) end
+
+---@class paneflow.client.set_label.params
+---@field label string A short name for a person to tell the clients apart, at most 64 bytes without control characters. Spaces around it are removed, and an empty label removes it
+
+---@class paneflow.client.set_label.result
+---@field label? string
+
+---Name the calling client. The label shows in client.list and client.inspect until the client leaves.
+---@param params paneflow.client.set_label.params
+---@return paneflow.client.set_label.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.set_label = function(params) end
+
+---@class paneflow.client.set_script.params
+---@field scripts table[] The scripts to load, in order, in one Lua state: at most 16, of 512 KiB together. They replace the scripts given before, and an empty list removes them
+
+---@class paneflow.client.set_script.result
+---@field all_keys? boolean
+---@field bindings table[]
+---@field diagnostics table[]
+
+---Give the server Lua scripts that apply to the calling client only, in every workspace it is attached to. Their shortcuts come above the configuration of the server and beneath the client's own overrides in client.keymap. They run in a process of their own, without files, programs, environment or network, within limits of time and memory, and call the API as the client that gave them. They end when the client leaves.
+---@param params paneflow.client.set_script.params
+---@return paneflow.client.set_script.result? result
+---@return string? message
+---@return integer? code
+paneflow.client.set_script = function(params) end
 
 ---@class paneflow.client.unfollow.params
 ---@field method string The stream client.follow named
@@ -2377,11 +2524,12 @@ paneflow.prompt.follow = function(params) end
 ---@field answer? string|string[]|table The text, the id, the list of ids or {text}, as the prompt's kind takes
 ---@field cancel? boolean Dismiss the prompt; the asker receives cancelled
 ---@field id integer
+---@field not_supported? boolean Say that this client cannot show the prompt. It needs the token of the requested frame. The prompt stays open for the other clients, and ends as unsupported once none is left
 ---@field token? string The requested frame's token; required for an agent's prompt and to answer a private one
 
 ---@class paneflow.prompt.reply.result
 ---@field id integer
----@field reason "answered"|"cancelled"|"timeout"|"no_client"|"failed"
+---@field reason "answered"|"cancelled"|"timeout"|"no_client"|"failed"|"unsupported"
 
 ---Answer or cancel a pending prompt. The first reply wins and every follower receives ended; a later one is refused with -32060 and data {reason: not_pending}. An agent's prompt takes a reply only with its token, from outside every pane.
 ---@param params paneflow.prompt.reply.params
@@ -3466,6 +3614,19 @@ paneflow.workspace.detach = function(params) end
 ---@return string? message
 ---@return integer? code
 paneflow.workspace.list = function(params) end
+
+---@class paneflow.workspace.list_clients.params
+---@field workspace_id integer
+
+---@class paneflow.workspace.list_clients.result
+---@field clients table[]
+
+---List the clients attached to one workspace, in the order they attached. A client whose connection was lost stays listed for up to 60 seconds, while it may still come back.
+---@param params paneflow.workspace.list_clients.params
+---@return paneflow.workspace.list_clients.result? result
+---@return string? message
+---@return integer? code
+paneflow.workspace.list_clients = function(params) end
 
 ---@class paneflow.workspace.list_surfaces.params
 ---@field workspace_id integer The workspace's stable id, as workspace.list gives it

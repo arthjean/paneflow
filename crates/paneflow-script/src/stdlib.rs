@@ -13,8 +13,13 @@ pub fn libraries() -> StdLib {
         | StdLib::PACKAGE
 }
 
-pub fn new_state() -> mlua::Result<Lua> {
-    Lua::new_with(libraries(), LuaOptions::new())
+pub fn new_state(isolated: bool) -> mlua::Result<Lua> {
+    let libraries = if isolated {
+        crate::isolated::libraries()
+    } else {
+        libraries()
+    };
+    Lua::new_with(libraries, LuaOptions::new())
 }
 
 fn refusal(lua: &Lua, name: &'static str) -> mlua::Result<mlua::Function> {

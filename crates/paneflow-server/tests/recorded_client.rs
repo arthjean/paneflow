@@ -845,6 +845,15 @@ fn the_recorded_revision_2_client_gets_every_answer_and_event_in_the_shape_it_kn
 const EVENTS_OF_A_LOST_STREAM: &[&str] =
     &["agent.follow/end", "events.follow/end", "prompt.follow/end"];
 
+const EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT: &[&str] = &[
+    "client_call_requested",
+    "client_connection_changed",
+    "client_disconnected",
+    "client_left",
+    "client_script_events_dropped",
+    "client_script_stopped",
+];
+
 const EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP: &[&str] = &[
     "events.follow/surface.emitted",
     "events.follow/surface_types_changed",
@@ -1012,6 +1021,7 @@ fn every_event_a_client_receives_is_in_api_help_and_matches_its_schema() {
     let expected = [
         EVENTS_OF_A_LOST_STREAM,
         EVENTS_OF_A_TYPE_THE_SERVER_DOES_NOT_SHIP,
+        EVENTS_THAT_NEED_ANOTHER_CLIENT_OR_A_SCRIPT,
     ];
     assert_eq!(silent, expected.concat().into_iter().collect());
 }

@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use paneflow_api::methods::host::PERFORM_ACTIONS;
+use paneflow_api::methods::host::{ClientCallError, PERFORM_ACTIONS};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::{HostClient, HostClientError};
 use paneflow_wire::link::{Link, LinkError, LinkEvent, LinkHello};
@@ -208,7 +208,7 @@ pub(crate) fn listen(
     }
 }
 
-fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame) {
+pub(crate) fn forward(endpoint: &Path, method: Option<&str>, frame: StreamFrame) {
     let mut reached = std::collections::HashSet::new();
     SUBSCRIBERS
         .lock()
@@ -374,7 +374,10 @@ fn answer_event_at(endpoint: &Path, link: &Link, event: LinkEvent) {
         .spawn(move || {
             let reply = match perform(&payload) {
                 Ok(result) => json!({"request_id": payload["request_id"], "result": result}),
-                Err(reason) => json!({"request_id": payload["request_id"], "error": reason}),
+                Err(reason) => json!({
+                    "request_id": payload["request_id"],
+                    "error": ClientCallError::failed(&reason),
+                }),
             };
             if let Err(error) = link.call(REPLY_METHOD, reply, REPLY_DEADLINE) {
                 log::warn!("client.reply for {} failed: {error}", payload["action"]);
@@ -729,7 +732,7 @@ mod tests {
 
         let listed = performed_by_another_client(cx, &server.endpoint, &client_id, "list_actions")
             .expect("list_actions answers through client.reply");
-        let names: Vec<&str> = listed["actions"]
+        let names: Vec<&str> = listed["result"]["actions"]
             .as_array()
             .expect("an action list")
             .iter()
@@ -902,6 +905,8 @@ mod tests {
             json!({"client_id": app.client_id(), "action": "counters"}),
             WAIT,
         );
+        assert_eq!(performed["performed_by"], app.client_id());
+        let performed = &performed["result"];
         let local = crate::work_counters::counters();
         let names = |value: &Value| {
             let mut names: Vec<String> = value
@@ -912,7 +917,7 @@ mod tests {
             names
         };
         assert!(!names(&local).is_empty());
-        assert_eq!(names(&performed), names(&local), "{performed}");
+        assert_eq!(names(performed), names(&local), "{performed}");
         assert_eq!(
             performed["process_identity"]["pid"],
             local["process_identity"]["pid"]

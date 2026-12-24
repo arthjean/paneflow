@@ -10,9 +10,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::config::{
-    ActionList, ActionSummary, ClientBinding, ClientKeymap, ClientKeymapParams, ConfigProblem,
-    ConfigReloaded, ConfigStatus, InvokeParams, Invoked, KeyBindingRow, Keymap, KeymapConfig,
-    Severity,
+    ActionList, ActionSummary, BindingTarget, ClientBinding, ClientKeymap, ClientKeymapParams,
+    ConfigProblem, ConfigReloaded, ConfigStatus, InvokeParams, Invoked, KeyBindingRow, Keymap,
+    KeymapConfig, Severity,
 };
 use paneflow_api::methods::events::{EventData, EventIds, KeymapChange};
 use paneflow_script::config::KeyPress;
@@ -24,9 +24,12 @@ use paneflow_script::{
 };
 use serde_json::{Value, json};
 
+use crate::client_scripts::{ClientScripts, Script};
+use crate::layout_authority::ConnectionId;
 use crate::registry::ServeError;
 use crate::server::Worker;
-use shortcuts::{Shortcuts, Sources, listed_actions};
+pub(crate) use shortcuts::Shortcuts;
+use shortcuts::{Sources, listed_actions};
 
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub const ERR_ACTION_FAILED: i64 = -32050;
@@ -95,14 +98,6 @@ impl Active {
             }),
         );
     }
-
-    fn sources(&self) -> Sources<'_> {
-        Sources {
-            lua: &self.keymap,
-            actions: &self.actions,
-            settings: &self.shortcuts.settings,
-        }
-    }
 }
 
 pub struct ConfigRuntime {
@@ -115,6 +110,18 @@ pub struct ConfigRuntime {
     signals: Mutex<Option<std::sync::mpsc::Sender<Signal>>>,
     reload_settle: Duration,
     memory_limit: usize,
+    pub scripts: ClientScripts,
+    laid_out: Mutex<LaidOut>,
+}
+
+type LaidOut = HashMap<ConnectionId, ((u64, u64, u64), Arc<Shortcuts>)>;
+
+struct Laid {
+    shortcuts: Shortcuts,
+    actions: Vec<ActionSummary>,
+    config: (String, bool),
+    reads: u64,
+    hash: String,
 }
 
 enum Started {
@@ -218,6 +225,8 @@ impl ConfigRuntime {
             signals: Mutex::new(None),
             reload_settle,
             memory_limit,
+            scripts: ClientScripts::default(),
+            laid_out: Mutex::default(),
         }
     }
 
@@ -249,43 +258,142 @@ impl ConfigRuntime {
         }
     }
 
+    fn laid(&self, params: &ClientKeymapParams, script: Option<&Script>) -> Result<Laid, String> {
+        let active = self.lock();
+        let revision = active.shortcuts.revision;
+        let (lua, actions) = (active.keymap.clone(), active.actions.clone());
+        let settings = active.shortcuts.settings.clone();
+        let config = (active.status.path.clone(), active.status.found);
+        let (reads, hash) = (active.reads, active.hash.clone());
+        drop(active);
+        let sources = Sources {
+            lua: &lua,
+            actions: &actions,
+            settings: &settings,
+        };
+        let shortcuts = Shortcuts::for_client(
+            revision,
+            &sources,
+            params,
+            script.map(|script| &script.keymap),
+        )?;
+        Ok(Laid {
+            shortcuts,
+            actions,
+            config,
+            reads,
+            hash,
+        })
+    }
+
     pub fn client_keymap(
         &self,
         worker: &Worker,
         params: &ClientKeymapParams,
+        connection: ConnectionId,
     ) -> Result<ClientKeymap, ServeError> {
-        let active = self.lock();
+        let script = self.scripts.of(connection);
         let asks_for_its_own =
             params.actions.is_some() || params.defaults.is_some() || params.overrides.is_some();
-        let listed = if asks_for_its_own {
-            let revision = active.shortcuts.revision;
-            Shortcuts::for_client(revision, &active.sources(), params)
-                .map_err(ServeError::invalid_params)?
-                .list()
+        let laid = if asks_for_its_own || script.is_some() {
+            let laid = self
+                .laid(params, script.as_deref())
+                .map_err(ServeError::invalid_params)?;
+            self.scripts.keep_layers(worker, connection, params);
+            laid
         } else {
-            active.shortcuts.list()
+            let active = self.lock();
+            let listed = active.shortcuts.list();
+            return Ok(ClientKeymap {
+                actions: listed_actions(&active.actions, params.server_actions.unwrap_or_default()),
+                config: Some(KeymapConfig {
+                    path: active.status.path.clone(),
+                    exists: active.status.found,
+                    generation: active.reads,
+                    instance_id: worker.events.epoch().to_owned(),
+                    hash: active.hash.clone(),
+                }),
+                ..listed
+            });
         };
+        let (path, exists) = laid.config;
         Ok(ClientKeymap {
-            actions: listed_actions(&active.actions, params.server_actions.unwrap_or_default()),
+            actions: listed_actions(&laid.actions, params.server_actions.unwrap_or_default()),
             config: Some(KeymapConfig {
-                path: active.status.path.clone(),
-                exists: active.status.found,
-                generation: active.reads,
+                path,
+                exists,
+                generation: laid.reads,
                 instance_id: worker.events.epoch().to_owned(),
-                hash: active.hash.clone(),
+                hash: laid.hash,
             }),
-            ..listed
+            ..laid.shortcuts.list()
         })
+    }
+
+    pub(crate) fn shortcuts_with(
+        &self,
+        script: &Script,
+        connection: ConnectionId,
+    ) -> Arc<Shortcuts> {
+        let (layers_serial, layers) = self.scripts.layers_of(connection).unwrap_or_default();
+        let key = (
+            self.lock().shortcuts.revision,
+            script.serial(),
+            layers_serial,
+        );
+        if let Some((laid_for, laid)) = self.lock_laid().get(&connection)
+            && *laid_for == key
+        {
+            return Arc::clone(laid);
+        }
+        let laid = self
+            .laid(&layers, Some(script))
+            .map(|laid| Arc::new(laid.shortcuts))
+            .unwrap_or_default();
+        let key = (laid.revision, key.1, key.2);
+        let mut kept = self.lock_laid();
+        kept.retain(|connection, _| self.scripts.of(*connection).is_some());
+        kept.insert(connection, (key, Arc::clone(&laid)));
+        laid
+    }
+
+    fn lock_laid(&self) -> MutexGuard<'_, LaidOut> {
+        self.laid_out.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn any_action(&self, name: &str) -> Option<(u64, KeyBindingRow)> {
+        let active = self.lock();
+        let target = if active.actions.iter().any(|action| action.name == name) {
+            BindingTarget::Lua
+        } else if paneflow_api::default_bindings::context_for(name).is_some() {
+            BindingTarget::Builtin
+        } else {
+            return None;
+        };
+        Some((active.shortcuts.revision, shortcuts::unbound(name, target)))
     }
 
     pub fn window_shortcuts(&self) -> ClientKeymap {
         self.lock().shortcuts.list()
     }
 
-    pub fn action_binding(&self, name: &str, key: Option<&str>) -> Option<(u64, KeyBindingRow)> {
-        let active = self.lock();
-        let binding = active.shortcuts.named(name, key)?;
-        Some((active.shortcuts.revision, binding))
+    pub(crate) fn action_binding(
+        &self,
+        name: &str,
+        key: Option<&str>,
+        scripted: Option<&Shortcuts>,
+    ) -> Option<(u64, KeyBindingRow)> {
+        let bound = match scripted {
+            Some(shortcuts) => shortcuts
+                .named(name, key)
+                .map(|row| (shortcuts.revision, row)),
+            None => {
+                let active = self.lock();
+                let row = active.shortcuts.named(name, key);
+                row.map(|row| (active.shortcuts.revision, row))
+            }
+        };
+        bound.or_else(|| key.is_none().then(|| self.any_action(name)).flatten())
     }
 
     pub fn key_bindings(
@@ -807,6 +915,7 @@ impl ConfigRuntime {
 
     pub fn stop(&self, within: Duration) {
         self.stopping.store(true, Ordering::Release);
+        self.scripts.end_all();
         self.signal(Signal::Stop);
         self.signals
             .lock()
@@ -869,7 +978,7 @@ pub fn runtime_stopped() -> ServeError {
     }
 }
 
-fn action_error(failure: ActionFailure) -> ServeError {
+pub(crate) fn action_error(failure: ActionFailure) -> ServeError {
     ServeError {
         code: if failure.timeout {
             ERR_ACTION_TIMEOUT

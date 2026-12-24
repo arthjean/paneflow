@@ -7,8 +7,10 @@ use paneflow_api::methods::layout::ERR_LAYOUT_REFUSED;
 use paneflow_api::principal::ERR_PRINCIPAL_REFUSED;
 use paneflow_api::{Decision, Descriptor, Principal, Refusal};
 use paneflow_host::host::InheritedSandbox;
+use paneflow_wire::OrderHold;
 use serde_json::Value;
 
+use crate::layout_authority::ConnectionId;
 use crate::protocol::ERR_INVALID_PARAMS;
 use crate::registry::ServeError;
 use crate::server::Worker;
@@ -172,9 +174,16 @@ impl Acting {
     }
 }
 
+#[derive(Debug)]
+struct ActingRun {
+    acting: Acting,
+    asker: Option<ConnectionId>,
+    order: Option<OrderHold>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ActingRuns {
-    runs: Mutex<HashMap<String, Acting>>,
+    runs: Mutex<HashMap<String, ActingRun>>,
 }
 
 fn fresh_token() -> String {
@@ -182,16 +191,25 @@ fn fresh_token() -> String {
 }
 
 impl ActingRuns {
-    pub(crate) fn start(&self, principal: Principal, context: &mut InvokeContext) -> String {
+    pub(crate) fn start(
+        &self,
+        principal: Principal,
+        asker: Option<ConnectionId>,
+        context: &mut InvokeContext,
+    ) -> String {
         let token = fresh_token();
         self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
                 token.clone(),
-                Acting {
-                    principal,
-                    client: context.client_id.clone(),
+                ActingRun {
+                    acting: Acting {
+                        principal,
+                        client: context.client_id.clone(),
+                    },
+                    asker,
+                    order: OrderHold::current(),
                 },
             );
         context.grant = Some(format!("{ACTING_PREFIX}{token}"));
@@ -205,6 +223,29 @@ impl ActingRuns {
             .remove(token);
     }
 
+    fn read<T>(
+        &self,
+        grant: Option<&str>,
+        read: impl FnOnce(&ActingRun) -> Option<T>,
+    ) -> Option<T> {
+        let token = grant?.strip_prefix(ACTING_PREFIX)?;
+        self.runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(token)
+            .and_then(read)
+    }
+
+    pub(crate) fn release_order(&self, grant: Option<&str>) {
+        if let Some(order) = self.read(grant, |run| run.order.clone()) {
+            order.release();
+        }
+    }
+
+    pub(crate) fn asker_of(&self, grant: Option<&str>) -> Option<ConnectionId> {
+        self.read(grant, |run| run.asker)
+    }
+
     pub(crate) fn resolve(&self, grant: Option<&str>) -> Acting {
         let Some(token) = grant.and_then(|grant| grant.strip_prefix(ACTING_PREFIX)) else {
             return Acting::alone(Principal::Worker);
@@ -213,7 +254,7 @@ impl ActingRuns {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(token)
-            .cloned()
+            .map(|run| run.acting.clone())
             .unwrap_or_else(|| {
                 Acting::alone(Principal::Unverified {
                     reason: "the action that started this call has ended".into(),
@@ -241,7 +282,7 @@ mod tests {
             client_id: Some("app-3".into()),
             ..InvokeContext::default()
         };
-        let run = runs.start(pane(), &mut ctx);
+        let run = runs.start(pane(), None, &mut ctx);
         let grant = ctx.grant.clone().expect("the run carries a token");
         assert_ne!(grant, "acting:forged", "the worker replaces a sent grant");
         assert_eq!(

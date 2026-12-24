@@ -2148,10 +2148,7 @@ fn a_window_action_whose_event_is_too_large_fails_and_its_sender_never_hears_it(
     );
     assert_eq!(refused.code, "too_large", "{refused:?}");
     let action = json!({"action":"font_size_increase"});
-    assert_eq!(
-        call(&link, "client.action", action),
-        json!({"handled":true})
-    );
+    assert_eq!(call(&link, "client.action", action)["handled"], true);
     let heard = next_event(&events, |kind, _| kind == "client_action");
     assert_eq!(heard["action"], "font_size_increase", "{heard}");
     link.close();
@@ -2172,7 +2169,6 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
     let (other, second) = open_link(&server, "app");
     let workspace = create_workspace(&link, "keys", Some(format!("{} idle", fixture())));
     let surface = first_surface(&view(&other, workspace));
-    let handled = json!({"handled":true});
     let mut stale = builtin_key(workspace, surface, "x");
     stale["attachment"] = json!({"session":"stale","generation":1});
     assert_eq!(refusal(&link, "client.key", stale).code, "not_found");
@@ -2185,7 +2181,7 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
         json!({"action":"open_settings","args":{"section":"general"},"user":true,"repeat":false})
     );
     let named = json!({"action":"font_size_increase","key":"y","window_id":10});
-    assert_eq!(call(&other, "client.action", named), handled);
+    assert_eq!(call(&other, "client.action", named)["handled"], true);
     assert_eq!(
         next_event(&second, |kind, _| kind == "client_action"),
         json!({"action":"font_size_increase","args":null,"user":true,"repeat":false,"window_id":10})
@@ -2202,8 +2198,8 @@ fn client_actions_return_once_to_the_sender_and_reject_stale_shortcuts() {
                 client,
                 "client.action",
                 json!({"action":"open_settings","window_id":42})
-            ),
-            handled
+            )["handled"],
+            true
         );
         assert_eq!(
             next_event(rx, |kind, _| kind == "client_action")["window_id"],

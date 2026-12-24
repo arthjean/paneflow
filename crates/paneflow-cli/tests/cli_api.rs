@@ -360,3 +360,84 @@ fn the_tmux_shim_is_answered_by_the_server() {
     );
     server.stop();
 }
+
+#[test]
+fn the_client_commands_name_a_client_by_its_label_or_by_the_environment() {
+    use paneflow_api::history::{API_MIN_REVISION, API_REVISION};
+    use paneflow_wire::client::{Control, Opened, hello};
+    let home = tempfile::tempdir().unwrap();
+    let server = InProcessServer::start(home.path());
+    let window = |label: &str| {
+        let mut greeting = hello(API_REVISION, API_MIN_REVISION, None);
+        greeting["client"]["kind"] = json!("app");
+        let opened = Control::open(&server.endpoint(), &greeting, Duration::from_secs(30)).unwrap();
+        let Opened::Welcome(mut window) = opened else {
+            panic!("the window is not welcome")
+        };
+        window
+            .call("client.set_label", json!({"label": label}))
+            .unwrap();
+        window
+    };
+    let (mut desk, laptop) = (window("desk"), window("laptop"));
+    let desk_id = desk.client_id().to_string();
+    let run = |args: &[&str], named: Option<&str>| {
+        let mut command = Command::new(crate::paneflow_executable());
+        command
+            .args(args)
+            .env(paneflow_home::HOME_ENV, home.path())
+            .env_remove("PANEFLOW_SOCKET_PATH")
+            .env_remove("PANEFLOW_CLIENT");
+        for key in paneflow_host::env::PANE_CONTEXT_ENV {
+            command.env_remove(key);
+        }
+        if let Some(named) = named {
+            command.env("PANEFLOW_CLIENT", named);
+        }
+        command.output().unwrap()
+    };
+    let listed = stdout(&run(&["client", "list"], None));
+    assert!(
+        listed.contains("desk") && listed.contains("laptop"),
+        "{listed}"
+    );
+    let unnamed = run(&["client", "inspect"], None);
+    assert!(!unnamed.status.success());
+    assert!(
+        stderr(&unnamed).contains("name one with --client"),
+        "{}",
+        stderr(&unnamed)
+    );
+    let inspected = run(&["client", "inspect"], Some("laptop"));
+    let inspected: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(inspected["client"]["client_id"], laptop.client_id());
+    let performed = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            run(
+                &["client", "perform", "counters", "--client", "desk"],
+                Some("laptop"),
+            )
+        });
+        let request = loop {
+            let event = desk.event().unwrap();
+            if event["payload"]["type"] == paneflow_api::methods::events::CLIENT_PERFORM {
+                break event["payload"].clone();
+            }
+        };
+        let request = request.get("payload").unwrap_or(&request);
+        assert_eq!(request["action"], "counters", "{request}");
+        assert_eq!(request["origin"], "cli", "{request}");
+        desk.call(
+            "client.reply",
+            json!({"request_id": request["request_id"], "result": {"zoomed": true}}),
+        )
+        .unwrap();
+        running.join().unwrap()
+    });
+    let answer: Value = serde_json::from_slice(&performed.stdout).unwrap();
+    assert_eq!(
+        answer,
+        json!({"result": {"zoomed": true}, "performed_by": desk_id})
+    );
+    server.stop();
+}

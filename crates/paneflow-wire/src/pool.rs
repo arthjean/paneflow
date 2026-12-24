@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
@@ -121,6 +123,43 @@ impl Lane {
     }
 }
 
+struct Hold {
+    pool: Weak<Pool>,
+    owner: u64,
+    released: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct OrderHold(Arc<Hold>);
+
+thread_local! {
+    static HOLD: RefCell<Option<OrderHold>> = const { RefCell::new(None) };
+}
+
+impl OrderHold {
+    pub fn current() -> Option<Self> {
+        HOLD.with_borrow(Clone::clone)
+    }
+
+    pub fn release(&self) {
+        if self.0.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(pool) = self.0.pool.upgrade() {
+            let mut state = pool.lock();
+            state.lanes[Kind::Ordered as usize].finished(self.0.owner);
+            state.start(Kind::Ordered);
+            pool.staff(state);
+        }
+    }
+}
+
+impl std::fmt::Debug for OrderHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("OrderHold").finish_non_exhaustive()
+    }
+}
+
 struct Started {
     kind: Kind,
     owner: u64,
@@ -215,10 +254,22 @@ impl Pool {
         self.queued.notify_all();
     }
 
-    fn run(&self, started: Started) {
+    fn run(self: &Arc<Self>, started: Started) {
         let Started { kind, owner, job } = started;
+        let hold = (kind == Kind::Ordered).then(|| {
+            OrderHold(Arc::new(Hold {
+                pool: Arc::downgrade(self),
+                owner,
+                released: AtomicBool::new(false),
+            }))
+        });
+        HOLD.set(hold.clone());
         if catch_unwind(AssertUnwindSafe(job)).is_err() {
             log::warn!("paneflow-wire: a pool job panicked");
+        }
+        HOLD.set(None);
+        if hold.is_some_and(|hold| hold.0.released.swap(true, Ordering::AcqRel)) {
+            return;
         }
         let mut state = self.lock();
         state.lanes[kind as usize].finished(owner);

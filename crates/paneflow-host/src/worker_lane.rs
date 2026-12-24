@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use paneflow_api::Principal;
 use paneflow_api::client_key::ClientKey;
 use paneflow_api::history::Layouts;
+use paneflow_api::methods::clients::{ClientScriptSource, ScriptSet};
 use paneflow_api::methods::surface::SurfaceEvent;
 use paneflow_api::methods::surface_type::SurfaceTypeList;
 use paneflow_peer::PeerIdentity;
@@ -70,6 +71,7 @@ pub type FrameSink = Box<dyn FnMut(Frame) -> bool + Send>;
 pub enum BindingOutcome {
     Unbound,
     Handled,
+    Returned(Value),
     Session(&'static str),
     Client {
         action: String,
@@ -92,6 +94,10 @@ pub enum BindingRequest<'a> {
     Key(KeyRequest),
     Action(&'a paneflow_api::methods::host::ClientActionParams),
 }
+
+pub type Voice = std::sync::Arc<dyn Fn(&str, Value) -> Result<Value, LaneError> + Send + Sync>;
+
+pub type ScriptStopped = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct SurfaceStream {
     pub reference: String,
@@ -184,6 +190,16 @@ pub trait WorkerLane: Send + Sync {
         method: &str,
         params: Value,
     ) -> Result<Value, LaneError>;
+
+    fn set_script(
+        &self,
+        caller: &LaneCaller<'_>,
+        scripts: Vec<ClientScriptSource>,
+        voice: Voice,
+        stopped: ScriptStopped,
+    ) -> Result<ScriptSet, LaneError>;
+
+    fn script_event(&self, client_id: &str, frame: &Value) -> Option<String>;
 
     fn client_interrupted(&self, client_id: &str);
 

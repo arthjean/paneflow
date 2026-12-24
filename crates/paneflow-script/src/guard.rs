@@ -7,7 +7,9 @@ const GUARD_SOURCE: &str = r#"
 local clean, check_deadline = ...
 if check_deadline then
   local set, rawget, type, error = setmetatable, rawget, type, error
-  getmetatable(io.stdout).__metatable = false
+  if io then
+    getmetatable(io.stdout).__metatable = false
+  end
   setmetatable = function(value, ...)
     local meta = ...
     if type(meta) == "table" and rawget(meta, "__gc") ~= nil then
@@ -126,6 +128,9 @@ pub fn install(lua: &Lua) -> mlua::Result<(Function, Function)> {
     let check_deadline = if crate::runtime::shared(lua)?.serving {
         Some(lua.create_function(|lua, ()| {
             let shared = crate::runtime::shared(lua)?;
+            if shared.confined.is_some() {
+                return crate::isolated::within_limits(lua);
+            }
             if let Some(limit) = crate::config::expired_limit(&shared) {
                 return Err(crate::config::deadline_error_after(lua, limit));
             }

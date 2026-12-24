@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,7 +28,9 @@ struct Open {
     requested_by: Principal,
     asker: PromptAsker,
     only: Option<ConnectionId>,
+    asked_by: Option<ConnectionId>,
     tokens: BTreeMap<u64, String>,
+    unable: BTreeSet<u64>,
     requested_at_ms: u64,
     expires_at_ms: u64,
     waiting: usize,
@@ -66,6 +68,11 @@ fn may_wait(caller: &Principal, requested_by: &Principal) -> bool {
         }
         _ => caller.is_outside_every_pane(),
     }
+}
+
+pub struct Asking<'a> {
+    pub connection: ConnectionId,
+    pub is_here: Box<dyn Fn() -> bool + 'a>,
 }
 
 pub struct Caller<'a> {
@@ -237,7 +244,9 @@ impl BrokerState {
             requested_by: requested_by.principal.clone(),
             asker,
             only,
+            asked_by: None,
             tokens,
+            unable: BTreeSet::new(),
             requested_at_ms: now_ms,
             waiting: 0,
             idle_since_ms: now_ms,
@@ -251,6 +260,12 @@ impl BrokerState {
         }
         self.open.insert(id, open);
         Ok(PromptOutcome::ended(PromptStatus::Pending, Some(id)))
+    }
+
+    fn belongs_to(&mut self, id: u64, connection: ConnectionId) {
+        if let Some(open) = self.open.get_mut(&id) {
+            open.asked_by = Some(connection);
+        }
     }
 
     pub fn lookup(&mut self, id: u64) -> Lookup {
@@ -284,6 +299,7 @@ impl BrokerState {
         for follower in open
             .tokens
             .keys()
+            .chain(&open.unable)
             .filter_map(|follower| self.followers.get(follower))
         {
             let _ = follower.frames.send(frame.clone());
@@ -308,6 +324,9 @@ impl BrokerState {
         caller: &Caller<'_>,
         now_ms: u64,
     ) -> Result<Replied, ReplyError> {
+        if params.not_supported == Some(true) {
+            return self.cannot_show(&params, caller, now_ms);
+        }
         let cancel = params.cancel.unwrap_or(false);
         let answer = match (params.answer, cancel) {
             (Some(_), true) => {
@@ -362,6 +381,46 @@ impl BrokerState {
         Ok(Replied {
             id: params.id,
             reason,
+        })
+    }
+
+    fn cannot_show(
+        &mut self,
+        params: &ReplyParams,
+        caller: &Caller<'_>,
+        now_ms: u64,
+    ) -> Result<Replied, ReplyError> {
+        if params.answer.is_some() || params.cancel == Some(true) {
+            return Err(ReplyError::Invalid(
+                "'not_supported' cannot be combined with 'answer' or 'cancel'".to_string(),
+            ));
+        }
+        let id = params.id;
+        let offered = params.token.as_deref();
+        let open = self
+            .open
+            .get_mut(&id)
+            .filter(|open| open.only.is_none_or(|only| caller.owns(only)))
+            .ok_or(ReplyError::NotPending(id))?;
+        let follower = open
+            .tokens
+            .iter()
+            .find(|(_, token)| offered.is_some_and(|offered| same_secret(token, offered)))
+            .map(|(follower, _)| *follower)
+            .ok_or(ReplyError::NotPending(id))?;
+        open.tokens.remove(&follower);
+        open.unable.insert(follower);
+        if open.tokens.is_empty() {
+            self.end(
+                id,
+                EndReason::Unsupported,
+                PromptOutcome::ended(PromptStatus::Unsupported, Some(id)),
+                now_ms,
+            );
+        }
+        Ok(Replied {
+            id,
+            reason: EndReason::Unsupported,
         })
     }
 
@@ -422,17 +481,16 @@ impl BrokerState {
         for open in self.open.values_mut() {
             open.tokens.remove(&follower);
         }
-        let orphaned: Vec<u64> = self
-            .open
-            .iter()
-            .filter(|(_, open)| {
-                !self
-                    .followers
-                    .values()
-                    .any(|follower| follower.shows_open(open))
-            })
-            .map(|(id, _)| *id)
-            .collect();
+        let orphaned: Vec<u64> =
+            self.open
+                .iter()
+                .filter(|(_, open)| {
+                    !self.followers.iter().any(|(id, follower)| {
+                        !open.unable.contains(id) && follower.shows_open(open)
+                    })
+                })
+                .map(|(id, _)| *id)
+                .collect();
         for id in orphaned {
             self.end(
                 id,
@@ -512,7 +570,21 @@ impl BrokerState {
             );
         }
         self.ended.retain(|_, ended| ended.only != Some(connection));
-        !asked.is_empty()
+        let left: Vec<u64> = self
+            .open
+            .iter()
+            .filter(|(_, open)| open.asked_by == Some(connection))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &left {
+            self.end(
+                *id,
+                EndReason::Cancelled,
+                PromptOutcome::ended(PromptStatus::Cancelled, Some(*id)),
+                now_ms,
+            );
+        }
+        !asked.is_empty() || !left.is_empty()
     }
 
     pub fn cancel_naming(&mut self, session: &str, now_ms: u64) -> bool {
@@ -588,10 +660,28 @@ impl PromptBroker {
         params: &RequestParams,
         requested_by: &Caller<'_>,
     ) -> Result<PromptOutcome, ServeError> {
-        let outcome = self
-            .lock()
-            .request(params, requested_by, Self::now())
-            .map_err(ServeError::invalid_params)?;
+        self.request_for(None, params, requested_by)
+    }
+
+    pub fn request_for(
+        &self,
+        asking: Option<Asking<'_>>,
+        params: &RequestParams,
+        requested_by: &Caller<'_>,
+    ) -> Result<PromptOutcome, ServeError> {
+        let outcome = {
+            let mut state = self.lock();
+            if asking.as_ref().is_some_and(|asking| !(asking.is_here)()) {
+                return Ok(PromptOutcome::ended(PromptStatus::Cancelled, None));
+            }
+            let outcome = state
+                .request(params, requested_by, Self::now())
+                .map_err(ServeError::invalid_params)?;
+            if let (Some(asking), Some(id)) = (&asking, outcome.id) {
+                state.belongs_to(id, asking.connection);
+            }
+            outcome
+        };
         match (outcome.status, outcome.id) {
             (PromptStatus::Pending, Some(id)) => Ok(self.wait_for(id, params.wait_ms.unwrap_or(0))),
             _ => Ok(outcome),
@@ -759,6 +849,7 @@ mod tests {
             answer: Some(PromptAnswer::Text(text.into())),
             cancel: None,
             token: None,
+            not_supported: None,
         }
     }
 
@@ -853,6 +944,7 @@ mod tests {
                     answer: None,
                     cancel: Some(true),
                     token: None,
+                    not_supported: None,
                 },
                 &OUTSIDE,
                 1,
@@ -995,6 +1087,7 @@ mod tests {
                     answer: None,
                     cancel: None,
                     token: None,
+                    not_supported: None,
                 },
                 &OUTSIDE,
                 1
@@ -1310,6 +1403,7 @@ mod tests {
                 answer: None,
                 cancel: Some(true),
                 token: None,
+                not_supported: None,
             };
             assert_eq!(
                 state.reply(cancel_without, &OUTSIDE, 1),

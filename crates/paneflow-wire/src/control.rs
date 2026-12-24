@@ -172,6 +172,7 @@ pub struct Call<'a, P> {
     pub method: &'a str,
     pub payload: Value,
     pub revision: u32,
+    pub ordered_after: Option<&'a str>,
 }
 
 pub trait Service: Send + Sync + 'static {
@@ -195,6 +196,14 @@ pub trait Service: Send + Sync + 'static {
 
     fn client_pid(&self, _principal: &Self::Principal) -> Option<u32> {
         None
+    }
+
+    fn client_connected(
+        &self,
+        _client_id: &str,
+        _principal: &Arc<Self::Principal>,
+        _card: &ClientCard,
+    ) {
     }
 
     fn client_ended(&self, _client_id: &str) {}
@@ -803,6 +812,7 @@ pub struct Api<S: Service> {
     limits: ControlLimits,
     clients: Mutex<Clients>,
     generations: AtomicU64,
+    sweeping: AtomicBool,
     retries: RetryBook<Attempt>,
 }
 
@@ -819,6 +829,7 @@ struct Connection<S: Service> {
     room: Condvar,
     departure: Arc<Departure>,
     cut: AtomicBool,
+    last_ordered: Mutex<Option<String>>,
     owner: u64,
     waker: Weak<dyn Wake>,
 }
@@ -1050,6 +1061,7 @@ impl<S: Service> Api<S> {
             limits,
             clients: Mutex::new(Clients::default()),
             generations: AtomicU64::new(1),
+            sweeping: AtomicBool::new(false),
         })
     }
 
@@ -1260,7 +1272,7 @@ impl<S: Service> Api<S> {
             .filter(|(_, record)| {
                 record
                     .detached_at
-                    .is_some_and(|since| since.elapsed() > grace)
+                    .is_some_and(|since| since.elapsed() >= grace)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1355,7 +1367,52 @@ impl<S: Service> Api<S> {
         opened
     }
 
-    fn connection_ended(&self, client_id: &str, generation: u64, teardown: Teardown) {
+    fn end_lost_clients_in_time(self: &Arc<Self>) {
+        if self.sweeping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let api = Arc::downgrade(self);
+        let grace = self.limits.reconnect_grace;
+        let spawned = std::thread::Builder::new()
+            .name("paneflow-control-lost".into())
+            .spawn(move || {
+                let mut wait = grace;
+                loop {
+                    std::thread::sleep(wait);
+                    let Some(api) = api.upgrade() else {
+                        return;
+                    };
+                    let (expired, oldest) = {
+                        let mut clients = lock(&api.clients);
+                        let expired = api.sweep_expired(&mut clients);
+                        let oldest = clients
+                            .known
+                            .values()
+                            .filter_map(|record| record.detached_at)
+                            .min();
+                        if oldest.is_none() {
+                            api.sweeping.store(false, Ordering::Release);
+                        }
+                        (expired, oldest)
+                    };
+                    for id in expired {
+                        api.service.client_ended(&id);
+                    }
+                    let Some(oldest) = oldest else {
+                        return;
+                    };
+                    wait = grace
+                        .saturating_sub(oldest.elapsed())
+                        .max(Duration::from_millis(10));
+                }
+            });
+        if let Err(error) = spawned {
+            self.sweeping.store(false, Ordering::Release);
+            log::warn!("paneflow-wire: lost clients end at the next connection: {error}");
+        }
+    }
+
+    fn connection_ended(self: &Arc<Self>, client_id: &str, generation: u64, teardown: Teardown) {
         let ended = {
             let mut clients = lock(&self.clients);
             let Some(record) = clients.known.get_mut(client_id) else {
@@ -1379,6 +1436,8 @@ impl<S: Service> Api<S> {
         };
         if ended {
             self.service.client_ended(client_id);
+        } else {
+            self.end_lost_clients_in_time();
         }
     }
 
@@ -1465,7 +1524,9 @@ impl<S: Service> Api<S> {
             welcome["client"]["keeps_idempotency_keys"] = Value::from(opened.keeps_retry_keys);
         }
         let outbox = Arc::new(Outbox::new(revision, &limits));
-        self.hub.attach(&opened.id, Arc::clone(&outbox), card);
+        self.hub
+            .attach(&opened.id, Arc::clone(&outbox), card.clone());
+        self.service.client_connected(&opened.id, &principal, &card);
         if writer
             .uncompressed_text(&welcome.to_string(), limits.write_deadline)
             .is_err()
@@ -1502,6 +1563,7 @@ impl<S: Service> Api<S> {
             room: Condvar::new(),
             departure: Arc::default(),
             cut: AtomicBool::new(false),
+            last_ordered: Mutex::new(None),
         });
         let teardown = read_loop(&connection, &mut reader, &limits);
         connection.leave(&teardown);
@@ -1589,6 +1651,7 @@ impl<S: Service> Api<S> {
                     method,
                     payload,
                     revision,
+                    ordered_after: None,
                 },
             )
         });
@@ -2132,6 +2195,11 @@ impl<S: Service> Connection<S> {
     }
 
     fn response(&self, id: &str, method: &str, payload: Value, seq: u64) -> String {
+        let ordered_after = if self.api.service.ordered(method) {
+            lock(&self.last_ordered).replace(id.to_owned())
+        } else {
+            None
+        };
         let answered = self.api.answer(
             &self.retry_scope,
             Call {
@@ -2140,6 +2208,7 @@ impl<S: Service> Connection<S> {
                 method,
                 payload,
                 revision: self.revision,
+                ordered_after: ordered_after.as_deref(),
             },
         );
         let limit = self.outbox.max_message;

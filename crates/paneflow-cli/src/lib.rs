@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub(crate) mod api_cmd;
 mod ask_cmd;
+mod client_cmd;
 mod config_cmd;
 mod control_cmds;
 mod do_cmd;
@@ -81,6 +82,7 @@ const VERBS: &[&str] = &[
     "key",
     "flow",
     "host",
+    "client",
     "hosts",
     "resume",
     "serve",
@@ -600,6 +602,11 @@ enum Commands {
     Host(host_cmd::HostCommand),
     #[command(
         subcommand,
+        about = "List the clients of the server, inspect one, or ask one to run an action"
+    )]
+    Client(client_cmd::ClientCommand),
+    #[command(
+        subcommand,
         about = "Show why each program did or did not come back after a lost session, and check your resume rules"
     )]
     Resume(resume_cmd::ResumeCommand),
@@ -829,6 +836,16 @@ pub fn run() -> i32 {
 
     if let Commands::Host(command) = command {
         return match host_cmd::run(command) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("paneflow: {}", e.message);
+                e.code
+            }
+        };
+    }
+
+    if let Commands::Client(command) = command {
+        return match client_cmd::run(command) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("paneflow: {}", e.message);
@@ -1073,6 +1090,7 @@ fn dispatch(command: Commands, client: &server::Server) -> Result<i32, CliError>
         Commands::Config(command) => config_cmd::run(command),
         Commands::Host(command) => host_cmd::run(command),
         Commands::Hosts(command) => hosts_cmd::run(command, client),
+        Commands::Client(command) => client_cmd::run(command),
         Commands::Resume(command) => resume_cmd::run(command),
         Commands::Serve(command) => serve_cmd::run(command),
         Commands::Server(command) => server::run(command),

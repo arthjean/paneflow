@@ -1313,7 +1313,11 @@ fn a_replay_its_client_perform_cannot_wait_for_is_refused_before_it_reaches_the_
         "{past_any_wait}"
     );
     let within = replay(1_000_000, 5_000);
-    assert_eq!(within["payload"], json!({"replayed": true}), "{within}");
+    assert_eq!(
+        within["payload"],
+        json!({"result": {"replayed": true}, "performed_by": window_id}),
+        "{within}"
+    );
 
     let asked = answered.join().expect("the window thread ends");
     assert_eq!(
@@ -1413,7 +1417,7 @@ fn client_perform_reaches_the_named_client_and_returns_its_reply() {
         .expect("client.perform answers");
     assert_eq!(
         performed["payload"],
-        json!({"root_renders": 7}),
+        json!({"result": {"root_renders": 7}, "performed_by": target_id}),
         "{performed}"
     );
     let target = answering.join().expect("the target answered");

@@ -13,7 +13,7 @@ use paneflow_config::schema::SessionId;
 use paneflow_layout::State;
 
 use crate::layout_authority::ConnectionId;
-use crate::prompts::Caller;
+use crate::prompts::{Asking, Caller};
 use crate::registry::ServeError;
 
 pub const AN_AGENT: &str = "an agent";
@@ -326,11 +326,12 @@ impl crate::server::Worker {
         }
         let acting = principal.clone();
         let Some(wait_ms) = wait_ms else {
+            let asking = self.control_client_of(connection).map(|_| connection);
             let (answered, answer) = channel();
             let left = answered.clone();
             let ending = Answering {
                 worker: std::sync::Arc::clone(self),
-                token: self.acting.start(acting, &mut context),
+                token: self.acting.start(acting, asking, &mut context),
                 answered,
             };
             params.ctx = Some(context);
@@ -347,7 +348,7 @@ impl crate::server::Worker {
                 .unwrap_or_else(|_| Err(crate::config_runtime::runtime_stopped()));
         };
         let run_id = self.action_runs.open(asker.clone())?;
-        let token = self.acting.start(acting, &mut context);
+        let token = self.acting.start(acting, None, &mut context);
         params.ctx = Some(context);
         let ending = RunEnd::of(self, &token, &run_id);
         let started = self
@@ -379,8 +380,33 @@ impl crate::server::Worker {
             return Ok(false);
         }
         context.client_id = self.run_client(&context, principal, connection)?;
-        let _run = self.acting.start(principal.clone(), &mut context);
-        self.config.call_function(index, press, context, revision)
+        let asking = self.control_client_of(connection).map(|_| connection);
+        let run = self.acting.start(principal.clone(), asking, &mut context);
+        let taken = self.config.call_function(index, press, context, revision);
+        self.acting.end(&run);
+        taken
+    }
+
+    pub(crate) fn run_script_function(
+        &self,
+        script: &crate::client_scripts::Script,
+        index: usize,
+        press: paneflow_script::config::KeyPress,
+        mut context: InvokeContext,
+        connection: ConnectionId,
+    ) -> Result<bool, ServeError> {
+        context.client_id = self.client_of(connection);
+        let run = self.acting.start(
+            self.principal_of(connection),
+            Some(connection),
+            &mut context,
+        );
+        let taken = self
+            .config
+            .scripts
+            .call_function(script, index, press, context);
+        self.acting.end(&run);
+        taken
     }
 
     pub fn wait_action(
@@ -468,6 +494,16 @@ impl crate::server::Worker {
 
     pub fn request_prompt(
         &self,
+        params: RequestParams,
+        principal: &Principal,
+        connection: ConnectionId,
+    ) -> Result<PromptOutcome, ServeError> {
+        self.request_prompt_for(None, params, principal, connection)
+    }
+
+    pub(crate) fn request_prompt_for(
+        &self,
+        asking: Option<ConnectionId>,
         mut params: RequestParams,
         principal: &Principal,
         connection: ConnectionId,
@@ -484,7 +520,11 @@ impl crate::server::Worker {
                 return Ok(PromptOutcome::ended(PromptStatus::RateLimited, None));
             }
         }
-        self.prompts.request(
+        self.prompts.request_for(
+            asking.map(|asking| Asking {
+                connection: asking,
+                is_here: Box::new(move || self.control_client_of(asking).is_some()),
+            }),
             &params,
             &Caller {
                 principal,

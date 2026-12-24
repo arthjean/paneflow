@@ -476,6 +476,7 @@ mod tests {
                     target: BindingTarget::Builtin,
                     args: None,
                     function: None,
+                    of_the_client: false,
                 },
                 context: context.map(str::to_owned),
                 repeats: true,

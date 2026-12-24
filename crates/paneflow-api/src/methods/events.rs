@@ -5,17 +5,20 @@ use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::clients::ConnectionState;
 use super::config::{ConfigProblem, ConfigReloaded, ShortcutProblem};
 use super::facts::{
     AgentRow, AgentSummary, DeclaredStatus, ForegroundProcess, LifecycleStage, PaneFacts,
     PlanState, PlanUsage, PlanWindow, ProcessRef, ProjectionFrame, UsageFrame,
 };
+use super::host::{ClientCallError, ClientDescription, ListedClient, PerformOrigin};
 use super::ports::TerminalPorts;
 use super::program_records::{
     ProgramRecordChanged, ProgramRecordRemoved, ProgramResumeChanged, ProgramResumeSummary,
     ProgramStatusRecord, RecordChangeReason, RecordRemovalReason, ResumeChangeReason, ResumeSource,
 };
 use super::prompt::{EndReason, EndedFrame, FrameKind, PromptKind, PromptSpec, RequestedFrame};
+use super::server::CallerIdentity;
 use super::terminal::CellPixels;
 use super::{NO_FALLBACK, config::Severity};
 use crate::descriptor::{Audience, Owner, Reply};
@@ -35,6 +38,16 @@ pub const USAGE_CHANGED: &str = "usage.changed";
 
 pub const CLIENT_PERFORM: &str = "client.perform";
 pub const CLIENT_ACTION: &str = "client_action";
+pub const CLIENT_JOINED: &str = "client_joined";
+pub const CLIENT_CHANGED: &str = "client_changed";
+pub const CLIENT_LEFT: &str = "client_left";
+pub const CLIENT_PERFORMED: &str = "client_performed";
+pub const CLIENT_CONNECTED: &str = "client_connected";
+pub const CLIENT_CONNECTION_CHANGED: &str = "client_connection_changed";
+pub const CLIENT_DISCONNECTED: &str = "client_disconnected";
+pub const CLIENT_SCRIPT_EVENTS_DROPPED: &str = "client_script_events_dropped";
+pub const CLIENT_SCRIPT_STOPPED: &str = "client_script_stopped";
+pub const CLIENT_CALL_REQUESTED: &str = "client_call_requested";
 pub const CLIENT_SHOWN: &str = "client_shown";
 pub const HOSTS_CHANGED: &str = "hosts_changed";
 pub const SURFACE_OWNER_CHANGED: &str = "surface_owner_changed";
@@ -641,6 +654,128 @@ pub struct PerformRequest {
     pub action: String,
     #[schemars(description = "The arguments of client.perform, null when it had none")]
     pub args: Value,
+    #[serde(default)]
+    pub origin: PerformOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who called client.perform")]
+    pub requester: Option<PerformRequester>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PerformRequester {
+    #[schemars(
+        description = "A client of client.list, or an id of its own for a single HTTP call or the server's configuration"
+    )]
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What the caller said about itself")]
+    pub info: Option<ClientDescription>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who the server knows the caller to be")]
+    pub identity: Option<CallerIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientJoined {
+    pub client: ListedClient,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientLeft {
+    pub client_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformOutcome {
+    Performed,
+    Refused,
+    Failed,
+    Timeout,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientPerformed {
+    #[schemars(description = "The client that was asked")]
+    pub client_id: String,
+    pub action: String,
+    pub requester: PerformRequester,
+    pub outcome: PerformOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why it was not performed; absent when it was")]
+    pub error: Option<ClientCallError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientConnected {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Absent when the client attached to every workspace")]
+    pub workspace_id: Option<u64>,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who the server knows the client to be")]
+    pub identity: Option<CallerIdentity>,
+    #[schemars(description = "When it attached, as an RFC 3339 time in UTC")]
+    pub connected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientConnectionChanged {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Absent when the client is attached to every workspace")]
+    pub workspace_id: Option<u64>,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who the server knows the client to be")]
+    pub identity: Option<CallerIdentity>,
+    pub connection_state: ConnectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Absent once the client is connected again")]
+    pub connection_lost_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientDisconnected {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Absent when the client was attached to every workspace")]
+    pub workspace_id: Option<u64>,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who the server knows the client to be")]
+    pub identity: Option<CallerIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientScriptEventsDropped {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The workspace of the first event its scripts missed")]
+    pub workspace_id: Option<u64>,
+    pub client_id: String,
+    #[schemars(description = "The first event its scripts missed, such as terminal.exited")]
+    pub event_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientScriptStopped {
+    pub client_id: String,
+    #[schemars(
+        description = "Why, in one sentence; empty for a sandboxed program told about another client"
+    )]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientCallRequested {
+    #[schemars(description = "Name it in client.reply")]
+    pub request_id: String,
+    #[schemars(description = "The id this client gave the server in client.action")]
+    pub server: String,
+    pub method: String,
+    pub args: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1015,6 +1150,38 @@ fn audience(event: &LoggedEvent) -> &'static str {
     }
 }
 
+const EXAMPLE_CLIENT: &str = "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f";
+const EXAMPLE_TIME: &str = "2026-12-24T09:30:00Z";
+
+fn example_description() -> ClientDescription {
+    ClientDescription {
+        kind: Some("app".into()),
+        label: Some("Desk".into()),
+        ..ClientDescription::default()
+    }
+}
+
+fn example_client() -> ListedClient {
+    ListedClient {
+        client_id: EXAMPLE_CLIENT.into(),
+        info: Some(example_description()),
+        pid: None,
+        identity: None,
+        connected_at: EXAMPLE_TIME.into(),
+        connection_state: ConnectionState::Connected,
+        connection_lost_at: None,
+        workspace_ids: Some(vec![1]),
+    }
+}
+
+fn example_requester() -> PerformRequester {
+    PerformRequester {
+        client_id: EXAMPLE_CLIENT.into(),
+        info: Some(example_description()),
+        identity: None,
+    }
+}
+
 fn server_events() -> Vec<ClientEvent> {
     vec![
         ClientEvent::sent(
@@ -1031,6 +1198,107 @@ fn server_events() -> Vec<ClientEvent> {
                 request_id: "perform-1".into(),
                 action: "surface_read".into(),
                 args: json!({"surface_id": 7, "lines": 50}),
+                origin: PerformOrigin::Api,
+                workspace_id: None,
+                surface_id: None,
+                requester: Some(example_requester()),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_CALL_REQUESTED,
+            "An action this client started with client.action calls another server the client is connected to. Make the call there and answer with client.reply {request_id, result} or {request_id, error}. Without an answer within 10 seconds, the call fails in the action.",
+            &ClientCallRequested {
+                request_id: "call-1".into(),
+                server: "studio".into(),
+                method: "workspace.list".into(),
+                args: json!({}),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_JOINED,
+            &format!("A client connected. {TO_THE_WHOLE_SCOPE}"),
+            &ClientJoined {
+                client: example_client(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_CHANGED,
+            &format!(
+                "What client.list says about a client changed: its label, its connection or its workspaces. {TO_THE_WHOLE_SCOPE}"
+            ),
+            &ClientJoined {
+                client: example_client(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_LEFT,
+            &format!("A client left, or stayed lost for 60 seconds. {TO_THE_WHOLE_SCOPE}"),
+            &ClientLeft {
+                client_id: EXAMPLE_CLIENT.into(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_PERFORMED,
+            &format!("A client.perform ended. {TO_THE_WHOLE_SCOPE}"),
+            &ClientPerformed {
+                client_id: EXAMPLE_CLIENT.into(),
+                action: "surface_read".into(),
+                requester: example_requester(),
+                outcome: PerformOutcome::Performed,
+                error: None,
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_CONNECTED,
+            &format!("A client attached to a workspace. {TO_ITS_WORKSPACE}"),
+            &ClientConnected {
+                workspace_id: Some(1),
+                client_id: EXAMPLE_CLIENT.into(),
+                identity: None,
+                connected_at: EXAMPLE_TIME.into(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_CONNECTION_CHANGED,
+            &format!(
+                "The connection of a client attached to a workspace was lost, or came back. {TO_ITS_WORKSPACE}"
+            ),
+            &ClientConnectionChanged {
+                workspace_id: Some(1),
+                client_id: EXAMPLE_CLIENT.into(),
+                identity: None,
+                connection_state: ConnectionState::Lost,
+                connection_lost_at: Some(EXAMPLE_TIME.into()),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_DISCONNECTED,
+            &format!("A client is no longer attached to a workspace. {TO_ITS_WORKSPACE}"),
+            &ClientDisconnected {
+                workspace_id: Some(1),
+                client_id: EXAMPLE_CLIENT.into(),
+                identity: None,
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_SCRIPT_EVENTS_DROPPED,
+            &format!(
+                "The scripts of a client fell too far behind to receive an event. Sent once until they catch up, to the client itself. {TO_THE_WHOLE_SCOPE}"
+            ),
+            &ClientScriptEventsDropped {
+                workspace_id: Some(1),
+                client_id: EXAMPLE_CLIENT.into(),
+                event_name: "terminal.title_changed".into(),
+            },
+        ),
+        ClientEvent::sent(
+            CLIENT_SCRIPT_STOPPED,
+            &format!(
+                "The scripts of a client ended on their own: they took too much time or memory, or stopped answering. Their shortcuts are gone: read client.keymap again, and give them back with client.set_script. Sent to the client itself. {TO_THE_WHOLE_SCOPE}"
+            ),
+            &ClientScriptStopped {
+                client_id: EXAMPLE_CLIENT.into(),
+                reason: "the script was stopped: it took too much memory".into(),
             },
         ),
         ClientEvent::sent(

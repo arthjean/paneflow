@@ -3,6 +3,7 @@ mod attach;
 mod data;
 mod hosts;
 mod ownership;
+mod roster;
 mod terminal_reads;
 mod tmux;
 
@@ -17,10 +18,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::history::{History, server_surfaces};
+use paneflow_api::methods::clients::{
+    InspectClientParams, InspectedClient, LabelSet, SetLabelParams, SetScriptParams,
+    WorkspaceClients, WorkspaceClientsParams, read_label,
+};
+use paneflow_api::methods::config::ClientDeclaredAction;
 use paneflow_api::methods::events;
 use paneflow_api::methods::host::{
-    DataConnectParams, DataTicket, PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS,
-    PERFORM_MAX_TIMEOUT_MS, PerformParams, ReplyParams,
+    ActionResult, ClientCallError, DataConnectParams, DataTicket, ListedClient, NOT_SUPPORTED,
+    PERFORM_ACTIONS, PERFORM_DEFAULT_TIMEOUT_MS, PERFORM_MAX_TIMEOUT_MS, PerformParams, Performed,
+    ReplyParams,
 };
 use paneflow_api::methods::server::{
     Admission, CallerIdentity, ListenerStatus, SERVER_STOP, SERVER_VERSION, ServerStopParams,
@@ -103,6 +110,10 @@ const METHOD_CLIENT_PERFORM: &str = "client.perform";
 const METHOD_CLIENT_LIST: &str = "client.list";
 const SERVER_NAME: &str = "Paneflow server";
 const METHOD_CLIENT_REPLY: &str = "client.reply";
+const METHOD_CLIENT_SET_SCRIPT: &str = "client.set_script";
+const WORKSPACE_CLOSED: &str = "workspace.closed";
+const SERVER_CLIENT: &str = "server";
+const SERVER_CALL_WAIT: Duration = Duration::from_secs(10);
 const METHOD_CLIENT_FOLLOW: &str = "client.follow";
 const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
 pub(crate) const PERFORM_EVENT: &str = events::CLIENT_PERFORM;
@@ -203,7 +214,30 @@ impl Caller {
 
 struct Pending {
     client: String,
-    answer: SyncSender<Result<Value, String>>,
+    answer: SyncSender<Result<Value, ClientCallError>>,
+}
+
+struct Question<'a> {
+    client_id: &'a str,
+    event: &'a str,
+    what: &'a str,
+    wait: Duration,
+}
+
+enum Unanswered {
+    Unsent(ApiError),
+    Refused(ClientCallError),
+    Late(ApiError),
+}
+
+impl Unanswered {
+    fn into_error(self) -> ApiError {
+        match self {
+            Self::Unsent(error) | Self::Late(error) => error,
+            Self::Refused(error) => ApiError::new(ErrorCode::Conflict, error.message)
+                .with_data(Some(serde_json::json!({"client_error": error.code}))),
+        }
+    }
 }
 
 struct PerformWaits {
@@ -251,6 +285,7 @@ pub(crate) struct ControlShared {
     teams: Mutex<crate::tmux_compat::teams::TmuxTeams>,
     follows: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     attachments: Mutex<HashMap<String, Arc<Mutex<attach::Attachment>>>>,
+    roster: roster::Roster,
     #[cfg(windows)]
     pub(super) pipe_accept: super::pipe_accept::PipeAccept,
 }
@@ -325,6 +360,7 @@ impl ControlShared {
             teams: Mutex::new(crate::tmux_compat::teams::TmuxTeams::default()),
             follows: Mutex::new(HashMap::new()),
             attachments: Mutex::new(HashMap::new()),
+            roster: roster::Roster::default(),
             #[cfg(windows)]
             pipe_accept: Default::default(),
         }
@@ -365,6 +401,7 @@ impl ControlShared {
         self: &Arc<Self>,
         client_id: &str,
         attachment: Arc<Mutex<attach::Attachment>>,
+        lane: std::sync::Weak<dyn crate::worker_lane::WorkerLane>,
     ) -> crate::worker_lane::FrameSink {
         let alive = Arc::new(AtomicBool::new(true));
         if let Some(earlier) = self.follows().insert(
@@ -389,18 +426,34 @@ impl ControlShared {
             match frame.get("type").and_then(Value::as_str) {
                 Some("keepalive") => return true,
                 Some("end") => {
-                    shared.attachments().remove(&client);
+                    shared.leave_attachments(&client);
                     shared.stop_follow(&client, attach::ATTACH_FOLLOW);
                     return false;
                 }
                 _ => {}
             }
+            let workspace = frame["workspace_id"].as_u64();
+            let closed = workspace.filter(|_| frame["type"] == WORKSPACE_CLOSED);
+            let mut missed = None;
             let followed = attachment.lock().unwrap_or_else(PoisonError::into_inner);
             if followed.passes(&frame) {
+                missed = lane
+                    .upgrade()
+                    .and_then(|lane| lane.script_event(&client, &frame));
                 let (kind, payload) = attach::delivered(frame);
                 shared.hub.publish_at(&client, &kind, payload, layouts);
             }
             drop(followed);
+            if let Some(missed) = missed {
+                shared.script_missed(&client, workspace, &missed);
+            }
+            if let Some(closed) = closed {
+                attachment
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove_workspace(closed);
+                shared.places_changed(&client, None);
+            }
             alive.load(Ordering::Acquire)
         })
     }
@@ -457,9 +510,7 @@ impl ControlShared {
         performable: &[&str],
         reader: &ListReader<'_>,
     ) -> Result<Value, ApiError> {
-        use paneflow_api::methods::host::{
-            ClientDescription, ClientList, ClientListParams, ListedClient,
-        };
+        use paneflow_api::methods::host::{ClientList, ClientListParams};
         if let Some(fields) = payload.as_object_mut() {
             fields.remove("scope_session");
         }
@@ -469,76 +520,85 @@ impl ControlShared {
                 format!("invalid client.list params: {error}"),
             )
         })?;
-        let runs_an_action = |client: &paneflow_wire::ConnectedClient| {
-            client
-                .card
-                .info
-                .as_ref()
-                .and_then(|info| info.actions.as_ref())
-                .is_some_and(|actions| {
-                    actions
-                        .iter()
-                        .any(|action| performable.contains(&action.as_str()))
-                })
-        };
         let clients = self
-            .hub
-            .clients()
+            .roster
+            .all()
             .into_iter()
-            .filter(|client| reader.lists_every_client || runs_an_action(client))
+            .filter(|client| reader.lists_every_client || reader.may_ask(client, performable))
             .filter(|client| {
                 asked.kinds.as_ref().is_none_or(|kinds| {
                     client
-                        .card
-                        .info
+                        .description
                         .as_ref()
                         .and_then(|info| info.kind.as_ref())
                         .is_some_and(|kind| kinds.contains(kind))
                 })
             })
             .filter(|client| {
-                asked.performs.as_ref().is_none_or(|action| {
-                    client
-                        .card
-                        .info
-                        .as_ref()
-                        .and_then(|info| info.actions.as_ref())
-                        .is_some_and(|actions| actions.contains(action))
-                })
+                asked
+                    .performs
+                    .as_ref()
+                    .is_none_or(|action| !client.is_lost() && client.performs(action))
             })
-            .map(|client| {
-                let own = client.client_id == reader.client_id;
-                let named = own || !reader.sandboxed || runs_an_action(&client);
-                let detailed = own || reader.reads_details;
-                ListedClient {
-                    client_id: client.client_id,
-                    info: client.card.info.map(|info| ClientDescription {
-                        kind: info.kind,
-                        platform: info.platform,
-                        name: info.name.filter(|_| named),
-                        version: info.version,
-                        label: info.label.filter(|_| named),
-                        actions: info.actions,
-                    }),
-                    pid: client.card.pid.filter(|_| detailed),
-                    identity: client
-                        .card
-                        .identity
-                        .and_then(|known| serde_json::from_value::<CallerIdentity>(known).ok())
-                        .map(|known| {
-                            if detailed {
-                                known
-                            } else {
-                                known.without_details()
-                            }
-                        }),
-                }
+            .filter(|client| {
+                asked
+                    .workspace_id
+                    .is_none_or(|workspace| client.is_attached_to(workspace))
             })
+            .map(|client| reader.describe(&client, performable))
             .collect();
         Ok(serde_json::json!(ClientList { clients }))
     }
 
-    fn perform(&self, payload: Value) -> Result<Value, ApiError> {
+    fn inspect_client(
+        &self,
+        payload: Value,
+        performable: &[&str],
+        reader: &ListReader<'_>,
+    ) -> Result<Value, ApiError> {
+        let asked: InspectClientParams = serde_json::from_value(payload).map_err(|error| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                format!("invalid client.inspect params: {error}"),
+            )
+        })?;
+        let known = self.roster.get(&asked.client_id).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::NotFound,
+                format!("no client has the id {}", asked.client_id),
+            )
+        })?;
+        Ok(serde_json::json!(InspectedClient {
+            client: reader.describe(&known, performable),
+            actions: known.declared(),
+        }))
+    }
+
+    fn clients_of(&self, workspace: u64, reader: &ListReader<'_>) -> WorkspaceClients {
+        let mut clients: Vec<_> = self
+            .roster
+            .all()
+            .iter()
+            .filter_map(|known| {
+                let own = known.client_id() == reader.client_id;
+                known.in_workspace(
+                    workspace,
+                    own || reader.reads_details,
+                    own || !reader.sandboxed,
+                )
+            })
+            .collect();
+        clients.sort_by_key(|(order, _)| *order);
+        WorkspaceClients {
+            clients: clients.into_iter().map(|(_, client)| client).collect(),
+        }
+    }
+
+    fn perform(
+        &self,
+        payload: Value,
+        requester: &roster::Requester,
+    ) -> Result<Performed, ApiError> {
         let asked: PerformParams = serde_json::from_value(payload).map_err(|error| {
             ApiError::new(
                 ErrorCode::BadRequest,
@@ -567,6 +627,83 @@ impl ControlShared {
         let wait = self.perform_waits.wait(asked.timeout_ms);
         #[cfg(debug_assertions)]
         replay_fits(&asked, wait)?;
+        let target = self.reader_of(&asked.client_id);
+        let own = asked.client_id == requester.client_id;
+        let told = requester.told(own || target.reads_details, own || !target.sandboxed);
+        let (client_id, action) = (asked.client_id, asked.action);
+        let (origin, args) = (asked.origin.unwrap_or_default(), asked.args);
+        let answered = self.ask_client(
+            Question {
+                client_id: &client_id,
+                event: PERFORM_EVENT,
+                what: &action,
+                wait,
+            },
+            |request_id| {
+                serde_json::json!(events::PerformRequest {
+                    request_id,
+                    action: action.clone(),
+                    args: args.unwrap_or(Value::Null),
+                    origin,
+                    workspace_id: asked.workspace_id,
+                    surface_id: asked.surface_id,
+                    requester: Some(told),
+                })
+            },
+        );
+        let (outcome, error) = match &answered {
+            Ok(_) => (events::PerformOutcome::Performed, None),
+            Err(Unanswered::Refused(error)) => (
+                match error.code.as_str() {
+                    "refused" | NOT_SUPPORTED => events::PerformOutcome::Refused,
+                    _ => events::PerformOutcome::Failed,
+                },
+                Some(error.clone()),
+            ),
+            Err(Unanswered::Late(error)) => (
+                events::PerformOutcome::Timeout,
+                Some(ClientCallError {
+                    code: ErrorCode::Timeout.as_str().to_string(),
+                    message: error.message.clone(),
+                }),
+            ),
+            Err(Unanswered::Unsent(error)) => (
+                events::PerformOutcome::Failed,
+                Some(ClientCallError {
+                    code: error.code.as_str().to_string(),
+                    message: error.message.clone(),
+                }),
+            ),
+        };
+        self.announce_performed(
+            &events::ClientPerformed {
+                client_id: client_id.clone(),
+                action,
+                requester: events::PerformRequester::default(),
+                outcome,
+                error,
+            },
+            requester,
+        );
+        answered
+            .map(|result| Performed {
+                result: (!result.is_null()).then_some(result),
+                performed_by: client_id,
+            })
+            .map_err(Unanswered::into_error)
+    }
+
+    fn ask_client(
+        &self,
+        question: Question<'_>,
+        payload: impl FnOnce(String) -> Value,
+    ) -> Result<Value, Unanswered> {
+        let Question {
+            client_id,
+            event,
+            what,
+            wait,
+        } = question;
         let request = format!(
             "perform-{}",
             self.next_request.fetch_add(1, Ordering::Relaxed)
@@ -574,43 +711,35 @@ impl ControlShared {
         let (answer, answered) = sync_channel(1);
         let left = answer.clone();
         let _watch = crate::departure::when_the_caller_leaves(move || {
-            let _ = left.try_send(Err("the caller left before the answer".to_string()));
+            let _ = left.try_send(Err(ClientCallError::failed(
+                "the caller left before the answer",
+            )));
         });
         self.performs().insert(
             request.clone(),
             Pending {
-                client: asked.client_id.clone(),
+                client: client_id.to_string(),
                 answer,
             },
         );
-        let delivery = self.hub.request(
-            &asked.client_id,
-            PERFORM_EVENT,
-            serde_json::json!(events::PerformRequest {
-                request_id: request.clone(),
-                action: asked.action.clone(),
-                args: asked.args.unwrap_or(Value::Null),
-            }),
-        );
-        let unavailable = format!("client {} cannot receive the action now", asked.client_id);
-        if let Some(refused) = unsent_request(PERFORM_EVENT, delivery, unavailable) {
+        let delivery = self.hub.request(client_id, event, payload(request.clone()));
+        let unavailable = format!("client {client_id} cannot receive the action now");
+        if let Some(refused) = unsent_request(event, delivery, unavailable) {
             self.performs().remove(&request);
-            return Err(refused);
+            return Err(Unanswered::Unsent(refused));
         }
         let outcome = answered.recv_timeout(wait);
         self.performs().remove(&request);
         match outcome {
             Ok(Ok(result)) => Ok(result),
-            Ok(Err(reason)) => Err(ApiError::new(ErrorCode::Conflict, reason)),
-            Err(_) => Err(ApiError::new(
+            Ok(Err(error)) => Err(Unanswered::Refused(error)),
+            Err(_) => Err(Unanswered::Late(ApiError::new(
                 ErrorCode::Timeout,
                 format!(
-                    "client {} did not answer {} within {} ms",
-                    asked.client_id,
-                    asked.action,
+                    "client {client_id} did not answer {what} within {} ms",
                     wait.as_millis()
                 ),
-            )),
+            ))),
         }
     }
 
@@ -635,12 +764,17 @@ impl ControlShared {
             ));
         };
         let outcome = match answered.error {
-            Some(reason) => Err(reason),
+            Some(error) => Err(error.clipped()),
             None => Ok(answered.result.unwrap_or(Value::Null)),
         };
         let delivered = pending.answer.try_send(outcome).is_ok();
         performs.remove(&answered.request_id);
         Ok(serde_json::json!({"delivered": delivered}))
+    }
+
+    fn leave_attachments(&self, client_id: &str) {
+        self.attachments().remove(client_id);
+        self.places_changed(client_id, None);
     }
 
     fn client_ended(&self, client_id: &str) {
@@ -657,9 +791,9 @@ impl ControlShared {
             if pending.client != client_id {
                 return true;
             }
-            let _ = pending
-                .answer
-                .try_send(Err(format!("client {client_id} disconnected")));
+            let _ = pending.answer.try_send(Err(ClientCallError::failed(format!(
+                "client {client_id} disconnected"
+            ))));
             false
         });
     }
@@ -672,7 +806,20 @@ struct ListReader<'a> {
     sandboxed: bool,
 }
 
+impl ListReader<'_> {
+    fn may_ask(&self, client: &roster::Known, performable: &[&str]) -> bool {
+        performable.iter().any(|action| client.performs(action))
+    }
+
+    fn describe(&self, client: &roster::Known, performable: &[&str]) -> ListedClient {
+        let own = client.client_id() == self.client_id;
+        let named = own || !self.sandboxed || self.may_ask(client, performable);
+        client.listed(own || self.reads_details, named)
+    }
+}
+
 pub(super) struct HostApi {
+    me: std::sync::OnceLock<std::sync::Weak<HostApi>>,
     host: Arc<SessionHost>,
     shared: Arc<ControlShared>,
     origin: Origin,
@@ -704,6 +851,7 @@ fn local_front_door(
         origin,
         shutdown,
         aliases: Mutex::new(HashMap::new()),
+        me: std::sync::OnceLock::new(),
     })
 }
 
@@ -714,6 +862,7 @@ pub(super) fn pane_front_door(host: Arc<SessionHost>, pane: Principal) -> FrontD
         origin: Origin::Pane(pane),
         shutdown: Arc::new(AtomicBool::new(false)),
         aliases: Mutex::new(HashMap::new()),
+        me: std::sync::OnceLock::new(),
     })
 }
 
@@ -728,6 +877,7 @@ pub fn remote_front_door(
         origin: Origin::Remote(access),
         shutdown,
         aliases: Mutex::new(HashMap::new()),
+        me: std::sync::OnceLock::new(),
     })
 }
 
@@ -763,6 +913,7 @@ fn door(api: HostApi) -> FrontDoor {
     });
     let service = Arc::new(api);
     let dialer = Arc::clone(&service);
+    let _ = service.me.set(Arc::downgrade(&service));
     Api::new(service, hub, control)
         .front_door(FrontDoorLimits::default())
         .get(
@@ -884,9 +1035,69 @@ impl SessionHost {
             "action": action,
             "args": args,
         });
+        let requester = roster::Requester {
+            client_id: SERVER_CLIENT.to_string(),
+            ..roster::Requester::default()
+        };
         authorize_perform(self, principal, &Value::Null, &mut params)
-            .and_then(|()| self.control_shared().perform(params))
+            .and_then(|()| self.control_shared().perform(params, &requester))
+            .map(|performed| performed.result.unwrap_or(Value::Null))
             .map_err(|error| error.message)
+    }
+
+    pub fn queue_on_client(
+        &self,
+        client_id: &str,
+        action: &str,
+        args: Option<serde_json::Map<String, Value>>,
+    ) -> Result<(), String> {
+        let payload = serde_json::json!(events::ClientAction {
+            action: action.to_string(),
+            args,
+            user: false,
+            repeat: false,
+            window_id: None,
+        });
+        let delivery = self
+            .control_shared()
+            .hub
+            .request(client_id, events::CLIENT_ACTION, payload);
+        let unavailable = format!("client {client_id} cannot receive the action now");
+        match unsent_request(events::CLIENT_ACTION, delivery, unavailable) {
+            Some(refused) => Err(refused.message),
+            None => Ok(()),
+        }
+    }
+
+    pub fn app_attached_to(&self, workspace: u64) -> Option<String> {
+        self.control_shared().roster.latest_app_in(workspace)
+    }
+
+    pub fn call_through_client(
+        &self,
+        client_id: &str,
+        server: &str,
+        method: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        self.control_shared()
+            .ask_client(
+                Question {
+                    client_id,
+                    event: events::CLIENT_CALL_REQUESTED,
+                    what: method,
+                    wait: SERVER_CALL_WAIT,
+                },
+                |request_id| {
+                    serde_json::json!(events::ClientCallRequested {
+                        request_id,
+                        server: server.to_string(),
+                        method: method.to_string(),
+                        args,
+                    })
+                },
+            )
+            .map_err(|unanswered| unanswered.into_error().message)
     }
 
     pub fn client_connected(&self, client_id: &str) -> bool {
@@ -1392,10 +1603,11 @@ impl HostApi {
         .map_err(|error| api_error(&error))?;
         use crate::worker_lane::BindingRequest;
         use paneflow_api::methods::host::{
-            ClientActionParams, ClientKeyParams, ClientKeysParams, KeyResult, MAX_KEYS_PER_CALL,
+            ClientActionParams, ClientKeyParams, ClientKeysParams, MAX_KEYS_PER_CALL,
         };
         let invalid =
             |error: serde_json::Error| ApiError::new(ErrorCode::BadRequest, error.to_string());
+        let ordered_after = call.ordered_after.map(str::to_string);
         let answered = |result: Result<Value, serde_json::Error>| {
             result.map_err(|error| ApiError::new(ErrorCode::Internal, error.to_string()))
         };
@@ -1432,6 +1644,7 @@ impl HostApi {
             _ => {
                 let params: ClientActionParams =
                     serde_json::from_value(call.payload).map_err(invalid)?;
+                check_servers(&params)?;
                 let workspace = params.workspace_id.unwrap_or_default();
                 let surface = params.surface_id.unwrap_or_default();
                 let mut session = if params.surface_id.is_some() && *principal != Principal::Window
@@ -1452,12 +1665,11 @@ impl HostApi {
                 if matches!(outcome, BindingOutcome::Session(_)) && session.is_none() {
                     session = Some(self.key_target(&desk, workspace, surface, None)?);
                 }
-                self.run_binding(&desk, outcome, session, params.window_id, false)?;
-                answered(serde_json::to_value(KeyResult {
+                let result = self.run_binding(&desk, outcome, session, params.window_id, false)?;
+                answered(serde_json::to_value(ActionResult {
                     handled: true,
-                    bound: false,
-                    written: false,
-                    owner: None,
+                    result,
+                    ordered_after,
                 }))
             }
         }
@@ -1662,7 +1874,7 @@ impl HostApi {
         session: Option<(SessionId, SessionGeneration)>,
         window_id: Option<u64>,
         repeat: bool,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<Value>, ApiError> {
         let user = *desk.caller.principal == Principal::Window;
         let client = desk.caller.client_id;
         match outcome {
@@ -1680,6 +1892,7 @@ impl HostApi {
                     method,
                     payload: serde_json::json!({"session":session,"generation":generation}),
                     revision: desk.revision,
+                    ordered_after: None,
                 })
                 .map_err(action_failed)?;
             }
@@ -1712,8 +1925,9 @@ impl HostApi {
                     .publish(client, events::CLIENT_SHOWN, serde_json::json!(shown));
             }
             BindingOutcome::Handled => {}
+            BindingOutcome::Returned(result) => return Ok(Some(result)),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn data_connect(
@@ -2013,6 +2227,7 @@ impl HostApi {
             }
             detached
         };
+        self.shared.places_changed(client_id, None);
         self.leave_workspace(client_id, asked.workspace_id);
         Ok(serde_json::json!({"detached": detached}))
     }
@@ -2029,6 +2244,7 @@ impl HostApi {
             method,
             payload,
             revision: call.revision,
+            ordered_after: None,
         })
     }
 
@@ -2060,9 +2276,11 @@ impl HostApi {
                 principal: &call.principal.principal,
                 peer: call.principal.peer.as_deref(),
             };
-            let sink = self
-                .shared
-                .attachment_sink(call.client_id, Arc::clone(&attachment));
+            let sink = self.shared.attachment_sink(
+                call.client_id,
+                Arc::clone(&attachment),
+                Arc::downgrade(lane),
+            );
             if let Err(error) =
                 lane.follow(&caller, attach::ATTACH_SOURCE, serde_json::json!({}), sink)
             {
@@ -2074,6 +2292,8 @@ impl HostApi {
                 })));
             }
         }
+        self.shared
+            .places_changed(call.client_id, Some(self.reader(&call.principal.principal)));
         Ok(attachment
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2326,7 +2546,18 @@ impl Service for HostApi {
         self.answer(call).map_err(|error| caller.explain(error))
     }
 
+    fn client_connected(
+        &self,
+        client_id: &str,
+        caller: &Arc<Caller>,
+        card: &paneflow_wire::ClientCard,
+    ) {
+        let reader = self.reader(&caller.without_doubt(&self.host).principal);
+        self.shared.client_joined(client_id, card, reader);
+    }
+
     fn client_dropped(&self, client_id: &str) {
+        self.shared.client_lost(client_id);
         self.update_claims(client_id, "lost");
         if let Some(lane) = self.host.worker_lane() {
             lane.client_interrupted(client_id);
@@ -2343,6 +2574,7 @@ impl Service for HostApi {
     fn client_ended(&self, client_id: &str) {
         self.update_claims(client_id, "disconnect");
         self.shared.client_ended(client_id);
+        self.shared.client_left(client_id);
         if let Some(lane) = self.host.worker_lane() {
             lane.client_ended(client_id);
         }
@@ -2365,7 +2597,141 @@ fn local_control_required(method: &str) -> ApiError {
 const LEAVE_TIME: Duration = Duration::from_secs(1);
 const LEAVE_POLL: Duration = Duration::from_millis(10);
 
+fn check_servers(params: &paneflow_api::methods::host::ClientActionParams) -> Result<(), ApiError> {
+    let bad = |message: String| Err(ApiError::new(ErrorCode::BadRequest, message));
+    let mut names = HashSet::new();
+    for server in &params.servers {
+        if server.name.is_empty() || server.id.is_empty() {
+            return bad("each of servers needs a name and an id that are not empty".into());
+        }
+        if !names.insert(server.name.as_str()) {
+            return bad(format!("two servers are named '{}'", server.name));
+        }
+    }
+    match &params.server {
+        Some(shown) if !names.contains(shown.as_str()) => {
+            bad(format!("servers has no server named '{shown}'"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn lane_error(error: ApiError) -> crate::worker_lane::LaneError {
+    crate::worker_lane::LaneError {
+        code: match error.code {
+            ErrorCode::BadRequest => ERR_INVALID_PARAMS,
+            ErrorCode::MethodNotFound => ERR_METHOD_NOT_FOUND,
+            ErrorCode::Refused => paneflow_api::principal::ERR_PRINCIPAL_REFUSED,
+            ErrorCode::NotFound => crate::worker_lane::ERR_NOT_FOUND,
+            ErrorCode::SessionNotFound => ERR_SESSION_NOT_FOUND,
+            ErrorCode::ClientUnavailable => ERR_NO_CONTROLLER,
+            ErrorCode::Timeout => ERR_DEADLINE,
+            ErrorCode::TooLarge => ERR_FRAME_TOO_LARGE,
+            ErrorCode::Conflict => ERR_BUSY,
+            ErrorCode::NotSupported | ErrorCode::RevisionTooLow | ErrorCode::Internal => {
+                crate::protocol::ERR_INTERNAL
+            }
+        },
+        message: error.message,
+        data: error.data,
+    }
+}
+
+const REFUSED_FROM_A_SCRIPT: &[&str] = &[
+    METHOD_CLIENT_SET_SCRIPT,
+    METHOD_CLIENT_FOLLOW,
+    METHOD_CLIENT_UNFOLLOW,
+];
+
 impl HostApi {
+    fn reader(&self, principal: &Principal) -> roster::Reader {
+        let sandboxed = self.is_sandboxed(principal);
+        roster::Reader {
+            reads_details: self.origin.is_local() && !sandboxed,
+            sandboxed,
+        }
+    }
+
+    fn known_client(&self, client_id: &str, method: &str) -> Result<(), ApiError> {
+        if self.shared.roster.get(client_id).is_some() {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::NotSupported,
+            format!("{method} is for a client on a control connection, not for a single HTTP call"),
+        ))
+    }
+
+    fn set_label(&self, client_id: &str, params: Value) -> Result<Value, ApiError> {
+        let asked: SetLabelParams = serde_json::from_value(params)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+        self.known_client(client_id, "client.set_label")?;
+        let label = read_label(&asked.label)
+            .map_err(|message| ApiError::new(ErrorCode::BadRequest, message))?;
+        self.shared.label_client(client_id, label.clone());
+        Ok(serde_json::json!(LabelSet { label }))
+    }
+
+    fn set_script(&self, call: &Call<'_, Caller>, params: Value) -> Result<Value, ApiError> {
+        let asked: SetScriptParams = serde_json::from_value(params)
+            .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+        self.known_client(call.client_id, METHOD_CLIENT_SET_SCRIPT)?;
+        let lane = self.host.worker_lane().ok_or_else(|| {
+            ApiError::new(ErrorCode::NotSupported, "this host runs no client script")
+        })?;
+        let caller = LaneCaller {
+            client_id: call.client_id,
+            principal: &call.principal.principal,
+            peer: call.principal.peer.as_deref(),
+        };
+        let (shared, client_id) = (Arc::downgrade(&self.shared), call.client_id.to_string());
+        let stopped = Arc::new(move |reason: &str| {
+            if let Some(shared) = shared.upgrade() {
+                shared.script_stopped(&client_id, reason);
+            }
+        });
+        lane.set_script(&caller, asked.scripts, self.voice_of(call), stopped)
+            .map(|set| serde_json::json!(set))
+            .map_err(worker_error)
+    }
+
+    fn voice_of(&self, call: &Call<'_, Caller>) -> crate::worker_lane::Voice {
+        let api = self.me.get().cloned().unwrap_or_default();
+        let client_id = call.client_id.to_string();
+        let speaker = Caller {
+            principal: call.principal.principal.clone(),
+            client: call.principal.client.clone(),
+            peer: call.principal.peer.clone(),
+            identity: call.principal.identity.clone(),
+            present: None,
+            _control: None,
+            doubt: None,
+        };
+        Arc::new(move |method, payload| {
+            if REFUSED_FROM_A_SCRIPT.contains(&method) {
+                return Err(lane_error(ApiError::new(
+                    ErrorCode::Refused,
+                    format!("client scripts cannot call {method}"),
+                )));
+            }
+            let Some(api) = api.upgrade() else {
+                return Err(lane_error(ApiError::new(
+                    ErrorCode::Internal,
+                    "the server is stopping",
+                )));
+            };
+            api.answer(Call {
+                client_id: &client_id,
+                principal: &speaker,
+                method,
+                payload,
+                revision: paneflow_api::history::API_REVISION,
+                ordered_after: None,
+            })
+            .map_err(lane_error)
+        })
+    }
+
     fn is_sandboxed(&self, principal: &Principal) -> bool {
         match principal {
             Principal::Pane { session, .. } => {
@@ -2461,7 +2827,16 @@ impl HostApi {
                     .answer(call)
                     .map(|answer| crate::control::answer_about_surface(answer, surface));
             }
+            let declared = (method == "client.keymap")
+                .then(|| call.payload["actions"].clone())
+                .and_then(|actions| {
+                    serde_json::from_value::<Vec<ClientDeclaredAction>>(actions).ok()
+                })
+                .filter(|actions| !actions.is_empty());
             let answer = self.call_worker(&mut call)?;
+            if let Some(actions) = declared {
+                self.shared.roster.declare(call.client_id, actions);
+            }
             if method == surface_type::Create::SPEC.name
                 && let Some(session) = answer["session"]
                     .as_str()
@@ -2706,7 +3081,7 @@ impl HostApi {
                 })?;
             let followed = self.shared.stop_follow(call.client_id, &asked.method);
             if asked.method == attach::ATTACH_FOLLOW {
-                self.shared.attachments().remove(call.client_id);
+                self.shared.leave_attachments(call.client_id);
                 self.update_claims(call.client_id, "detach");
             }
             return Ok(serde_json::json!({"followed": followed}));
@@ -2723,7 +3098,16 @@ impl HostApi {
         if method == "client.bootstrap" {
             return self.bootstrap(&call, params);
         }
-        if method == METHOD_CLIENT_LIST {
+        if method == METHOD_CLIENT_SET_SCRIPT {
+            return self.set_script(&call, params);
+        }
+        if method == "client.set_label" {
+            return self.set_label(call.client_id, params);
+        }
+        if matches!(
+            method,
+            METHOD_CLIENT_LIST | "client.inspect" | "workspace.list_clients"
+        ) {
             let performable = performable_actions(host, principal);
             let current = call.revision >= server_surfaces::REVISION;
             let sandboxed = self.is_sandboxed(principal);
@@ -2737,7 +3121,25 @@ impl HostApi {
                 },
                 sandboxed,
             };
-            return self.shared.list_clients(params, &performable, &reader);
+            return match method {
+                METHOD_CLIENT_LIST => self.shared.list_clients(params, &performable, &reader),
+                "client.inspect" => self.shared.inspect_client(params, &performable, &reader),
+                _ => {
+                    let asked: WorkspaceClientsParams = serde_json::from_value(params)
+                        .map_err(|error| ApiError::new(ErrorCode::BadRequest, error.to_string()))?;
+                    self.call_worker(&mut Call {
+                        client_id: call.client_id,
+                        principal: call.principal,
+                        method: "workspace.view",
+                        payload: serde_json::json!({"workspace_id": asked.workspace_id}),
+                        revision: call.revision,
+                        ordered_after: None,
+                    })?;
+                    Ok(serde_json::json!(
+                        self.shared.clients_of(asked.workspace_id, &reader)
+                    ))
+                }
+            };
         }
         if method == METHOD_CLIENT_PERFORM {
             let mut params = params;
@@ -2752,7 +3154,19 @@ impl HostApi {
                 ));
             }
             authorize_perform(host, principal, &id, &mut params)?;
-            return self.shared.perform(params);
+            let requester = roster::Requester {
+                client_id: call.client_id.to_string(),
+                info: self
+                    .shared
+                    .roster
+                    .get(call.client_id)
+                    .and_then(|known| known.description),
+                identity: call.principal.identity.clone(),
+            };
+            return self
+                .shared
+                .perform(params, &requester)
+                .map(|performed| serde_json::json!(performed));
         }
         if method == METHOD_CLIENT_REPLY {
             return self.shared.reply(call.client_id, params);
@@ -2933,6 +3347,7 @@ mod tests {
             origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
+            me: std::sync::OnceLock::new(),
         };
         let pane = Caller {
             principal: table_principal("pane").expect("a pane principal"),
@@ -2954,6 +3369,7 @@ mod tests {
                     "scope_session": "s-claimed",
                 }),
                 revision: 1,
+                ordered_after: None,
             })
         };
         let counters = perform("counters").expect_err("no such client");
@@ -3028,6 +3444,7 @@ mod tests {
             origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
+            me: std::sync::OnceLock::new(),
         };
         let cwd = tempfile::tempdir().unwrap();
         let workspace = paneflow_config::schema::WorkspaceId::new();
@@ -3078,6 +3495,7 @@ mod tests {
                     method,
                     payload,
                     revision: 1,
+                    ordered_after: None,
                 });
                 let expected = if fields[3].starts_with("allowed") {
                     "allowed"
@@ -3121,6 +3539,7 @@ mod tests {
             origin,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
+            me: std::sync::OnceLock::new(),
         }
     }
 
@@ -3149,6 +3568,7 @@ mod tests {
             method,
             payload,
             revision: 1,
+            ordered_after: None,
         })
     }
 
@@ -3351,6 +3771,7 @@ mod tests {
                         "args": args,
                     }),
                     revision: 1,
+                    ordered_after: None,
                 })
             });
             let event = recorder.event().unwrap();
@@ -3370,7 +3791,10 @@ mod tests {
             assert_eq!(reply["payload"]["delivered"], true, "{reply}");
             assert_eq!(
                 request.join().unwrap().unwrap(),
-                serde_json::json!({"recorded": true})
+                serde_json::json!({
+                    "result": {"recorded": true},
+                    "performed_by": recorder.client_id(),
+                })
             );
         });
     }
@@ -3415,18 +3839,29 @@ mod tests {
         drop(gone);
         let left_by = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let seen = listing.sees(Origin::Local, Principal::External);
-            if !seen.contains(&counting_id) {
+            let api = listing_api(&listing.host, Origin::Local);
+            let all = |filter| list_as(&api, Principal::External, filter).unwrap();
+            let seen = all(serde_json::json!({}));
+            if seen["clients"][0]["connection_state"] == "lost" {
+                assert_eq!(seen["clients"][0]["client_id"], counting_id, "{seen}");
+                assert!(seen["clients"][0]["connection_lost_at"].is_string());
+                let mut expected = vec![counting_id];
+                expected.extend(listing.ids(&[&listing.replaying, &listing.counting]));
                 assert_eq!(
-                    seen,
-                    listing.ids(&[&listing.replaying, &listing.counting]),
+                    listed_ids(&seen),
+                    expected,
                     "a new connection is listed after the ones opened before it"
+                );
+                assert_eq!(
+                    listed_ids(&all(serde_json::json!({"performs": "counters"}))),
+                    listing.ids(&[&listing.counting]),
+                    "a lost client performs nothing"
                 );
                 break;
             }
             assert!(
                 std::time::Instant::now() < left_by,
-                "a closed client stays listed: {seen:?}"
+                "a lost client is said to be connected: {seen}"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -3453,6 +3888,7 @@ mod tests {
                     method: "client.list",
                     payload: serde_json::json!({}),
                     revision: server_surfaces::REVISION,
+                    ordered_after: None,
                 })
                 .unwrap()
         };
@@ -3536,6 +3972,7 @@ mod tests {
                 method: SERVER_STOP,
                 payload: serde_json::json!({}),
                 revision: server_surfaces::REVISION,
+                ordered_after: None,
             });
             let error = answer.expect_err("only the local endpoint stops the server");
             assert_eq!(error.code, ErrorCode::Refused);
@@ -3641,6 +4078,7 @@ mod tests {
                     "timeout_ms": 200,
                 }),
                 revision: 1,
+                ordered_after: None,
             })
         };
         let forged = read(serde_json::json!({"surface_id": 3, "scope_session": "s-forged"}))
@@ -3716,6 +4154,7 @@ mod tests {
             origin: Origin::Local,
             shutdown: Arc::new(AtomicBool::new(false)),
             aliases: Mutex::new(HashMap::new()),
+            me: std::sync::OnceLock::new(),
         };
         let window = Caller {
             principal: Principal::Window,
@@ -3755,6 +4194,7 @@ mod tests {
                     method: "client.perform",
                     payload,
                     revision: 1,
+                    ordered_after: None,
                 })
                 .expect_err("the silent client never answers");
             assert_eq!(refused.code, ErrorCode::Timeout, "{refused:?}");

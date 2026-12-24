@@ -83,6 +83,7 @@ pub struct Executor {
     end_hooks: RefCell<Vec<EndHook>>,
     spawn_hooks: RefCell<Vec<SpawnHook>>,
     slice_started: Cell<Duration>,
+    last_slice: Cell<(Duration, Duration)>,
 }
 
 impl Executor {
@@ -107,6 +108,7 @@ impl Executor {
             end_hooks: RefCell::new(Vec::new()),
             spawn_hooks: RefCell::new(Vec::new()),
             slice_started: Cell::new(Duration::ZERO),
+            last_slice: Cell::default(),
         })
     }
 
@@ -124,6 +126,10 @@ impl Executor {
 
     pub fn slice_started(&self) -> Duration {
         self.slice_started.get()
+    }
+
+    pub(crate) fn last_slice(&self) -> (Duration, Duration) {
+        self.last_slice.take()
     }
 
     pub fn current(&self) -> Option<(TaskId, TaskKind)> {
@@ -256,6 +262,8 @@ impl Executor {
         let previous = self.current.replace(Some((id, task.kind)));
         self.slice_started.set(self.clock.now());
         let polled = task.future.as_mut().poll(&mut context);
+        self.last_slice
+            .set((self.slice_started.get(), self.clock.now()));
         self.current.set(previous);
         match polled {
             Poll::Pending => {

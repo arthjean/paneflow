@@ -341,6 +341,46 @@ fn pin_a_broken_init_lua_shows_one_toast_with_its_line(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn pin_a_stopped_client_script_shows_a_toast_in_its_own_window_only(cx: &mut TestAppContext) {
+    if super::ran_in_its_own_home(pin_a_stopped_client_script_shows_a_toast_in_its_own_window_only)
+    {
+        return;
+    }
+    let home = paneflow_home::paneflow_home().expect("the isolated home");
+    let (app, cx) = mount(cx);
+    let worker = crate::test_server::TestServer::start(&home);
+    cx.update(|_, cx| app.update(cx, |app, _| app.start_lua_config_stream()));
+    let endpoint = crate::control_link::current_endpoint().expect("an endpoint");
+    let link = crate::control_link::link(&endpoint).expect("the window's link");
+    for (client_id, reason) in [
+        ("client:another".to_string(), "not ours"),
+        (
+            link.client_id(),
+            "the script was stopped: it took too much memory",
+        ),
+    ] {
+        crate::control_link::forward(
+            &endpoint,
+            Some("client_script_stopped"),
+            crate::control_link::StreamFrame::Frame(
+                json!({"client_id": client_id, "reason": reason}),
+            ),
+        );
+    }
+    pump_until(&app, cx, "the toast of the stopped script", |app, _| {
+        app.toast_messages()
+            .iter()
+            .any(|toast| toast == "Client script: the script was stopped: it took too much memory")
+    });
+    let toasts = cx.update(|_, cx| app.read(cx).toast_messages());
+    assert!(
+        !toasts.iter().any(|toast| toast.contains("not ours")),
+        "{toasts:?}"
+    );
+    worker.stop();
+}
+
+#[gpui::test]
 fn pin_the_window_lists_and_dispatches_its_built_in_actions(cx: &mut TestAppContext) {
     if super::ran_in_its_own_home(pin_the_window_lists_and_dispatches_its_built_in_actions) {
         return;

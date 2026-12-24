@@ -50,6 +50,34 @@ impl Attachment {
         (!self.all).then(|| self.workspaces.iter().copied().collect())
     }
 
+    pub(super) fn remove_workspace(&mut self, workspace: u64) {
+        self.workspaces.remove(&workspace);
+        self.left.remove(&workspace);
+    }
+
+    pub(super) fn hears_everything(&self) -> bool {
+        self.surfaces
+    }
+
+    pub(super) fn shares(&self, workspace: Option<u64>) -> bool {
+        match workspace {
+            Some(workspace) => {
+                self.workspaces.contains(&workspace)
+                    || (self.all && !self.left.contains(&workspace))
+            }
+            None => !self.is_empty(),
+        }
+    }
+
+    pub(super) fn places(&self) -> (BTreeSet<Option<u64>>, BTreeSet<u64>) {
+        let everywhere = self.all.then_some(None);
+        let named = self.workspaces.iter().copied().map(Some);
+        (
+            everywhere.into_iter().chain(named).collect(),
+            self.left.clone(),
+        )
+    }
+
     pub(super) const fn event_scope(&self) -> EventScope {
         if self.surfaces {
             EventScope::All

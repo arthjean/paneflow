@@ -58,6 +58,13 @@ pub fn seconds_label(duration: Duration) -> String {
     }
 }
 
+fn at_least(shared: &Shared, wait: Duration) -> Duration {
+    match shared.confined {
+        Some(_) => wait.max(crate::isolated::SHORTEST_WAIT),
+        None => wait,
+    }
+}
+
 pub fn duration(lua: &Lua, what: &str, seconds: f64) -> mlua::Result<Duration> {
     if !seconds.is_finite() || seconds < 0.0 {
         return Err(located(
@@ -119,9 +126,13 @@ fn schedule(
     function: Function,
 ) -> mlua::Result<Timer> {
     let shared = shared(lua)?;
-    if shared.timers.active.get() >= MAX_TIMERS {
+    let most = match shared.confined {
+        Some(_) => crate::isolated::MAX_TIMERS,
+        None => MAX_TIMERS,
+    };
+    if shared.timers.active.get() >= most {
         let message = format!(
-            "{}{what}: the script already holds {MAX_TIMERS} active timers, the most a script may hold; cancel timers it no longer needs",
+            "{}{what}: the script already holds {most} active timers, the most a script may hold; cancel timers it no longer needs",
             crate::error::location(lua)
         );
         shared.halt_with(Halt::Fatal(message.clone()));
@@ -162,15 +173,17 @@ fn schedule(
             let tick_lua = weak_lua.clone();
             let tick = executor.spawn(TaskKind::Timer, async move {
                 let lua = tick_lua.upgrade();
-                let context = context_table(&lua, &tick_shared.context.borrow(), "timer");
+                let context = context_table(&lua, &tick_shared.context.borrow(), "timer").and_then(
+                    |context| Ok((context, crate::isolated::shielded(&lua, &tick_function)?)),
+                );
                 let result = match context {
-                    Ok(context) => {
+                    Ok((context, shielded)) => {
                         let place = crate::profile::place_of(&tick_function);
                         let callback = format!("timer {place}");
                         let called = crate::profile::placed(
                             &tick_shared,
                             place,
-                            tick_function.call_async::<()>(context),
+                            shielded.call_async::<()>(context),
                         );
                         crate::profile::measured(&tick_shared, callback, called).await
                     }
@@ -207,6 +220,7 @@ pub fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Result<()
     let sleep = lua.create_async_function(|lua, seconds: f64| async move {
         let wait = duration(&lua, "paneflow.sleep", seconds)?;
         let shared = shared(&lua)?;
+        let wait = at_least(&shared, wait);
         let executor = shared.executor.clone();
         drop(shared);
         yield_now().await;
@@ -221,6 +235,7 @@ pub fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Result<()
         "after",
         lua.create_function(|lua, (seconds, function): (f64, Function)| {
             let delay = duration(lua, "paneflow.after", seconds)?;
+            let delay = at_least(&*shared(lua)?, delay);
             schedule(lua, "paneflow.after", delay, None, function)
         })?,
     )?;
@@ -234,6 +249,7 @@ pub fn install(lua: &Lua, paneflow: &Table, guard: &Function) -> mlua::Result<()
                     "paneflow.every: the interval must be more than 0 seconds",
                 ));
             }
+            let interval = at_least(&*shared(lua)?, interval);
             schedule(lua, "paneflow.every", interval, Some(interval), function)
         })?,
     )?;

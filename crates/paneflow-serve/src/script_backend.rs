@@ -3,17 +3,22 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use paneflow_api::methods::host::PERFORM_ACTIONS;
+use paneflow_api::methods::prompt::Request;
 use paneflow_api::methods::surface_type::CallSurface;
 use paneflow_api::{Catalog, Method, Owner, Principal};
 use paneflow_ipc_client::IpcTransport;
 use paneflow_script::{
-    Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, SessionIds,
+    Backend, CallError, Discovery, EventFeed, FeedFrame, PaneContext, QueueTarget, Queued,
+    SessionIds,
 };
 use serde_json::{Value, json};
 
 use crate::authority::Acting;
 use crate::event_log::{Delivery, Filter, Subscription};
+use crate::layout_authority::ConnectionId;
 use crate::server::Worker;
+
+const DISPATCH_ACTION: &str = "client.dispatch_action";
 
 pub struct WorkerBackend {
     worker: Weak<Worker>,
@@ -158,6 +163,33 @@ pub fn wire_error(message: &str) -> CallError {
     CallError::new(message, code)
 }
 
+impl WorkerBackend {
+    fn queue_client(&self, target: &QueueTarget, grant: Option<&str>) -> Result<String, String> {
+        let worker = self.worker().map_err(|error| error.message)?;
+        let host = worker.core.host();
+        let in_workspace = |workspace: u64| {
+            host.app_attached_to(workspace)
+                .ok_or_else(|| format!("no window is attached to workspace {workspace}"))
+        };
+        match target {
+            QueueTarget::Asker => self
+                .acting(grant)
+                .map_err(|error| error.message)?
+                .client
+                .ok_or_else(|| "no client asked for this work: pass client_id".to_string()),
+            QueueTarget::Client(client) if host.client_connected(client) => Ok(client.clone()),
+            QueueTarget::Client(client) => Err(format!("no connected client has the id {client}")),
+            QueueTarget::Workspace(workspace) => in_workspace(*workspace),
+            QueueTarget::Surface(surface) => worker
+                .layout
+                .surface_ids(paneflow_layout::SurfaceId(*surface))
+                .and_then(|ids| ids.workspace_id)
+                .ok_or_else(|| format!("no workspace holds surface {surface}"))
+                .and_then(in_workspace),
+        }
+    }
+}
+
 impl Backend for WorkerBackend {
     fn discover(&self) -> Discovery {
         Discovery {
@@ -223,6 +255,63 @@ impl Backend for WorkerBackend {
             ),
             Owner::Host | Owner::Worker => self.call_host(method, params),
         }
+    }
+
+    fn ask(&self, method: &str, params: Value, grant: Option<&str>) -> Result<Value, CallError> {
+        let worker = self.worker()?;
+        worker.acting.release_order(grant);
+        if method != Request::SPEC.name {
+            return self.call(method, params);
+        }
+        let params = serde_json::from_value(params)
+            .map_err(|error| CallError::new(error.to_string(), CallError::INVALID_PARAMS))?;
+        worker
+            .request_prompt_for(
+                worker.acting.asker_of(grant),
+                params,
+                &Principal::Worker,
+                ConnectionId::INTERNAL,
+            )
+            .and_then(crate::server::to_value)
+            .map_err(|error| CallError::new(error.message, error.code))
+    }
+
+    fn check_queue(&self, queued: &Queued, grant: Option<&str>) -> Result<(), String> {
+        if queued.is_plain() {
+            return Ok(());
+        }
+        self.queue_client(&queued.target, grant).map(drop)
+    }
+
+    fn queue(&self, queued: Queued, grant: Option<&str>) -> Result<(), CallError> {
+        if queued.is_plain() {
+            return self
+                .call_granted(DISPATCH_ACTION, json!({"name": queued.name}), grant)
+                .map(drop);
+        }
+        self.queue_client(&queued.target, grant)
+            .and_then(|client| {
+                self.worker()
+                    .map_err(|error| error.message)?
+                    .core
+                    .host()
+                    .queue_on_client(&client, &queued.name, queued.args)
+            })
+            .map_err(|message| CallError::new(message, CallError::UNAVAILABLE))
+    }
+
+    fn call_server(
+        &self,
+        client_id: &str,
+        server: &str,
+        method: &str,
+        args: Value,
+    ) -> Result<Value, CallError> {
+        self.worker()?
+            .core
+            .host()
+            .call_through_client(client_id, server, method, args)
+            .map_err(|message| CallError::new(message, CallError::UNAVAILABLE))
     }
 
     fn follow(&self) -> Result<Box<dyn EventFeed>, CallError> {

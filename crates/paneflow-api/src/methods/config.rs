@@ -225,6 +225,10 @@ pub struct InvokeContext {
         description = "For origin agent, the agent's name; the worker keeps it only when it names a known agent"
     )]
     pub agent: Option<String>,
+    #[serde(skip)]
+    pub server: Option<String>,
+    #[serde(skip)]
+    pub servers: Vec<super::host::ActionServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -337,6 +341,8 @@ pub struct KeyBindingRow {
     pub target: BindingTarget,
     #[serde(skip)]
     pub function: Option<usize>,
+    #[serde(skip)]
+    pub of_the_client: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -699,14 +705,16 @@ pub struct ClientKeymapParams {
     )]
     pub defaults: Option<Vec<KeymapLayer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Layers above init.lua and paneflow.json, lowest first")]
+    #[schemars(
+        description = "Layers above init.lua, paneflow.json and the scripts this client gave with client.set_script, lowest first"
+    )]
     pub overrides: Option<Vec<KeymapLayer>>,
 }
 
 method! {
     GetClientKeymap {
         name: "client.keymap",
-        summary: "List the active shortcuts after applying init.lua and paneflow.json, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.",
+        summary: "List the active shortcuts after applying init.lua, paneflow.json and the scripts this client gave with client.set_script, with the key modes, the problems found, the actions a key can run and the file they come from. The server keeps no state between keys: the client waits for the next key of a sequence and holds the active modes, then sends the last key of a sequence to client.key with the earlier ones in prefix.",
         owner: WORKER,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,

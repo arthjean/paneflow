@@ -67,6 +67,8 @@ pub fn follow_keepalive(configured: Duration) -> Duration {
     configured.max(MIN_FOLLOW_KEEPALIVE)
 }
 
+const CONTROL_CLIENT: &str = "client:";
+
 impl Worker {
     fn lock_principals(
         &self,
@@ -152,6 +154,11 @@ impl Worker {
             .cloned()
     }
 
+    pub(crate) fn control_client_of(&self, connection: ConnectionId) -> Option<String> {
+        self.client_of(connection)
+            .filter(|client| client.starts_with(CONTROL_CLIENT))
+    }
+
     pub(crate) fn forget_connection(&self, connection: ConnectionId) {
         self.connection_clients
             .lock()
@@ -159,6 +166,7 @@ impl Worker {
             .remove(&connection);
         self.lock_principals().remove(&connection);
         self.lock_agent_callers().remove(&connection);
+        self.config.scripts.forget(connection);
         self.prompts.forget_connection(connection);
     }
 
@@ -672,7 +680,7 @@ pub(crate) fn register_methods(builder: RegistryBuilder) -> RegistryBuilder {
         .ready::<config::GetClientKeymap>(|worker, call| {
             worker
                 .config
-                .client_keymap(worker, &call.params)
+                .client_keymap(worker, &call.params, call.connection)
                 .and_then(to_value)
         })
         .ready::<config::ListKeymap>(|worker, _| to_value(worker.config.keymap()))

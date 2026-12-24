@@ -1620,6 +1620,47 @@ fn a_shortcut_runs_its_action_for_the_window_and_never_for_the_sandboxed_program
     assert_eq!(ran(), 1);
 }
 
+#[test]
+fn the_script_of_a_sandboxed_program_runs_with_the_authority_of_that_program_only() {
+    let bench = Bench::open();
+    if !bench.starts_sandboxed_panes() {
+        return;
+    }
+    let pane = bench.open_sandboxed_pane();
+    let script = format!(
+        "paneflow.bind('f5', function(ctx)\n\
+           local refused = 0\n\
+           local function try(method, params)\n\
+             local answer, why = paneflow.call(method, params)\n\
+             local said = tostring(why)\n\
+             if answer == nil and (said:find('sandbox', 1, true) or said:find({OUTSIDE_ITS_FOLDER:?}, 1, true)) then refused = refused + 1 end\n\
+           end\n\
+           try('action.invoke', {{ name = 'launch' }})\n\
+           try('workspace.create', {{ name = 'child', cwd = {:?} }})\n\
+           paneflow.client.set_label{{ label = 'refused ' .. refused .. ' ' .. tostring(paneflow.exec) }}\n\
+           return true\n\
+         end)\n\
+         paneflow.bind('x', 'launch')",
+        text_of(bench.outside.path()),
+    );
+    let set = pane.call(
+        "client.set_script",
+        json!({"scripts": [{"name": "pane.lua", "source": script}]}),
+    );
+    assert_eq!(set["result"]["bindings"][0]["key"], "f5", "{set}");
+    bench.show_a_workspace_with_one_pane();
+    let mut press = pane.shortcut();
+    press["key"]["key"] = json!("f5");
+    press["key"]["text"] = json!("");
+    let pressed = pane.call("client.key", press);
+    assert_eq!(pressed["result"]["handled"], true, "{pressed}");
+    let listed = pane.call("client.list", json!({}));
+    assert!(listed.to_string().contains("refused 2 nil"), "{listed}");
+    let launched = pane.call("client.key", pane.shortcut());
+    assert!(refused_as(&launched, REFUSED), "{launched}");
+    assert!(!bench.outside.path().join(RAN).exists());
+}
+
 fn every_way_to_open_a_pane(folder: Option<&Path>, surface: u64) -> Vec<(&'static str, Value)> {
     let cwd = json!(folder);
     let one_pane = json!({"type": "pane", "surfaces": [{"cwd": cwd}]});

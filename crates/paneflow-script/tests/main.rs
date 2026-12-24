@@ -10,6 +10,7 @@ mod exec;
 mod exec_session;
 mod fs;
 mod hosts;
+mod isolated;
 mod library;
 mod limits;
 mod lock;

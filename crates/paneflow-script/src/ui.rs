@@ -116,9 +116,12 @@ async fn call(
     params: Value,
 ) -> Result<Value, CallError> {
     let backend = shared.backend.clone();
+    let grant = crate::config::current_grant(shared);
     shared
         .executor
-        .offload("prompt", move || backend.call(method, params))
+        .offload("prompt", move || {
+            backend.ask(method, params, grant.as_deref())
+        })
         .await
         .unwrap_or_else(|| {
             Err(CallError::new(
@@ -137,7 +140,8 @@ async fn ask(lua: Lua, kind: &'static str, spec: LuaValue) -> mlua::Result<Multi
             &lua,
             PromptStatus::Failed,
             Some(format!(
-                "{name} cannot ask while init.lua loads; call it from an action, a handler or a timer"
+                "{name} cannot ask while {} loads; call it from an action, a handler or a timer",
+                crate::config::loaded_from(&shared)
             )),
         );
     }

@@ -7,9 +7,11 @@ use logging::{LogFormat, LogLevel, LogSize};
 use paneflow_host::protocol::ClientHello;
 use paneflow_host::server::{BuildInfo, OriginPattern, ServeOptions};
 use paneflow_host::{HostClient, HostClientError, HostError};
+use paneflow_serve::client_scripts;
 use serde_json::{Value, json};
 
 mod logging;
+mod memory;
 mod server;
 
 const EXIT_OK: i32 = 0;
@@ -244,10 +246,15 @@ fn main() {
         std::process::exit(code);
     }
     let mut raw = argv.into_iter().skip(1);
-    if raw
-        .next()
-        .is_some_and(|first| first == paneflow_host::sandbox::SANDBOX_EXEC_SUBCOMMAND)
+    let first = raw.next();
+    if first
+        .as_ref()
+        .is_some_and(|first| first == client_scripts::SCRIPT_SUBCOMMAND)
     {
+        memory::limit(client_scripts::MEMORY_LIMIT, client_scripts::OUT_OF_MEMORY);
+        client_scripts::run_scripts(&build_name());
+    }
+    if first.is_some_and(|first| first == paneflow_host::sandbox::SANDBOX_EXEC_SUBCOMMAND) {
         std::process::exit(paneflow_host::sandbox::exec_main(raw.collect()));
     }
     #[cfg(windows)]
@@ -301,6 +308,15 @@ fn identity(home: &Path) -> i32 {
 }
 
 const EMPTY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn build_name() -> String {
+    [
+        env!("CARGO_PKG_VERSION"),
+        env!("PANEFLOW_BUILD_COMMIT"),
+        env!("PANEFLOW_BUILD_TIME"),
+    ]
+    .join(" ")
+}
 
 fn build_info() -> BuildInfo {
     BuildInfo {
@@ -421,6 +437,7 @@ fn serve(home: &Path, asked: ServeArgs) -> i32 {
             return EXIT_RUNTIME;
         }
     };
+    client_scripts::run_scripts_in_this_program(build_name());
     let _copy = paneflow_serve::server_copy::retain_running_copy(home);
     paneflow_home::delete_unfinished_writes(home);
     paneflow_home::delete_unsaved_sessions(home);

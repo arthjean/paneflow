@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::clients::ConnectionState;
 use super::server::{CallerIdentity, ListenerStatus, LoadedConfig};
 use super::{NO_FALLBACK, WriteScope};
 use crate::descriptor::{Audience, Owner, Reply};
@@ -409,9 +410,12 @@ pub struct ClientListParams {
     )]
     pub kinds: Option<Vec<String>>,
     #[schemars(
-        description = "List only the clients whose hello named this client.perform action, such as counters"
+        description = "List only the clients whose hello named this client.perform action, such as counters, and whose connection is not lost"
     )]
     pub performs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "List only the clients attached to this workspace")]
+    pub workspace_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -453,12 +457,28 @@ pub struct ListedClient {
         description = "Who the server knows the client to be. A caller in a sandboxed pane or on another computer reads only the kind and transport of the other clients"
     )]
     pub identity: Option<CallerIdentity>,
+    #[serde(default)]
+    #[schemars(description = "When the client first connected, as an RFC 3339 time in UTC")]
+    pub connected_at: String,
+    #[serde(default)]
+    #[schemars(
+        description = "lost while the server waits, for up to 60 seconds, for the client to come back"
+    )]
+    pub connection_state: ConnectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "When the connection was lost; absent while it is connected")]
+    pub connection_lost_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The workspaces the client is attached to, sorted; absent when it is attached to every workspace"
+    )]
+    pub workspace_ids: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientList {
     #[schemars(
-        description = "Every connected client, in the order their connections opened. client.perform reaches only those whose hello named an action"
+        description = "Every client, in the order they first connected. client.perform reaches only those whose hello named an action"
     )]
     pub clients: Vec<ListedClient>,
 }
@@ -473,7 +493,7 @@ method! {
         reply: Reply::Ready,
         params: ClientListParams,
         result: ClientList,
-        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "list_actions", "surface_read", "dispatch_action"]}, "pid": 4242, "identity": {"kind": "process", "transport": "named_pipe", "pid": 4242}}]})],
+        examples: [({"performs": "counters"} => {"clients": [{"client_id": "client:6f1c2b9e-3d4a-4b8c-9e2f-0a1b2c3d4e5f", "info": {"kind": "app", "name": "paneflow-desktop", "version": "0.20.0", "platform": "windows", "actions": ["counters", "list_actions", "surface_read", "dispatch_action"]}, "pid": 4242, "identity": {"kind": "process", "transport": "named_pipe", "pid": 4242}, "connected_at": "2026-12-24T09:30:00Z", "connection_state": "connected", "workspace_ids": [1]}]})],
     }
 }
 
@@ -492,15 +512,81 @@ pub struct PerformParams {
         description = "How long to wait for the answer, 10000 by default and 30000 at most"
     )]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What the request comes from, told to the client; api by default")]
+    pub origin: Option<PerformOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The workspace the action is about, told to the client")]
+    pub workspace_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The surface the action is about, told to the client")]
+    pub surface_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformOrigin {
+    Key,
+    Palette,
+    #[default]
+    Api,
+    Cli,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Performed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What the client answered; absent when it answered nothing")]
+    pub result: Option<serde_json::Value>,
+    #[schemars(description = "The client that ran the action")]
+    pub performed_by: String,
+}
+
+pub const NOT_SUPPORTED: &str = "not_supported";
+pub const MAX_CLIENT_ERROR_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientCallError {
+    #[schemars(
+        description = "A short name for the kind of error, such as failed, not_found or not_supported"
+    )]
+    pub code: String,
+    #[schemars(description = "Text to show a person; the server keeps its first 4096 bytes")]
+    pub message: String,
+}
+
+impl ClientCallError {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            code: "failed".to_string(),
+            message: message.into(),
+        }
+    }
+
+    pub fn clipped(mut self) -> Self {
+        const MAX_CODE_BYTES: usize = 64;
+        for (text, limit) in [
+            (&mut self.code, MAX_CODE_BYTES),
+            (&mut self.message, MAX_CLIENT_ERROR_BYTES),
+        ] {
+            if text.len() > limit {
+                text.truncate(text.floor_char_boundary(limit));
+                text.push('\u{2026}');
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReplyParams {
-    #[schemars(description = "The request_id of the client.perform event being answered")]
+    #[schemars(
+        description = "The request_id of the client.perform or client_call_requested event being answered"
+    )]
     pub request_id: String,
     pub result: Option<serde_json::Value>,
-    #[schemars(description = "Why the client could not run the action")]
-    pub error: Option<String>,
+    #[schemars(description = "Why the client could not run the action or make the call")]
+    pub error: Option<ClientCallError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -520,17 +606,18 @@ method! {
             "client_id must name a connected client.",
             "dispatch_action reaches only the client that started the run.",
             "An action too large for one event fails with too_large at once.",
+            "An error the client answers is a conflict whose data has its code as client_error.",
         ],
         params: PerformParams,
-        result: serde_json::Value,
-        examples: [({"client_id": "c-3", "action": "counters"} => {"counters": {"root_renders": 12}})],
+        result: Performed,
+        examples: [({"client_id": "c-3", "action": "counters"} => {"result": {"counters": {"root_renders": 12}}, "performed_by": "c-3"})],
     }
 }
 
 method! {
     ClientReply {
         name: "client.reply",
-        summary: "Answer a client.perform event this client received.",
+        summary: "Answer a client.perform or client_call_requested event this client received.",
         owner: Owner::Host,
         fallback: NO_FALLBACK,
         audience: Audience::Anyone,
@@ -666,6 +753,27 @@ pub struct SurfaceAttachment {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionResult {
     pub handled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "What an action of init.lua returned; absent when it returned nothing"
+    )]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The id of the request this connection ran just before this one, among the methods that run in order, such as client.key; absent when there was none"
+    )]
+    pub ordered_after: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionServer {
+    #[schemars(
+        description = "The name the action uses in paneflow.client.server and reads in ctx.server; unique in the call and not empty"
+    )]
+    pub name: String,
+    #[schemars(description = "Any text that is not empty, given back in client_call_requested")]
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -713,7 +821,7 @@ pub struct KeyAnswer {
     pub error: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientActionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -726,6 +834,22 @@ pub struct ClientActionParams {
     pub workspace_id: Option<u64>,
     pub surface_id: Option<u64>,
     pub window_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The action's arguments, instead of those of its shortcut")]
+    pub args: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What started the action, read in ctx.origin; key by default")]
+    pub origin: Option<PerformOrigin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The other servers this client is connected to. An action of init.lua can call one with paneflow.client.server: the server then sends this client client_call_requested"
+    )]
+    pub servers: Vec<ActionServer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The name, among servers, of the server the client shows; the action reads it in ctx.server"
+    )]
+    pub server: Option<String>,
 }
 
 method! {

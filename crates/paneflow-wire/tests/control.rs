@@ -763,6 +763,32 @@ fn a_token_presented_after_the_grace_opens_a_new_client() {
 }
 
 #[test]
+fn a_lost_client_ends_after_the_grace_with_no_other_client_to_notice_it() {
+    let server = serve_api(
+        ControlLimits {
+            reconnect_grace: Duration::from_millis(100),
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let ended = |ids: &[String]| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while *server.probe.ended.lock().unwrap() != ids {
+            assert!(Instant::now() < deadline, "the lost client never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = open(&server);
+    let mut ids = vec![first.client_id().to_string()];
+    drop_and_wait(&server, first);
+    ended(&ids);
+    let second = open(&server);
+    ids.push(second.client_id().to_string());
+    drop_and_wait(&server, second);
+    ended(&ids);
+}
+
+#[test]
 fn a_token_used_once_does_not_resume_again() {
     let server = default_server();
     let control = open(&server);

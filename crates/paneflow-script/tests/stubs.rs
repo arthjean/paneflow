@@ -43,7 +43,7 @@ fn the_stub_file_is_valid_lua_that_loads() {
         &logged_descriptions(),
         &paneflow_api::published_events(),
     );
-    let lua = paneflow_script::stdlib::new_state().unwrap();
+    let lua = paneflow_script::stdlib::new_state(false).unwrap();
     lua.load(stubs.as_str())
         .set_name("@paneflow.d.lua")
         .exec()

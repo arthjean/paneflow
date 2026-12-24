@@ -9,16 +9,41 @@ use crate::options::{nil_and, one};
 pub const MAX_DEPTH: usize = 128;
 
 pub fn to_json(lua: &Lua, value: &LuaValue) -> Result<Value, String> {
-    let mut visiting = HashSet::new();
-    convert(lua, value, &mut visiting, 0)
+    let mut walk = Walk {
+        visiting: HashSet::new(),
+        left: crate::isolated::is_confined(lua).then_some((
+            crate::isolated::MAX_JSON_VALUES,
+            crate::isolated::MAX_JSON_BYTES,
+        )),
+    };
+    convert(lua, value, &mut walk, 0)
 }
 
-fn convert(
-    lua: &Lua,
-    value: &LuaValue,
-    visiting: &mut HashSet<usize>,
-    depth: usize,
-) -> Result<Value, String> {
+struct Walk {
+    visiting: HashSet<usize>,
+    left: Option<(usize, usize)>,
+}
+
+impl Walk {
+    fn spend(&mut self, bytes: usize) -> Result<(), String> {
+        let Some((values, room)) = &mut self.left else {
+            return Ok(());
+        };
+        match (values.checked_sub(1), room.checked_sub(bytes)) {
+            (Some(fewer), Some(less)) => {
+                (*values, *room) = (fewer, less);
+                Ok(())
+            }
+            _ => Err("the value is too large for a client script to encode".to_string()),
+        }
+    }
+}
+
+fn convert(lua: &Lua, value: &LuaValue, walk: &mut Walk, depth: usize) -> Result<Value, String> {
+    walk.spend(match value {
+        LuaValue::String(text) => text.as_bytes().len(),
+        _ => 0,
+    })?;
     if depth > MAX_DEPTH {
         return Err(format!(
             "a value nested deeper than {MAX_DEPTH} levels cannot be encoded"
@@ -34,11 +59,11 @@ fn convert(
         LuaValue::String(text) => Ok(Value::String(text.to_string_lossy())),
         LuaValue::Table(table) => {
             let address = table.to_pointer() as usize;
-            if !visiting.insert(address) {
+            if !walk.visiting.insert(address) {
                 return Err("a table that contains itself cannot be encoded".to_string());
             }
-            let converted = convert_table(lua, table, visiting, depth);
-            visiting.remove(&address);
+            let converted = convert_table(lua, table, walk, depth);
+            walk.visiting.remove(&address);
             converted
         }
         LuaValue::LightUserData(pointer) if pointer.0.is_null() => Ok(Value::Null),
@@ -52,42 +77,43 @@ fn is_marked_array(lua: &Lua, table: &Table) -> bool {
         .is_some_and(|metatable| metatable == lua.array_metatable())
 }
 
-fn sequence_length(table: &Table) -> Option<usize> {
+fn sequence_length(table: &Table, walk: &mut Walk) -> Result<Option<usize>, String> {
     let mut count = 0usize;
     let mut highest = 0i64;
     for pair in table.pairs::<LuaValue, LuaValue>() {
+        walk.spend(0)?;
         let Ok((key, _)) = pair else {
-            return None;
+            return Ok(None);
         };
         match key {
             LuaValue::Integer(index) if index >= 1 => {
                 count += 1;
                 highest = highest.max(index);
             }
-            _ => return None,
+            _ => return Ok(None),
         }
     }
-    (count > 0 && usize::try_from(highest).ok() == Some(count)).then_some(count)
+    Ok((count > 0 && usize::try_from(highest).ok() == Some(count)).then_some(count))
 }
 
-fn convert_table(
-    lua: &Lua,
-    table: &Table,
-    visiting: &mut HashSet<usize>,
-    depth: usize,
-) -> Result<Value, String> {
-    let length = sequence_length(table);
+fn convert_table(lua: &Lua, table: &Table, walk: &mut Walk, depth: usize) -> Result<Value, String> {
+    let length = sequence_length(table, walk)?;
     if let Some(length) = length.or_else(|| is_marked_array(lua, table).then(|| table.raw_len())) {
         let mut items = Vec::with_capacity(length);
         for index in 1..=length {
             let item: LuaValue = table.raw_get(index).map_err(|error| error.to_string())?;
-            items.push(convert(lua, &item, visiting, depth + 1)?);
+            items.push(convert(lua, &item, walk, depth + 1)?);
         }
         return Ok(Value::Array(items));
     }
     let mut entries = Vec::new();
     for pair in table.pairs::<LuaValue, LuaValue>() {
-        entries.push(pair.map_err(|error| error.to_string())?);
+        let (key, item) = pair.map_err(|error| error.to_string())?;
+        walk.spend(match &key {
+            LuaValue::String(text) => text.as_bytes().len(),
+            _ => 0,
+        })?;
+        entries.push((key, item));
     }
     let mut keyed = Vec::with_capacity(entries.len());
     for (key, item) in entries {
@@ -107,7 +133,7 @@ fn convert_table(
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
     let mut object = Map::new();
     for (key, item) in keyed {
-        object.insert(key, convert(lua, &item, visiting, depth + 1)?);
+        object.insert(key, convert(lua, &item, walk, depth + 1)?);
     }
     Ok(Value::Object(object))
 }
@@ -210,15 +236,40 @@ fn indent(lua: &Lua, layout: LuaValue) -> mlua::Result<Option<String>> {
     }
 }
 
-fn encode(value: &Value, indent: Option<&str>) -> Result<Vec<u8>, String> {
-    let Some(indent) = indent else {
-        return serde_json::to_vec(value).map_err(|error| error.to_string());
+struct Text {
+    bytes: Vec<u8>,
+    most: usize,
+}
+
+impl std::io::Write for Text {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len() + part.len() > self.most {
+            return Err(std::io::Error::other(
+                "the text is too large for a client script to encode",
+            ));
+        }
+        self.bytes.extend_from_slice(part);
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode(value: &Value, indent: Option<&str>, most: usize) -> Result<Vec<u8>, String> {
+    let mut text = Text {
+        bytes: Vec::new(),
+        most,
     };
-    let mut text = Vec::new();
+    let Some(indent) = indent else {
+        serde_json::to_writer(&mut text, value).map_err(|error| error.to_string())?;
+        return Ok(text.bytes);
+    };
     let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
     let mut serializer = serde_json::Serializer::with_formatter(&mut text, formatter);
     serde::Serialize::serialize(value, &mut serializer).map_err(|error| error.to_string())?;
-    Ok(text)
+    Ok(text.bytes)
 }
 
 fn array(lua: &Lua, items: LuaValue) -> mlua::Result<Table> {
@@ -254,7 +305,12 @@ pub fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
         "encode",
         lua.create_function(|lua, (value, layout): (LuaValue, LuaValue)| {
             let indent = indent(lua, layout)?;
-            let text = to_json(lua, &value).and_then(|json| encode(&json, indent.as_deref()));
+            let most = if crate::isolated::is_confined(lua) {
+                crate::isolated::MAX_JSON_BYTES
+            } else {
+                usize::MAX
+            };
+            let text = to_json(lua, &value).and_then(|json| encode(&json, indent.as_deref(), most));
             match text {
                 Ok(text) => Ok(one(LuaValue::String(lua.create_string(text)?))),
                 Err(message) => nil_and(lua, message),
@@ -275,6 +331,14 @@ pub fn install(lua: &Lua, paneflow: &Table) -> mlua::Result<()> {
             {
                 decoding.mark_arrays =
                     crate::options::flag(lua, DECODE, Some(options), "mark_arrays")?;
+            }
+            if crate::isolated::is_confined(lua)
+                && text.as_bytes().len() > crate::isolated::MAX_JSON_TEXT_BYTES
+            {
+                return nil_and(
+                    lua,
+                    "invalid JSON: the text is too large for a client script to decode",
+                );
             }
             match serde_json::from_slice::<Value>(&text.as_bytes()) {
                 Ok(value) => Ok(one(to_lua_as(lua, &value, decoding)?)),

@@ -117,6 +117,14 @@ pub fn truncate_left(text: &str, limit: usize) -> String {
     kept.concat()
 }
 
+fn longest(lua: &Lua) -> usize {
+    if crate::isolated::is_confined(lua) {
+        crate::isolated::MAX_TEXT_BYTES
+    } else {
+        MAX_TEXT_BYTES
+    }
+}
+
 fn text_argument(lua: &Lua, what: &str, value: &LuaValue) -> mlua::Result<String> {
     let text = match value {
         LuaValue::String(text) => text.to_string_lossy(),
@@ -131,10 +139,11 @@ fn text_argument(lua: &Lua, what: &str, value: &LuaValue) -> mlua::Result<String
             ));
         }
     };
-    if text.len() > MAX_TEXT_BYTES {
+    let most = longest(lua);
+    if text.len() > most {
         return Err(located(
             lua,
-            format!("{what}: the text is longer than {MAX_TEXT_BYTES} bytes"),
+            format!("{what}: the text is longer than {most} bytes"),
         ));
     }
     Ok(text)
@@ -149,7 +158,7 @@ fn width_argument(lua: &Lua, what: &str, value: &LuaValue, least: i64) -> mlua::
         _ => None,
     };
     given
-        .filter(|given| (least..=MAX_TEXT_BYTES as i64).contains(given))
+        .filter(|given| (least..=longest(lua) as i64).contains(given))
         .and_then(|given| usize::try_from(given).ok())
         .ok_or_else(|| {
             located(
