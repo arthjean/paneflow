@@ -60,6 +60,15 @@ impl RemoteStream for SessionStream {
         self.stream.send_all(payload, timeout)
     }
 
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        self.stream.send_while(payload, timeout, waits_longer)
+    }
+
     fn break_off(&self) {
         self.stream.break_off();
     }

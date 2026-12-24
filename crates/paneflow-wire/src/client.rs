@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::Endpoint;
 use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
+use crate::deflate;
 use crate::transport::{Peer, RecvHalf, SendHalf, is_timeout};
 use crate::ws::{
     FrameReader, FrameWriter, Message, MessageRead, MessageReader, MessageWriter, WsError,
@@ -204,14 +205,28 @@ pub fn upgrade(
     subprotocol: &str,
     timeout: Duration,
 ) -> io::Result<Upgraded> {
-    let endpoint = endpoint.into();
+    upgrade_offering(endpoint.into(), path, subprotocol, false, timeout)
+}
+
+fn upgrade_offering(
+    endpoint: Endpoint,
+    path: &str,
+    subprotocol: &str,
+    compression: bool,
+    timeout: Duration,
+) -> io::Result<Upgraded> {
+    let offer = if compression {
+        format!("Sec-WebSocket-Extensions: {}\r\n", deflate::EXTENSION)
+    } else {
+        String::new()
+    };
     let authority = endpoint.authority();
     let duplex = endpoint.connect(timeout)?;
     let peer = duplex.peer();
     let (mut recv, mut send): (RecvHalf, SendHalf) = duplex.split();
     let key = websocket_key();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {subprotocol}\r\n{offer}\r\n"
     );
     send.send_all(request.as_bytes(), timeout)?;
     let deadline = Instant::now() + timeout;
@@ -244,12 +259,30 @@ pub fn upgrade(
             "the server's Sec-WebSocket-Accept does not match the key",
         ));
     }
+    let answers = head
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-extensions"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim);
+    let compressed = deflate::granted(answers).map_err(invalid)?;
+    if compressed && !compression {
+        return Err(invalid(
+            "the server compresses though the client did not offer it",
+        ));
+    }
     recv.unread(rest);
+    let mut reader = MessageReader::new(FrameReader::new(recv, false));
+    let mut writer = MessageWriter::new(FrameWriter::new(send, true));
+    if compressed {
+        reader.read_compressed();
+        writer.write_compressed();
+    }
     Ok(Upgraded::Open(Socket {
         track_requests: false,
         pending: HashMap::new(),
-        reader: MessageReader::new(FrameReader::new(recv, false)),
-        writer: MessageWriter::new(FrameWriter::new(send, true)),
+        reader,
+        writer,
         peer,
     }))
 }
@@ -392,7 +425,25 @@ impl Control {
         hello: &Value,
         timeout: Duration,
     ) -> io::Result<Opened> {
-        let socket = match upgrade(endpoint, CONTROL_PATH, CONTROL_SUBPROTOCOL, timeout)? {
+        let endpoint = endpoint.into();
+        let compression = endpoint.local_path().is_none();
+        Self::open_offering(endpoint, hello, compression, timeout)
+    }
+
+    pub fn open_offering(
+        endpoint: impl Into<Endpoint>,
+        hello: &Value,
+        compression: bool,
+        timeout: Duration,
+    ) -> io::Result<Opened> {
+        let upgraded = upgrade_offering(
+            endpoint.into(),
+            CONTROL_PATH,
+            CONTROL_SUBPROTOCOL,
+            compression,
+            timeout,
+        )?;
+        let socket = match upgraded {
             Upgraded::Open(socket) => socket,
             Upgraded::Refused(response) => return Ok(Opened::Refused(response)),
         };

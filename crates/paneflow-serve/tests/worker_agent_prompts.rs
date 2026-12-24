@@ -164,6 +164,31 @@ fn every_question_is_asked_in_order_and_the_answers_become_the_hook_output() {
 }
 
 #[test]
+fn a_question_whose_agent_cut_the_line_leaves_the_windows() {
+    let home = tempfile::tempdir().unwrap();
+    let worker = open(home.path(), r#"{"agent_prompts": "paneflow"}"#);
+    let mut follower = window(home.path());
+    let hello = paneflow_wire::client::hello(paneflow_api::history::API_REVISION, 1, None);
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let Ok(paneflow_wire::client::Opened::Welcome(mut agent)) =
+        paneflow_wire::client::Control::open(endpoint.as_path(), &hello, PATIENCE)
+    else {
+        panic!("the server refused the agent");
+    };
+    agent
+        .send_request_with_id("1", "agent_prompt.resolve", ask("claude"))
+        .unwrap();
+    let shown = next_requested(&mut follower);
+    agent.into_socket().drop_without_close();
+    let ended = follower
+        .frame(PATIENCE)
+        .expect("the question leaves the window");
+    assert_eq!(ended["type"], "ended");
+    assert_eq!(ended["id"], shown["id"]);
+    worker.stop();
+}
+
+#[test]
 fn answering_in_the_terminal_or_cancelling_declines_and_asks_nothing_more() {
     let home = tempfile::tempdir().unwrap();
     let worker = open(home.path(), r#"{"agent_prompts": "paneflow"}"#);

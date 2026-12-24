@@ -250,7 +250,7 @@ impl crate::server::Worker {
                     ..
                 } => {
                     let left = deadline.left();
-                    if left.is_zero() {
+                    if left.is_zero() || paneflow_host::departure::caller_left() {
                         self.prompts.withdraw(id);
                         return Asked::Declined("timeout");
                     }

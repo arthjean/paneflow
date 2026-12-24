@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::Principal;
@@ -570,8 +570,8 @@ impl BrokerState {
 
 #[derive(Default)]
 pub struct PromptBroker {
-    state: Mutex<BrokerState>,
-    changed: Condvar,
+    state: Arc<Mutex<BrokerState>>,
+    changed: Arc<Condvar>,
 }
 
 impl PromptBroker {
@@ -627,6 +627,7 @@ impl PromptBroker {
 
     fn wait_for(&self, id: u64, wait_ms: u64) -> PromptOutcome {
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        let _watch = crate::departure::ring_when_the_caller_leaves(&self.state, &self.changed);
         let mut state = self.lock();
         state.begin_wait(id);
         loop {
@@ -642,7 +643,7 @@ impl PromptBroker {
                 Lookup::Open => {}
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || paneflow_host::departure::caller_left() {
                 state.end_wait(id, now);
                 return PromptOutcome::ended(PromptStatus::Pending, Some(id));
             }
@@ -1181,6 +1182,32 @@ mod tests {
             broker.wait(id, None, &OUTSIDE).is_err(),
             "the outcome was taken"
         );
+    }
+
+    #[test]
+    fn a_wait_ends_when_its_caller_leaves_and_the_question_stays_open() {
+        let broker = PromptBroker::default();
+        let feed = broker.follow(
+            vec![PromptKind::Input],
+            Principal::External,
+            ConnectionId(7),
+        );
+        let asking = Arc::new(paneflow_host::departure::Departure::default());
+        let outcome = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let mut asked = input("Name");
+                asked.wait_ms = Some(MAX_WAIT_MS);
+                asking.while_answering(|| broker.request(&asked, &OUTSIDE))
+            });
+            feed.frames.recv().unwrap();
+            asking.leave();
+            waiting.join().unwrap().unwrap()
+        });
+        assert_eq!(outcome.status, PromptStatus::Pending);
+        let id = outcome.id.unwrap();
+        broker.reply(answer(id, "done"), &OUTSIDE).unwrap();
+        let kept = broker.wait(id, None, &OUTSIDE).unwrap();
+        assert_eq!(kept.answer, Some(PromptAnswer::Text("done".into())));
     }
 
     fn pane(session: &str) -> Principal {

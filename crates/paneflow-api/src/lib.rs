@@ -11,6 +11,7 @@ pub mod methods;
 pub mod params;
 pub mod places;
 pub mod principal;
+pub mod retry;
 pub mod schema;
 pub mod time;
 

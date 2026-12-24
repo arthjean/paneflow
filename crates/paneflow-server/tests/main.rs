@@ -11,6 +11,7 @@ mod caller_identity;
 mod claude_hook_real;
 #[path = "../../paneflow-host/tests/cmd_program_resume.rs"]
 mod cmd_program_resume;
+mod cut_clients;
 mod data_streams;
 #[path = "../../paneflow-host/tests/declared_observation_hold_windows.rs"]
 mod declared_observation_hold_windows;

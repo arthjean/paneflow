@@ -681,7 +681,7 @@ impl ConfigRuntime {
         self.begin_at(params, None, done)
     }
 
-    fn begin_at(
+    pub(crate) fn begin_at(
         &self,
         params: InvokeParams,
         key_revision: Option<u64>,
@@ -734,18 +734,9 @@ impl ConfigRuntime {
     }
 
     pub fn invoke(&self, params: InvokeParams) -> Result<Invoked, ServeError> {
-        self.invoke_at(params, None)
-    }
-
-    pub(crate) fn invoke_at(
-        &self,
-        params: InvokeParams,
-        key_revision: Option<u64>,
-    ) -> Result<Invoked, ServeError> {
         let (reply_tx, reply_rx) = channel();
-        self.begin_at(
+        self.begin(
             params,
-            key_revision,
             Box::new(move |result| {
                 let _ = reply_tx.send(result);
             }),

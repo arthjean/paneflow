@@ -46,12 +46,22 @@ pub fn read_some(
 }
 
 pub fn write_all(
-    mut writer: impl io::Write,
+    writer: impl io::Write,
     payload: &[u8],
     timeout: Duration,
     wait: impl Fn(Duration) -> io::Result<()>,
 ) -> Result<(), CutWrite> {
-    let deadline = Instant::now() + timeout;
+    write_while(writer, payload, timeout, &|| None, wait)
+}
+
+pub fn write_while(
+    mut writer: impl io::Write,
+    payload: &[u8],
+    timeout: Duration,
+    waits_longer: &dyn Fn() -> Option<Duration>,
+    wait: impl Fn(Duration) -> io::Result<()>,
+) -> Result<(), CutWrite> {
+    let mut deadline = Instant::now() + timeout;
     let mut written = 0;
     let mut late = timeout.is_zero();
     while written < payload.len() {
@@ -76,6 +86,12 @@ pub fn write_all(
         };
         outcome.map_err(|error| CutWrite { written, error })?;
         late = Instant::now() >= deadline;
+        if late && written < payload.len() {
+            if let Some(longer) = waits_longer() {
+                deadline = Instant::now() + longer;
+                late = false;
+            }
+        }
     }
     Ok(())
 }

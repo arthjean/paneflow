@@ -145,11 +145,12 @@ pub fn llms_txt(help: &Value) -> String {
     out.push_str("## Protocol\n\n");
     let control = &protocol["control"];
     out.push_str(&format!(
-        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token. A client that answers `client.perform` lists its actions in `client.actions`, and `client.list` reports them. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\",\"status\",\"data\"?}}}}`. A client may send a request before the previous one is answered. Requests to methods marked ordered apply one at a time per connection, in the order they arrive on it; ordered requests sent on two connections, or before and after a reconnect, keep no order between them. An ordered request that fails in its method still lets the next one run. A request refused for capacity (`refused`, \"too many pending requests\") never runs and is answered at once, so its answer can arrive before the answers to earlier ordered requests. Other requests may run concurrently and answer in any order, so match each response to its request by `id`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`.\n",
+        "- Control: `GET {}` upgrades to a WebSocket with the subprotocol `{}`. The first message is `{{\"type\":\"hello\",\"api_revision\":N,\"api_min_revision\":M,\"client\":{{\"kind\",\"name\",\"version\",\"platform\"}}}}`, at most {} bytes, sent within {} s; the server answers `welcome` with the chosen revision, the client id and a reconnect token, to send as `reconnect_token` in the next hello after a cut. A client that answers `client.perform` lists its actions in `client.actions`, and `client.list` reports them. Requests are `{{\"type\":\"request\",\"id\",\"method\",\"payload\"}}` and answered by `{{\"type\":\"response\",\"id\",\"payload\"}}` or `{{\"type\":\"response\",\"id\",\"error\":{{\"code\",\"message\",\"status\",\"data\"?}}}}`. A client may send a request before the previous one is answered. Requests to methods marked ordered apply one at a time per connection, in the order they arrive on it; ordered requests sent on two connections, or before and after a reconnect, keep no order between them. An ordered request that fails in its method still lets the next one run. Other requests may run concurrently and answer in any order, so match each response to its request by `id`. Events are `{{\"type\":\"event\",\"seq\",\"payload\":{{\"type\",\"payload\"}}}}` with a gap-free `seq`; a response carries the `seq` of the last event sent before its request was read. A client may offer the WebSocket extension `permessage-deflate`: the server then compresses its messages from {} bytes up, each one alone, except the ones that carry a secret.\n",
         text(&control["path"]),
         text(&control["subprotocol"]),
         text(&control["hello_bytes"]),
         text(&control["hello_deadline_s"]),
+        text(&control["compression_threshold_bytes"]),
     ));
     let data = &protocol["data"];
     out.push_str(&format!(
@@ -181,11 +182,31 @@ pub fn llms_txt(help: &Value) -> String {
             "requests pending per connection",
             &control["max_pending_requests"],
         ),
+        (
+            "request and response bytes pending per connection",
+            &control["max_pending_bytes"],
+        ),
+        (
+            "estimated memory of one request payload once read",
+            &control["max_payload_memory_bytes"],
+        ),
         ("event backlog", &control["event_backlog_bytes"]),
         ("ping interval (s)", &control["ping_interval_s"]),
         ("pong timeout (s)", &control["pong_timeout_s"]),
         ("missed pings before close", &control["missed_pings"]),
         ("reconnect grace (s)", &control["reconnect_grace_s"]),
+        (
+            "idempotency key size",
+            &control["max_idempotency_key_bytes"],
+        ),
+        (
+            "idempotency key lifetime after the answer (s)",
+            &control["idempotency_key_lifetime_s"],
+        ),
+        (
+            "idempotency keys kept per client",
+            &control["max_idempotency_keys"],
+        ),
         ("data message size", &data["max_message_bytes"]),
         ("data ticket lifetime (s)", &data["ticket_lifetime_s"]),
         ("data handshake deadline (s)", &data["handshake_deadline_s"]),
@@ -193,9 +214,16 @@ pub fn llms_txt(help: &Value) -> String {
     ] {
         out.push_str(&format!("- {name}: {}\n", text(value)));
     }
-    out.push_str("\nA request past the pending limits is refused with `refused` and data `{reason: busy}` before it runs; send it again after a pause.\n");
+    out.push_str("\nPast the pending limits the server reads no further requests from that connection until an answer has left; nothing is refused, and other connections are not slowed. When the unread requests of all clients together fill the server, a client that has more than a few of them waiting, or that sends a large one, is read again as room returns. A payload of very many small values, whose memory once read would pass the limit above, is refused with `too_large`, and the connection stays open. It still answers pings while it holds little unread work, and sends pongs on its own while it does not read. A single request larger than the byte limit runs when nothing else is pending. A server older than revision ");
+    out.push_str(&text(&control["idempotency_key_since_revision"]));
+    out.push_str(" refuses such a request with `refused` and data `{reason: busy}` before it runs; send it again after a pause.\n");
     out.push_str("If a method panics while handling a request, the server answers with `internal` (status 500). The connection stays open, and later ordered requests still run in arrival order.\n");
-    out.push_str("If the connection closes before a response arrives, for example because the server stops, the outcome of that request is unknown: it may have run, in full or in part. Check the state before sending it again.\n");
+    out.push_str("If the connection closes before a response arrives, for example because the server stops, the outcome of that request is unknown: it may have run, in full or in part. Check the state before sending it again, or make it safe to repeat with an `idempotency_key`. When a connection is cut, the server drops its requests that have not started and stops the calls that only wait for a person, an action or another client; what they started goes on.\n");
+    out.push_str(&format!(
+        "\n## Repeating a creation\n\n`{}` take an `idempotency_key` from revision {}. Make up a random one for each thing to create and send it again with every repeat. The server keeps the answer of a creation that succeeded, or that failed to start a program in a pane it did create, and gives it to a repeat with the same key and method; a `layout.apply` that only moves, closes or renames creates nothing, and its key is ignored. A repeat that arrives while the first call runs waits for it. Only the key is compared: other arguments sent with a known key are ignored. An answer says what the first call did, not what exists now. A call that created nothing is forgotten, and its repeat runs. No key is forgotten before its time to make room: once a client holds its share, or the server holds all it can, a creation with a new key does not run and is refused with `refused` and data `{{reason: too_many_idempotency_keys}}`; send it without a key, or later. A repeat whose answer was too large to keep does not run either and is refused with data `{{reason: idempotent_answer_not_kept}}`.\n\nOn a control connection a key belongs to the client: reconnect with the `reconnect_token`, and `client.keeps_idempotency_keys` in the welcome says whether earlier keys still count, which outlasts the reconnect grace. No other client can reach them. A one-shot call has no client, so its keys are shared by the one-shot calls of the same caller. Keys live in memory, for the time and number above, and a server restart forgets them.\n",
+        crate::retry::METHODS.join("`, `"),
+        text(&control["idempotency_key_since_revision"]),
+    ));
     out.push_str("\n## Errors\n\nEvery error carries a `code`, a `message` and a numeric `status` with the meaning it has in HTTP.\n\n");
     for (code, status) in protocol["errors"].as_object().into_iter().flatten() {
         out.push_str(&format!("- `{code}`: {}\n", text(status)));
@@ -523,13 +551,14 @@ mod tests {
             "Requests to methods marked ordered apply one at a time per connection, in the order they arrive on it",
             "ordered requests sent on two connections, or before and after a reconnect, keep no order between them",
             "An ordered request that fails in its method still lets the next one run",
-            "never runs and is answered at once, so its answer can arrive before the answers to earlier ordered requests",
             "match each response to its request by `id`",
             "/api/data",
             "/api/call",
             "## Limits",
             "- message size: 1048576",
-            "`{reason: busy}` before it runs",
+            "nothing is refused, and other connections are not slowed",
+            "## Repeating a creation",
+            "`surface.split`",
             "answers with `internal` (status 500)",
             "the outcome of that request is unknown",
             "### surface.read",

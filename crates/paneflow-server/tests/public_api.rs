@@ -18,6 +18,10 @@ pub(crate) struct Server {
 }
 
 impl Server {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
+
     pub(crate) fn endpoint(&self) -> PathBuf {
         paneflow_home::host_endpoint_path(&self.home)
     }

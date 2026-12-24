@@ -236,7 +236,7 @@ impl TerminalView {
                 .spawn(async move {
                     match resolved {
                         Ok(ResolveOutcome::Attached(hosted, stream)) => match ghostty
-                            .start_attached(pending.ghostty, hosted.attachment.clone(), stream)
+                            .start_attached(pending.ghostty, hosted.attachment.clone(), *stream)
                         {
                             Ok(()) => AttachOutcome::Attached(hosted),
                             Err(error) => AttachOutcome::MirrorFailed(error),
@@ -451,7 +451,7 @@ impl TerminalView {
                                 match ghostty.start_attached(
                                     ghostty_pending,
                                     hosted.attachment.clone(),
-                                    snapshot,
+                                    *snapshot,
                                 ) {
                                     Ok(()) => AttachOutcome::Attached(hosted),
                                     Err(error) => AttachOutcome::MirrorFailed(error),

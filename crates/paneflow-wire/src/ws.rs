@@ -5,6 +5,7 @@ use tungstenite::Bytes;
 use tungstenite::protocol::frame::coding::{Control, Data, OpCode};
 use tungstenite::protocol::frame::{Frame, FrameHeader};
 
+use crate::deflate::{Deflater, inflate};
 use crate::transport::{Peer, RecvHalf, SendHalf, is_timeout};
 
 const MAX_CONTROL_PAYLOAD: usize = 125;
@@ -38,6 +39,11 @@ impl std::fmt::Display for WsError {
 
 impl std::error::Error for WsError {}
 
+pub(crate) enum Within<T> {
+    Room(T),
+    NeedsRoom(usize),
+}
+
 pub enum FrameRead {
     Frame(Frame),
     Idle,
@@ -49,6 +55,7 @@ pub struct FrameReader {
     buffer: Vec<u8>,
     received: u64,
     masked_peer: bool,
+    compressed_peer: bool,
 }
 
 fn unmask(payload: &mut [u8], mask: [u8; 4]) {
@@ -64,6 +71,7 @@ impl FrameReader {
             buffer: Vec::new(),
             received: 0,
             masked_peer,
+            compressed_peer: false,
         }
     }
 
@@ -71,7 +79,7 @@ impl FrameReader {
         self.recv.peer()
     }
 
-    fn parse(&mut self, max_payload: usize) -> Result<Option<Frame>, WsError> {
+    fn parse(&mut self, max_payload: usize, room: usize) -> Result<Option<Within<Frame>>, WsError> {
         let mut cursor = Cursor::new(&self.buffer[..]);
         let parsed = FrameHeader::parse(&mut cursor)
             .map_err(|error| WsError::Protocol(error.to_string()))?;
@@ -80,7 +88,9 @@ impl FrameReader {
         };
         let header_len = cursor.position() as usize;
         let length = usize::try_from(length).unwrap_or(usize::MAX);
-        if header.rsv1 || header.rsv2 || header.rsv3 {
+        let compressed = self.compressed_peer
+            && matches!(header.opcode, OpCode::Data(Data::Text | Data::Binary));
+        if (header.rsv1 && !compressed) || header.rsv2 || header.rsv3 {
             return Err(WsError::Protocol("a reserved bit is set".into()));
         }
         match header.opcode {
@@ -108,16 +118,25 @@ impl FrameReader {
                 "a server frame is masked".into()
             }));
         }
+        if length > room && matches!(header.opcode, OpCode::Data(_)) {
+            return Ok(Some(Within::NeedsRoom(length)));
+        }
         let total = header_len.saturating_add(length);
         if self.buffer.len() < total {
             return Ok(None);
         }
         let mut payload: Vec<u8> = self.buffer[header_len..total].to_vec();
         self.buffer.drain(..total);
+        if self.buffer.is_empty() && self.buffer.capacity() > 2 * RECV_CHUNK {
+            self.buffer = Vec::new();
+        }
         if let Some(mask) = header.mask.take() {
             unmask(&mut payload, mask);
         }
-        Ok(Some(Frame::from_payload(header, Bytes::from(payload))))
+        Ok(Some(Within::Room(Frame::from_payload(
+            header,
+            Bytes::from(payload),
+        ))))
     }
 
     pub fn discard(&mut self, deadline: Instant, max_bytes: usize) {
@@ -126,20 +145,35 @@ impl FrameReader {
     }
 
     pub fn read(&mut self, max_payload: usize, deadline: Instant) -> Result<FrameRead, WsError> {
+        loop {
+            if let Within::Room(read) = self.read_within(max_payload, usize::MAX, deadline)? {
+                return Ok(read);
+            }
+        }
+    }
+
+    fn read_within(
+        &mut self,
+        max_payload: usize,
+        room: usize,
+        deadline: Instant,
+    ) -> Result<Within<FrameRead>, WsError> {
         let mut scratch = vec![0u8; RECV_CHUNK];
         loop {
-            if let Some(frame) = self.parse(max_payload)? {
-                return Ok(FrameRead::Frame(frame));
+            match self.parse(max_payload, room)? {
+                Some(Within::Room(frame)) => return Ok(Within::Room(FrameRead::Frame(frame))),
+                Some(Within::NeedsRoom(bytes)) => return Ok(Within::NeedsRoom(bytes)),
+                None => {}
             }
             match self.recv.recv(&mut scratch, deadline) {
-                Ok(0) if self.buffer.is_empty() => return Ok(FrameRead::Eof),
+                Ok(0) if self.buffer.is_empty() => return Ok(Within::Room(FrameRead::Eof)),
                 Ok(0) => return Err(WsError::Truncated),
                 Ok(read) => {
                     self.received += read as u64;
                     self.buffer.extend_from_slice(&scratch[..read]);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if is_timeout(&error) => return Ok(FrameRead::Idle),
+                Err(error) if is_timeout(&error) => return Ok(Within::Room(FrameRead::Idle)),
                 Err(error) => return Err(WsError::Io(error)),
             }
         }
@@ -172,7 +206,16 @@ impl FrameWriter {
         self.send.keep_reader_after_failed_send();
     }
 
-    pub fn write(&mut self, mut frame: Frame, timeout: Duration) -> io::Result<()> {
+    pub fn write(&mut self, frame: Frame, timeout: Duration) -> io::Result<()> {
+        self.write_while(frame, timeout, &|| None)
+    }
+
+    fn write_while(
+        &mut self,
+        mut frame: Frame,
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
         if self.masks {
             frame.header_mut().mask = Some(random_mask());
         }
@@ -180,7 +223,7 @@ impl FrameWriter {
         frame
             .format(&mut bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-        self.send.send_all(&bytes, timeout)
+        self.send.send_while(&bytes, timeout, waits_longer)
     }
 
     pub fn write_raw(&mut self, bytes: &[u8], timeout: Duration) -> io::Result<()> {
@@ -214,14 +257,17 @@ pub enum MessageRead {
     Eof,
 }
 
-enum Partial {
-    Text(Vec<u8>),
-    Binary(Vec<u8>),
+struct Partial {
+    text: bool,
+    compressed: bool,
+    bytes: Vec<u8>,
 }
 
 pub struct MessageReader {
     frames: FrameReader,
     partial: Option<Partial>,
+    complete: Option<Partial>,
+    room: usize,
 }
 
 fn close_message(payload: &[u8]) -> Result<Message, WsError> {
@@ -241,7 +287,17 @@ impl MessageReader {
         Self {
             frames,
             partial: None,
+            complete: None,
+            room: usize::MAX,
         }
+    }
+
+    pub(crate) fn hold_at_most(&mut self, bytes: usize) {
+        self.room = bytes;
+    }
+
+    pub(crate) fn read_compressed(&mut self) {
+        self.frames.compressed_peer = true;
     }
 
     pub fn peer(&self) -> Peer {
@@ -254,20 +310,50 @@ impl MessageReader {
 
     pub fn discard(&mut self, deadline: Instant, max_bytes: usize) {
         self.partial = None;
+        self.complete = None;
         self.frames.discard(deadline, max_bytes);
     }
 
     pub fn read(&mut self, max_message: usize, deadline: Instant) -> Result<MessageRead, WsError> {
         loop {
-            let held = match &self.partial {
-                Some(Partial::Text(bytes) | Partial::Binary(bytes)) => bytes.len(),
-                None => 0,
-            };
-            let frame = match self.frames.read(max_message.saturating_sub(held), deadline) {
-                Ok(FrameRead::Frame(frame)) => frame,
-                Ok(FrameRead::Idle) => return Ok(MessageRead::Idle),
-                Ok(FrameRead::Eof) if self.partial.is_some() => return Err(WsError::Truncated),
-                Ok(FrameRead::Eof) => return Ok(MessageRead::Eof),
+            match self.read_within_room(max_message, deadline)? {
+                Within::Room(read) => return Ok(read),
+                Within::NeedsRoom(_) => self.hold_at_most(usize::MAX),
+            }
+        }
+    }
+
+    pub(crate) fn read_within_room(
+        &mut self,
+        max_message: usize,
+        deadline: Instant,
+    ) -> Result<Within<MessageRead>, WsError> {
+        if let Some(complete) = self.complete.take() {
+            return self.finish(complete, max_message);
+        }
+        loop {
+            let held = self
+                .partial
+                .as_ref()
+                .map_or(0, |partial| partial.bytes.len());
+            let frame = match self.frames.read_within(
+                max_message.saturating_sub(held),
+                self.room.saturating_sub(held),
+                deadline,
+            ) {
+                Ok(Within::Room(FrameRead::Frame(frame))) => frame,
+                Ok(Within::NeedsRoom(length)) => {
+                    return Ok(Within::NeedsRoom(held + length));
+                }
+                Ok(Within::Room(FrameRead::Idle)) => {
+                    return Ok(Within::Room(MessageRead::Idle));
+                }
+                Ok(Within::Room(FrameRead::Eof)) if self.partial.is_some() => {
+                    return Err(WsError::Truncated);
+                }
+                Ok(Within::Room(FrameRead::Eof)) => {
+                    return Ok(Within::Room(MessageRead::Eof));
+                }
                 Err(WsError::TooLarge { size, .. }) => {
                     return Err(WsError::TooLarge {
                         size: size.saturating_add(held),
@@ -278,28 +364,29 @@ impl MessageReader {
             };
             let is_final = frame.header().is_final;
             let opcode = frame.header().opcode;
-            let payload = frame.into_payload().to_vec();
+            let compressed = frame.header().rsv1;
+            let payload = Vec::from(frame.into_payload());
             let complete = match (opcode, self.partial.take()) {
                 (OpCode::Control(Control::Ping), partial) => {
                     self.partial = partial;
-                    return Ok(MessageRead::Message(Message::Ping(payload)));
+                    return Ok(Within::Room(MessageRead::Message(Message::Ping(payload))));
                 }
                 (OpCode::Control(Control::Pong), partial) => {
                     self.partial = partial;
-                    return Ok(MessageRead::Message(Message::Pong(payload)));
+                    return Ok(Within::Room(MessageRead::Message(Message::Pong(payload))));
                 }
                 (OpCode::Control(Control::Close), _) => {
-                    return close_message(&payload).map(MessageRead::Message);
+                    return close_message(&payload)
+                        .map(|close| Within::Room(MessageRead::Message(close)));
                 }
-                (OpCode::Data(Data::Text), None) => Partial::Text(payload),
-                (OpCode::Data(Data::Binary), None) => Partial::Binary(payload),
-                (OpCode::Data(Data::Continue), Some(Partial::Text(mut held))) => {
-                    held.extend_from_slice(&payload);
-                    Partial::Text(held)
-                }
-                (OpCode::Data(Data::Continue), Some(Partial::Binary(mut held))) => {
-                    held.extend_from_slice(&payload);
-                    Partial::Binary(held)
+                (OpCode::Data(kind @ (Data::Text | Data::Binary)), None) => Partial {
+                    text: kind == Data::Text,
+                    compressed,
+                    bytes: payload,
+                },
+                (OpCode::Data(Data::Continue), Some(mut held)) => {
+                    held.bytes.extend_from_slice(&payload);
+                    held
                 }
                 (OpCode::Data(Data::Continue), None) => {
                     return Err(WsError::Protocol(
@@ -319,23 +406,53 @@ impl MessageReader {
                 self.partial = Some(complete);
                 continue;
             }
-            return match complete {
-                Partial::Text(bytes) => String::from_utf8(bytes)
-                    .map(|text| MessageRead::Message(Message::Text(text)))
-                    .map_err(|_| WsError::InvalidUtf8),
-                Partial::Binary(bytes) => Ok(MessageRead::Message(Message::Binary(bytes))),
-            };
+            return self.finish(complete, max_message);
+        }
+    }
+
+    fn finish(
+        &mut self,
+        complete: Partial,
+        max_message: usize,
+    ) -> Result<Within<MessageRead>, WsError> {
+        let bytes = if !complete.compressed {
+            complete.bytes
+        } else if self.room >= max_message {
+            inflate(complete.bytes, max_message)?
+        } else {
+            match inflate(complete.bytes.clone(), self.room) {
+                Err(WsError::TooLarge { .. }) => {
+                    self.complete = Some(complete);
+                    return Ok(Within::NeedsRoom(max_message));
+                }
+                inflated => inflated?,
+            }
+        };
+        if complete.text {
+            String::from_utf8(bytes)
+                .map(|text| Within::Room(MessageRead::Message(Message::Text(text))))
+                .map_err(|_| WsError::InvalidUtf8)
+        } else {
+            Ok(Within::Room(MessageRead::Message(Message::Binary(bytes))))
         }
     }
 }
 
 pub struct MessageWriter {
     frames: FrameWriter,
+    deflater: Option<Box<Deflater>>,
 }
 
 impl MessageWriter {
     pub fn new(frames: FrameWriter) -> Self {
-        Self { frames }
+        Self {
+            frames,
+            deflater: None,
+        }
+    }
+
+    pub(crate) fn write_compressed(&mut self) {
+        self.deflater = Some(Box::new(Deflater::new()));
     }
 
     pub fn peer(&self) -> Peer {
@@ -347,10 +464,30 @@ impl MessageWriter {
     }
 
     pub fn text(&mut self, text: &str, timeout: Duration) -> io::Result<()> {
-        self.frames.write(
-            frame(OpCode::Data(Data::Text), true, text.as_bytes().to_vec()),
-            timeout,
-        )
+        self.text_while(text, false, timeout, &|| None)
+    }
+
+    pub(crate) fn text_while(
+        &mut self,
+        text: &str,
+        secret: bool,
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        let small = self
+            .deflater
+            .as_mut()
+            .filter(|_| !secret)
+            .and_then(|deflater| deflater.shrink(text.as_bytes()));
+        let compressed = small.is_some();
+        let payload = small.unwrap_or_else(|| text.as_bytes().to_vec());
+        let mut frame = frame(OpCode::Data(Data::Text), true, payload);
+        frame.header_mut().rsv1 = compressed;
+        self.frames.write_while(frame, timeout, waits_longer)
+    }
+
+    pub fn uncompressed_text(&mut self, text: &str, timeout: Duration) -> io::Result<()> {
+        self.text_while(text, true, timeout, &|| None)
     }
 
     pub fn binary(&mut self, bytes: &[u8], timeout: Duration) -> io::Result<()> {

@@ -12,7 +12,7 @@ use paneflow_api::history::History;
 use paneflow_wire::control::REASON_BUSY;
 use paneflow_wire::{
     Api, ApiError, Call, ClientInfo, ControlLimits, ErrorCode, FrontDoor, FrontDoorLimits, Hub,
-    Peer, Service,
+    MemoryLimits, Peer, Service,
 };
 use serde_json::{Value, json};
 
@@ -90,6 +90,8 @@ pub struct Probe {
     pub ordered_started: AtomicUsize,
     pub big_answered: AtomicUsize,
     pub refused_once: AtomicBool,
+    pub crowded: AtomicBool,
+    pub created: AtomicUsize,
     pub log: Mutex<Vec<String>>,
     pub seen_payloads: Mutex<Vec<Value>>,
     pub ended: Mutex<Vec<String>>,
@@ -159,11 +161,13 @@ impl Service for TestService {
     }
 
     fn call(&self, call: Call<'_, TestPrincipal>) -> Result<Value, ApiError> {
-        self.probe
-            .seen_payloads
-            .lock()
-            .expect("payloads")
-            .push(call.payload.clone());
+        if call.payload.get("fill").is_none() {
+            self.probe
+                .seen_payloads
+                .lock()
+                .expect("payloads")
+                .push(call.payload.clone());
+        }
         let text = |field: &str| {
             call.payload
                 .get(field)
@@ -172,7 +176,27 @@ impl Service for TestService {
                 .to_string()
         };
         match call.method {
-            "echo" => Ok(call.payload),
+            "echo" | "prompt.wait" | "prompt.reply" | "prompt.request" | "client.reply" => {
+                Ok(call.payload)
+            }
+            "crowded" if self.probe.crowded.load(Ordering::SeqCst) => {
+                Err(ApiError::new(ErrorCode::Refused, "no room yet")
+                    .with_data(Some(json!({"reason": REASON_BUSY}))))
+            }
+            "crowded" => Ok(call.payload),
+            "workspace.create" => {
+                let created = self.probe.created.fetch_add(1, Ordering::SeqCst) + 1;
+                let gate = text("name");
+                if !gate.is_empty() {
+                    self.probe.pass(&gate);
+                }
+                let data = match call.payload["space"].as_str() {
+                    None => return Ok(json!({"index": created})),
+                    Some("nothing_created") => json!({"attempt": created}),
+                    Some(_) => json!({"attempt": created, "surface_ids": [created]}),
+                };
+                Err(ApiError::new(ErrorCode::Conflict, "it failed").with_data(Some(data)))
+            }
             "whoami" => Ok(json!({"name": call.principal.name, "client": call.client_id})),
             "fail" => Err(ApiError::new(ErrorCode::Conflict, "this call always fails")),
             "refuse" => Err(ApiError::new(
@@ -203,7 +227,7 @@ impl Service for TestService {
                 Err(ApiError::new(ErrorCode::Refused, "no room yet")
                     .with_data(Some(json!({"reason": REASON_BUSY}))))
             }
-            "block" | "refuse.once" => {
+            "block" | "refuse.once" | "client.perform" => {
                 enter(&self.probe.running, &self.probe.most_running);
                 self.probe.pass(&text("gate"));
                 self.probe.running.fetch_sub(1, Ordering::SeqCst);
@@ -277,8 +301,19 @@ pub fn serve_api(limits: ControlLimits, history: History) -> Server {
 }
 
 pub fn serve_api_with(limits: ControlLimits, history: History, door: FrontDoorLimits) -> Server {
+    serve_hub(Hub::new(history, |_, _| Ok(())), limits, door)
+}
+
+pub fn serve_api_holding(memory: MemoryLimits) -> Server {
+    serve_hub(
+        Hub::holding_at_most(memory, History::shipped(), |_, _| Ok(())),
+        ControlLimits::default(),
+        FrontDoorLimits::default(),
+    )
+}
+
+fn serve_hub(hub: Arc<Hub>, limits: ControlLimits, door: FrontDoorLimits) -> Server {
     let endpoint = endpoint();
-    let hub = Hub::new(history, |_, _| Ok(()));
     let probe = Arc::new(Probe::default());
     let service = Arc::new(TestService {
         hub: Arc::clone(&hub),

@@ -123,9 +123,18 @@ pub mod windows_pipe {
         handle: HANDLE,
         overlapped: &OVERLAPPED,
         timeout: Duration,
+        longer: &dyn Fn() -> Option<Duration>,
     ) -> io::Result<()> {
-        let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
-        match unsafe { WaitForSingleObject(overlapped.hEvent, timeout_ms) } {
+        let wait = |timeout: Duration| {
+            let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            unsafe { WaitForSingleObject(overlapped.hEvent, timeout_ms) }
+        };
+        let mut waited = wait(timeout);
+        while waited == WAIT_TIMEOUT {
+            let Some(timeout) = longer() else { break };
+            waited = wait(timeout);
+        }
+        match waited {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT if cancel_and_reap(handle, overlapped) => Ok(()),
             WAIT_TIMEOUT => Err(io::Error::new(
@@ -148,8 +157,17 @@ pub mod windows_pipe {
 
     pub fn write_all(
         stream: &DuplexPipeStream<pipe_mode::Bytes>,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> io::Result<()> {
+        write_while(stream, payload, timeout, &|| None)
+    }
+
+    pub fn write_while(
+        stream: &DuplexPipeStream<pipe_mode::Bytes>,
         mut payload: &[u8],
         timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
     ) -> io::Result<()> {
         if timeout.is_zero() {
             return Err(io::Error::new(
@@ -157,7 +175,9 @@ pub mod windows_pipe {
                 "paneflow named-pipe I/O timed out",
             ));
         }
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::cell::Cell::new(std::time::Instant::now() + timeout);
+        let longer =
+            || waits_longer().inspect(|longer| deadline.set(std::time::Instant::now() + *longer));
         let handle = pipe_handle(stream);
 
         while !payload.is_empty() {
@@ -179,8 +199,10 @@ pub mod windows_pipe {
                 if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                     return Err(error);
                 }
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                wait_for_completion(handle, &overlapped, remaining)?;
+                let remaining = deadline
+                    .get()
+                    .saturating_duration_since(std::time::Instant::now());
+                wait_for_completion(handle, &overlapped, remaining, &longer)?;
             }
 
             let mut transferred = 0;
@@ -233,7 +255,7 @@ pub mod windows_pipe {
                     Err(error)
                 };
             }
-            wait_for_completion(handle, &overlapped, timeout)?;
+            wait_for_completion(handle, &overlapped, timeout, &|| None)?;
         }
 
         let mut transferred = 0;

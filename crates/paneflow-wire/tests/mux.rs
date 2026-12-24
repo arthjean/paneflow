@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use paneflow_wire::Duplex;
-use paneflow_wire::mux::{Mux, MuxStream, PREFACE, Progress, serve};
+use paneflow_wire::mux::{Mux, MuxStream, PREFACE, Progress, serve, serve_until_silent};
 use paneflow_wire::transport::RemoteStream;
 
-use crate::common::{Endpoint, TIMEOUT, endpoint, listen};
+use crate::common::{Endpoint, TIMEOUT, endpoint, listen, wait_until};
 
 const CONNECTIONS: usize = 20;
 const LARGE: usize = 3 * 1024 * 1024;
@@ -204,4 +204,74 @@ fn a_host_that_breaks_the_protocol_ends_the_tunnel() {
         let error = mux.open(TIMEOUT).map(drop).unwrap_err();
         assert!(error.to_string().contains("disagree"), "{error}");
     }
+}
+
+fn tunnel_to_a_server_that_reads_late(shows_life: bool) -> (Arc<Mux>, Arc<AtomicBool>, Endpoint) {
+    let late = endpoint();
+    let reads = Arc::new(AtomicBool::new(false));
+    let may_read = Arc::clone(&reads);
+    listen(&late.path, move |mut stream| {
+        while !may_read.load(Ordering::Acquire) {
+            if shows_life && stream.write_all(b".").is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut bytes = vec![0; 64 * 1024];
+        let mut read = 0;
+        while read < LARGE {
+            match stream.read(&mut bytes) {
+                Ok(count) if count > 0 => read += count,
+                _ => return,
+            }
+        }
+        let _ = stream.write_all(b"!");
+    });
+    let (to_host, mut from_client) = io::pipe().map(|(read, write)| (write, read)).unwrap();
+    let (from_host, to_client) = io::pipe().unwrap();
+    let path = late.path.clone();
+    std::thread::spawn(move || {
+        serve_until_silent(
+            &mut from_client,
+            to_client,
+            Duration::from_secs(1),
+            move || Duplex::connect(&path, TIMEOUT),
+        )
+    });
+    let mux = Mux::dial(from_host, to_host, || "ssh said goodbye".into()).unwrap();
+    assert_eq!(mux.progress(TIMEOUT), Progress::Ready);
+    (Arc::new(mux), reads, late)
+}
+
+#[test]
+fn a_server_that_reads_late_but_shows_life_keeps_its_stream() {
+    let (mux, reads, _late) = tunnel_to_a_server_that_reads_late(true);
+    let stream = Arc::new(mux.open(TIMEOUT).unwrap());
+    let sending = Arc::clone(&stream);
+    let sent = std::thread::spawn(move || sending.send_all(&vec![7; LARGE], TIMEOUT));
+    std::thread::sleep(Duration::from_secs(4));
+    reads.store(true, Ordering::Release);
+    sent.join().unwrap().unwrap();
+    let mut bytes = [0; 512];
+    loop {
+        let count = stream.recv(&mut bytes, TIMEOUT).unwrap();
+        assert!(
+            count > 0,
+            "the stream ended before the server had read it all"
+        );
+        if bytes[..count].contains(&b'!') {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_server_that_reads_nothing_and_says_nothing_loses_its_stream() {
+    let (mux, _reads, _late) = tunnel_to_a_server_that_reads_late(false);
+    let stream = mux.open(TIMEOUT).unwrap();
+    assert!(stream.send_all(&vec![7; LARGE], TIMEOUT).is_err());
+    wait_until("the stream ends", || {
+        !matches!(stream.recv(&mut [0; 8], Duration::from_millis(10)),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut)
+    });
 }

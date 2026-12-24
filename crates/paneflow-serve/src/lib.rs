@@ -21,6 +21,7 @@ pub mod control_lane;
 pub mod controller;
 pub mod core;
 pub mod core_link;
+mod departure;
 pub mod event_log;
 pub mod handles;
 pub mod integrations;

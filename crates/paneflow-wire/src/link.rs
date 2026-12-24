@@ -1,18 +1,19 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
-use paneflow_api::history::History;
+use paneflow_api::history::{History, RETRY_KEYS_REVISION};
+use paneflow_api::retry;
 use serde_json::{Value, json};
 
 use crate::Endpoint;
 use crate::client::{Control, Opened};
-use crate::control::{MAX_PENDING_PER_CONNECTION, REASON_BUSY};
+use crate::control::{PENDING_REQUESTS_WHEN_UNSTATED, REASON_BUSY};
 use crate::silence::{ControlStep, ControlWatch, Listening};
-use crate::transport::Peer;
+use crate::transport::{Peer, SignsOfLife};
 use crate::ws::{Message, MessageRead, MessageReader, MessageWriter};
 
 pub const DISCONNECTED: &str = "disconnected";
@@ -24,9 +25,9 @@ pub const METHOD_CLIENT_UNFOLLOW: &str = "client.unfollow";
 
 const RECONNECT_FIRST: Duration = Duration::from_millis(250);
 const RECONNECT_CEILING: Duration = Duration::from_secs(5);
-const RECONNECT_GRACE: Duration = Duration::from_secs(60);
 const READ_SLICE: Duration = Duration::from_secs(1);
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
+const CLOSE_DEADLINE: Duration = Duration::from_millis(500);
 const OPEN_DEADLINE: Duration = Duration::from_secs(10);
 const REFUSED_FIRST_PAUSE: Duration = Duration::from_millis(10);
 const REFUSED_PAUSE_CEILING: Duration = Duration::from_millis(320);
@@ -153,6 +154,14 @@ impl LinkError {
         self.transport && self.code == DEVICE_NOT_PAIRED
     }
 
+    fn has_reason(&self, reason: &str) -> bool {
+        !self.transport && self.reason() == Some(reason)
+    }
+
+    fn is_disconnection(&self) -> bool {
+        self.transport && self.code == DISCONNECTED
+    }
+
     fn is_timeout(&self) -> bool {
         self.transport && self.code == TIMED_OUT
     }
@@ -194,14 +203,118 @@ enum Attempt {
 
 struct Connection {
     revision: u32,
-    admits: usize,
-    writer: Arc<Mutex<MessageWriter>>,
+    admits: Admits,
+    outgoing: Sender<Outgoing>,
     peer: Peer,
     generation: u64,
 }
 
+enum Outgoing {
+    Request { text: String, secret: bool },
+    Pong(Vec<u8>),
+    Ping { written: SyncSender<()> },
+    Close { written: SyncSender<()> },
+}
+
+fn write_in_turn(
+    mut writer: MessageWriter,
+    outgoing: Receiver<Outgoing>,
+    server: SignsOfLife,
+    silent_after: Duration,
+) {
+    for next in outgoing {
+        let written = match next {
+            Outgoing::Request { text, secret } => {
+                writer.text_while(&text, secret, silent_after, &server.extend_by(silent_after))
+            }
+            Outgoing::Pong(payload) => writer.pong(&payload, silent_after),
+            Outgoing::Ping { written } => writer.ping(&[], silent_after).inspect(|()| {
+                let _ = written.try_send(());
+            }),
+            Outgoing::Close { written } => {
+                let closed = writer.close(1000, "", silent_after);
+                let _ = written.try_send(());
+                closed
+            }
+        };
+        if written.is_err() {
+            writer.peer().break_off();
+            return;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Admits {
+    requests: usize,
+    bytes: usize,
+    keys_last: Duration,
+}
+
+impl Admits {
+    fn of(welcome: &Value) -> Self {
+        let limit = |name: &str| {
+            welcome["limits"][name]
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| *value > 0)
+        };
+        Self {
+            requests: limit("max_pending_requests").unwrap_or(PENDING_REQUESTS_WHEN_UNSTATED),
+            bytes: limit("max_pending_bytes").unwrap_or(usize::MAX),
+            keys_last: Duration::from_secs(
+                welcome["limits"]["idempotency_key_lifetime_s"]
+                    .as_u64()
+                    .unwrap_or(0),
+            ),
+        }
+    }
+
+    fn has_room(self, pending: &HashMap<String, Pending>, bytes: usize) -> bool {
+        let held: usize = pending.values().map(|request| request.bytes).sum();
+        pending.is_empty()
+            || (pending.len() < self.requests && held.saturating_add(bytes) <= self.bytes)
+    }
+}
+
+struct Pending {
+    waiter: Option<SyncSender<Reply>>,
+    bytes: usize,
+}
+
+struct Request<'a> {
+    method: &'a str,
+    payload: Value,
+    encoded: String,
+    key: Option<String>,
+    required: u32,
+}
+
+impl Request<'_> {
+    fn text(&self, id: &str, revision: u32) -> String {
+        let keyed = self.key.as_ref().map(|key| {
+            retry::with_key(self.method, revision, self.payload.clone(), key).to_string()
+        });
+        format!(
+            r#"{{"type":"request","id":{},"method":{},"payload":{}}}"#,
+            Value::from(id),
+            Value::from(self.method),
+            keyed.as_ref().unwrap_or(&self.encoded),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sent {
+    revision: u32,
+    keys: u64,
+    keys_last: Duration,
+    generation: u64,
+}
+
 struct Admitted {
-    writer: Arc<Mutex<MessageWriter>>,
+    outgoing: Sender<Outgoing>,
+    sent: Sent,
     id: String,
     answered: Receiver<Reply>,
 }
@@ -211,7 +324,8 @@ struct State {
     connection: Option<Connection>,
     client_id: String,
     token: String,
-    pending: HashMap<String, Option<SyncSender<Reply>>>,
+    pending: HashMap<String, Pending>,
+    keys: u64,
     queue: VecDeque<u64>,
     next_ticket: u64,
     follows: Vec<(String, Value)>,
@@ -480,17 +594,19 @@ impl Link {
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or_default();
-        let admits = control.welcome["limits"]["max_pending_requests"]
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|admits| *admits > 0)
-            .unwrap_or(MAX_PENDING_PER_CONNECTION);
+        let admits = Admits::of(&control.welcome);
+        let keeps_keys = control.welcome["client"]["keeps_idempotency_keys"] == true;
         let (reader, writer, peer) = control.into_socket().into_parts();
-        let writer = Arc::new(Mutex::new(writer));
+        let (outgoing, queued) = channel();
+        let server = SignsOfLife::default();
+        let heard = server.clone();
+        let writes = std::thread::Builder::new()
+            .name("paneflow-link-writer".into())
+            .spawn(move || write_in_turn(writer, queued, server, WRITE_DEADLINE));
         let generation = self.publish_connection(
-            Arc::clone(&writer),
+            outgoing.clone(),
             peer,
-            (revision, admits),
+            (revision, admits, keeps_keys),
             client_id,
             token,
             resumed,
@@ -498,8 +614,8 @@ impl Link {
         let link = self.clone();
         let spawned = std::thread::Builder::new()
             .name("paneflow-link-reader".into())
-            .spawn(move || link.read(reader, writer, generation));
-        if spawned.is_err() {
+            .spawn(move || link.read(reader, outgoing, heard, generation));
+        if spawned.is_err() || writes.is_err() {
             self.connection_lost(generation);
         }
         resumed
@@ -507,9 +623,9 @@ impl Link {
 
     fn publish_connection(
         &self,
-        writer: Arc<Mutex<MessageWriter>>,
+        outgoing: Sender<Outgoing>,
         peer: Peer,
-        (revision, admits): (u32, usize),
+        (revision, admits, keeps_keys): (u32, Admits, bool),
         client_id: String,
         token: String,
         resumed: bool,
@@ -518,8 +634,11 @@ impl Link {
         state.generation += 1;
         state.client_id.clone_from(&client_id);
         state.token = token;
+        if !keeps_keys {
+            state.keys += 1;
+        }
         state.connection = Some(Connection {
-            writer,
+            outgoing,
             peer,
             revision,
             admits,
@@ -534,13 +653,24 @@ impl Link {
         state.generation
     }
 
-    fn read(self, mut reader: MessageReader, writer: Arc<Mutex<MessageWriter>>, generation: u64) {
+    fn read(
+        self,
+        mut reader: MessageReader,
+        outgoing: Sender<Outgoing>,
+        heard: SignsOfLife,
+        generation: u64,
+    ) {
         let path = self.inner.endpoint.network_path();
         let mut watch = path.map(ControlWatch::new);
+        let mut asked: Option<Receiver<()>> = None;
         let slice = path.map_or(READ_SLICE, |path| path.limits().slice());
         loop {
             let listening = Listening::during(slice);
-            match reader.read(usize::MAX / 2, Instant::now() + slice) {
+            let read = reader.read(usize::MAX / 2, Instant::now() + slice);
+            if matches!(read, Ok(MessageRead::Message(_))) {
+                heard.heard();
+            }
+            match read {
                 Ok(MessageRead::Message(Message::Text(text))) => {
                     let Ok(message) = serde_json::from_str::<Value>(&text) else {
                         continue;
@@ -548,10 +678,10 @@ impl Link {
                     self.deliver(message);
                 }
                 Ok(MessageRead::Message(Message::Ping(payload))) => {
-                    let _ = lock(&writer).pong(&payload, WRITE_DEADLINE);
+                    let _ = outgoing.send(Outgoing::Pong(payload));
                 }
                 Ok(MessageRead::Message(Message::Close(_))) => {
-                    let _ = lock(&writer).close(1000, "", WRITE_DEADLINE);
+                    close_after_what_waits(&outgoing);
                     break;
                 }
                 Ok(MessageRead::Message(_)) => {
@@ -564,13 +694,15 @@ impl Link {
                         return;
                     }
                     if let Some(watch) = &mut watch {
+                        let sent = asked.take_if(|written| written.try_recv().is_ok());
                         match watch.after_idle(reader.received_bytes(), &listening) {
                             ControlStep::Listen => {}
+                            ControlStep::Ping if sent.is_some() => watch.pinged(),
                             ControlStep::Ping => {
-                                match ping_unless_a_request_is_being_written(&writer) {
-                                    Some(Ok(())) => watch.pinged(),
-                                    Some(Err(_)) => break,
-                                    None => {}
+                                if asked.is_none() {
+                                    let (written, sent) = sync_channel(1);
+                                    let _ = outgoing.send(Outgoing::Ping { written });
+                                    asked = Some(sent);
                                 }
                             }
                             ControlStep::Lost => break,
@@ -593,7 +725,7 @@ impl Link {
                 };
                 let waiter = lock(&self.inner.state).pending.remove(id);
                 self.inner.changed.notify_all();
-                if let Some(Some(waiter)) = waiter {
+                if let Some(waiter) = waiter.and_then(|request| request.waiter) {
                     let reply = match message.get("error") {
                         Some(error) if !error.is_null() => Err(LinkError::of_response(error)),
                         _ => Ok(message.get("payload").cloned().unwrap_or(Value::Null)),
@@ -631,7 +763,11 @@ impl Link {
             if let Some(connection) = state.connection.take() {
                 connection.peer.break_off();
             }
-            for waiter in state.pending.drain().filter_map(|(_, waiter)| waiter) {
+            for waiter in state
+                .pending
+                .drain()
+                .filter_map(|(_, request)| request.waiter)
+            {
                 let _ = waiter.try_send(Err(LinkError::transport(
                     DISCONNECTED,
                     "the control connection to the Paneflow server dropped",
@@ -651,7 +787,6 @@ impl Link {
     }
 
     fn reconnect(self) {
-        let dropped_at = Instant::now();
         let mut delay = RECONNECT_FIRST;
         loop {
             std::thread::sleep(delay);
@@ -661,8 +796,7 @@ impl Link {
                 if state.closed {
                     return;
                 }
-                (dropped_at.elapsed() < RECONNECT_GRACE && !state.token.is_empty())
-                    .then(|| state.token.clone())
+                (!state.token.is_empty()).then(|| state.token.clone())
             };
             let hello = self.inner.hello.message(token.as_deref());
             let greeted = greet(&self.inner.endpoint, &hello);
@@ -694,7 +828,16 @@ impl Link {
         }
     }
 
-    fn admit(&self, method: &str, required: u32, deadline: Instant) -> Result<Admitted, LinkError> {
+    fn admit(
+        &self,
+        request: &Request<'_>,
+        keys: Option<u64>,
+        deadline: Instant,
+    ) -> Result<Admitted, LinkError> {
+        let Request {
+            method, required, ..
+        } = *request;
+        let bytes = request.encoded.len();
         let mut state = lock(&self.inner.state);
         let ticket = state.next_ticket;
         state.next_ticket += 1;
@@ -703,6 +846,12 @@ impl Link {
             if state.closed {
                 break Err(LinkError::transport(DISCONNECTED, "the link is closed"));
             }
+            if keys.is_some_and(|keys| keys != state.keys) {
+                break Err(LinkError::transport(
+                    DISCONNECTED,
+                    "the server no longer knows the earlier requests of this link",
+                ));
+            }
             if let Some(connection) = &state.connection {
                 if required > connection.revision {
                     break Err(LinkError::revision(
@@ -710,13 +859,28 @@ impl Link {
                         format!("this call requires API revision {required}"),
                     ));
                 }
-                if state.queue.front() == Some(&ticket) && state.pending.len() < connection.admits {
-                    let writer = Arc::clone(&connection.writer);
+                if state.queue.front() == Some(&ticket)
+                    && connection.admits.has_room(&state.pending, bytes)
+                {
+                    let outgoing = connection.outgoing.clone();
+                    let sent = Sent {
+                        revision: connection.revision,
+                        keys: state.keys,
+                        keys_last: connection.admits.keys_last,
+                        generation: connection.generation,
+                    };
                     let id = format!("l{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
                     let (answer, answered) = sync_channel(1);
-                    state.pending.insert(id.clone(), Some(answer));
+                    state.pending.insert(
+                        id.clone(),
+                        Pending {
+                            waiter: Some(answer),
+                            bytes,
+                        },
+                    );
                     break Ok(Admitted {
-                        writer,
+                        outgoing,
+                        sent,
                         id,
                         answered,
                     });
@@ -729,7 +893,7 @@ impl Link {
                         TIMED_OUT,
                         format!(
                             "{method} found no room among the {} requests the Paneflow server admits at once before its deadline",
-                            connection.admits
+                            connection.admits.requests
                         ),
                     ),
                     None => LinkError::transport(
@@ -831,56 +995,132 @@ impl Link {
         let deadline = Instant::now() + timeout;
         let send_by = send_by.map_or(deadline, |send_by| send_by.min(deadline));
         let resend_by = send_by.min(deadline - RESEND_ANSWER_MARGIN.min(timeout / 2));
+        let mut request = Request {
+            method,
+            encoded: payload.to_string(),
+            key: retry::creates(method, &payload).then(|| uuid::Uuid::new_v4().to_string()),
+            payload,
+            required,
+        };
         resend_while_refused(
             send_by,
             resend_by,
             Instant::now,
             std::thread::sleep,
             |send_by| {
-                self.send_once(
-                    method,
-                    payload.clone(),
-                    timeout,
-                    send_by,
-                    deadline,
-                    required,
-                )
+                let outcome =
+                    self.send_through_cuts(&request, timeout, send_by, resend_by, deadline);
+                if !matches!(&outcome, Attempt::Sent(Err(refused)) if refused.has_reason(retry::TOO_MANY_KEYS))
+                    || request.key.take().is_none()
+                {
+                    return outcome;
+                }
+                self.send_through_cuts(&request, timeout, send_by, resend_by, deadline)
             },
         )
     }
 
+    fn send_through_cuts(
+        &self,
+        request: &Request<'_>,
+        timeout: Duration,
+        send_by: Instant,
+        resend_by: Instant,
+        deadline: Instant,
+    ) -> Attempt {
+        let started = Instant::now();
+        let (mut outcome, mut sent) = self.send_once(request, None, timeout, send_by, deadline);
+        while let Attempt::Sent(Err(cut)) = &outcome
+            && cut.is_disconnection()
+            && let Some(lost) = sent.filter(|sent| {
+                request.key.is_some()
+                    && sent.revision >= RETRY_KEYS_REVISION
+                    && self.inner.reconnect
+            })
+            && self.reconnected_with_the_same_keys(lost, resend_by)
+            && started.elapsed() < lost.keys_last / 2
+        {
+            let cut = cut.clone();
+            (outcome, sent) =
+                self.send_once(request, Some(lost.keys), timeout, resend_by, deadline);
+            let unanswered = match &outcome {
+                Attempt::NeverSent(_) => true,
+                Attempt::Sent(Err(refused)) => {
+                    refused.has_reason(retry::TOO_MANY_KEYS)
+                        || refused.has_reason(retry::ANSWER_NOT_KEPT)
+                }
+                Attempt::Sent(Ok(_)) => false,
+            };
+            if unanswered {
+                return Attempt::Sent(Err(cut));
+            }
+        }
+        outcome
+    }
+
+    fn reconnected_with_the_same_keys(&self, lost: Sent, by: Instant) -> bool {
+        let mut state = lock(&self.inner.state);
+        loop {
+            if state.closed || state.keys != lost.keys {
+                return false;
+            }
+            if state
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.generation != lost.generation)
+            {
+                return true;
+            }
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .inner
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     fn send_once(
         &self,
-        method: &str,
-        payload: Value,
+        request: &Request<'_>,
+        keys: Option<u64>,
         timeout: Duration,
         send_by: Instant,
         deadline: Instant,
-        required: u32,
-    ) -> Attempt {
+    ) -> (Attempt, Option<Sent>) {
+        let method = request.method;
         let Admitted {
-            writer,
+            outgoing,
             id,
             answered,
-        } = match self.admit(method, required, send_by) {
+            sent,
+        } = match self.admit(request, keys, send_by) {
             Ok(admitted) => admitted,
-            Err(error) => return Attempt::NeverSent(error),
+            Err(error) => return (Attempt::NeverSent(error), None),
         };
-        let request = json!({"type": "request", "id": id, "method": method, "payload": payload});
-        let sent = lock(&writer).text(&request.to_string(), WRITE_DEADLINE);
-        if let Err(error) = sent {
+        let text = request.text(&id, sent.revision);
+        let queued = outgoing.send(Outgoing::Request {
+            text,
+            secret: retry::carries_a_secret(method),
+        });
+        if queued.is_err() {
             lock(&self.inner.state).pending.remove(&id);
             self.inner.changed.notify_all();
-            return Attempt::Sent(Err(LinkError::transport(
+            let cut = LinkError::transport(
                 DISCONNECTED,
-                format!("{method} could not be sent: {error}"),
-            )));
+                format!("{method} could not be sent: the connection was cut"),
+            );
+            return (Attempt::Sent(Err(cut)), Some(sent));
         }
         let waited = answered.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        if let Some(waiter) = lock(&self.inner.state).pending.get_mut(&id) {
-            *waiter = None;
+        if let Some(pending) = lock(&self.inner.state).pending.get_mut(&id) {
+            pending.waiter = None;
         }
-        Attempt::Sent(waited.unwrap_or_else(|_| {
+        let reply = waited.unwrap_or_else(|_| {
             Err(LinkError::transport(
                 TIMED_OUT,
                 format!(
@@ -888,7 +1128,8 @@ impl Link {
                     timeout.as_millis()
                 ),
             ))
-        }))
+        });
+        (Attempt::Sent(reply), Some(sent))
     }
 
     fn follow_once(&self, method: &str, params: Value) -> Result<Value, LinkError> {
@@ -923,10 +1164,14 @@ impl Link {
         let mut state = lock(&self.inner.state);
         state.closed = true;
         if let Some(connection) = state.connection.take() {
-            let _ = lock(&connection.writer).close(1000, "", Duration::from_millis(500));
+            close_after_what_waits(&connection.outgoing);
             connection.peer.break_off();
         }
-        for waiter in state.pending.drain().filter_map(|(_, waiter)| waiter) {
+        for waiter in state
+            .pending
+            .drain()
+            .filter_map(|(_, request)| request.waiter)
+        {
             let _ = waiter.try_send(Err(LinkError::transport(
                 DISCONNECTED,
                 "the link is closed",
@@ -943,6 +1188,13 @@ impl Link {
         if let Some(connection) = lock(&self.inner.state).connection.as_ref() {
             connection.peer.break_off();
         }
+    }
+}
+
+fn close_after_what_waits(outgoing: &Sender<Outgoing>) {
+    let (written, closed) = sync_channel(1);
+    if outgoing.send(Outgoing::Close { written }).is_ok() {
+        let _ = closed.recv_timeout(CLOSE_DEADLINE);
     }
 }
 
@@ -976,17 +1228,6 @@ fn resend_while_refused(
     }
 }
 
-fn ping_unless_a_request_is_being_written(
-    writer: &Mutex<MessageWriter>,
-) -> Option<std::io::Result<()>> {
-    let mut writer = match writer.try_lock() {
-        Ok(writer) => writer,
-        Err(TryLockError::Poisoned(writer)) => writer.into_inner(),
-        Err(TryLockError::WouldBlock) => return None,
-    };
-    Some(writer.ping(&[], WRITE_DEADLINE))
-}
-
 struct WeakLink(std::sync::Weak<Inner>);
 
 impl WeakLink {
@@ -999,6 +1240,61 @@ impl WeakLink {
 mod tests {
     use super::*;
     use paneflow_api::history::Revision;
+
+    fn writer_nobody_reads(
+        server: &SignsOfLife,
+    ) -> (Sender<Outgoing>, Peer, Receiver<crate::Duplex>) {
+        let endpoint = crate::common::endpoint();
+        let (accepted, far) = channel();
+        let accepted = Mutex::new(accepted);
+        crate::common::listen(&endpoint.path, move |stream| {
+            let _ = lock(&accepted).send(crate::Duplex::accepted(stream, Vec::new()).expect("far"));
+        });
+        let (_, send) = crate::Duplex::connect(&endpoint.path, OPEN_DEADLINE)
+            .expect("near")
+            .split();
+        let writer = MessageWriter::new(crate::ws::FrameWriter::new(send, true));
+        let peer = writer.peer();
+        let (outgoing, queued) = channel();
+        let server = server.clone();
+        std::thread::spawn(move || {
+            write_in_turn(writer, queued, server, Duration::from_secs(1));
+        });
+        outgoing
+            .send(Outgoing::Request {
+                text: "x".repeat(2 * 1024 * 1024),
+                secret: true,
+            })
+            .expect("queued");
+        (outgoing, peer, far)
+    }
+
+    #[test]
+    fn a_request_waits_for_a_server_that_reads_later_but_shows_it_is_there() {
+        let server = SignsOfLife::default();
+        let (_outgoing, peer, far) = writer_nobody_reads(&server);
+        let far = far.recv_timeout(OPEN_DEADLINE).expect("accepted");
+        for _ in 0..80 {
+            server.heard();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!peer.is_broken());
+        let (recv, _send) = far.split();
+        let mut reader = MessageReader::new(crate::ws::FrameReader::new(recv, true));
+        let read = reader.read(usize::MAX / 2, Instant::now() + crate::common::TIMEOUT);
+        assert!(matches!(
+            read,
+            Ok(MessageRead::Message(Message::Text(text))) if text.len() == 2 * 1024 * 1024
+        ));
+    }
+
+    #[test]
+    fn a_request_to_a_server_that_went_silent_cuts_the_connection() {
+        let server = SignsOfLife::default();
+        server.heard();
+        let (_outgoing, peer, _far) = writer_nobody_reads(&server);
+        crate::common::wait_until("the connection is cut", || peer.is_broken());
+    }
 
     #[test]
     fn publishing_a_connection_queues_connected_before_a_call_can_report_its_revision() {
@@ -1028,9 +1324,9 @@ mod tests {
             .expect("live connection");
         let client_id = link.client_id();
         link.publish_connection(
-            connection.writer,
+            connection.outgoing,
             connection.peer,
-            (connection.revision, connection.admits),
+            (connection.revision, connection.admits, false),
             client_id.clone(),
             String::new(),
             true,
@@ -1205,18 +1501,31 @@ mod tests {
     fn a_caller_that_finds_room_waits_behind_the_callers_already_waiting() {
         let server = crate::common::serve_api(
             crate::ControlLimits {
-                max_pending_per_connection: 1,
+                max_pending_requests: 1,
                 ..crate::ControlLimits::default()
             },
             History::shipped(),
         );
         let link = Link::open(server.path(), LinkHello::new("app", "fifo", "1"), |_, _| {})
             .expect("initial connection");
-        lock(&link.inner.state).pending.insert("held".into(), None);
+        lock(&link.inner.state).pending.insert(
+            "held".into(),
+            Pending {
+                waiter: None,
+                bytes: 0,
+            },
+        );
+        let request = |method| Request {
+            method,
+            payload: Value::Null,
+            encoded: String::new(),
+            key: None,
+            required: 0,
+        };
         let first = {
             let link = link.clone();
             std::thread::spawn(move || {
-                link.admit("first", 0, Instant::now() + OPEN_DEADLINE)
+                link.admit(&request("first"), None, Instant::now() + OPEN_DEADLINE)
                     .map(|admitted| admitted.id)
             })
         };
@@ -1226,13 +1535,57 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         lock(&link.inner.state).pending.remove("held");
-        let second = link.admit("second", 0, Instant::now());
+        let second = link.admit(&request("second"), None, Instant::now());
         assert!(
             second.is_err(),
             "the second caller took the room the first caller waited for"
         );
         let first = first.join().expect("the first caller").expect("admitted");
         assert!(lock(&link.inner.state).pending.contains_key(&first));
+        link.close();
+    }
+
+    #[test]
+    fn a_creation_is_not_sent_again_to_a_server_that_forgot_its_key() {
+        let server = crate::common::default_server();
+        let link = Link::open(
+            server.path(),
+            LinkHello::new("app", "forgotten", "1"),
+            |_, _| {},
+        )
+        .expect("initial connection");
+        let creation = {
+            let link = link.clone();
+            std::thread::spawn(move || {
+                link.call(
+                    "workspace.create",
+                    serde_json::json!({"name": "slow"}),
+                    OPEN_DEADLINE,
+                )
+            })
+        };
+        let created = || {
+            server
+                .probe
+                .created
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        crate::common::wait_until("the creation runs", || created() == 1);
+        let outgoing = lock(&link.inner.state)
+            .connection
+            .as_ref()
+            .map(|connection| connection.outgoing.clone())
+            .expect("live connection");
+        close_after_what_waits(&outgoing);
+        let lost = creation
+            .join()
+            .expect("the caller")
+            .expect_err("the answer was lost");
+        assert_eq!(lost.code, DISCONNECTED);
+        server.probe.open("slow");
+        link.call("echo", serde_json::json!({}), OPEN_DEADLINE)
+            .expect("the link is back");
+        assert_eq!(created(), 1);
         link.close();
     }
 }

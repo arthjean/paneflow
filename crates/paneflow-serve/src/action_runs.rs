@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use paneflow_api::methods::config::{Invoked, MAX_ACTION_WAIT_MS, RunStatus};
@@ -60,8 +60,8 @@ impl RunsState {
 
 #[derive(Default)]
 pub struct ActionRuns {
-    state: Mutex<RunsState>,
-    changed: Condvar,
+    state: Arc<Mutex<RunsState>>,
+    changed: Arc<Condvar>,
 }
 
 pub fn unknown_run(run_id: &str) -> ServeError {
@@ -137,6 +137,7 @@ impl ActionRuns {
             )));
         }
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        let _watch = crate::departure::ring_when_the_caller_leaves(&self.state, &self.changed);
         let mut state = self.lock();
         loop {
             let Some(run) = state.runs.get(run_id) else {
@@ -160,7 +161,7 @@ impl ActionRuns {
                 });
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || paneflow_host::departure::caller_left() {
                 return Ok(Invoked::running(run_id.to_string()));
             }
             state = self

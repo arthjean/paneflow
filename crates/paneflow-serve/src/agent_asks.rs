@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use paneflow_api::Principal;
@@ -200,6 +201,28 @@ impl Drop for RunEnd {
     }
 }
 
+struct Answering {
+    worker: std::sync::Arc<crate::server::Worker>,
+    token: String,
+    answered: Sender<Result<Invoked, ServeError>>,
+}
+
+impl Answering {
+    fn with(self, outcome: Result<Invoked, ServeError>) {
+        self.worker.acting.end(&self.token);
+        let _ = self.answered.send(outcome);
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.worker.acting.end(&self.token);
+        let _ = self
+            .answered
+            .send(Err(crate::config_runtime::runtime_stopped()));
+    }
+}
+
 impl crate::server::Worker {
     fn as_agent_run(
         &self,
@@ -308,12 +331,28 @@ impl crate::server::Worker {
         }
         let acting = principal.clone();
         let Some(wait_ms) = wait_ms else {
-            let _run = self.acting.start(acting, &mut context);
+            let (answered, answer) = channel();
+            let left = answered.clone();
+            let ending = Answering {
+                worker: std::sync::Arc::clone(self),
+                token: self.acting.start(acting, &mut context),
+                answered,
+            };
             params.ctx = Some(context);
-            return self.config.invoke_at(params, key_revision);
+            self.config.begin_at(
+                params,
+                key_revision,
+                Box::new(move |outcome| ending.with(outcome)),
+            )?;
+            let _watch = paneflow_host::departure::when_the_caller_leaves(move || {
+                let _ = left.send(Err(crate::config_runtime::runtime_stopped()));
+            });
+            return answer
+                .recv()
+                .unwrap_or_else(|_| Err(crate::config_runtime::runtime_stopped()));
         };
         let run_id = self.action_runs.open(asker.clone())?;
-        let token = self.acting.start_detached(acting, &mut context);
+        let token = self.acting.start(acting, &mut context);
         params.ctx = Some(context);
         let ending = RunEnd::of(self, &token, &run_id);
         let started = self

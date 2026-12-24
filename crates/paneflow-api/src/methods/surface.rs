@@ -292,6 +292,9 @@ pub struct SplitParams {
         description = "Create or reuse a Paneflow worktree for the new pane, which then starts in it; exclusive with managed_worktree"
     )]
     pub worktree: Option<WorktreeRequestSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

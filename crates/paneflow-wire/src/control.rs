@@ -1,19 +1,27 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use paneflow_api::history::{ErrorMessage, EventMessage, History, Layouts};
+use paneflow_api::history::{ErrorMessage, EventMessage, History, Layouts, RETRY_KEYS_REVISION};
 use paneflow_api::methods::events::EventDropped;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::departure::Departure;
 use crate::error::{ApiError, ErrorCode};
 use crate::http::{FrontDoor, FrontDoorLimits, Post, Reply, Upgrade, error_body};
-use crate::transport::Peer;
-use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, WsError};
+use crate::memory::{
+    Body, Memory, MemoryLimits, NotUnfolded, Share, Ticket, Unfolding, Waits, Wake, unfolded_size,
+};
+use crate::pool::{CallLimits, Job, Kind, Pool};
+use crate::retry::{NotRun, RetryBook, RetryKey, RetryLimits};
+use crate::transport::{Peer, RecvHalf, is_timeout};
+use crate::ws::{Message, MessageRead, MessageReader, MessageWriter, Within, WsError};
 
 pub const CONTROL_PATH: &str = "/api/control";
 pub const CALL_PATH: &str = "/api/call";
@@ -52,13 +60,26 @@ pub struct ControlLimits {
     pub write_deadline: Duration,
     pub close_linger: Duration,
     pub read_slice: Duration,
-    pub pool_threads: usize,
-    pub max_pending_per_connection: usize,
-    pub max_pending_total: usize,
+    pub paused_read_sign_of_life: Duration,
+    pub calls_at_once: usize,
+    pub max_pending_requests: usize,
+    pub max_pending_bytes: usize,
+    pub read_ahead_bytes: usize,
+    pub retry_key_lifetime: Duration,
+    pub max_retry_keys_per_client: usize,
+    pub max_retry_keys: usize,
+    pub max_retry_bytes_per_client: usize,
+    pub max_retry_bytes: usize,
 }
 
-pub const MAX_PENDING_PER_CONNECTION: usize = 64;
-const FEWEST_POOL_THREADS: usize = 8;
+pub const PENDING_REQUESTS_WHEN_UNSTATED: usize = 64;
+const FEWEST_CALLS_AT_ONCE: usize = 8;
+const WAITING_REQUEST_COST: usize = 512;
+const CALLS_AHEAD: usize = 8;
+const CALLER_CHECK: Duration = Duration::from_millis(100);
+const HELLOS_AT_ONCE: usize = 32;
+const COPIES_WHILE_READING: usize = 2;
+const MAX_RETIRED_TOKENS: usize = 1024;
 
 impl Default for ControlLimits {
     fn default() -> Self {
@@ -74,11 +95,18 @@ impl Default for ControlLimits {
             write_deadline: Duration::from_secs(60),
             close_linger: Duration::from_secs(2),
             read_slice: Duration::from_secs(1),
-            pool_threads: std::thread::available_parallelism()
-                .map_or(FEWEST_POOL_THREADS, usize::from)
-                .max(FEWEST_POOL_THREADS),
-            max_pending_per_connection: MAX_PENDING_PER_CONNECTION,
-            max_pending_total: 256,
+            paused_read_sign_of_life: Duration::from_secs(5),
+            calls_at_once: std::thread::available_parallelism()
+                .map_or(FEWEST_CALLS_AT_ONCE, usize::from)
+                .max(FEWEST_CALLS_AT_ONCE),
+            max_pending_requests: 512,
+            max_pending_bytes: 8 * 1024 * 1024,
+            read_ahead_bytes: 9 * 1024 * 1024,
+            retry_key_lifetime: Duration::from_secs(600),
+            max_retry_keys_per_client: 1024,
+            max_retry_keys: 8 * 1024,
+            max_retry_bytes_per_client: 4 * 1024 * 1024,
+            max_retry_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -154,6 +182,10 @@ pub trait Service: Send + Sync + 'static {
 
     fn ordered(&self, method: &str) -> bool;
 
+    fn goes_first(&self, method: &str) -> bool {
+        paneflow_api::retry::goes_first(method) && !self.ordered(method)
+    }
+
     fn call(&self, call: Call<'_, Self::Principal>) -> Result<Value, ApiError>;
 
     fn client_pid(&self, _principal: &Self::Principal) -> Option<u32> {
@@ -177,8 +209,17 @@ pub enum Delivery {
     NoClient,
 }
 
+trait Held: Send {}
+
+struct Answer {
+    text: String,
+    secret: bool,
+    held: Box<dyn Held>,
+}
+
 enum Outgoing {
-    Text(String),
+    Event { text: String, secret: bool },
+    Answer(Answer),
     Pong(Vec<u8>),
     Close(u16, String),
 }
@@ -186,7 +227,8 @@ enum Outgoing {
 impl Outgoing {
     fn weight(&self) -> usize {
         match self {
-            Self::Text(text) => text.len(),
+            Self::Event { text, .. } => text.len(),
+            Self::Answer(_) => 0,
             Self::Pong(payload) => payload.len(),
             Self::Close(_, reason) => reason.len(),
         }
@@ -197,6 +239,7 @@ impl Outgoing {
 struct OutboxState {
     queue: VecDeque<Outgoing>,
     queued_bytes: usize,
+    answer_bytes: usize,
     last_seq: u64,
     closing: bool,
     pongs_heard: u64,
@@ -209,6 +252,7 @@ pub struct Outbox {
     revision: u32,
     max_message: usize,
     backlog: usize,
+    max_answer_bytes: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -237,6 +281,7 @@ impl Outbox {
             revision,
             max_message: limits.max_message_bytes,
             backlog: limits.event_backlog_bytes,
+            max_answer_bytes: limits.max_pending_bytes,
         }
     }
 
@@ -254,7 +299,9 @@ impl Outbox {
             return;
         }
         if state.queued_bytes + item.weight() > self.backlog {
-            self.close_backlogged(&mut state);
+            let unsent = self.close_with(&mut state, CLOSE_POLICY, BACKLOG_EXCEEDED);
+            drop(state);
+            drop(unsent);
             return;
         }
         state.queued_bytes += item.weight();
@@ -262,14 +309,41 @@ impl Outbox {
         self.signal.notify_all();
     }
 
-    fn close_backlogged(&self, state: &mut OutboxState) {
+    fn answer(&self, answer: Answer) {
+        let size = answer.text.len();
+        let mut state = lock(&self.state);
+        while !state.closing
+            && state.answer_bytes > 0
+            && state.answer_bytes + size > self.max_answer_bytes
+        {
+            state = self
+                .signal
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if state.closing {
+            return;
+        }
+        state.answer_bytes += size;
+        state.queue.push_back(Outgoing::Answer(answer));
+        self.signal.notify_all();
+    }
+
+    fn answer_written(&self, size: usize) {
+        lock(&self.state).answer_bytes -= size;
+        self.signal.notify_all();
+    }
+
+    #[must_use]
+    fn close_with(&self, state: &mut OutboxState, code: u16, reason: &str) -> VecDeque<Outgoing> {
         state.closing = true;
-        state.queue.clear();
         state.queued_bytes = 0;
+        let unsent = std::mem::take(&mut state.queue);
         state
             .queue
-            .push_back(Outgoing::Close(CLOSE_POLICY, BACKLOG_EXCEEDED.to_string()));
+            .push_back(Outgoing::Close(code, reason.to_string()));
         self.signal.notify_all();
+        unsent
     }
 
     fn close(&self, code: u16, reason: &str) {
@@ -277,13 +351,18 @@ impl Outbox {
         if state.closing {
             return;
         }
+        let unsent = self.close_with(&mut state, code, reason);
+        drop(state);
+        drop(unsent);
+    }
+
+    fn writer_finished(&self) {
+        let mut state = lock(&self.state);
         state.closing = true;
-        state.queue.clear();
-        state.queued_bytes = 0;
-        state
-            .queue
-            .push_back(Outgoing::Close(code, reason.to_string()));
+        let unsent = std::mem::take(&mut state.queue);
         self.signal.notify_all();
+        drop(state);
+        drop(unsent);
     }
 
     fn pong_heard(&self) {
@@ -323,6 +402,7 @@ impl Outbox {
         let Some(event) = history.down_event(layouts, self.revision, event) else {
             return Delivery::Hidden;
         };
+        let secret = paneflow_api::retry::carries_a_secret(&event.kind);
         let body = body_of(&event);
         let mut state = lock(&self.state);
         if state.closing {
@@ -351,12 +431,14 @@ impl Outbox {
             text = message_of(seq, &body_of(&notice));
         }
         if state.queued_bytes + text.len() > self.backlog {
-            self.close_backlogged(&mut state);
+            let unsent = self.close_with(&mut state, CLOSE_POLICY, BACKLOG_EXCEEDED);
+            drop(state);
+            drop(unsent);
             return Delivery::Closed;
         }
         state.last_seq = seq;
         state.queued_bytes += text.len();
-        state.queue.push_back(Outgoing::Text(text));
+        state.queue.push_back(Outgoing::Event { text, secret });
         self.signal.notify_all();
         if dropped {
             Delivery::Dropped { seq }
@@ -394,17 +476,77 @@ pub struct Hub {
     layouts: OnceLock<LayoutSource>,
     outboxes: Mutex<HashMap<String, Connected>>,
     openings: AtomicU64,
+    memory: Memory,
+    pool: Arc<Pool>,
+    hellos: Hellos,
+}
+
+#[derive(Default)]
+struct Hellos {
+    next: AtomicU64,
+    waiting: Mutex<VecDeque<(u64, Peer)>>,
+}
+
+struct SayingHello<'a> {
+    hellos: &'a Hellos,
+    number: u64,
+}
+
+impl Hellos {
+    fn enter(&self, peer: &Peer) -> SayingHello<'_> {
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        let crowded_out = {
+            let mut waiting = lock(&self.waiting);
+            waiting.push_back((number, peer.clone()));
+            (waiting.len() > HELLOS_AT_ONCE)
+                .then(|| waiting.pop_front())
+                .flatten()
+        };
+        if let Some((_, slowest)) = crowded_out {
+            slowest.break_off();
+        }
+        SayingHello {
+            hellos: self,
+            number,
+        }
+    }
+}
+
+impl Drop for SayingHello<'_> {
+    fn drop(&mut self) {
+        lock(&self.hellos.waiting).retain(|(number, _)| *number != self.number);
+    }
 }
 
 impl Hub {
     pub fn new(history: History, check: EventCheck) -> Arc<Self> {
+        Self::holding_at_most(MemoryLimits::default(), history, check)
+    }
+
+    pub fn holding_at_most(memory: MemoryLimits, history: History, check: EventCheck) -> Arc<Self> {
+        Self::within(memory, CallLimits::default(), history, check)
+    }
+
+    pub fn within(
+        memory: MemoryLimits,
+        calls: CallLimits,
+        history: History,
+        check: EventCheck,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            memory: Memory::new(memory),
+            pool: Pool::new(calls),
+            hellos: Hellos::default(),
             history,
             check,
             layouts: OnceLock::new(),
             outboxes: Mutex::new(HashMap::new()),
             openings: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn room_for_a_body(&self, bytes: usize) -> Body {
+        self.memory.room_for_a_body(bytes)
     }
 
     pub fn history(&self) -> &History {
@@ -552,66 +694,68 @@ impl Hub {
     }
 }
 
-type Job = Box<dyn FnOnce() + Send>;
-
-struct Pool {
-    threads: usize,
-    sender: Mutex<Option<mpsc::Sender<Job>>>,
+struct Attempt {
+    revision: u32,
+    answer: Result<Value, ApiError>,
+    translated: Option<Result<Value, ApiError>>,
 }
 
-impl Pool {
-    fn new(threads: usize) -> Self {
-        Self {
-            threads: threads.max(1),
-            sender: Mutex::new(None),
+fn kept_bytes(attempt: &Attempt) -> Option<usize> {
+    let size = |answer: &Result<Value, ApiError>| match answer {
+        Ok(result) => result.to_string().len(),
+        Err(error) => {
+            error.message.len() + error.data.as_ref().map_or(0, |data| data.to_string().len())
         }
-    }
+    };
+    let created = match &attempt.answer {
+        Ok(_) => true,
+        Err(error) => paneflow_api::retry::failed_after_creating(error.data.as_ref()),
+    };
+    created.then(|| size(&attempt.answer) + attempt.translated.as_ref().map_or(0, size))
+}
 
-    fn execute(&self, job: Job) {
-        let mut sender = lock(&self.sender);
-        if sender.is_none() {
-            let (tx, rx) = mpsc::channel::<Job>();
-            let shared = Arc::new(Mutex::new(rx));
-            for _ in 0..self.threads {
-                let shared = Arc::clone(&shared);
-                let spawned = std::thread::Builder::new()
-                    .name("paneflow-api-pool".into())
-                    .spawn(move || {
-                        loop {
-                            let next = lock(&shared).recv();
-                            match next {
-                                Ok(job) => job(),
-                                Err(_) => return,
-                            }
-                        }
-                    });
-                if let Err(error) = spawned {
-                    log::warn!("paneflow-wire: cannot start a pool thread: {error}");
-                }
-            }
-            *sender = Some(tx);
-        }
-        if let Some(tx) = sender.as_ref()
-            && let Err(mpsc::SendError(job)) = tx.send(job)
-        {
-            drop(sender);
-            job();
-        }
-    }
+fn not_run(reason: NotRun) -> ApiError {
+    let (reason, message) = match reason {
+        NotRun::TooManyKeys => (
+            paneflow_api::retry::TOO_MANY_KEYS,
+            "the server keeps no more idempotency keys for now, so it did not run this call; send it without a key, or later",
+        ),
+        NotRun::AnswerNotKept => (
+            paneflow_api::retry::ANSWER_NOT_KEPT,
+            "a call with this idempotency_key already ran, and its answer was too large to keep; read the state instead",
+        ),
+    };
+    ApiError::new(ErrorCode::Refused, message).with_data(Some(json!({"reason": reason})))
+}
+
+struct RetiredToken {
+    token: String,
+    caller_key: String,
+    retry_scope: String,
+    retired_at: Instant,
 }
 
 struct ClientRecord {
     token: String,
     caller_key: String,
+    retry_scope: String,
     generation: u64,
     live: Option<Peer>,
     detached_at: Option<Instant>,
 }
 
+#[derive(Default)]
+struct Clients {
+    known: HashMap<String, ClientRecord>,
+    retired: VecDeque<RetiredToken>,
+}
+
 struct Opened {
     id: String,
     token: String,
+    retry_scope: String,
     resumed: bool,
+    keeps_retry_keys: bool,
     generation: u64,
 }
 
@@ -647,57 +791,232 @@ pub struct Api<S: Service> {
     service: Arc<S>,
     hub: Arc<Hub>,
     limits: ControlLimits,
-    clients: Mutex<HashMap<String, ClientRecord>>,
+    clients: Mutex<Clients>,
     generations: AtomicU64,
-    pending_total: AtomicUsize,
-    pool: Pool,
+    retries: RetryBook<Attempt>,
 }
 
 struct Connection<S: Service> {
     api: Arc<Api<S>>,
     principal: Arc<S::Principal>,
     client_id: String,
+    retry_scope: String,
     generation: u64,
     revision: u32,
     outbox: Arc<Outbox>,
     pending: Mutex<HashSet<String>>,
-    unordered: Mutex<Unordered>,
-    ordered: Mutex<Option<mpsc::Sender<Job>>>,
+    in_flight: Mutex<InFlight<S>>,
+    room: Condvar,
+    departure: Arc<Departure>,
+    cut: AtomicBool,
+    owner: u64,
+    waker: Weak<dyn Wake>,
 }
 
-#[derive(Default)]
-struct Unordered {
-    scheduled: usize,
-    waiting: VecDeque<Job>,
-}
-
-struct PoolSlot<S: Service>(Arc<Connection<S>>);
-
-impl<S: Service> Drop for PoolSlot<S> {
-    fn drop(&mut self) {
-        let mut lane = lock(&self.0.unordered);
-        if let Some(next) = lane.waiting.pop_front() {
-            drop(lane);
-            self.0.schedule(next);
-        } else {
-            lane.scheduled -= 1;
-        }
+impl<S: Service> Wake for Connection<S> {
+    fn wake(&self) {
+        drop(lock(&self.in_flight));
+        self.room.notify_all();
     }
 }
 
 struct PendingCall<S: Service> {
     connection: Arc<Connection<S>>,
     id: String,
+    held: usize,
+}
+
+impl<S: Service> PendingCall<S> {
+    fn answer(&mut self, method: &str, request: Unparsed, kept: usize, seq: u64) -> String {
+        let connection = Arc::clone(&self.connection);
+        let (payload, _unfolding) = match connection.api.unfold(connection.owner, method, request) {
+            Ok(unfolded) => unfolded,
+            Err(error) => return error_response(&self.id, seq, &error),
+        };
+        self.holds_only(kept);
+        connection.response(&self.id, method, payload, seq)
+    }
+
+    fn holds_only(&mut self, bytes: usize) {
+        let released = self.held.saturating_sub(bytes);
+        self.held -= released;
+        self.connection.release(released);
+    }
 }
 
 impl<S: Service> Drop for PendingCall<S> {
     fn drop(&mut self) {
-        let mut pending = lock(&self.connection.pending);
-        pending.remove(&self.id);
-        self.connection
-            .api
-            .pending_total
-            .fetch_sub(1, Ordering::Relaxed);
+        lock(&self.connection.pending).remove(&self.id);
+        self.holds_only(0);
+    }
+}
+
+struct Envelope<'a> {
+    kind: Option<&'a RawValue>,
+    id: Option<&'a RawValue>,
+    method: Option<&'a RawValue>,
+    payload: Option<&'a RawValue>,
+    api_revision: Option<&'a RawValue>,
+    api_min_revision: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum EnvelopeField {
+    Type,
+    Id,
+    Method,
+    Payload,
+    ApiRevision,
+    ApiMinRevision,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Envelope<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Envelope<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Envelope<'de>, A::Error> {
+                let mut envelope = Envelope {
+                    kind: None,
+                    id: None,
+                    method: None,
+                    payload: None,
+                    api_revision: None,
+                    api_min_revision: None,
+                };
+                while let Some(field) = map.next_key()? {
+                    let slot = match field {
+                        EnvelopeField::Type => &mut envelope.kind,
+                        EnvelopeField::Id => &mut envelope.id,
+                        EnvelopeField::Method => &mut envelope.method,
+                        EnvelopeField::Payload => &mut envelope.payload,
+                        EnvelopeField::ApiRevision => &mut envelope.api_revision,
+                        EnvelopeField::ApiMinRevision => &mut envelope.api_min_revision,
+                        EnvelopeField::Other => {
+                            map.next_value::<IgnoredAny>()?;
+                            continue;
+                        }
+                    };
+                    *slot = Some(map.next_value()?);
+                }
+                Ok(envelope)
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
+fn read_as<T: DeserializeOwned>(raw: Option<&RawValue>) -> Option<T> {
+    serde_json::from_str(raw?.get()).ok()
+}
+
+struct Unparsed {
+    text: String,
+    payload: std::ops::Range<usize>,
+    cost: usize,
+}
+
+impl Unparsed {
+    fn payload_of(payload: Option<&RawValue>, text: &str) -> (std::ops::Range<usize>, usize) {
+        payload.map_or((0..0, 0), |payload| {
+            let payload = payload.get();
+            let start = payload.as_ptr() as usize - text.as_ptr() as usize;
+            (start..start + payload.len(), unfolded_size(payload))
+        })
+    }
+
+    fn json(&self) -> &str {
+        &self.text[self.payload.clone()]
+    }
+}
+
+type Start<S> = Box<dyn FnOnce(Room<S>) + Send>;
+
+struct Waiting<S: Service> {
+    bytes: usize,
+    start: Start<S>,
+}
+
+struct InFlight<S: Service> {
+    requests: usize,
+    bytes: usize,
+    waiting: VecDeque<Waiting<S>>,
+    waiting_bytes: usize,
+    starting: bool,
+    ahead: usize,
+    held: usize,
+    reading: usize,
+    granted: usize,
+}
+
+impl<S: Service> Default for InFlight<S> {
+    fn default() -> Self {
+        Self {
+            requests: 0,
+            bytes: 0,
+            waiting: VecDeque::new(),
+            waiting_bytes: 0,
+            starting: false,
+            ahead: 0,
+            held: 0,
+            reading: 0,
+            granted: 0,
+        }
+    }
+}
+
+impl<S: Service> InFlight<S> {
+    fn take_next(&mut self, limits: &ControlLimits) -> Option<Waiting<S>> {
+        let next = self.waiting.front()?;
+        let fits = self.requests == 0
+            || (self.requests < limits.max_pending_requests
+                && self.bytes + next.bytes <= limits.max_pending_bytes);
+        if !fits {
+            return None;
+        }
+        let next = self.waiting.pop_front()?;
+        self.waiting_bytes -= next.bytes;
+        self.requests += 1;
+        self.bytes += next.bytes;
+        Some(next)
+    }
+
+    fn may_read_on(&self, limits: &ControlLimits) -> bool {
+        self.waiting_bytes + self.waiting.len() * WAITING_REQUEST_COST < limits.read_ahead_bytes
+    }
+}
+
+struct Room<S: Service> {
+    connection: Arc<Connection<S>>,
+    bytes: usize,
+    ahead: bool,
+}
+
+impl<S: Service> Held for Room<S> {}
+
+impl<S: Service> Room<S> {
+    fn hold_answer(&mut self, text: &str) {
+        self.bytes += text.len();
+        lock(&self.connection.in_flight).bytes += text.len();
+    }
+}
+
+impl<S: Service> Drop for Room<S> {
+    fn drop(&mut self) {
+        let mut in_flight = lock(&self.connection.in_flight);
+        in_flight.requests -= 1;
+        in_flight.bytes -= self.bytes;
+        in_flight.ahead -= usize::from(self.ahead);
+        drop(in_flight);
+        self.connection.start_waiting();
     }
 }
 
@@ -711,11 +1030,16 @@ impl<S: Service> Api<S> {
         Arc::new(Self {
             service,
             hub,
-            pool: Pool::new(limits.pool_threads),
+            retries: RetryBook::new(RetryLimits {
+                lifetime: limits.retry_key_lifetime,
+                keys_per_client: limits.max_retry_keys_per_client,
+                keys: limits.max_retry_keys,
+                bytes_per_client: limits.max_retry_bytes_per_client,
+                bytes: limits.max_retry_bytes,
+            }),
             limits,
-            clients: Mutex::new(HashMap::new()),
+            clients: Mutex::new(Clients::default()),
             generations: AtomicU64::new(1),
-            pending_total: AtomicUsize::new(0),
         })
     }
 
@@ -739,7 +1063,8 @@ impl<S: Service> Api<S> {
             ..limits
         };
         FrontDoor::new(limits)
-            .websocket(
+            .counting_bodies(Arc::clone(&self.hub))
+            .compressed_websocket(
                 CONTROL_PATH,
                 CONTROL_SUBPROTOCOL,
                 Arc::new(move |upgrade| control.serve_control(upgrade)),
@@ -747,18 +1072,50 @@ impl<S: Service> Api<S> {
             .post(CALL_PATH, Arc::new(move |post| call.serve_call(post)))
     }
 
-    fn answer(
+    fn unfold(
         &self,
-        client_id: &str,
-        principal: &S::Principal,
-        revision: u32,
+        owner: u64,
         method: &str,
-        payload: Value,
-    ) -> Result<Value, ApiError> {
-        catch_unwind(AssertUnwindSafe(|| {
-            self.dispatch(client_id, principal, revision, method, payload)
-        }))
-        .unwrap_or_else(|_| {
+        request: Unparsed,
+    ) -> Result<(Value, Option<Unfolding>), ApiError> {
+        let waits = if paneflow_api::retry::waits_for_someone(method) {
+            Waits::ForSomeone
+        } else if paneflow_api::retry::goes_first(method) {
+            Waits::IsWaitedFor
+        } else {
+            Waits::ForNobody
+        };
+        let unfolding = self
+            .hub
+            .memory
+            .unfold(owner, waits, request.cost)
+            .map_err(|refusal| match refusal {
+                NotUnfolded::TooLarge { largest } => ApiError::new(
+                    ErrorCode::TooLarge,
+                    format!(
+                        "the {method} payload holds too many values: the server would need about {} bytes to read it, and {largest} at most are allowed",
+                        request.cost
+                    ),
+                ),
+                NotUnfolded::CallerLeft => ApiError::new(
+                    ErrorCode::Timeout,
+                    format!("the caller left before the server read its {method} payload"),
+                ),
+            })?;
+        let payload = match request.json() {
+            "" => Value::Null,
+            json => serde_json::from_str(json).map_err(|error| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("the {method} payload cannot be read: {error}"),
+                )
+            })?,
+        };
+        Ok((payload, unfolding))
+    }
+
+    fn answer(&self, retry_scope: &str, call: Call<'_, S::Principal>) -> Result<Value, ApiError> {
+        catch_unwind(AssertUnwindSafe(|| self.dispatch(retry_scope, call))).unwrap_or_else(|_| {
             Err(ApiError::new(
                 ErrorCode::Internal,
                 "the server failed while answering this request",
@@ -768,44 +1125,86 @@ impl<S: Service> Api<S> {
 
     fn dispatch(
         &self,
-        client_id: &str,
-        principal: &S::Principal,
-        revision: u32,
-        method: &str,
-        mut payload: Value,
+        retry_scope: &str,
+        mut call: Call<'_, S::Principal>,
     ) -> Result<Value, ApiError> {
-        paneflow_api::params::require_object(&mut payload)
-            .map_err(|error| ApiError::new(ErrorCode::BadRequest, format!("{method}: {error}")))?;
-        let history = self.hub.history();
-        let since = history.request_since(method, &payload);
+        let Call {
+            method, revision, ..
+        } = call;
+        let refused = |message| ApiError::new(ErrorCode::BadRequest, message);
+        paneflow_api::params::require_object(&mut call.payload)
+            .map_err(|error| refused(format!("{method}: {error}")))?;
+        let since = self.hub.history().request_since(method, &call.payload);
         if since > revision {
             return Err(ApiError::new(
                 ErrorCode::RevisionTooLow,
                 format!("{method} needs API revision {since}; this connection uses {revision}"),
             ));
         }
-        let asked = self.hub.layouts_for(revision);
-        let payload = history.up(&asked, revision, method, payload);
-        let answer = self.service.call(Call {
-            client_id,
-            principal,
-            method,
-            payload,
-            revision,
-        });
-        if !history.translates(revision) {
+        let key = paneflow_api::retry::key_of(method, &call.payload)
+            .map_err(refused)?
+            .map(|key| RetryKey {
+                scope: retry_scope.to_owned(),
+                method: method.to_owned(),
+                key: key.to_owned(),
+            });
+        let Some(key) = key else {
+            let attempt = self.attempt(call);
+            return attempt.translated.unwrap_or(attempt.answer);
+        };
+        let attempt = self
+            .retries
+            .once(key, kept_bytes, || self.attempt(call))
+            .map_err(not_run)?;
+        if attempt.revision == revision {
+            return attempt
+                .translated
+                .clone()
+                .unwrap_or_else(|| attempt.answer.clone());
+        }
+        let answer = attempt.answer.clone();
+        if !self.hub.history().translates(revision) {
             return answer;
         }
-        let layouts = Layouts {
-            before: asked.now,
-            now: self.hub.layouts_for(revision).now,
-        };
+        self.translated(method, &self.hub.layouts_for(revision), revision, answer)
+    }
+
+    fn attempt(&self, mut call: Call<'_, S::Principal>) -> Attempt {
+        let history = self.hub.history();
+        let Call {
+            method, revision, ..
+        } = call;
+        let asked = self.hub.layouts_for(revision);
+        call.payload = history.up(&asked, revision, call.method, call.payload);
+        let answer = self.service.call(call);
+        let translated = history.translates(revision).then(|| {
+            let layouts = Layouts {
+                before: asked.now,
+                now: self.hub.layouts_for(revision).now,
+            };
+            self.translated(method, &layouts, revision, answer.clone())
+        });
+        Attempt {
+            revision,
+            answer,
+            translated,
+        }
+    }
+
+    fn translated(
+        &self,
+        method: &str,
+        layouts: &Layouts,
+        revision: u32,
+        answer: Result<Value, ApiError>,
+    ) -> Result<Value, ApiError> {
+        let history = self.hub.history();
         match answer {
-            Ok(result) => Ok(history.down_result(&layouts, revision, method, result)),
+            Ok(result) => Ok(history.down_result(layouts, revision, method, result)),
             Err(error) => {
                 let code = error.code;
                 let older = history.down_error(
-                    &layouts,
+                    layouts,
                     revision,
                     method,
                     ErrorMessage {
@@ -825,9 +1224,28 @@ impl<S: Service> Api<S> {
         }
     }
 
-    fn sweep_expired(&self, clients: &mut HashMap<String, ClientRecord>) -> Vec<String> {
+    fn retire(
+        &self,
+        clients: &mut Clients,
+        token: String,
+        record: &ClientRecord,
+        retired_at: Instant,
+    ) {
+        clients.retired.push_back(RetiredToken {
+            token,
+            caller_key: record.caller_key.clone(),
+            retry_scope: record.retry_scope.clone(),
+            retired_at,
+        });
+        while clients.retired.len() > MAX_RETIRED_TOKENS {
+            clients.retired.pop_front();
+        }
+    }
+
+    fn sweep_expired(&self, clients: &mut Clients) -> Vec<String> {
         let grace = self.limits.reconnect_grace;
         let expired: Vec<String> = clients
+            .known
             .iter()
             .filter(|(_, record)| {
                 record
@@ -837,61 +1255,87 @@ impl<S: Service> Api<S> {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &expired {
-            clients.remove(id);
+            if let Some(record) = clients.known.remove(id) {
+                let since = record.detached_at.unwrap_or_else(Instant::now);
+                self.retire(clients, record.token.clone(), &record, since);
+            }
         }
+        let lifetime = self.limits.retry_key_lifetime;
+        clients
+            .retired
+            .retain(|retired| retired.retired_at.elapsed() < lifetime);
         expired
     }
 
     fn open_client(&self, token: Option<&str>, caller_key: &str, peer: &Peer) -> Opened {
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
-        let (opened, expired, displaced) = {
-            let mut clients = lock(&self.clients);
-            let expired = self.sweep_expired(&mut clients);
-            let resumable = token.and_then(|token| {
-                clients
-                    .iter()
-                    .find(|(_, record)| {
-                        same_token(&record.token, token) && record.caller_key == caller_key
-                    })
-                    .map(|(id, _)| id.clone())
-            });
-            match resumable.and_then(|id| clients.get_mut(&id).map(|record| (id, record))) {
-                Some((id, record)) => {
-                    let displaced = record.live.replace(peer.clone());
-                    record.token = new_token();
-                    record.generation = generation;
-                    record.detached_at = None;
-                    let opened = Opened {
-                        id,
-                        token: record.token.clone(),
-                        resumed: true,
+        let mut clients = lock(&self.clients);
+        let expired = self.sweep_expired(&mut clients);
+        let resumable = token.and_then(|token| {
+            clients
+                .known
+                .iter()
+                .find(|(_, record)| {
+                    same_token(&record.token, token) && record.caller_key == caller_key
+                })
+                .map(|(id, _)| id.clone())
+        });
+        let resumed = resumable.and_then(|id| clients.known.remove(&id).map(|record| (id, record)));
+        let mut displaced = None;
+        let opened = match resumed {
+            Some((id, mut record)) => {
+                displaced = record.live.replace(peer.clone());
+                let replaced = std::mem::replace(&mut record.token, new_token());
+                self.retire(&mut clients, replaced, &record, Instant::now());
+                record.generation = generation;
+                record.detached_at = None;
+                let opened = Opened {
+                    id: id.clone(),
+                    token: record.token.clone(),
+                    retry_scope: record.retry_scope.clone(),
+                    resumed: true,
+                    keeps_retry_keys: true,
+                    generation,
+                };
+                clients.known.insert(id, record);
+                opened
+            }
+            None => {
+                let id = format!("client:{}", uuid::Uuid::new_v4());
+                let inherited = token.and_then(|token| {
+                    clients
+                        .retired
+                        .iter()
+                        .find(|retired| {
+                            same_token(&retired.token, token) && retired.caller_key == caller_key
+                        })
+                        .map(|retired| retired.retry_scope.clone())
+                });
+                let keeps_retry_keys = inherited.is_some();
+                let retry_scope = inherited.unwrap_or_else(|| id.clone());
+                let token = new_token();
+                clients.known.insert(
+                    id.clone(),
+                    ClientRecord {
+                        token: token.clone(),
+                        caller_key: caller_key.to_string(),
+                        retry_scope: retry_scope.clone(),
                         generation,
-                    };
-                    (opened, expired, displaced)
-                }
-                None => {
-                    let id = format!("client:{}", uuid::Uuid::new_v4());
-                    let token = new_token();
-                    clients.insert(
-                        id.clone(),
-                        ClientRecord {
-                            token: token.clone(),
-                            caller_key: caller_key.to_string(),
-                            generation,
-                            live: Some(peer.clone()),
-                            detached_at: None,
-                        },
-                    );
-                    let opened = Opened {
-                        id,
-                        token,
-                        resumed: false,
-                        generation,
-                    };
-                    (opened, expired, None)
+                        live: Some(peer.clone()),
+                        detached_at: None,
+                    },
+                );
+                Opened {
+                    id,
+                    token,
+                    retry_scope,
+                    resumed: false,
+                    keeps_retry_keys,
+                    generation,
                 }
             }
         };
+        drop(clients);
         if let Some(old) = displaced {
             old.break_off();
         }
@@ -904,7 +1348,7 @@ impl<S: Service> Api<S> {
     fn connection_ended(&self, client_id: &str, generation: u64, teardown: Teardown) {
         let ended = {
             let mut clients = lock(&self.clients);
-            let Some(record) = clients.get_mut(client_id) else {
+            let Some(record) = clients.known.get_mut(client_id) else {
                 return;
             };
             if record.generation != generation {
@@ -912,7 +1356,7 @@ impl<S: Service> Api<S> {
             }
             match teardown {
                 Teardown::Clean => {
-                    clients.remove(client_id);
+                    clients.known.remove(client_id);
                     true
                 }
                 Teardown::Dropped => {
@@ -936,6 +1380,7 @@ impl<S: Service> Api<S> {
             ..
         } = upgrade;
         let limits = self.limits;
+        let saying_hello = self.hub.hellos.enter(&peer);
         let hello = match read_hello(&mut reader, &mut writer, &limits) {
             Ok(Some(text)) => text,
             Ok(None) => {
@@ -960,6 +1405,7 @@ impl<S: Service> Api<S> {
                 return;
             }
         };
+        drop(saying_hello);
         let history = self.hub.history();
         let revision = match history.negotiate(hello.api_min_revision, hello.api_revision) {
             Ok(revision) => revision,
@@ -983,7 +1429,7 @@ impl<S: Service> Api<S> {
         };
         let caller_key = self.service.caller_key(&principal);
         let opened = self.open_client(hello.reconnect_token.as_deref(), &caller_key, &peer);
-        let welcome = json!({
+        let mut welcome = json!({
             "type": "welcome",
             "protocol": CONTROL_SUBPROTOCOL,
             "api_revision": revision,
@@ -991,7 +1437,7 @@ impl<S: Service> Api<S> {
             "api_min_revision": history.min(),
             "limits": {
                 "max_message_bytes": limits.max_message_bytes,
-                "max_pending_requests": limits.max_pending_per_connection,
+                "max_pending_requests": limits.max_pending_requests,
             },
             "client": {
                 "id": opened.id,
@@ -999,10 +1445,18 @@ impl<S: Service> Api<S> {
                 "resumed": opened.resumed,
             },
         });
+        if revision >= RETRY_KEYS_REVISION {
+            welcome["limits"]["max_pending_bytes"] = Value::from(limits.max_pending_bytes);
+            welcome["limits"]["max_idempotency_key_bytes"] =
+                Value::from(paneflow_api::retry::MAX_KEY_BYTES);
+            welcome["limits"]["idempotency_key_lifetime_s"] =
+                Value::from(limits.retry_key_lifetime.as_secs());
+            welcome["client"]["keeps_idempotency_keys"] = Value::from(opened.keeps_retry_keys);
+        }
         let outbox = Arc::new(Outbox::new(revision, &limits));
         self.hub.attach(&opened.id, Arc::clone(&outbox), card);
         if writer
-            .text(&welcome.to_string(), limits.write_deadline)
+            .uncompressed_text(&welcome.to_string(), limits.write_deadline)
             .is_err()
         {
             self.hub.detach(&opened.id, &outbox);
@@ -1022,24 +1476,31 @@ impl<S: Service> Api<S> {
             peer.break_off();
             return;
         };
-        let connection = Arc::new(Connection {
+        let connection = Arc::new_cyclic(|waker: &Weak<Connection<S>>| Connection {
+            owner: self.hub.memory.new_owner(),
+            waker: waker.clone(),
             api: Arc::clone(self),
             principal,
             client_id: opened.id.clone(),
+            retry_scope: opened.retry_scope,
             generation: opened.generation,
             revision,
             outbox: Arc::clone(&outbox),
             pending: Mutex::new(HashSet::new()),
-            unordered: Mutex::new(Unordered::default()),
-            ordered: Mutex::new(None),
+            in_flight: Mutex::new(InFlight::default()),
+            room: Condvar::new(),
+            departure: Arc::default(),
+            cut: AtomicBool::new(false),
         });
         let teardown = read_loop(&connection, &mut reader, &limits);
+        connection.leave(&teardown);
+        drop(reader);
         outbox.reader_finished();
         let _ = written.join();
         peer.break_off();
-        *lock(&connection.ordered) = None;
         self.hub.detach(&opened.id, &outbox);
         self.connection_ended(&opened.id, opened.generation, teardown);
+        connection.wait_for_its_calls();
     }
 
     pub fn serve_call(&self, post: Post) -> Reply {
@@ -1047,40 +1508,79 @@ impl<S: Service> Api<S> {
             status: error.status,
             body: error_body(&error),
         };
-        let body: Value = match serde_json::from_slice(&post.body) {
-            Ok(body) => body,
-            Err(error) => {
-                return refused(ApiError::new(
-                    ErrorCode::BadRequest,
-                    format!("the body is not JSON: {error}"),
-                ));
-            }
+        let Post {
+            body,
+            peer,
+            recv,
+            room,
+            ..
+        } = post;
+        let not_json = |error: String| {
+            refused(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("the body is not JSON: {error}"),
+            ))
         };
-        let Some(method) = body.get("method").and_then(Value::as_str) else {
+        let text = match String::from_utf8(body) {
+            Ok(text) => text,
+            Err(error) => return not_json(error.to_string()),
+        };
+        if let Err(error) = serde_json::from_str::<IgnoredAny>(&text) {
+            return not_json(error.to_string());
+        }
+        let envelope: Option<Envelope<'_>> = serde_json::from_str(&text).ok();
+        let named = envelope
+            .and_then(|envelope| read_as::<String>(envelope.method).map(|name| (name, envelope)));
+        let Some((method, envelope)) = named else {
             return refused(ApiError::new(
                 ErrorCode::BadRequest,
                 "the call names no method",
             ));
         };
+        let method = method.as_str();
         let history = self.hub.history();
-        let revision_field = |name: &str, missing: u32| {
-            body.get(name)
-                .and_then(Value::as_u64)
-                .map_or(missing, |value| u32::try_from(value).unwrap_or(u32::MAX))
+        let revision_field = |field: Option<&RawValue>, missing: u32| {
+            read_as::<u64>(field).map_or(missing, |value| u32::try_from(value).unwrap_or(u32::MAX))
         };
         let revision = match history.negotiate(
-            revision_field("api_min_revision", 0),
-            revision_field("api_revision", history.newest()),
+            revision_field(envelope.api_min_revision, 0),
+            revision_field(envelope.api_revision, history.newest()),
         ) {
             Ok(revision) => revision,
             Err(refusal) => {
                 return refused(ApiError::new(ErrorCode::BadRequest, refusal.to_string()));
             }
         };
-        let payload = body.get("payload").cloned().unwrap_or_default();
-        let principal = self.service.admit(&post.peer, None);
+        let (payload, cost) = Unparsed::payload_of(envelope.payload, &text);
+        let request = Unparsed {
+            text,
+            payload,
+            cost,
+        };
+        let caller = Caller::new(paneflow_api::retry::waits_for_someone(method).then_some(recv));
+        let unfolded = caller
+            .departure
+            .while_answering(|| self.unfold(self.hub.memory.new_owner(), method, request));
+        let (payload, _unfolding) = match unfolded {
+            Ok(unfolded) => unfolded,
+            Err(error) => return refused(error),
+        };
+        drop(room);
+        let principal = self.service.admit(&peer, None);
         let client_id = format!("call:{}", uuid::Uuid::new_v4());
-        let answered = self.answer(&client_id, &principal, revision, method, payload);
+        let retry_scope = format!("call:{}", self.service.caller_key(&principal));
+        let answered = caller.departure.while_answering(|| {
+            self.answer(
+                &retry_scope,
+                Call {
+                    client_id: &client_id,
+                    principal: &principal,
+                    method,
+                    payload,
+                    revision,
+                },
+            )
+        });
         self.service.client_ended(&client_id);
         match answered {
             Ok(result) => {
@@ -1098,6 +1598,48 @@ impl<S: Service> Api<S> {
             }
             Err(error) => refused(error),
         }
+    }
+}
+
+struct Caller {
+    departure: Arc<Departure>,
+    answered: Arc<AtomicBool>,
+}
+
+impl Caller {
+    fn new(watched: Option<RecvHalf>) -> Self {
+        let caller = Self {
+            departure: Arc::default(),
+            answered: Arc::default(),
+        };
+        if let Some(mut recv) = watched {
+            let departure = Arc::clone(&caller.departure);
+            let answered = Arc::clone(&caller.answered);
+            let watching = std::thread::Builder::new()
+                .name("paneflow-call-watch".into())
+                .spawn(move || {
+                    let mut scratch = [0; 64];
+                    while !answered.load(Ordering::Acquire) {
+                        match recv.recv(&mut scratch, Instant::now() + CALLER_CHECK) {
+                            Ok(read) if read > 0 => {}
+                            Err(error)
+                                if is_timeout(&error)
+                                    || error.kind() == std::io::ErrorKind::Interrupted => {}
+                            Ok(_) | Err(_) => return departure.leave(),
+                        }
+                    }
+                });
+            if let Err(error) = watching {
+                log::warn!("paneflow-wire: cannot watch a caller: {error}");
+            }
+        }
+        caller
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.answered.store(true, Ordering::Release);
     }
 }
 
@@ -1220,8 +1762,16 @@ fn write_loop(outbox: &Outbox, mut writer: MessageWriter, limits: &ControlLimits
                 awaiting = Some(now + limits.pong_timeout);
                 next_ping = now + limits.ping_interval;
             }
-            Step::Send(Outgoing::Text(text)) => {
-                if writer.text(&text, write_deadline).is_err() {
+            Step::Send(Outgoing::Event { text, secret }) => {
+                if write_text(&mut writer, &text, secret, write_deadline).is_err() {
+                    break;
+                }
+            }
+            Step::Send(Outgoing::Answer(Answer { text, secret, held })) => {
+                let written = write_text(&mut writer, &text, secret, write_deadline);
+                outbox.answer_written(text.len());
+                drop(held);
+                if written.is_err() {
                     break;
                 }
             }
@@ -1238,6 +1788,20 @@ fn write_loop(outbox: &Outbox, mut writer: MessageWriter, limits: &ControlLimits
         }
     }
     writer.peer().break_off();
+    outbox.writer_finished();
+}
+
+fn write_text(
+    writer: &mut MessageWriter,
+    text: &str,
+    secret: bool,
+    deadline: Duration,
+) -> std::io::Result<()> {
+    if secret {
+        writer.uncompressed_text(text, deadline)
+    } else {
+        writer.text(text, deadline)
+    }
 }
 
 fn read_loop<S: Service>(
@@ -1246,12 +1810,24 @@ fn read_loop<S: Service>(
     limits: &ControlLimits,
 ) -> Teardown {
     let outbox = &connection.outbox;
+    let always_granted = connection
+        .api
+        .hub
+        .memory
+        .limits
+        .unread_requests_always_granted;
+    reader.hold_at_most(always_granted);
     loop {
         let deadline = Instant::now() + limits.read_slice;
-        let message = match reader.read(limits.max_message_bytes, deadline) {
-            Ok(MessageRead::Message(message)) => message,
-            Ok(MessageRead::Idle) => continue,
-            Ok(MessageRead::Eof) => return Teardown::Dropped,
+        let message = match reader.read_within_room(limits.max_message_bytes, deadline) {
+            Ok(Within::Room(MessageRead::Message(message))) => message,
+            Ok(Within::NeedsRoom(bytes)) => {
+                connection.make_room_to_read(bytes);
+                reader.hold_at_most(bytes);
+                continue;
+            }
+            Ok(Within::Room(MessageRead::Idle)) => continue,
+            Ok(Within::Room(MessageRead::Eof)) => return Teardown::Dropped,
             Err(WsError::TooLarge { limit, .. }) => {
                 outbox.close(CLOSE_TOO_LARGE, &format!("read limited at {limit} bytes"));
                 reader.discard(Instant::now() + limits.close_linger, LINGER_BYTES);
@@ -1284,6 +1860,8 @@ fn read_loop<S: Service>(
             Message::Ping(payload) => outbox.push(Outgoing::Pong(payload)),
             Message::Pong(_) => outbox.pong_heard(),
             Message::Close(_) => {
+                connection.departure.leave();
+                connection.pause_reading_until(|in_flight| in_flight.waiting.is_empty());
                 connection.api.connection_ended(
                     &connection.client_id,
                     connection.generation,
@@ -1293,145 +1871,265 @@ fn read_loop<S: Service>(
                 return Teardown::Clean;
             }
             Message::Text(text) => {
-                if let Err(code) = receive_text(connection, &text) {
+                if let Err(code) = receive_text(connection, text) {
                     outbox.close(code, PROTOCOL_ERROR);
                     reader.discard(Instant::now() + limits.close_linger, LINGER_BYTES);
                     return Teardown::Dropped;
                 }
+                connection.done_reading();
+                reader.hold_at_most(always_granted);
+                connection.read_on_when_there_is_room_for(0);
             }
         }
     }
 }
 
-fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: &str) -> Result<(), u16> {
-    let mut message: Value = serde_json::from_str(text).map_err(|_| CLOSE_PROTOCOL)?;
-    let kind = message
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or(CLOSE_PROTOCOL)?;
-    match kind {
+fn receive_text<S: Service>(connection: &Arc<Connection<S>>, text: String) -> Result<(), u16> {
+    let envelope: Envelope<'_> = serde_json::from_str(&text).map_err(|_| CLOSE_PROTOCOL)?;
+    let kind: String = read_as(envelope.kind).ok_or(CLOSE_PROTOCOL)?;
+    match kind.as_str() {
         "request" => {}
         "hello" => return Err(CLOSE_PROTOCOL),
         _ => return Ok(()),
     }
-    let id = message
-        .get("id")
-        .and_then(Value::as_str)
+    let id = read_as::<String>(envelope.id)
         .filter(|id| !id.is_empty())
         .ok_or(CLOSE_PROTOCOL)?;
-    let method = message
-        .get("method")
-        .and_then(Value::as_str)
-        .ok_or(CLOSE_PROTOCOL)?
-        .to_string();
+    let method: String = read_as(envelope.method).ok_or(CLOSE_PROTOCOL)?;
+    let (payload, cost) = Unparsed::payload_of(envelope.payload, &text);
     let seq = connection.outbox.last_seq();
-    let Some(call) = connection.reserve(id)? else {
-        let error = ApiError::new(ErrorCode::Refused, "too many pending requests")
-            .with_data(Some(json!({"reason": REASON_BUSY})));
-        connection
-            .outbox
-            .push(Outgoing::Text(error_response(id, seq, &error)));
-        return Ok(());
+    let bytes = text.len();
+    let kept = 2 * id.len() + method.len() + WAITING_REQUEST_COST;
+    let mut call = connection.claim(&id, bytes + kept)?;
+    let mut text = text;
+    text.shrink_to_fit();
+    let request = Unparsed {
+        text,
+        payload,
+        cost,
     };
-    let payload = message
-        .get_mut("payload")
-        .map(Value::take)
-        .unwrap_or_default();
     let ordered = connection.api.service.ordered(&method);
-    let job: Job = Box::new(move || {
-        let text = call.connection.response(&call.id, &method, payload, seq);
-        let outbox = Arc::clone(&call.connection.outbox);
-        drop(call);
-        outbox.push(Outgoing::Text(text));
+    let waits_for_someone = paneflow_api::retry::waits_for_someone(&method);
+    let may_go_first = connection.api.service.goes_first(&method);
+    let start: Start<S> = Box::new(move |mut room| {
+        let connection = Arc::clone(&room.connection);
+        let kind = if room.ahead {
+            Kind::Answers
+        } else if ordered {
+            Kind::Ordered
+        } else if waits_for_someone {
+            Kind::Waiting
+        } else {
+            Kind::Quick
+        };
+        let job: Job = Box::new(move || {
+            let connection = Arc::clone(&call.connection);
+            if connection.cut.load(Ordering::Acquire) {
+                return;
+            }
+            let text = connection
+                .departure
+                .while_answering(|| call.answer(&method, request, kept, seq));
+            let outbox = Arc::clone(&connection.outbox);
+            drop(call);
+            room.hold_answer(&text);
+            outbox.answer(Answer {
+                text,
+                secret: paneflow_api::retry::carries_a_secret(&method),
+                held: Box::new(room),
+            });
+        });
+        connection.run(kind, job);
     });
-    if ordered {
-        connection.run_ordered(job);
-    } else {
-        connection.run_unordered(job);
+    let mut in_flight = lock(&connection.in_flight);
+    if may_go_first && in_flight.ahead < CALLS_AHEAD {
+        in_flight.ahead += 1;
+        in_flight.requests += 1;
+        in_flight.bytes += bytes;
+        drop(in_flight);
+        start(Room {
+            connection: Arc::clone(connection),
+            bytes,
+            ahead: true,
+        });
+        return Ok(());
     }
+    in_flight.waiting_bytes += bytes;
+    in_flight.waiting.push_back(Waiting { bytes, start });
+    drop(in_flight);
+    connection.start_waiting();
     Ok(())
 }
 
 impl<S: Service> Connection<S> {
-    fn reserve(self: &Arc<Self>, id: &str) -> Result<Option<PendingCall<S>>, u16> {
-        let mut pending = lock(&self.pending);
-        if pending.contains(id) {
+    fn claim(self: &Arc<Self>, id: &str, held: usize) -> Result<PendingCall<S>, u16> {
+        if !lock(&self.pending).insert(id.to_owned()) {
             return Err(CLOSE_PROTOCOL);
         }
-        let limits = &self.api.limits;
-        if pending.len() >= limits.max_pending_per_connection
-            || self
-                .api
-                .pending_total
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                    (count < limits.max_pending_total).then(|| count + 1)
-                })
-                .is_err()
-        {
-            return Ok(None);
-        }
-        pending.insert(id.to_owned());
-        Ok(Some(PendingCall {
+        lock(&self.in_flight).held += held;
+        Ok(PendingCall {
             connection: Arc::clone(self),
             id: id.to_owned(),
-        }))
+            held,
+        })
     }
 
-    fn run_unordered(self: &Arc<Self>, job: Job) {
-        let mut lane = lock(&self.unordered);
-        if lane.scheduled >= self.api.pool.threads.saturating_sub(1).max(1) {
-            lane.waiting.push_back(job);
+    fn release(&self, bytes: usize) {
+        if bytes == 0 {
             return;
         }
-        lane.scheduled += 1;
-        drop(lane);
-        self.schedule(job);
+        let mut in_flight = lock(&self.in_flight);
+        in_flight.held -= bytes;
+        self.give_back_spare(in_flight);
     }
 
-    fn schedule(self: &Arc<Self>, job: Job) {
-        let connection = Arc::clone(self);
-        self.api.pool.execute(Box::new(move || {
-            let _slot = PoolSlot(connection);
-            job();
-        }));
+    fn give_back_spare(&self, mut in_flight: MutexGuard<'_, InFlight<S>>) {
+        let spare = in_flight.granted.saturating_sub(self.owed(&in_flight));
+        in_flight.granted -= spare;
+        drop(in_flight);
+        self.room.notify_all();
+        self.api.hub.memory.unread.give_back(spare);
     }
 
-    fn run_ordered(&self, job: Job) {
-        let mut lane = lock(&self.ordered);
-        if lane.is_none() {
-            let (tx, rx) = mpsc::channel::<Job>();
-            let spawned = std::thread::Builder::new()
-                .name("paneflow-control-ordered".into())
-                .spawn(move || {
-                    while let Ok(job) = rx.recv() {
-                        job();
-                    }
-                });
-            match spawned {
-                Ok(_) => *lane = Some(tx),
-                Err(error) => {
-                    log::warn!("paneflow-wire: cannot start the ordered lane: {error}");
-                    drop(lane);
-                    job();
+    fn owed(&self, in_flight: &InFlight<S>) -> usize {
+        (in_flight.held + in_flight.reading)
+            .saturating_sub(self.api.hub.memory.limits.unread_requests_always_granted)
+    }
+
+    fn make_room_to_read(&self, bytes: usize) {
+        let reading = COPIES_WHILE_READING * bytes;
+        self.read_on_when_there_is_room_for(reading);
+    }
+
+    fn done_reading(&self) {
+        let mut in_flight = lock(&self.in_flight);
+        in_flight.reading = 0;
+        self.give_back_spare(in_flight);
+    }
+
+    fn read_on_when_there_is_room_for(&self, reading: usize) {
+        let mut ticket = None;
+        self.pause_reading_until(|in_flight| {
+            let may = self.may_read_on(in_flight, reading, &mut ticket);
+            if may {
+                in_flight.reading = reading;
+            }
+            may
+        });
+        self.api.hub.memory.unread.leave(ticket);
+    }
+
+    fn may_read_on(
+        &self,
+        in_flight: &mut InFlight<S>,
+        reading: usize,
+        ticket: &mut Option<Ticket>,
+    ) -> bool {
+        if !in_flight.may_read_on(&self.api.limits) {
+            return false;
+        }
+        let missing = (self.owed(in_flight) + reading).saturating_sub(in_flight.granted);
+        if missing > 0 {
+            let unread = &self.api.hub.memory.unread;
+            let share = if self.owed(in_flight) == 0 {
+                Share::First
+            } else {
+                Share::Ahead
+            };
+            if !unread.take(missing, share, ticket, &self.waker) {
+                return false;
+            }
+            in_flight.granted += missing;
+        }
+        true
+    }
+
+    fn start_waiting(self: &Arc<Self>) {
+        let mut in_flight = lock(&self.in_flight);
+        if in_flight.starting {
+            return;
+        }
+        in_flight.starting = true;
+        while let Some(next) = in_flight.take_next(&self.api.limits) {
+            drop(in_flight);
+            (next.start)(Room {
+                connection: Arc::clone(self),
+                bytes: next.bytes,
+                ahead: false,
+            });
+            in_flight = lock(&self.in_flight);
+        }
+        in_flight.starting = false;
+        self.room.notify_all();
+    }
+
+    fn leave(&self, teardown: &Teardown) {
+        if matches!(teardown, Teardown::Dropped) {
+            self.cut.store(true, Ordering::Release);
+        }
+        self.departure.leave();
+        let mut in_flight = lock(&self.in_flight);
+        in_flight.reading = 0;
+        if matches!(teardown, Teardown::Clean) {
+            self.give_back_spare(in_flight);
+            return;
+        }
+        in_flight.waiting_bytes = 0;
+        let never_started = std::mem::take(&mut in_flight.waiting);
+        self.give_back_spare(in_flight);
+        drop(never_started);
+        self.api.hub.pool.forget(self.owner);
+    }
+
+    fn wait_for_its_calls(&self) {
+        let mut in_flight = lock(&self.in_flight);
+        while in_flight.requests > 0 {
+            in_flight = self
+                .room
+                .wait(in_flight)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn run(&self, kind: Kind, job: Job) {
+        let at_once = match kind {
+            Kind::Quick | Kind::Waiting => self.api.limits.calls_at_once,
+            Kind::Answers => CALLS_AHEAD,
+            Kind::Ordered => 1,
+        };
+        self.api.hub.pool.execute(kind, self.owner, at_once, job);
+    }
+
+    fn pause_reading_until(&self, mut ready: impl FnMut(&mut InFlight<S>) -> bool) {
+        let mut in_flight = lock(&self.in_flight);
+        while !ready(&mut in_flight) {
+            let (woken, wait) = self
+                .room
+                .wait_timeout(in_flight, self.api.limits.paused_read_sign_of_life)
+                .unwrap_or_else(PoisonError::into_inner);
+            in_flight = woken;
+            if wait.timed_out() {
+                drop(in_flight);
+                if self.outbox.is_closing() {
                     return;
                 }
+                self.outbox.push(Outgoing::Pong(Vec::new()));
+                self.outbox.pong_heard();
+                in_flight = lock(&self.in_flight);
             }
-        }
-        if let Some(tx) = lane.as_ref()
-            && let Err(mpsc::SendError(job)) = tx.send(job)
-        {
-            drop(lane);
-            job();
         }
     }
 
     fn response(&self, id: &str, method: &str, payload: Value, seq: u64) -> String {
         let answered = self.api.answer(
-            &self.client_id,
-            &self.principal,
-            self.revision,
-            method,
-            payload,
+            &self.retry_scope,
+            Call {
+                client_id: &self.client_id,
+                principal: &self.principal,
+                method,
+                payload,
+                revision: self.revision,
+            },
         );
         let limit = self.outbox.max_message;
         match answered {

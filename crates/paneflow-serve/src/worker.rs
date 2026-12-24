@@ -1809,9 +1809,7 @@ mod tests {
         let running = open_with_config(home.path(), "{}");
         let worker = running.worker();
         let mut context = InvokeContext::default();
-        let token = worker
-            .acting
-            .start_detached(Principal::External, &mut context);
+        let token = worker.acting.start(Principal::External, &mut context);
         let run_id = worker.action_runs.open(Some("a1".into())).unwrap();
         let dropped_uncalled = crate::agent_asks::RunEnd::of(worker, &token, &run_id);
         assert_eq!(worker.action_runs.running(), 1);

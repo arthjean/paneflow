@@ -57,6 +57,8 @@ pub mod viewport_scan;
 pub mod work_counters;
 pub mod worker_lane;
 
+pub use paneflow_wire::departure;
+
 pub use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId};
 
 pub use bootstrap::{

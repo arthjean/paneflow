@@ -4,6 +4,7 @@ mod groups;
 mod key_modes;
 mod layouts;
 mod machines;
+mod retry_keys;
 mod surface_types;
 
 use serde_json::Value;
@@ -11,7 +12,8 @@ use serde_json::Value;
 pub use layouts::{Layout, Layouts, Place, SharedLayouts};
 
 pub const MACHINES_REVISION: u32 = machines::REVISION;
-pub const API_REVISION: u32 = arrangement::REVISION;
+pub const API_REVISION: u32 = RETRY_KEYS_REVISION;
+pub const RETRY_KEYS_REVISION: u32 = retry_keys::REVISION;
 pub const API_MIN_REVISION: u32 = 1;
 const FLOATING_PANES_REVISION: u32 = 2;
 const PRIVATE_PROMPTS_REVISION: u32 = 5;
@@ -199,6 +201,7 @@ impl History {
                 surface_types::revision(),
                 key_modes::revision(),
                 arrangement::revision(),
+                retry_keys::revision(),
             ],
         }
     }

@@ -152,6 +152,9 @@ pub struct CreateParams {
         description = "Split the pane this way: horizontal stacks the panes, vertical puts them side by side. Absent adds a pane to the group of the other surface"
     )]
     pub direction: Option<SplitDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

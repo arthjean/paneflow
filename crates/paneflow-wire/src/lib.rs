@@ -1,11 +1,16 @@
 pub mod client;
 pub mod control;
 pub mod data;
+mod deflate;
+pub mod departure;
 mod endpoint;
 pub mod error;
 pub mod http;
 pub mod link;
+mod memory;
 pub mod mux;
+mod pool;
+mod retry;
 mod silence;
 pub mod tailnet;
 pub mod transport;
@@ -15,9 +20,12 @@ pub use control::{
     Api, CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Call, ClientCard, ClientInfo,
     ConnectedClient, ControlLimits, Delivery, Hub, Service,
 };
+pub use deflate::COMPRESSION_THRESHOLD;
 pub use endpoint::Endpoint;
 pub use error::{ApiError, ErrorCode};
 pub use http::{FrontDoor, FrontDoorLimits};
+pub use memory::{MemoryLimits, PayloadLimits};
+pub use pool::CallLimits;
 pub use silence::SilenceLimits;
 pub use transport::{Duplex, Peer};
 

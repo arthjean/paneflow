@@ -478,6 +478,10 @@ impl ControlShared {
             self.next_request.fetch_add(1, Ordering::Relaxed)
         );
         let (answer, answered) = sync_channel(1);
+        let left = answer.clone();
+        let _watch = crate::departure::when_the_caller_leaves(move || {
+            let _ = left.try_send(Err("the caller left before the answer".to_string()));
+        });
         self.performs().insert(
             request.clone(),
             Pending {
@@ -948,6 +952,7 @@ fn listed_in_help(descriptor: &paneflow_api::Descriptor) -> bool {
 
 fn protocol_value() -> Value {
     let control = ControlLimits::default();
+    let memory = paneflow_wire::MemoryLimits::default();
     let data = paneflow_wire::data::DataLimits::default();
     let history = History::shipped();
     serde_json::json!({
@@ -959,7 +964,14 @@ fn protocol_value() -> Value {
             "hello_bytes": control.hello_bytes,
             "hello_deadline_s": control.hello_deadline.as_secs(),
             "max_message_bytes": control.max_message_bytes,
-            "max_pending_requests": control.max_pending_per_connection,
+            "max_pending_requests": control.max_pending_requests,
+            "max_pending_bytes": control.max_pending_bytes,
+            "max_payload_memory_bytes": memory.payloads.largest,
+            "compression_threshold_bytes": paneflow_wire::COMPRESSION_THRESHOLD,
+            "max_idempotency_key_bytes": paneflow_api::retry::MAX_KEY_BYTES,
+            "max_idempotency_keys": control.max_retry_keys_per_client,
+            "idempotency_key_lifetime_s": control.retry_key_lifetime.as_secs(),
+            "idempotency_key_since_revision": paneflow_api::history::RETRY_KEYS_REVISION,
             "event_backlog_bytes": control.event_backlog_bytes,
             "ping_interval_s": control.ping_interval.as_secs(),
             "pong_timeout_s": control.pong_timeout.as_secs(),
@@ -1131,7 +1143,7 @@ fn system_answer(method: &str, params: &Value) -> Option<Result<Value, ApiError>
 }
 
 impl HostApi {
-    fn call_worker(&self, call: &Call<'_, Caller>) -> Result<Value, ApiError> {
+    fn call_worker(&self, call: &mut Call<'_, Caller>) -> Result<Value, ApiError> {
         let method = call.method;
         let Some(lane) = self.host.worker_lane() else {
             return Err(ApiError::new(
@@ -1144,7 +1156,7 @@ impl HostApi {
             principal: &call.principal.principal,
             peer: call.principal.peer.as_deref(),
         };
-        lane.call(&caller, method, call.payload.clone())
+        lane.call(&caller, method, std::mem::take(&mut call.payload))
             .map_err(worker_error)
     }
 
@@ -1656,7 +1668,7 @@ impl HostApi {
         let change: Box<dyn FnOnce(&mut attach::Attachment)> = if method == "workspace.attach" {
             let asked: paneflow_api::methods::workspace::WorkspaceIdParams =
                 serde_json::from_value(params).map_err(bad)?;
-            self.call_worker(&Call {
+            self.call_worker(&mut Call {
                 client_id: call.client_id,
                 principal: call.principal,
                 method: "workspace.view",
@@ -1716,7 +1728,7 @@ impl HostApi {
                 )
             })?;
         let worker = |method: &str, payload: Value| {
-            self.call_worker(&Call {
+            self.call_worker(&mut Call {
                 client_id: call.client_id,
                 principal: call.principal,
                 method,
@@ -1925,7 +1937,7 @@ impl HostApi {
                     .answer(call)
                     .map(|answer| crate::control::answer_about_surface(answer, surface));
             }
-            let mut answer = self.call_worker(&call)?;
+            let mut answer = self.call_worker(&mut call)?;
             if method == surface_type::DescribeSurface::SPEC.name
                 && let Some(session) = answer["surface"]["session"]
                     .as_str()
@@ -2160,7 +2172,7 @@ impl HostApi {
             return self.tmux_compat(call.client_id, call.principal, &params);
         }
         if SERVER_WORKSPACE_READS.contains(&method) && self.host.worker_lane().is_some() {
-            return self.call_worker(&Call {
+            return self.call_worker(&mut Call {
                 payload: params,
                 ..call
             });

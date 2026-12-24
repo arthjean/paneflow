@@ -770,7 +770,7 @@ pub(super) struct AttachRequest {
 }
 
 pub(crate) enum ResolveOutcome {
-    Attached(Box<HostedAttachment>, HostStream),
+    Attached(Box<HostedAttachment>, Box<HostStream>),
     Ended(HostLinkEnd, Option<FinalText>),
     Starting,
     ShowsAnother(SessionId),
@@ -1093,7 +1093,7 @@ fn attach_live(
                 .unwrap_or(live.manifest.cwd),
             resume_attempt: live.resume_attempt,
         }),
-        stream,
+        Box::new(stream),
     ))
 }
 
@@ -3080,7 +3080,7 @@ mod tests {
             let (mirror, pending, _events) =
                 GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
             mirror
-                .start_attached(pending, hosted.attachment.clone(), stream)
+                .start_attached(pending, hosted.attachment.clone(), *stream)
                 .expect("the pane reads its data stream");
             mirror.promote();
             panes.push((session, hosted.attachment.generation, mirror));

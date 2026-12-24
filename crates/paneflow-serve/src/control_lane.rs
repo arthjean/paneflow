@@ -452,6 +452,7 @@ impl WorkerLane for ControlLane {
             name: split.name,
             managed_worktree: None,
             worktree: None,
+            idempotency_key: None,
         };
         crate::structural::team_split(&worker, split.leader, split.leader_sandbox, params)
             .map_err(lane_error)?

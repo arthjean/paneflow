@@ -3,6 +3,7 @@ use crate::server::{ConnectionGuard, MAX_CONNECTIONS};
 use paneflow_wire::http::refused_by_listener;
 use paneflow_wire::transport::{RemoteStream, TcpLink};
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
@@ -296,7 +297,18 @@ impl RemoteStream for Channel {
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        let deadline = Instant::now() + timeout;
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        let deadline = Cell::new(Instant::now() + timeout);
+        let waits_longer =
+            || waits_longer().inspect(|longer| deadline.set(Instant::now() + *longer));
         for chunk in payload.chunks(16384) {
             let mut records = Vec::new();
             {
@@ -306,8 +318,8 @@ impl RemoteStream for Channel {
                     conn.write_tls(&mut records)?;
                 }
             }
-            self.socket
-                .send_all(&records, deadline.saturating_duration_since(Instant::now()))?;
+            let left = deadline.get().saturating_duration_since(Instant::now());
+            self.socket.send_while(&records, left, &waits_longer)?;
         }
         Ok(())
     }

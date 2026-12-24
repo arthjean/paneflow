@@ -652,6 +652,53 @@ fn an_action_asks_through_the_worker_and_types_with_the_answer_of_the_first_clie
 }
 
 #[test]
+fn an_action_whose_caller_cut_the_line_goes_on_with_the_rights_it_started_with() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cwd_lua = cwd.path().display().to_string().replace('\\', "\\\\");
+    write_init(
+        home.path(),
+        &format!(
+            "paneflow.action{{ name = 'ask_then_open', title = 'Ask', run = function()\n\
+               local name = paneflow.ui.input{{ title = 'Name' }}\n\
+               return paneflow.workspace.up{{ name = name, panes = {{ {{ cwd = '{cwd_lua}' }} }} }}\n\
+             end }}"
+        ),
+    );
+    let worker = common::open_starting_terminals(home.path());
+    loaded(home.path());
+    let mut follower = follow_prompts(home.path());
+    let hello = paneflow_wire::client::hello(paneflow_api::history::API_REVISION, 1, None);
+    let endpoint = paneflow_home::host_endpoint_path(home.path());
+    let Ok(paneflow_wire::client::Opened::Welcome(mut caller)) =
+        paneflow_wire::client::Control::open(endpoint.as_path(), &hello, PATIENCE)
+    else {
+        panic!("the server refused the caller");
+    };
+    caller
+        .send_request_with_id("1", "action.invoke", json!({"name": "ask_then_open"}))
+        .unwrap();
+    let shown = next_prompt(&mut follower);
+    caller.into_socket().drop_without_close();
+    call(
+        home.path(),
+        "prompt.reply",
+        json!({"id": shown["id"], "token": shown["token"], "answer": "after the cut"}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while !call(home.path(), "workspace.list", json!({}))
+        .unwrap()
+        .to_string()
+        .contains("after the cut")
+    {
+        assert!(Instant::now() < deadline, "the action never went on");
+        std::thread::sleep(SETTLE);
+    }
+    worker.stop();
+}
+
+#[test]
 fn an_init_lua_action_that_splits_is_served_inside_the_worker_with_no_window() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();

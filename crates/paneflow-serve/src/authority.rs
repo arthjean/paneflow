@@ -175,36 +175,12 @@ pub(crate) struct ActingRuns {
     runs: Mutex<HashMap<String, Acting>>,
 }
 
-pub(crate) struct ActingRun<'a> {
-    runs: &'a ActingRuns,
-    token: String,
-}
-
-impl Drop for ActingRun<'_> {
-    fn drop(&mut self) {
-        self.runs
-            .runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.token);
-    }
-}
-
 fn fresh_token() -> String {
     paneflow_config::schema::SessionId::new().to_string()
 }
 
 impl ActingRuns {
-    pub(crate) fn start(&self, principal: Principal, context: &mut InvokeContext) -> ActingRun<'_> {
-        let token = self.start_detached(principal, context);
-        ActingRun { runs: self, token }
-    }
-
-    pub(crate) fn start_detached(
-        &self,
-        principal: Principal,
-        context: &mut InvokeContext,
-    ) -> String {
+    pub(crate) fn start(&self, principal: Principal, context: &mut InvokeContext) -> String {
         let token = fresh_token();
         self.runs
             .lock()
@@ -263,19 +239,17 @@ mod tests {
             client_id: Some("app-3".into()),
             ..InvokeContext::default()
         };
-        let grant = {
-            let _run = runs.start(pane(), &mut ctx);
-            let grant = ctx.grant.clone().expect("the run carries a token");
-            assert_ne!(grant, "acting:forged", "the worker replaces a sent grant");
-            assert_eq!(
-                runs.resolve(Some(&grant)),
-                Acting {
-                    principal: pane(),
-                    client: Some("app-3".into())
-                }
-            );
-            grant
-        };
+        let run = runs.start(pane(), &mut ctx);
+        let grant = ctx.grant.clone().expect("the run carries a token");
+        assert_ne!(grant, "acting:forged", "the worker replaces a sent grant");
+        assert_eq!(
+            runs.resolve(Some(&grant)),
+            Acting {
+                principal: pane(),
+                client: Some("app-3".into())
+            }
+        );
+        runs.end(&run);
         assert!(matches!(
             runs.resolve(Some(&grant)).principal,
             Principal::Unverified { .. }

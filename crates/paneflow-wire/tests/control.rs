@@ -463,35 +463,6 @@ fn a_client_that_stops_reading_is_closed_once_its_backlog_passes_eight_mib() {
     assert_eq!(reason, BACKLOG_EXCEEDED);
 }
 
-#[test]
-fn a_client_that_stops_reading_its_responses_is_closed_once_they_pass_eight_mib() {
-    let server = default_server();
-    let mut control = open(&server);
-    let requests = 48;
-    for index in 0..requests {
-        control
-            .send_request_with_id(&format!("big-{index}"), "big", json!({"size": 512 * 1024}))
-            .unwrap();
-    }
-    wait_until("every response is queued", || {
-        server.probe.big_answered.load(Ordering::SeqCst) == requests
-    });
-    let mut responses = 0;
-    let (code, reason) = loop {
-        match control.next_message() {
-            Received::Json(message) if message["type"] == "response" => responses += 1,
-            Received::Json(_) => {}
-            other => break closed_with(other),
-        }
-    };
-    assert_eq!(code, CLOSE_POLICY, "after {responses} responses");
-    assert_eq!(reason, BACKLOG_EXCEEDED);
-    assert!(
-        responses < requests,
-        "every response was kept for a client that read none of them"
-    );
-}
-
 fn keepalive_server() -> Server {
     serve_api(
         ControlLimits {
@@ -563,10 +534,10 @@ fn a_client_that_answers_pings_stays_connected_and_one_that_never_does_is_closed
     assert_eq!(alive["payload"]["alive"], true);
 }
 
-fn ordered_server(pool_threads: usize) -> Server {
+fn ordered_server(calls_at_once: usize) -> Server {
     serve_api(
         ControlLimits {
-            pool_threads,
+            calls_at_once,
             ..ControlLimits::default()
         },
         History::shipped(),
@@ -592,113 +563,6 @@ fn a_connection_with_two_blocking_calls_leaves_another_client_a_worker() {
     assert_eq!(result.unwrap()["payload"]["ok"], true);
     assert_eq!(client.response(&first).unwrap()["payload"]["gate"], "one");
     assert_eq!(client.response(&second).unwrap()["payload"]["gate"], "two");
-}
-
-#[test]
-fn pending_limits_cover_both_lanes_and_preserve_accepted_order() {
-    let server = serve_api(
-        ControlLimits {
-            pool_threads: 2,
-            max_pending_per_connection: 3,
-            max_pending_total: 4,
-            ..ControlLimits::default()
-        },
-        History::shipped(),
-    );
-    let mut client = open(&server);
-    let first = client
-        .send_request("ordered.append", json!({"value": "a", "gate": "first"}))
-        .unwrap();
-    let second = client
-        .send_request("ordered.append", json!({"value": "b"}))
-        .unwrap();
-    let slow = client
-        .send_request("block", json!({"gate": "slow"}))
-        .unwrap();
-    let excess = client.send_request("echo", json!({})).unwrap();
-    let extra_ordered = client
-        .send_request("ordered.append", json!({"value": "unexpected"}))
-        .unwrap();
-    for id in [excess, extra_ordered] {
-        assert_eq!(client.response(&id).unwrap()["error"]["code"], "refused");
-    }
-    let mut other = open(&server);
-    assert_eq!(
-        other.call("echo", json!({"ok": true})).unwrap()["payload"]["ok"],
-        true
-    );
-    server.probe.open("first");
-    for id in [first, second] {
-        assert!(client.response(&id).unwrap().get("error").is_none());
-    }
-    assert_eq!(*server.probe.log.lock().unwrap(), vec!["a", "b"]);
-    server.probe.open("slow");
-    assert_eq!(client.response(&slow).unwrap()["payload"]["gate"], "slow");
-    assert!(
-        client
-            .call("echo", json!({}))
-            .unwrap()
-            .get("error")
-            .is_none()
-    );
-}
-
-#[test]
-fn pending_limits_bound_the_shared_queue_across_connections() {
-    let server = serve_api(
-        ControlLimits {
-            pool_threads: 1,
-            max_pending_per_connection: 2,
-            max_pending_total: 3,
-            ..ControlLimits::default()
-        },
-        History::shipped(),
-    );
-    let mut a = open(&server);
-    let mut b = open(&server);
-    let active = a.send_request("block", json!({"gate": "pool"})).unwrap();
-    wait_until("the pool fills", || server.probe.running() == 1);
-    let queued = a.send_request("echo", json!({"queued": true})).unwrap();
-    assert_eq!(
-        a.call("ordered.append", json!({})).unwrap()["error"]["code"],
-        "refused"
-    );
-    let third = b.send_request("echo", json!({"third": true})).unwrap();
-    assert_eq!(
-        b.call("echo", json!({})).unwrap()["error"]["code"],
-        "refused"
-    );
-    server.probe.open("pool");
-    assert!(a.response(&active).unwrap().get("error").is_none());
-    assert_eq!(a.response(&queued).unwrap()["payload"]["queued"], true);
-    assert_eq!(b.response(&third).unwrap()["payload"]["third"], true);
-    assert!(b.call("echo", json!({})).unwrap().get("error").is_none());
-}
-
-#[test]
-fn pending_limits_charge_disconnected_work_until_it_finishes() {
-    let server = serve_api(
-        ControlLimits {
-            max_pending_total: 1,
-            ..ControlLimits::default()
-        },
-        History::shipped(),
-    );
-    let mut client = open(&server);
-    client
-        .send_request("block", json!({"gate": "slow"}))
-        .unwrap();
-    wait_until("the call starts", || server.probe.running() == 1);
-    drop_and_wait(&server, client);
-    let mut other = open(&server);
-    assert_eq!(
-        other.call("echo", json!({})).unwrap()["error"]["code"],
-        "refused"
-    );
-    server.probe.open("slow");
-    wait_until("the slot returns", || {
-        other.call("echo", json!({"ok": true})).unwrap()["payload"]["ok"] == true
-    });
 }
 
 #[test]
@@ -767,43 +631,6 @@ fn a_fast_unordered_request_answers_before_a_slow_one_sent_first() {
     }
     server.probe.open("slow");
     assert_eq!(control.response(&slow).unwrap()["payload"]["gate"], "slow");
-}
-
-#[test]
-fn unordered_requests_from_several_connections_share_a_bounded_pool() {
-    let server = ordered_server(2);
-    let mut clients: Vec<Control> = (0..3).map(|_| open(&server)).collect();
-    let mut sent = Vec::new();
-    for client in &mut clients {
-        sent.push(
-            client
-                .send_request("block", json!({"gate": "pool"}))
-                .unwrap(),
-        );
-        sent.push(
-            client
-                .send_request("block", json!({"gate": "pool"}))
-                .unwrap(),
-        );
-    }
-    wait_until("the pool fills", || server.probe.running() == 2);
-    let mut other = open(&server);
-    let ordered = other
-        .call("ordered.append", json!({"value": "jumped"}))
-        .unwrap();
-    assert!(ordered.get("error").is_none());
-    assert_eq!(
-        server.probe.running(),
-        2,
-        "the ordered request answered while the slow ones still run"
-    );
-    server.probe.open("pool");
-    for (client, ids) in clients.iter_mut().zip(sent.chunks(2)) {
-        for id in ids {
-            client.response(id).unwrap();
-        }
-    }
-    assert_eq!(server.probe.most_running.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -1293,12 +1120,35 @@ fn reconnect_orders_connected_before_the_waiting_calls_revision_notice() {
     assert_eq!(second, LinkEvent::RevisionTooLow { required: 2 });
 }
 
+#[test]
+fn connections_that_never_say_hello_make_room_for_the_ones_that_do() {
+    let server = serve_api(
+        ControlLimits {
+            hello_deadline: Duration::from_secs(600),
+            ..ControlLimits::default()
+        },
+        History::shipped(),
+    );
+    let mut silent: Vec<_> = (0..40).map(|_| raw_socket(&server)).collect();
+    let mut dropped = 0;
+    for socket in &mut silent[..8] {
+        let read = socket.reader().read(1024, Instant::now() + TIMEOUT);
+        dropped += usize::from(matches!(read, Ok(MessageRead::Eof) | Err(_)));
+    }
+    assert_eq!(dropped, 8);
+    let mut honest = open(&server);
+    assert_eq!(
+        honest.call("echo", json!({"ok": true})).unwrap()["payload"]["ok"],
+        true
+    );
+}
+
 fn crowded_link(admitted: usize) -> (Server, paneflow_wire::link::Link) {
     use paneflow_wire::link::{Link, LinkHello};
     let server = serve_api(
         ControlLimits {
-            pool_threads: admitted + 2,
-            max_pending_per_connection: admitted,
+            calls_at_once: admitted + 2,
+            max_pending_requests: admitted,
             ..ControlLimits::default()
         },
         History::shipped(),
@@ -1316,7 +1166,7 @@ fn crowded_link(admitted: usize) -> (Server, paneflow_wire::link::Link) {
 fn the_welcome_advertises_how_many_requests_a_connection_may_leave_pending() {
     let server = serve_api(
         ControlLimits {
-            max_pending_per_connection: 7,
+            max_pending_requests: 7,
             ..ControlLimits::default()
         },
         History::shipped(),
@@ -1324,7 +1174,7 @@ fn the_welcome_advertises_how_many_requests_a_connection_may_leave_pending() {
     assert_eq!(open(&server).welcome["limits"]["max_pending_requests"], 7);
     assert_eq!(
         open(&default_server()).welcome["limits"]["max_pending_requests"],
-        ControlLimits::default().max_pending_per_connection
+        ControlLimits::default().max_pending_requests
     );
 }
 
@@ -1382,67 +1232,39 @@ fn a_call_the_link_gave_up_on_keeps_its_server_slot_until_the_server_answers() {
     link.close();
 }
 
-fn total_capacity_taken() -> (Server, Control, String) {
-    let server = serve_api(
-        ControlLimits {
-            max_pending_total: 1,
-            ..ControlLimits::default()
-        },
-        History::shipped(),
-    );
-    let mut holder = open(&server);
-    let held = holder
-        .send_request("block", json!({"gate": "total"}))
-        .unwrap();
-    wait_until("the only slot is taken", || server.probe.running() == 1);
-    (server, holder, held)
-}
-
-#[test]
-fn a_refusal_for_capacity_names_the_busy_reason() {
-    let (server, mut holder, held) = total_capacity_taken();
-    let refused = open(&server).call("echo", json!({})).unwrap();
-    assert_eq!(refused["error"]["code"], "refused", "{refused}");
-    assert_eq!(refused["error"]["data"]["reason"], "busy", "{refused}");
-    server.probe.open("total");
-    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
-}
-
-#[test]
-fn a_link_sends_a_call_refused_for_capacity_again_until_the_server_has_room() {
+fn crowded_server() -> (Server, paneflow_wire::link::Link) {
     use paneflow_wire::link::{Link, LinkHello};
-    let (server, mut holder, held) = total_capacity_taken();
+    let server = default_server();
+    server.probe.crowded.store(true, Ordering::SeqCst);
     let link = Link::open(
         server.path(),
         LinkHello::new("app", "refused", "1"),
         |_, _| {},
     )
     .unwrap();
+    (server, link)
+}
+
+#[test]
+fn a_link_sends_a_call_refused_for_capacity_again_until_the_server_has_room() {
+    let (server, link) = crowded_server();
     let waiting = {
         let link = link.clone();
-        std::thread::spawn(move || link.call("echo", json!({"retried": true}), TIMEOUT))
+        std::thread::spawn(move || link.call("crowded", json!({"retried": true}), TIMEOUT))
     };
     wait_until("the refused call is sent again", || {
         link.requests_sent() >= 2
     });
-    server.probe.open("total");
-    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
+    server.probe.crowded.store(false, Ordering::SeqCst);
     assert_eq!(waiting.join().unwrap().unwrap()["retried"], true);
     link.close();
 }
 
 #[test]
 fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
-    use paneflow_wire::link::{Link, LinkHello};
-    let (server, mut holder, held) = total_capacity_taken();
-    let link = Link::open(
-        server.path(),
-        LinkHello::new("app", "refused", "1"),
-        |_, _| {},
-    )
-    .unwrap();
+    let (_server, link) = crowded_server();
     let refused = link
-        .call("echo", json!({}), Duration::from_secs(2))
+        .call("crowded", json!({}), Duration::from_secs(2))
         .unwrap_err();
     assert_eq!(refused.code, "refused", "{refused}");
     assert_eq!(refused.reason(), Some("busy"), "{refused}");
@@ -1451,8 +1273,6 @@ fn a_link_returns_the_capacity_refusal_once_the_call_deadline_passes() {
         link.requests_sent() >= 2,
         "the link never sent the call again"
     );
-    server.probe.open("total");
-    assert_eq!(holder.response(&held).unwrap()["payload"]["gate"], "total");
     link.close();
 }
 

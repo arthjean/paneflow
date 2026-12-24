@@ -5,7 +5,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::transport::{Duplex, RemoteStream, is_timeout};
+use crate::transport::{Duplex, RemoteStream, SignsOfLife, is_timeout};
 
 pub const PREFACE: &[u8] = b"\npaneflow-dial-stdio/1\n";
 const NOISE_LIMIT: usize = 1024 * 1024;
@@ -458,7 +458,16 @@ impl RemoteStream for MuxStream {
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        let deadline = Instant::now() + timeout;
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        let mut deadline = Instant::now() + timeout;
         let mut left = payload;
         while !left.is_empty() {
             let state = lock(&self.channel.state);
@@ -481,6 +490,10 @@ impl RemoteStream for MuxStream {
             }
             if state.credit == 0 {
                 drop(state);
+                if let Some(longer) = waits_longer() {
+                    deadline = Instant::now() + longer;
+                    continue;
+                }
                 self.break_off();
                 return Err(timed_out());
             }
@@ -510,22 +523,31 @@ impl Drop for MuxStream {
     }
 }
 
-fn relay(stream: MuxStream, local: Duplex) {
+fn relay(stream: MuxStream, local: Duplex, silent_after: Duration) {
     if stream.accept().is_err() {
         return;
     }
     let stream = Arc::new(stream);
     let (mut recv, mut send) = local.split();
     let incoming = Arc::clone(&stream);
+    let far = SignsOfLife::default();
+    let near = SignsOfLife::default();
+    let (far_heard, near_signs) = (far.clone(), near.clone());
     let to_local = std::thread::Builder::new()
         .name("paneflow-tunnel-in".into())
         .spawn(move || {
             let mut bytes = vec![0; FRAME_LIMIT];
             loop {
-                match incoming.recv(&mut bytes, PUMP_SLICE) {
+                match incoming.recv(&mut bytes, silent_after) {
                     Ok(0) => break,
                     Ok(count) => {
-                        if send.send_all(&bytes[..count], PUMP_SLICE).is_err() {
+                        far_heard.heard();
+                        let sent = send.send_while(
+                            &bytes[..count],
+                            silent_after,
+                            &near_signs.extend_by(silent_after),
+                        );
+                        if sent.is_err() {
                             break;
                         }
                     }
@@ -540,10 +562,13 @@ fn relay(stream: MuxStream, local: Duplex) {
     }
     let mut bytes = vec![0; FRAME_LIMIT];
     loop {
-        match recv.recv(&mut bytes, Instant::now() + PUMP_SLICE) {
+        match recv.recv(&mut bytes, Instant::now() + silent_after) {
             Ok(0) => break,
             Ok(count) => {
-                if stream.send_all(&bytes[..count], PUMP_SLICE).is_err() {
+                near.heard();
+                let sent =
+                    stream.send_while(&bytes[..count], silent_after, &far.extend_by(silent_after));
+                if sent.is_err() {
                     break;
                 }
             }
@@ -555,8 +580,17 @@ fn relay(stream: MuxStream, local: Duplex) {
 }
 
 pub fn serve(
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    connect: impl Fn() -> io::Result<Duplex> + Send + Sync + 'static,
+) -> io::Result<()> {
+    serve_until_silent(reader, writer, PUMP_SLICE, connect)
+}
+
+pub fn serve_until_silent(
     mut reader: impl Read,
     mut writer: impl Write + Send + 'static,
+    silent_after: Duration,
     connect: impl Fn() -> io::Result<Duplex> + Send + Sync + 'static,
 ) -> io::Result<()> {
     writer.write_all(PREFACE)?;
@@ -569,7 +603,7 @@ pub fn serve(
             .name("paneflow-tunnel-out".into())
             .spawn(move || {
                 if let Ok(local) = connect() {
-                    relay(stream, local);
+                    relay(stream, local, silent_after);
                 }
             });
         if let Err(error) = relayed {

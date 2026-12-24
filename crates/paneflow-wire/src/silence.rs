@@ -233,9 +233,18 @@ impl RemoteStream for HeardStream {
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
         for chunk in payload.chunks(UPLOAD_CHUNK) {
             let started = Instant::now();
-            self.stream.send_all(chunk, timeout)?;
+            self.stream.send_while(chunk, timeout, waits_longer)?;
             self.path.sent(chunk.len(), started.elapsed());
         }
         Ok(())
@@ -522,6 +531,46 @@ mod tests {
             seconds_until(300, || alone.lost_after_silence(0, SECOND)),
             180
         );
+    }
+
+    #[test]
+    fn an_upload_waits_as_long_as_its_sender_allows_for_a_peer_that_reads_late() {
+        use std::io::Read;
+        const PAYLOAD: usize = 32 * 1024 * 1024;
+        const EXTENSIONS: u32 = 3;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let dial: Arc<Dial> = Arc::new(move |timeout| {
+            let stream = std::net::TcpStream::connect_timeout(&address, timeout)?;
+            Ok(Box::new(crate::transport::TcpLink::new(stream)?))
+        });
+        let path = NetworkPath::new(SilenceLimits::default());
+        let (_, mut send) = path
+            .connect(&dial, Duration::from_secs(10))
+            .unwrap()
+            .split();
+        let (mut far, _) = listener.accept().unwrap();
+        let (waited, start_reading) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for _ in 0..EXTENSIONS {
+                if start_reading.recv().is_err() {
+                    return 0;
+                }
+            }
+            let mut read = 0;
+            let mut scratch = vec![0; 1024 * 1024];
+            while read < PAYLOAD {
+                read += far.read(&mut scratch).unwrap();
+            }
+            read
+        });
+        let sent = send.send_while(&vec![7; PAYLOAD], Duration::from_millis(200), &|| {
+            let _ = waited.send(());
+            Some(Duration::from_secs(2))
+        });
+        drop(waited);
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(reader.join().unwrap(), PAYLOAD);
     }
 
     #[test]

@@ -50,6 +50,9 @@ pub struct CreateParams {
     #[schemars(description = "Directory of the first pane; it must exist")]
     pub cwd: Option<String>,
     pub layout: Option<LayoutDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -82,6 +85,9 @@ pub struct Closed {
 pub struct RestoreLayoutParams {
     #[schemars(required, description = "Holds between 1 and 32 panes")]
     pub layout: Option<LayoutDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +124,9 @@ pub struct UpParams {
     pub layout: Option<String>,
     #[schemars(length(min = 1))]
     pub panes: Vec<PaneSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = crate::retry::KEY_DESCRIPTION)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

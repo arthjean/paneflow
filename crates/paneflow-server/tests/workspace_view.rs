@@ -6,6 +6,8 @@ mod groups;
 mod key_sequences;
 #[path = "workspace_view/launch_input.rs"]
 mod launch_input;
+#[path = "workspace_view/repeated_creation.rs"]
+mod repeated_creation;
 #[path = "workspace_view/replaced_session.rs"]
 mod replaced_session;
 #[path = "workspace_view/round_trip.rs"]

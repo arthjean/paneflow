@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use paneflow_api::authorize::REASON_DEVICE_NOT_PAIRED;
 use serde_json::{Value, json};
 
-use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL};
+use crate::control::{CALL_PATH, CONTROL_PATH, CONTROL_SUBPROTOCOL, Hub};
+use crate::deflate;
 use crate::error::{ApiError, ErrorCode};
+use crate::memory::Body;
 use crate::transport::{Duplex, Peer, RecvHalf, SendHalf, is_timeout};
 use crate::ws::{FrameReader, FrameWriter, MessageReader, MessageWriter};
 
@@ -274,6 +276,8 @@ pub struct Post {
     pub head: Head,
     pub body: Vec<u8>,
     pub peer: Peer,
+    pub(crate) recv: RecvHalf,
+    pub(crate) room: Option<Body>,
 }
 
 pub struct Reply {
@@ -303,6 +307,7 @@ pub type GetHandler = Arc<dyn Fn(&Head, &Peer) -> Page + Send + Sync>;
 enum Handler {
     WebSocket {
         subprotocol: Option<&'static str>,
+        compresses: bool,
         serve: UpgradeHandler,
     },
     Post(PostHandler),
@@ -319,6 +324,7 @@ struct Route {
 pub struct FrontDoor {
     routes: Vec<Route>,
     limits: FrontDoorLimits,
+    hub: Option<Arc<Hub>>,
 }
 
 impl FrontDoor {
@@ -326,6 +332,14 @@ impl FrontDoor {
         Self {
             routes: Vec::new(),
             limits,
+            hub: None,
+        }
+    }
+
+    pub(crate) fn counting_bodies(self, hub: Arc<Hub>) -> Self {
+        Self {
+            hub: Some(hub),
+            ..self
         }
     }
 
@@ -334,26 +348,39 @@ impl FrontDoor {
     }
 
     pub fn websocket(
-        mut self,
+        self,
         path: &'static str,
         subprotocol: &'static str,
+        serve: UpgradeHandler,
+    ) -> Self {
+        self.route_websocket(path, Some(subprotocol), false, serve)
+    }
+
+    pub fn compressed_websocket(
+        self,
+        path: &'static str,
+        subprotocol: &'static str,
+        serve: UpgradeHandler,
+    ) -> Self {
+        self.route_websocket(path, Some(subprotocol), true, serve)
+    }
+
+    pub fn websocket_any_subprotocol(self, path: &'static str, serve: UpgradeHandler) -> Self {
+        self.route_websocket(path, None, false, serve)
+    }
+
+    fn route_websocket(
+        mut self,
+        path: &'static str,
+        subprotocol: Option<&'static str>,
+        compresses: bool,
         serve: UpgradeHandler,
     ) -> Self {
         self.routes.push(Route {
             path,
             handler: Handler::WebSocket {
-                subprotocol: Some(subprotocol),
-                serve,
-            },
-        });
-        self
-    }
-
-    pub fn websocket_any_subprotocol(mut self, path: &'static str, serve: UpgradeHandler) -> Self {
-        self.routes.push(Route {
-            path,
-            handler: Handler::WebSocket {
-                subprotocol: None,
+                subprotocol,
+                compresses,
                 serve,
             },
         });
@@ -458,8 +485,12 @@ impl FrontDoor {
                 _ => None,
             });
         match handler {
-            Some(Handler::WebSocket { subprotocol, serve }) => {
-                self.upgrade(head, recv, send, peer, *subprotocol, serve);
+            Some(Handler::WebSocket {
+                subprotocol,
+                compresses,
+                serve,
+            }) => {
+                self.upgrade(head, (recv, send, peer), *subprotocol, *compresses, serve);
             }
             Some(Handler::Post(serve)) => self.serve_post(head, recv, send, peer, serve),
             Some(Handler::Get(serve)) => {
@@ -495,10 +526,9 @@ impl FrontDoor {
     fn upgrade(
         &self,
         head: Head,
-        mut recv: RecvHalf,
-        mut send: SendHalf,
-        peer: Peer,
+        (mut recv, mut send, peer): (RecvHalf, SendHalf, Peer),
         subprotocol: Option<&'static str>,
+        compresses: bool,
         serve: &UpgradeHandler,
     ) {
         let write_deadline = self.limits.write_deadline;
@@ -544,26 +574,32 @@ impl FrontDoor {
             return;
         };
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-        let switched = write_response(
-            &mut send,
-            101,
-            &[
-                ("Upgrade", "websocket"),
-                ("Connection", "Upgrade"),
-                ("Sec-WebSocket-Accept", &accept),
-                ("Sec-WebSocket-Protocol", &chosen),
-            ],
-            &[],
-            write_deadline,
-        );
+        let offers = head.tokens("sec-websocket-extensions");
+        let compressed = compresses && deflate::serves_an_offer(offers.iter().map(String::as_str));
+        let mut headers = vec![
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Accept", accept.as_str()),
+            ("Sec-WebSocket-Protocol", chosen.as_str()),
+        ];
+        if compressed {
+            headers.push(("Sec-WebSocket-Extensions", deflate::EXTENSION));
+        }
+        let switched = write_response(&mut send, 101, &headers, &[], write_deadline);
         if switched.is_err() {
             return;
+        }
+        let mut reader = MessageReader::new(FrameReader::new(recv, true));
+        let mut writer = MessageWriter::new(FrameWriter::new(send, false));
+        if compressed {
+            reader.read_compressed();
+            writer.write_compressed();
         }
         serve(Upgrade {
             head,
             subprotocol: chosen,
-            reader: MessageReader::new(FrameReader::new(recv, true)),
-            writer: MessageWriter::new(FrameWriter::new(send, false)),
+            reader,
+            writer,
             peer,
         });
     }
@@ -605,11 +641,18 @@ impl FrontDoor {
             self.linger(&mut recv);
             return;
         }
+        let room = self.hub.as_ref().map(|hub| hub.room_for_a_body(length));
         let deadline = Instant::now() + self.limits.body_deadline;
         let Ok(Some(body)) = read_body(&mut recv, length, deadline) else {
             return;
         };
-        let reply = serve(Post { head, body, peer });
+        let reply = serve(Post {
+            head,
+            body,
+            peer,
+            recv,
+            room,
+        });
         let _ = write_json(&mut send, reply.status, &reply.body, write_deadline);
     }
 }

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(windows)]
 use std::sync::{PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -117,6 +117,14 @@ impl Pipe {
 pub trait RemoteStream: Send + Sync {
     fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize>;
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()>;
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        _waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        self.send_all(payload, timeout)
+    }
     fn break_off(&self);
 }
 
@@ -177,7 +185,16 @@ impl RemoteStream for TcpLink {
     }
 
     fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
-        nonblocking::write_all(&self.0, payload, timeout, |left| {
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    fn send_while(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
+        nonblocking::write_while(&self.0, payload, timeout, waits_longer, |left| {
             self.wait(Awaited::Writable, left)
         })
         .map_err(|cut| cut.error)
@@ -273,6 +290,24 @@ impl Peer {
 
     pub fn is_broken(&self) -> bool {
         self.0.broken.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SignsOfLife(Arc<AtomicU64>);
+
+impl SignsOfLife {
+    pub(crate) fn heard(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn extend_by(&self, slice: Duration) -> impl Fn() -> Option<Duration> + use<> {
+        let signs = Arc::clone(&self.0);
+        let last = AtomicU64::new(signs.load(Ordering::Acquire));
+        move || {
+            let heard = signs.load(Ordering::Acquire);
+            (last.swap(heard, Ordering::AcqRel) != heard).then_some(slice)
+        }
     }
 }
 
@@ -507,10 +542,19 @@ impl SendHalf {
     }
 
     pub fn send_all(&mut self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        self.send_while(payload, timeout, &|| None)
+    }
+
+    pub fn send_while(
+        &mut self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<()> {
         if self.state == SendState::Failed || self.shared.broken.load(Ordering::Acquire) {
             return Err(broken_off());
         }
-        let Err(failure) = self.send_raw(payload, timeout.max(SHORTEST_WAIT)) else {
+        let Err(failure) = self.send_raw(payload, timeout.max(SHORTEST_WAIT), waits_longer) else {
             return Ok(());
         };
         if self.state == SendState::DrainOnFailure {
@@ -525,15 +569,25 @@ impl SendHalf {
         })
     }
 
-    fn send_raw(&self, payload: &[u8], timeout: Duration) -> Result<(), SendFailure> {
+    fn send_raw(
+        &self,
+        payload: &[u8],
+        timeout: Duration,
+        waits_longer: &dyn Fn() -> Option<Duration>,
+    ) -> Result<(), SendFailure> {
         match &self.shared.transport {
             Transport::Remote(remote) => remote
-                .send_all(payload, timeout)
+                .send_while(payload, timeout, waits_longer)
                 .map_err(SendFailure::maybe_sent),
             #[cfg(windows)]
             Transport::Local(pipe) => pipe
                 .with(|stream| {
-                    paneflow_ipc_client::windows_pipe::write_all(stream, payload, timeout)?;
+                    paneflow_ipc_client::windows_pipe::write_while(
+                        stream,
+                        payload,
+                        timeout,
+                        waits_longer,
+                    )?;
                     stream.mark_dirty();
                     Ok(())
                 })
@@ -541,7 +595,7 @@ impl SendHalf {
                 .map_err(SendFailure::maybe_sent),
             #[cfg(not(windows))]
             Transport::Local { send, .. } => {
-                nonblocking::write_all(send, payload, timeout, |left| {
+                nonblocking::write_while(send, payload, timeout, waits_longer, |left| {
                     wait_until_ready(send, libc::POLLOUT, left)
                 })
                 .map_err(|cut| SendFailure {
