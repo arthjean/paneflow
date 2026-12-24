@@ -126,6 +126,10 @@ pub struct CreateParams {
     pub appearance: Option<Fields>,
     pub cell: Option<Fields>,
     #[schemars(
+        description = "normal, agent or cached: agent keeps at most 10,000 lines of history and cached 1,000, whatever terminal.scrollback_lines allows"
+    )]
+    pub profile: Option<String>,
+    #[schemars(
         description = "Start the shell with a resume handoff for this argv and cwd; only the Paneflow window or worker may send it"
     )]
     pub resume: Option<ResumeParams>,

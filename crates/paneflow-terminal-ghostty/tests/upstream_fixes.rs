@@ -738,7 +738,7 @@ fn upstream_0af5c9e55_narrowing_a_decoded_widest_snapshot_keeps_its_rows_consist
         .decode(SnapshotRestore {
             cell_width: 8,
             cell_height: 16,
-            max_scrollback: 0,
+            max_scrollback: Some(0),
             appearance: TerminalAppearance::default(),
         })
         .unwrap();

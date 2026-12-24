@@ -1,14 +1,22 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_in_result
+)]
 
 use crate::child;
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use paneflow_host::data_stream::{Replica, StreamMessage, restore_snapshot, split_snapshot};
+use paneflow_host::data_stream::{
+    Replica, SNAPSHOT_PROGRESS_BYTES, StreamMessage, StreamOpenError, read_snapshot,
+    restore_snapshot, split_snapshot,
+};
 use paneflow_host::host::{CellSize, CreateSession, SessionAppearance};
 use paneflow_host::protocol::{ClientHello, MAX_OUTPUT_TAIL_BYTES};
 use paneflow_host::server::ServerHandle;
@@ -20,7 +28,9 @@ use paneflow_wire::data::{
     MAX_STREAM_MESSAGE, OpenError, REJECT, Reject, StreamRead, TERMINAL_SUBPROTOCOL, Ticket,
     WELCOME,
 };
+use paneflow_wire::transport::{RecvHalf, RemoteStream, SendHalf};
 use paneflow_wire::ws::{Message, MessageRead};
+use paneflow_wire::{Duplex, Endpoint, Peer};
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -172,7 +182,11 @@ impl Harness {
     }
 
     fn wait_text(&mut self, session: &SessionId, needle: &str) {
-        let deadline = Instant::now() + PATIENCE;
+        self.wait_text_for(session, needle, PATIENCE);
+    }
+
+    fn wait_text_for(&mut self, session: &SessionId, needle: &str, patience: Duration) {
+        let deadline = Instant::now() + patience;
         loop {
             let text = self.client.text(session).map(|reply| reply.text);
             if text.as_deref().is_ok_and(|text| text.contains(needle)) {
@@ -932,6 +946,118 @@ fn a_resume_past_the_held_output_is_rejected_with_1013() {
     };
     assert_eq!(reply, [REJECT, Reject::Unavailable as u8]);
     assert_eq!(closed_with.map(|(code, _)| code), Some(CLOSE_RECONNECT));
+}
+
+struct SlowLink {
+    reader: Mutex<(RecvHalf, usize)>,
+    writer: Mutex<SendHalf>,
+    peer: Peer,
+    opened: Instant,
+    bytes_per_second: usize,
+}
+
+impl RemoteStream for SlowLink {
+    fn recv(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        const PACKET_BYTES: usize = 16 * 1024;
+        let deadline = Instant::now() + timeout;
+        let mut reader = self.reader.lock().unwrap();
+        let (recv, received) = &mut *reader;
+        let next_packet =
+            self.opened + Duration::from_secs_f64(*received as f64 / self.bytes_per_second as f64);
+        std::thread::sleep(
+            next_packet
+                .min(deadline)
+                .saturating_duration_since(Instant::now()),
+        );
+        if next_packet >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let room = buffer.len().min(PACKET_BYTES);
+        let count = recv.recv(&mut buffer[..room], deadline)?;
+        *received += count;
+        Ok(count)
+    }
+
+    fn send_all(&self, payload: &[u8], timeout: Duration) -> io::Result<()> {
+        self.writer.lock().unwrap().send_all(payload, timeout)
+    }
+
+    fn break_off(&self) {
+        self.peer.break_off();
+    }
+}
+
+impl Harness {
+    fn snapshot_over_a_slow_link(
+        &mut self,
+        session: &SessionId,
+        bytes_per_second: usize,
+        progress_timeout: Duration,
+    ) -> Result<Vec<u8>, StreamOpenError> {
+        let path = self.endpoint.clone();
+        let slow = Endpoint::remote("slow.example", move |timeout| {
+            let duplex = Duplex::connect(&path, timeout)?;
+            let peer = duplex.peer();
+            let (reader, writer) = duplex.split();
+            Ok(SlowLink {
+                reader: Mutex::new((reader, 0)),
+                writer: Mutex::new(writer),
+                peer,
+                opened: Instant::now(),
+                bytes_per_second,
+            })
+        })
+        .unwrap();
+        let ticket = self.ticket(session);
+        let mut stream = DataStream::hello(slow, TERMINAL_SUBPROTOCOL, ticket, PATIENCE)
+            .expect("the server welcomes the ticket");
+        let read = read_snapshot(&mut stream, progress_timeout, &|| false);
+        stream.close(CLOSE_STREAM_ENDED);
+        read.map(|(snapshot, _)| snapshot)
+    }
+}
+
+#[test]
+fn a_large_copy_crosses_a_slow_link_and_a_trickle_is_refused() {
+    const MIB: usize = 1024 * 1024;
+    const PROGRESS_TIMEOUT: Duration = Duration::from_secs(2);
+    let mut harness = harness();
+    let home = harness._home.path();
+    std::fs::write(
+        home.join("paneflow.json"),
+        r#"{"terminal": {"scrollback_lines": 50000}}"#,
+    )
+    .unwrap();
+    let history = home.join("history.txt");
+    let line = format!("\x1b[38;2;10;20;30;7m{}\x1b[0m\r\n", "h".repeat(118));
+    std::fs::write(&history, line.repeat(16_000)).unwrap();
+    let (session, generation) = harness.create(&["replay", &history.display().to_string()]);
+    harness.wait_text(&session, "fixture replay");
+    harness.client.input(&session, generation, b"go\r").unwrap();
+    harness.wait_text_for(&session, "fixture replay done", 4 * PATIENCE);
+
+    let enough = 3 * MIB;
+    let copy = harness
+        .snapshot_over_a_slow_link(&session, enough, PROGRESS_TIMEOUT)
+        .expect("a copy that keeps arriving is read to its end");
+    assert!(
+        copy.len() > enough * PROGRESS_TIMEOUT.as_secs() as usize,
+        "the copy takes longer than one progress timeout: {}",
+        copy.len()
+    );
+    let mut terminal =
+        restore_snapshot(&copy, CELL, 50_000, ghostty::TerminalAppearance::default())
+            .expect("the copy decodes");
+    assert_eq!(screen(&mut terminal), harness.server_screen(&session));
+
+    let trickle = SNAPSHOT_PROGRESS_BYTES / 16;
+    let refused = harness
+        .snapshot_over_a_slow_link(&session, trickle, PROGRESS_TIMEOUT)
+        .expect_err("a server that only trickles bytes cannot hold a window");
+    assert!(
+        matches!(&refused, StreamOpenError::Io(message) if message.contains("did not arrive in time")),
+        "{refused}"
+    );
 }
 
 const FLOOD_BYTES: u64 = 32 * 1024 * 1024;

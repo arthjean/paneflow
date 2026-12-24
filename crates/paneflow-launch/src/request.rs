@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use paneflow_config::schema::{PaneFlowConfig, SessionId, WorkspaceId};
+use paneflow_config::schema::{PaneFlowConfig, SessionId, TerminalSurfaceProfile, WorkspaceId};
 use paneflow_host::{CellSize, CreateSession, SessionAppearance};
 
 use crate::pty_env::{assemble_pty_env, augment_wslenv, is_wsl_shell};
@@ -135,6 +135,7 @@ pub fn create_request(
         cell,
         sandbox: false,
         sandbox_unix_scope: false,
+        profile: TerminalSurfaceProfile::Normal,
         resume: None,
     }
 }

@@ -5,7 +5,9 @@ use paneflow_libghostty_sys as sys;
 
 use crate::batch::{Slot, get_multi};
 use crate::callbacks::{self, CallbackState};
-use crate::constructor::{configure_appearance, configure_safety_limits, configure_scrollback};
+use crate::constructor::{
+    configure_appearance, configure_safety_limits, configure_scrollback, scrollback_max_lines,
+};
 use crate::engine::{DisplayTerminal, resize_terminal};
 use crate::handles::{OwnedHandle, check};
 use crate::kitty::ImageLimits;
@@ -17,7 +19,7 @@ use crate::{GhosttyError, Result, TerminalAppearance, WindowSize};
 pub struct SnapshotRestore {
     pub cell_width: u32,
     pub cell_height: u32,
-    pub max_scrollback: usize,
+    pub max_scrollback: Option<usize>,
     pub appearance: TerminalAppearance,
 }
 
@@ -196,18 +198,24 @@ impl<'src> SnapshotDecoder<'src> {
                     .into(),
             ));
         }
-        if restore.max_scrollback > MAX_SCROLLBACK_ROWS {
+        if restore
+            .max_scrollback
+            .is_some_and(|lines| lines > MAX_SCROLLBACK_ROWS)
+        {
             return Err(GhosttyError::LimitExceeded {
                 resource: "scrollback rows",
                 limit: MAX_SCROLLBACK_ROWS,
             });
         }
         let mut terminal = self.decode_screens(restore)?;
-        let carried = terminal.scrollback_max_bytes()?;
+        let max_bytes = match (self.scrollback_max_bytes, terminal.scrollback_max_bytes()?) {
+            (Some(ceiling), Some(carried)) => Some(ceiling.min(carried)),
+            (ceiling, carried) => ceiling.or(carried),
+        };
         terminal.set_scrollback_max_bytes(None)?;
         while self.decode_next(&mut terminal)? {}
         let restored_pages = terminal.memory_usage()?.primary_pages;
-        terminal.set_scrollback_max_bytes(self.scrollback_max_bytes.or(carried))?;
+        terminal.set_scrollback_max_bytes(max_bytes)?;
         if terminal.memory_usage()?.primary_pages < restored_pages {
             drop(terminal);
             terminal = self.decode_with_room_for_every_page(restore)?;
@@ -321,7 +329,12 @@ unsafe fn adopt(
         CallbackState::new(size, restore.appearance.color_scheme, std::ptr::null())?
     });
     callbacks::install(terminal.raw(), (&mut *callbacks) as *mut CallbackState)?;
-    configure_scrollback(terminal.raw(), restore.max_scrollback)?;
+    let max_scrollback = match restore.max_scrollback {
+        Some(lines) => lines,
+        None => scrollback_max_lines(terminal.raw())?
+            .map_or(MAX_SCROLLBACK_ROWS, |carried| carried.min(MAX_SCROLLBACK_ROWS)),
+    };
+    configure_scrollback(terminal.raw(), max_scrollback)?;
     configure_safety_limits(terminal.raw(), images)?;
     configure_appearance(terminal.raw(), restore.appearance)?;
     resize_terminal(terminal.raw(), size)?;
@@ -345,7 +358,7 @@ mod tests {
         SnapshotRestore {
             cell_width: 8,
             cell_height: 16,
-            max_scrollback: 100,
+            max_scrollback: Some(100),
             appearance: TerminalAppearance::default(),
         }
     }
@@ -575,7 +588,7 @@ mod tests {
 
     fn history_restore() -> SnapshotRestore {
         SnapshotRestore {
-            max_scrollback: FULL_HISTORY_LINES,
+            max_scrollback: Some(FULL_HISTORY_LINES),
             ..restore()
         }
     }
@@ -758,7 +771,7 @@ mod tests {
         decoder.set_scrollback_max_bytes(FULL_HISTORY_BYTES);
         let restored = decoder
             .decode(SnapshotRestore {
-                max_scrollback: 1_000,
+                max_scrollback: Some(1_000),
                 ..restore()
             })
             .expect("snapshot must decode");
@@ -766,6 +779,40 @@ mod tests {
         assert_eq!(
             restored.scrollback_max_bytes().expect("limit"),
             Some(FULL_HISTORY_BYTES)
+        );
+    }
+
+    #[test]
+    fn a_copy_restored_without_a_line_limit_keeps_its_own_up_to_the_largest() {
+        let restored = |lines: Option<usize>, bytes: Option<usize>, ceiling: usize| {
+            let mut source = terminal(20, 4);
+            if let Some(lines) = lines {
+                configure_scrollback(source.terminal.raw(), lines).expect("lines");
+            }
+            source.set_scrollback_max_bytes(bytes).expect("bytes");
+            let snapshot = source.encode_snapshot().expect("terminal must encode");
+            let mut decoder = SnapshotDecoder::from_bytes(&snapshot).expect("decoder must open");
+            decoder.set_scrollback_max_bytes(ceiling);
+            let copy = decoder
+                .decode(SnapshotRestore {
+                    max_scrollback: None,
+                    ..restore()
+                })
+                .expect("snapshot must decode");
+            (
+                copy.scrollback_max_lines().expect("lines"),
+                copy.scrollback_max_bytes().expect("bytes"),
+            )
+        };
+        let mib = 1024 * 1024;
+        assert_eq!(restored(Some(500), Some(mib), 2 * mib), (Some(500), Some(mib)));
+        assert_eq!(
+            restored(Some(usize::MAX - 1), None, 2 * mib),
+            (Some(MAX_SCROLLBACK_ROWS), Some(2 * mib))
+        );
+        assert_eq!(
+            restored(Some(usize::MAX), Some(3 * mib), 2 * mib),
+            (Some(MAX_SCROLLBACK_ROWS), Some(2 * mib))
         );
     }
 
@@ -935,7 +982,7 @@ mod tests {
             decoder.set_scrollback_max_bytes(count * 1024);
             decoder
                 .decode(SnapshotRestore {
-                    max_scrollback: count,
+                    max_scrollback: Some(count),
                     ..restore()
                 })
                 .expect("the copy decodes");
@@ -988,7 +1035,7 @@ mod tests {
         decoder.set_image_limits(ImageLimits::SHARED).expect("images");
         decoder
             .decode(SnapshotRestore {
-                max_scrollback: count,
+                max_scrollback: Some(count),
                 ..restore()
             })
             .expect("the copy decodes");
@@ -1073,7 +1120,7 @@ mod tests {
             decoder.set_scrollback_max_bytes(1);
             decoder
                 .decode(SnapshotRestore {
-                    max_scrollback: MAX_SCROLLBACK_ROWS,
+                    max_scrollback: Some(MAX_SCROLLBACK_ROWS),
                     ..restore()
                 })
                 .expect(name);

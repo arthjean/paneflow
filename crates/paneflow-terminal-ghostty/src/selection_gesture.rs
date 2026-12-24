@@ -895,7 +895,7 @@ mod tests {
             .decode(crate::SnapshotRestore {
                 cell_width: 8,
                 cell_height: 16,
-                max_scrollback: 1_000,
+                max_scrollback: Some(1_000),
                 appearance: TerminalAppearance::default(),
             })
             .expect("decode");

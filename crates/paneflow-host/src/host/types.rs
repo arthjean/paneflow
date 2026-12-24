@@ -122,6 +122,8 @@ pub struct CreateSession {
     pub sandbox: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_unix_scope: bool,
+    #[serde(default, skip_serializing_if = "TerminalSurfaceProfile::is_normal")]
+    pub profile: TerminalSurfaceProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<ResumeRequest>,
 }

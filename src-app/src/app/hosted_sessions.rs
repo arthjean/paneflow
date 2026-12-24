@@ -544,6 +544,7 @@ mod tests {
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: Default::default(),
                 resume: None,
             })
             .expect("hosted session");

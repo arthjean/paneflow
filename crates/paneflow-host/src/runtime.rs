@@ -3251,7 +3251,7 @@ mod tests {
             .decode(ghostty::SnapshotRestore {
                 cell_width: 8,
                 cell_height: 16,
-                max_scrollback: 500,
+                max_scrollback: Some(500),
                 appearance: ghostty::TerminalAppearance::default(),
             })
             .expect("terminal restores from the checkpoint");

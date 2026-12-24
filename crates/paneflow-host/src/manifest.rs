@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
+use paneflow_config::schema::{
+    HostInstanceToken, SessionGeneration, SessionId, TerminalSurfaceProfile, WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::process::ProcessIdentity;
@@ -37,6 +39,8 @@ pub struct SessionLaunch {
     pub sandbox_unix_scope: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_folder: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "TerminalSurfaceProfile::is_normal")]
+    pub profile: TerminalSurfaceProfile,
 }
 
 pub use paneflow_api::methods::facts::SessionLifecycle;
@@ -390,6 +394,7 @@ mod tests {
                 sandbox: false,
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
+                profile: Default::default(),
             },
             lifecycle: SessionLifecycle::Running,
             process: Some(ProcessIdentity {

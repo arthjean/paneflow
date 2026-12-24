@@ -107,13 +107,7 @@ mod tests {
         }
         source.feed(&output).expect("history");
         let snapshot = source.encode_snapshot().expect("checkpoint");
-        super::super::restore_terminal_from_checkpoint(
-            &snapshot,
-            size,
-            HISTORY_LINES + 1_000,
-            false,
-        )
-        .expect("restores")
+        super::super::restore_terminal_from_checkpoint(&snapshot, size, false).expect("restores")
     }
 
     fn search_every_row(terminal: &ghostty::DisplayTerminal) {

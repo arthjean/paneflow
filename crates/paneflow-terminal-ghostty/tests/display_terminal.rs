@@ -958,7 +958,7 @@ fn restore_history(snapshot: &[u8], compress: bool, lines: usize) -> DisplayTerm
         .decode(SnapshotRestore {
             cell_width: 8,
             cell_height: 16,
-            max_scrollback: lines + 1_000,
+            max_scrollback: Some(lines + 1_000),
             appearance: TerminalAppearance::default(),
         })
         .unwrap();

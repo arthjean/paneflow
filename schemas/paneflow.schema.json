@@ -537,7 +537,7 @@
         },
         "scrollback_lines": {
           "type": ["integer", "null"],
-          "description": "Maximum scrollback history in lines for normal and agent terminals. Applied to newly-created terminals. Review and cached surfaces cap this value at 2000 and 1000 lines respectively. Live cached/hidden terminals are not rebuilt or killed to shrink history; exited cached terminals may be evicted by the cache policy.",
+          "description": "Maximum scrollback history in lines, kept by the server and by every window. Applied to newly-created terminals. Agent and cached terminals cap this value at 10000 and 1000 lines respectively. Live cached/hidden terminals are not rebuilt or killed to shrink history; exited cached terminals may be evicted by the cache policy.",
           "minimum": 100,
           "maximum": 100000,
           "default": 10000

@@ -142,6 +142,7 @@ pub(crate) const KEY_CONTRACTS: &[KeyContract] = keys![
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS => "GhosttyKittyKeyFlags": u8,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MEMORY_USAGE => "GhosttyTerminalMemoryUsage": sys::GhosttyTerminalMemoryUsage,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES => "usize": usize,
+    GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES => "usize": usize,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MODE => "GhosttyTerminalModeConfig": sys::GhosttyTerminalModeConfig,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE => "GhosttyMouseShape": sys::GhosttyMouseShape,
     GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_PWD => "GhosttyString": sys::GhosttyString,

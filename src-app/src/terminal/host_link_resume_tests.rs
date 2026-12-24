@@ -406,9 +406,7 @@ fn a_pane_following_its_host_when_the_host_dies_ends_with_its_record_to_resume()
     let stream = open_host_stream(&bench.endpoint, &session, None).unwrap();
     let (mirror, pending, mut events) =
         GhosttySession::pending(TerminalWindowSize::new(200, 50, 8, 16));
-    mirror
-        .start_attached(pending, attachment, stream, 1_000)
-        .unwrap();
+    mirror.start_attached(pending, attachment, stream).unwrap();
     mirror.promote();
     drop(client);
 

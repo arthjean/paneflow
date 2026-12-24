@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
+use paneflow_host::data_stream::StreamOpenError;
 use paneflow_host::protocol::{
     ClientHello, ERR_GENERATION_MISMATCH, ERR_LAUNCH_PENDING, ERR_OWNERSHIP_UNRESOLVED,
     ERR_SESSION_NOT_FOUND, ERR_SESSION_NOT_LIVE,
@@ -617,21 +618,23 @@ impl HostRoute {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn open_stream(
         &self,
         session: &SessionId,
     ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
-        self.open_stream_behind(session, None)
+        self.open_stream_behind(session, None, &|| false)
     }
 
     pub(super) fn open_stream_behind(
         &self,
         session: &SessionId,
         behind: Option<paneflow_host::data_stream::Token>,
+        abandoned: &dyn Fn() -> bool,
     ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
         match self {
-            Self::Local(path) => open_host_stream(path, session, behind),
-            Self::Remote(link) => open_stream_on(&link.latest(), session, behind),
+            Self::Local(path) => open_stream_on(&local_link(path)?, session, behind, abandoned),
+            Self::Remote(link) => open_stream_on(&link.latest(), session, behind, abandoned),
         }
     }
 }
@@ -664,23 +667,29 @@ impl std::fmt::Debug for HostStream {
     }
 }
 
+fn local_link(endpoint: &Path) -> Result<Link, paneflow_host::data_stream::StreamOpenError> {
+    crate::control_link::link(endpoint)
+        .map_err(|e| paneflow_host::data_stream::StreamOpenError::Io(e.to_string()))
+}
+
+#[cfg(test)]
 pub(crate) fn open_host_stream(
     endpoint: &Path,
     session: &SessionId,
     behind: Option<paneflow_host::data_stream::Token>,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
-    let link = crate::control_link::link(endpoint)
-        .map_err(|e| paneflow_host::data_stream::StreamOpenError::Io(e.to_string()))?;
-    open_stream_on(&link, session, behind)
+    open_stream_on(&local_link(endpoint)?, session, behind, &|| false)
 }
 
 fn open_stream_on(
     link: &Link,
     session: &SessionId,
     behind: Option<paneflow_host::data_stream::Token>,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<HostStream, paneflow_host::data_stream::StreamOpenError> {
     use paneflow_host::data_stream::{
-        DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, Ticket, read_snapshot,
+        CLOSE_STREAM_ENDED, DataStream, StreamOpenError, TERMINAL_SUBPROTOCOL, Ticket,
+        read_snapshot,
     };
     use serde_json::json;
     let fail = |e: paneflow_wire::link::LinkError| {
@@ -719,7 +728,13 @@ fn open_stream_on(
         behind,
         STREAM_OPEN_DEADLINE,
     )?;
-    let (snapshot, pending) = read_snapshot(&mut stream, STREAM_OPEN_DEADLINE)?;
+    let (snapshot, pending) = match read_snapshot(&mut stream, STREAM_OPEN_DEADLINE, abandoned) {
+        Ok(read) => read,
+        Err(error) => {
+            stream.close(CLOSE_STREAM_ENDED);
+            return Err(error);
+        }
+    };
     Ok(HostStream {
         snapshot: CheckpointPayload::new(snapshot),
         stream,
@@ -785,6 +800,7 @@ fn ended_with_final_text(
 pub(in crate::terminal) fn create_request(request: &AttachRequest) -> CreateSession {
     CreateSession {
         resume: request.resume.clone(),
+        profile: request.params.profile,
         ..paneflow_launch::create_request(
             &request.params.launch(),
             request.session.clone(),
@@ -838,7 +854,10 @@ pub(crate) static REFUSED_ATTACHES_FOR_TEST: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static HELD_ATTACH_FOR_TEST: std::sync::Mutex<Option<SessionId>> =
     std::sync::Mutex::new(None);
 
-pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLinkError> {
+pub(super) fn resolve(
+    request: AttachRequest,
+    abandoned: &dyn Fn() -> bool,
+) -> Result<ResolveOutcome, HostLinkError> {
     #[cfg(test)]
     if REFUSED_ATTACHES_FOR_TEST
         .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
@@ -852,7 +871,7 @@ pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLink
     #[cfg(test)]
     {
         let session = request.session.clone();
-        let resolved = resolve_at(request, target);
+        let resolved = resolve_unless(request, target, abandoned);
         while HELD_ATTACH_FOR_TEST
             .lock()
             .is_ok_and(|held| held.as_ref() == Some(&session))
@@ -862,12 +881,21 @@ pub(super) fn resolve(request: AttachRequest) -> Result<ResolveOutcome, HostLink
         resolved
     }
     #[cfg(not(test))]
-    resolve_at(request, target)
+    resolve_unless(request, target, abandoned)
 }
 
+#[cfg(test)]
 fn resolve_at(
     request: AttachRequest,
     target: HostEndpoint,
+) -> Result<ResolveOutcome, HostLinkError> {
+    resolve_unless(request, target, &|| false)
+}
+
+fn resolve_unless(
+    request: AttachRequest,
+    target: HostEndpoint,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<ResolveOutcome, HostLinkError> {
     let mut client = match connect_or_start(&target) {
         Ok(client) => client,
@@ -954,6 +982,7 @@ fn resolve_at(
         request.session,
         &mut client,
         live,
+        abandoned,
     )
 }
 
@@ -977,9 +1006,11 @@ pub(super) fn launched_at(link: Link, session: &SessionId) -> Option<LaunchedPro
 pub(super) fn resolve_remote(
     link: Link,
     session: SessionId,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<ResolveOutcome, HostLinkError> {
     let route = HostRoute::Remote(link);
-    match resolve_on(route.clone(), session) {
+    match resolve_on(route.clone(), session, abandoned) {
+        Err(error @ HostLinkError::Stream(StreamOpenError::Abandoned)) => Err(error),
         Err(_) if route.access_was_removed() => {
             Ok(ResolveOutcome::Ended(HostLinkEnd::access_removed(), None))
         }
@@ -987,10 +1018,16 @@ pub(super) fn resolve_remote(
     }
 }
 
-fn resolve_on(route: HostRoute, session: SessionId) -> Result<ResolveOutcome, HostLinkError> {
+fn resolve_on(
+    route: HostRoute,
+    session: SessionId,
+    abandoned: &dyn Fn() -> bool,
+) -> Result<ResolveOutcome, HostLinkError> {
     let mut client = route.client(&hello())?;
     match inspect_optional(&mut client, &session) {
-        Ok(Some(live)) if live.live && live.owned => attach_live(route, session, &mut client, live),
+        Ok(Some(live)) if live.live && live.owned => {
+            attach_live(route, session, &mut client, live, abandoned)
+        }
         Ok(Some(summary)) if summary.owned && summary.pending_launch => {
             Ok(ResolveOutcome::Starting)
         }
@@ -1011,9 +1048,10 @@ fn attach_live(
     session: SessionId,
     client: &mut HostClient,
     live: SessionSummary,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<ResolveOutcome, HostLinkError> {
     let generation = live.manifest.generation;
-    let stream = match route.open_stream(&session) {
+    let stream = match route.open_stream_behind(&session, None, abandoned) {
         Ok(stream) => stream,
         Err(error)
             if error.surface_closed()
@@ -1886,7 +1924,7 @@ mod tests {
                 cwd: PathBuf::from("/tmp"),
                 cols: 132,
                 rows: 43,
-                profile: paneflow_config::schema::TerminalSurfaceProfile::Normal,
+                profile: paneflow_config::schema::TerminalSurfaceProfile::Agent,
             },
             appearance: crate::terminal::ghostty_session::current_host_appearance(),
             cell: Some(CellSize {
@@ -1899,6 +1937,10 @@ mod tests {
         let created = create_request(&request);
         assert_eq!(created.session, Some(session));
         assert_eq!(created.workspace, Some(workspace));
+        assert_eq!(
+            created.profile,
+            paneflow_config::schema::TerminalSurfaceProfile::Agent
+        );
         assert_eq!(created.shell.as_deref(), Some("/bin/zsh"));
         assert_eq!(created.args, vec!["-l".to_string()]);
         assert_eq!(
@@ -3038,7 +3080,7 @@ mod tests {
             let (mirror, pending, _events) =
                 GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
             mirror
-                .start_attached(pending, hosted.attachment.clone(), stream, 1_000)
+                .start_attached(pending, hosted.attachment.clone(), stream)
                 .expect("the pane reads its data stream");
             mirror.promote();
             panes.push((session, hosted.attachment.generation, mirror));

@@ -435,7 +435,6 @@ impl GhosttySession {
         pending: GhosttyRuntimePending,
         attachment: HostAttachment,
         stream: super::host_link::HostStream,
-        max_scrollback: usize,
     ) -> Result<(), GhosttyStartError> {
         let (startup_tx, startup_rx) = sync_channel(1);
         let inner = self.inner.clone();
@@ -451,7 +450,6 @@ impl GhosttySession {
                         runtime_mailbox,
                         attachment,
                         stream,
-                        max_scrollback,
                         timings,
                         startup_tx,
                     );
@@ -1241,6 +1239,10 @@ impl GhosttySession {
         HeldRuntime { release, timed_out }
     }
 
+    pub(super) fn was_shut_down(&self) -> bool {
+        self.inner.shutdown_sent.load(Ordering::Acquire)
+    }
+
     pub(super) fn shutdown(&self) {
         if !self.inner.shutdown_sent.swap(true, Ordering::AcqRel) {
             stop_session_input(&self.inner);
@@ -1774,8 +1776,8 @@ mod tests {
 
         let snapshot = terminal.encode_snapshot().expect("checkpoint");
         let size = TerminalWindowSize::new(20, 4, 8, 16);
-        let mut restored = restore_terminal_from_checkpoint(&snapshot, size, 100, false)
-            .expect("checkpoint restores");
+        let mut restored =
+            restore_terminal_from_checkpoint(&snapshot, size, false).expect("checkpoint restores");
         restored
             .feed(b"\x1b[?2026l\x1b[?2026h")
             .expect("hold reopens");
@@ -1802,7 +1804,6 @@ mod tests {
         let mut restored = restore_terminal_from_checkpoint(
             &snapshot,
             TerminalWindowSize::new(20, 4, 8, 16),
-            100,
             false,
         )
         .expect("checkpoint restores");
@@ -1827,7 +1828,7 @@ mod tests {
         .expect("terminal");
         let snapshot = bare.encode_snapshot().expect("checkpoint");
         let mut mirror =
-            restore_terminal_from_checkpoint(&snapshot, size, 100, false).expect("restores");
+            restore_terminal_from_checkpoint(&snapshot, size, false).expect("restores");
         mirror.feed(b"one\r\ntwo\r\nthree\r\nfour").expect("lines");
         mirror
             .resize(window_size(TerminalWindowSize::new(10, 4, 8, 16)).expect("window size"))
@@ -1856,7 +1857,7 @@ mod tests {
         let snapshot = source.encode_snapshot().expect("checkpoint");
 
         let mut restored =
-            restore_terminal_from_checkpoint(&snapshot, size, 10_000, false).expect("restores");
+            restore_terminal_from_checkpoint(&snapshot, size, false).expect("restores");
         let usage = restored.memory_usage().expect("memory usage");
         if usage.compression_supported {
             assert!(usage.primary_compressed_pages > 0, "{usage:?}");
@@ -1924,8 +1925,8 @@ mod tests {
 
         let snapshot = terminal.encode_snapshot().expect("checkpoint");
         let size = TerminalWindowSize::new(20, 4, 8, 16);
-        let mut restored = restore_terminal_from_checkpoint(&snapshot, size, 100, true)
-            .expect("checkpoint restores");
+        let mut restored =
+            restore_terminal_from_checkpoint(&snapshot, size, true).expect("checkpoint restores");
         assert_eq!(
             restored.encode_key(&option_a_key()).expect("encode"),
             b"\x1ba"

@@ -173,7 +173,8 @@ impl<'de> Deserialize<'de> for CursorBlinkConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TerminalSurfaceProfile {
     #[default]
     Normal,
@@ -188,6 +189,15 @@ impl TerminalSurfaceProfile {
             Self::Agent => Some(TerminalConfig::AGENT_SCROLLBACK_LINES),
             Self::Cached => Some(TerminalConfig::CACHED_SCROLLBACK_LINES),
         }
+    }
+
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    pub fn cap_scrollback_lines(self, configured: usize) -> usize {
+        self.scrollback_cap()
+            .map_or(configured, |cap| configured.min(cap))
     }
 }
 
@@ -377,7 +387,6 @@ impl TerminalConfig {
     }
 
     pub fn resolved_scrollback_lines_for_profile(&self, profile: TerminalSurfaceProfile) -> usize {
-        let base = self.resolved_scrollback_lines();
-        profile.scrollback_cap().map_or(base, |cap| base.min(cap))
+        profile.cap_scrollback_lines(self.resolved_scrollback_lines())
     }
 }

@@ -253,6 +253,22 @@ pub(crate) fn configure_scrollback(terminal: sys::GhosttyTerminal, max_scrollbac
     check("terminal_set_scrollback_max_lines", result)
 }
 
+pub(crate) fn scrollback_max_lines(terminal: sys::GhosttyTerminal) -> Result<Option<usize>> {
+    let mut limit = 0usize;
+    let result = unsafe {
+        sys::ghostty_terminal_get(
+            terminal,
+            sys::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES,
+            (&raw mut limit).cast(),
+        )
+    };
+    if result == sys::GhosttyResult_GHOSTTY_NO_VALUE {
+        return Ok(None);
+    }
+    check("terminal_get_scrollback_max_lines", result)?;
+    Ok(Some(limit))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,7 +422,7 @@ mod tests {
         let mut decoder = crate::SnapshotDecoder::from_bytes(&encoded).expect("decoder must open");
         decoder
             .decode(crate::SnapshotRestore {
-                max_scrollback: 100,
+                max_scrollback: Some(100),
                 cell_width: 8,
                 cell_height: 16,
                 appearance: TerminalAppearance::default(),

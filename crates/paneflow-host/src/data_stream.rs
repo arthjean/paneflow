@@ -381,7 +381,7 @@ pub fn restore_snapshot(
         .decode(ghostty::SnapshotRestore {
             cell_width: u32::from(cell.width.max(1)),
             cell_height: u32::from(cell.height.max(1)),
-            max_scrollback,
+            max_scrollback: Some(max_scrollback),
             appearance,
         })
         .map_err(|error| format!("the stream snapshot could not be decoded: {error}"))?;
@@ -474,6 +474,7 @@ pub enum StreamOpenError {
     Undecided(String),
     Rejected(Reject),
     Closed(Option<(u16, String)>),
+    Abandoned,
     Io(String),
 }
 
@@ -506,6 +507,7 @@ impl std::fmt::Display for StreamOpenError {
                 write!(formatter, "the data stream closed with {code} {reason}")
             }
             Self::Closed(None) => formatter.write_str("the data stream closed"),
+            Self::Abandoned => formatter.write_str("the window that asked for this terminal is gone"),
         }
     }
 }
@@ -586,15 +588,23 @@ pub fn ticket(
         .ok_or_else(|| StreamOpenError::Io(format!("data.connect answered {reply}")))
 }
 
+pub const SNAPSHOT_PROGRESS_BYTES: usize = 2 * 1024 * 1024;
+
 pub fn read_snapshot(
     stream: &mut DataStream,
-    timeout: Duration,
+    progress_timeout: Duration,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, Vec<u8>), StreamOpenError> {
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + progress_timeout;
+    let mut progress = 0;
     let mut carry: Vec<u8> = Vec::new();
     let mut ended: Option<StreamOpenError> = None;
     let split = split_snapshot(|buffer| {
         while carry.is_empty() {
+            if abandoned() {
+                ended = Some(StreamOpenError::Abandoned);
+                return Ok(0);
+            }
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -602,7 +612,14 @@ pub fn read_snapshot(
                 ));
             }
             match stream.read(Duration::from_millis(250)) {
-                StreamRead::Bytes(bytes) => carry = bytes,
+                StreamRead::Bytes(bytes) => {
+                    progress += bytes.len();
+                    if progress >= SNAPSHOT_PROGRESS_BYTES {
+                        progress = 0;
+                        deadline = Instant::now() + progress_timeout;
+                    }
+                    carry = bytes;
+                }
                 StreamRead::Idle => {}
                 StreamRead::Closed(reason) => {
                     ended = Some(StreamOpenError::Closed(reason));
@@ -642,7 +659,7 @@ impl std::error::Error for StreamOpenError {}
 
 impl TerminalStream {
     pub(crate) fn read(mut stream: DataStream, timeout: Duration) -> Result<Self, StreamOpenError> {
-        let (snapshot, pending) = read_snapshot(&mut stream, timeout)?;
+        let (snapshot, pending) = read_snapshot(&mut stream, timeout, &|| false)?;
         Ok(Self {
             stream,
             snapshot,

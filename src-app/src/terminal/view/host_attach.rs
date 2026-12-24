@@ -219,26 +219,25 @@ impl TerminalView {
                 session.clone(),
                 async || {
                     let (link, session) = (link.clone(), session.clone());
+                    let shown_in = started_for.clone();
                     executor
-                        .spawn(async move { host_link::resolve_remote(link, session) })
+                        .spawn(async move {
+                            host_link::resolve_remote(link, session, &|| shown_in.was_shut_down())
+                        })
                         .await
                 },
                 async |pause| Self::wait_before_retry(&this, epoch, pause, cx).await,
             )
             .await;
-            let Some(resolved) = resolved else {
+            let Some(resolved) = resolved.filter(|_| !started_for.was_shut_down()) else {
                 return;
             };
             let outcome = executor
                 .spawn(async move {
                     match resolved {
                         Ok(ResolveOutcome::Attached(hosted, stream)) => match ghostty
-                            .start_attached(
-                                pending.ghostty,
-                                hosted.attachment.clone(),
-                                stream,
-                                max_scrollback,
-                            ) {
+                            .start_attached(pending.ghostty, hosted.attachment.clone(), stream)
+                        {
                             Ok(()) => AttachOutcome::Attached(hosted),
                             Err(error) => AttachOutcome::MirrorFailed(error),
                         },
@@ -433,12 +432,16 @@ impl TerminalView {
                     request.session.clone(),
                     async || {
                         let attempt = request.clone();
-                        smol::unblock(move || host_link::resolve(attempt)).await
+                        let shown_in = started_for.clone();
+                        smol::unblock(move || {
+                            host_link::resolve(attempt, &|| shown_in.was_shut_down())
+                        })
+                        .await
                     },
                     async |pause| Self::wait_before_retry(&this, epoch, pause, cx).await,
                 )
                 .await;
-                let Some(resolved) = resolved else {
+                let Some(resolved) = resolved.filter(|_| !started_for.was_shut_down()) else {
                     return;
                 };
                 let outcome = executor
@@ -449,7 +452,6 @@ impl TerminalView {
                                     ghostty_pending,
                                     hosted.attachment.clone(),
                                     snapshot,
-                                    max_scrollback,
                                 ) {
                                     Ok(()) => AttachOutcome::Attached(hosted),
                                     Err(error) => AttachOutcome::MirrorFailed(error),

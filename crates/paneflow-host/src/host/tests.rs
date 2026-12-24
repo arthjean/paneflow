@@ -427,6 +427,7 @@ fn finished_manifest(
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            profile: Default::default(),
         },
         lifecycle,
         process: None,
@@ -471,6 +472,7 @@ fn summary_at(workspace: Option<&WorkspaceId>, live: bool, updated_at_ms: u64) -
                 sandbox: false,
                 sandbox_unix_scope: false,
                 sandbox_folder: None,
+                profile: Default::default(),
             },
             lifecycle: if live {
                 SessionLifecycle::Running
@@ -1611,6 +1613,7 @@ fn unverified_record(host: &SessionHost, reason: &str) -> SessionId {
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Unverified {
             reason: reason.to_string(),
@@ -1973,6 +1976,7 @@ fn unlaunched_record(host: &SessionHost, session: &SessionId) -> SessionRecord {
             sandbox: false,
             sandbox_unix_scope: false,
             sandbox_folder: None,
+            profile: Default::default(),
         },
         lifecycle: SessionLifecycle::Starting,
         process: None,
@@ -3551,7 +3555,7 @@ fn new_sessions_follow_the_configured_checksum_reports_and_drop_only_an_invalid_
     .unwrap();
     let config = home.path().join("paneflow.json");
     assert_eq!(
-        host.current_xt_checksum(),
+        host.current_spawn_settings().xt_checksum,
         crate::runtime::XtChecksum::default()
     );
 
@@ -3564,7 +3568,7 @@ fn new_sessions_follow_the_configured_checksum_reports_and_drop_only_an_invalid_
         report: true,
         extension: 4,
     };
-    assert_eq!(host.current_xt_checksum(), opted_in);
+    assert_eq!(host.current_spawn_settings().xt_checksum, opted_in);
 
     std::fs::write(
         &config,
@@ -3575,14 +3579,14 @@ fn new_sessions_follow_the_configured_checksum_reports_and_drop_only_an_invalid_
         report: true,
         extension: 0,
     };
-    assert_eq!(host.current_xt_checksum(), extension_dropped);
+    assert_eq!(host.current_spawn_settings().xt_checksum, extension_dropped);
 
     std::fs::write(&config, r#"{"terminal": {"xt_checksum_report": tru"#).unwrap();
-    assert_eq!(host.current_xt_checksum(), extension_dropped);
+    assert_eq!(host.current_spawn_settings().xt_checksum, extension_dropped);
 
     std::fs::write(&config, r#"{"terminal": {}}"#).unwrap();
     assert_eq!(
-        host.current_xt_checksum(),
+        host.current_spawn_settings().xt_checksum,
         crate::runtime::XtChecksum::default()
     );
 }
@@ -4257,4 +4261,76 @@ fn a_sandboxed_pane_restarted_while_its_endpoint_closes_on_a_connected_client_ge
     drop(still_connected);
     host.stop(&session, None).unwrap();
     server.stop().unwrap();
+}
+
+fn kept_history(host: &SessionHost, session: &SessionId) -> (Option<usize>, Option<usize>) {
+    use paneflow_terminal_ghostty as ghostty;
+    let checkpoint = host.checkpoint(session, None).unwrap();
+    let mut decoder = ghostty::SnapshotDecoder::from_bytes(&checkpoint.snapshot).unwrap();
+    let copy = decoder
+        .decode(ghostty::SnapshotRestore {
+            cell_width: 8,
+            cell_height: 16,
+            max_scrollback: None,
+            appearance: ghostty::TerminalAppearance::default(),
+        })
+        .unwrap();
+    (
+        copy.scrollback_max_lines().unwrap(),
+        copy.scrollback_max_bytes().unwrap(),
+    )
+}
+
+#[test]
+fn a_new_terminal_keeps_the_configured_history_and_a_running_one_keeps_its_own() {
+    let kept = |lines: usize| (Some(lines), Some(lines * 1024));
+    let home = tempfile::tempdir().unwrap();
+    let host =
+        SessionHost::open(home.path(), Path::new("scrollback"), HostTimings::default()).unwrap();
+    let config = home.path().join("paneflow.json");
+    let started = |profile| {
+        host.create(CreateSession {
+            profile,
+            ..shell_request(80, 24)
+        })
+        .unwrap()
+        .manifest
+        .session
+    };
+    let first = started(TerminalSurfaceProfile::Normal);
+    assert_eq!(kept_history(&host, &first), kept(10_000));
+
+    for (configured, lines, agent_lines) in [
+        ("50000", 50_000, 10_000),
+        ("500", 500, 500),
+        ("1", 100, 100),
+        ("9000000", 100_000, 10_000),
+        ("null", 10_000, 10_000),
+    ] {
+        std::fs::write(
+            &config,
+            format!(r#"{{"terminal": {{"scrollback_lines": {configured}}}}}"#),
+        )
+        .unwrap();
+        let normal = started(TerminalSurfaceProfile::Normal);
+        let agent = started(TerminalSurfaceProfile::Agent);
+        assert_eq!(kept_history(&host, &normal), kept(lines), "{configured}");
+        assert_eq!(
+            kept_history(&host, &agent),
+            kept(agent_lines),
+            "{configured}"
+        );
+        assert_eq!(kept_history(&host, &first), kept(10_000), "{configured}");
+        host.stop(&normal, None).unwrap();
+        host.stop(&agent, None).unwrap();
+    }
+
+    std::fs::write(&config, r#"{"terminal": {"scrollback_lines": 50000}}"#).unwrap();
+    let agent = started(TerminalSurfaceProfile::Agent);
+    for (session, lines) in [(&first, 50_000), (&agent, 10_000)] {
+        host.stop(session, None).unwrap();
+        host.restart(session, None).unwrap();
+        assert_eq!(kept_history(&host, session), kept(lines));
+        host.stop(session, None).unwrap();
+    }
 }

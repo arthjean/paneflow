@@ -825,7 +825,6 @@ impl HostLinkShared {
 pub(super) fn restore_terminal_from_checkpoint(
     snapshot: &[u8],
     size: TerminalWindowSize,
-    max_scrollback: usize,
     option_as_alt: bool,
 ) -> Result<ghostty::DisplayTerminal, String> {
     let mut decoder = ghostty::SnapshotDecoder::from_bytes(snapshot)
@@ -839,7 +838,7 @@ pub(super) fn restore_terminal_from_checkpoint(
     decoder
         .set_compress_history(true)
         .map_err(|error| format!("history compression could not be applied: {error}"))?;
-    decoder.set_scrollback_max_bytes(scrollback_byte_budget(max_scrollback));
+    decoder.set_scrollback_max_bytes(MAX_SCROLLBACK_BYTES);
     decoder
         .set_image_limits(ghostty::ImageLimits::SHARED)
         .map_err(|error| format!("image limits could not be applied: {error}"))?;
@@ -847,7 +846,7 @@ pub(super) fn restore_terminal_from_checkpoint(
         .decode(ghostty::SnapshotRestore {
             cell_width: u32::from(size.cell_width.max(1)),
             cell_height: u32::from(size.cell_height.max(1)),
-            max_scrollback,
+            max_scrollback: None,
             appearance: current_ghostty_appearance(),
         })
         .map_err(|error| format!("checkpoint could not be decoded: {error}"))?;
@@ -2039,7 +2038,6 @@ pub(super) fn run_attached_runtime(
     mailbox: Arc<RuntimeMailbox>,
     attachment: HostAttachment,
     stream: HostStream,
-    max_scrollback: usize,
     timings: RuntimeTimings,
     startup_tx: SyncSender<Result<(), String>>,
 ) {
@@ -2057,7 +2055,6 @@ pub(super) fn run_attached_runtime(
     let restored = restore_terminal_from_checkpoint(
         snapshot.as_slice(),
         initial_size,
-        max_scrollback,
         inner.option_as_alt.load(Ordering::Acquire),
     );
     drop(snapshot);
@@ -2289,7 +2286,6 @@ pub(super) fn run_attached_runtime(
                 let restored = restore_terminal_from_checkpoint(
                     snapshot.as_slice(),
                     size,
-                    max_scrollback,
                     inner.option_as_alt.load(Ordering::Acquire),
                 );
                 drop(snapshot);
@@ -2796,7 +2792,7 @@ fn reopen_host_stream(
         let asked_for_at = Instant::now();
         match attachment
             .route
-            .open_stream_behind(&attachment.session, Some(behind))
+            .open_stream_behind(&attachment.session, Some(behind), &|| link.stopped())
         {
             Ok(opened) => {
                 let HostStream {
@@ -2948,6 +2944,8 @@ fn follow_host_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paneflow_config::schema::TerminalSurfaceProfile;
+    use paneflow_host::{ClientHello, HostClient};
 
     static CHECKPOINT_ACCOUNTING: Mutex<()> = Mutex::new(());
 
@@ -3090,6 +3088,7 @@ mod tests {
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -3148,7 +3147,7 @@ mod tests {
             "the one-shot payload is the only retained copy"
         );
         mirror
-            .start_attached(pending, test_attachment.0.clone(), test_attachment.1, 1_000)
+            .start_attached(pending, test_attachment.0.clone(), test_attachment.1)
             .expect("attached mirror");
         mirror.promote();
         assert_eq!(
@@ -4044,13 +4043,8 @@ paneflow.bind('y','broken')
             let stream = attachment.route.open_stream(&attachment.session).unwrap();
             let (view, pending, events) =
                 GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
-            view.start_attached(
-                pending.with_timings(timings),
-                attachment.clone(),
-                stream,
-                1000,
-            )
-            .unwrap();
+            view.start_attached(pending.with_timings(timings), attachment.clone(), stream)
+                .unwrap();
             view.promote();
             Self {
                 _home: home,
@@ -5222,7 +5216,7 @@ paneflow.bind('y','broken')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
-            .start_attached(pending, host_attachment, payload, 1_000)
+            .start_attached(pending, host_attachment, payload)
             .expect("attached mirror");
         mirror.promote();
 
@@ -5268,7 +5262,7 @@ paneflow.bind('y','broken')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let (second_attachment, second_payload) = test_attachment(&endpoint, &hello, &created);
         second
-            .start_attached(second_pending, second_attachment, second_payload, 1_000)
+            .start_attached(second_pending, second_attachment, second_payload)
             .expect("second mirror");
         let restored = mirrored(&second);
         assert!(restored.contains("AFTER_CLEAR"), "{restored:?}");
@@ -5345,9 +5339,7 @@ paneflow.bind('y','broken')
         let attach = || {
             let (target, stream) = test_attachment(&endpoint, &greeting, &created);
             let (mirror, pending, events) = GhosttySession::pending(size);
-            mirror
-                .start_attached(pending, target, stream, 1000)
-                .unwrap();
+            mirror.start_attached(pending, target, stream).unwrap();
             mirror.promote();
             mirror.resize(size);
             (mirror, events)
@@ -5440,7 +5432,7 @@ paneflow.bind('y','broken')
         };
         let open = |target, stream, size| {
             let (view, pending, events) = GhosttySession::pending(size);
-            view.start_attached(pending, target, stream, 1000)
+            view.start_attached(pending, target, stream)
                 .expect("attached view");
             view.promote();
             view.resize(size);
@@ -5739,7 +5731,7 @@ paneflow.bind('y','broken')
                 host_instance: created.manifest.host_instance.clone(),
             };
             let (view, pending, events) = GhosttySession::pending(size);
-            view.start_attached(pending.with_timings(timings), target, stream, 1000)
+            view.start_attached(pending.with_timings(timings), target, stream)
                 .expect("attached view");
             view.promote();
             view.resize(size);
@@ -5957,7 +5949,7 @@ paneflow.bind('y','broken')
         let attach_unlaid = |size| {
             let (target, stream) = test_attachment(&endpoint, &greeting, &created);
             let (view, pending, events) = GhosttySession::pending(size);
-            view.start_attached(pending, target, stream, 1000)
+            view.start_attached(pending, target, stream)
                 .expect("attached view");
             view.promote();
             (view, events)
@@ -6199,6 +6191,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("a session created by an app without theme reports");
@@ -6208,7 +6201,7 @@ paneflow.bind('y','broken')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
-            .start_attached(pending, host_attachment, payload, 1_000)
+            .start_attached(pending, host_attachment, payload)
             .expect("attached mirror");
         mirror.promote();
         assert!(mirror.refresh_appearance(), "the theme update is queued");
@@ -6277,6 +6270,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("session");
@@ -6286,7 +6280,7 @@ paneflow.bind('y','broken')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let (host_attachment, payload) = test_attachment(&endpoint, &hello, &created);
         mirror
-            .start_attached(pending, host_attachment, payload, 1_000)
+            .start_attached(pending, host_attachment, payload)
             .expect("attached mirror");
         mirror.promote();
         assert!(
@@ -6379,6 +6373,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -6401,12 +6396,7 @@ paneflow.bind('y','broken')
             GhosttySession::pending(TerminalWindowSize::new(80, 24, 8, 16));
         let test_attachment = test_attachment(&endpoint, &hello, &created);
         mirror
-            .start_attached(
-                pending,
-                test_attachment.0.clone(),
-                test_attachment.1,
-                10_000,
-            )
+            .start_attached(pending, test_attachment.0.clone(), test_attachment.1)
             .expect("attached mirror");
         mirror.promote();
         let restored = mirror.extract_scrollback().unwrap_or_default();
@@ -6487,6 +6477,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -6512,7 +6503,7 @@ paneflow.bind('y','broken')
                 "cycle {cycle}: the filled scrollback produces a checkpoint"
             );
             mirror
-                .start_attached(pending, host_attachment, payload, 1_000)
+                .start_attached(pending, host_attachment, payload)
                 .expect("attached mirror");
             mirror.promote();
             assert_eq!(
@@ -6548,7 +6539,7 @@ paneflow.bind('y','broken')
             stream: genuine_stream,
             pending: Vec::new(),
         };
-        let refused = mirror.start_attached(pending, host_attachment, corrupt, 1_000);
+        let refused = mirror.start_attached(pending, host_attachment, corrupt);
         assert!(
             refused.is_err(),
             "US-008: an undecodable checkpoint is refused instead of restoring stale state"
@@ -6652,7 +6643,7 @@ paneflow.bind('y','broken')
         let (first, first_pending, _first_events) = GhosttySession::pending(size);
         let (first_attachment, first_payload) = test_attachment(&endpoint, &hello, &created);
         first
-            .start_attached(first_pending, first_attachment, first_payload, 1_000)
+            .start_attached(first_pending, first_attachment, first_payload)
             .expect("first mirror");
         first.promote();
         assert!(first.write(show.into_bytes()).is_sent());
@@ -6692,7 +6683,7 @@ paneflow.bind('y','broken')
         let (second, second_pending, mut second_events) = GhosttySession::pending(size);
         let (second_attachment, second_payload) = test_attachment(&endpoint, &hello, &created);
         second
-            .start_attached(second_pending, second_attachment, second_payload, 1_000)
+            .start_attached(second_pending, second_attachment, second_payload)
             .expect("second mirror");
         second.promote();
         wait_until("the restored cursor", &mut || {
@@ -6776,6 +6767,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -6795,7 +6787,6 @@ paneflow.bind('y','broken')
                 pending.with_timings(idle),
                 test_attachment.0.clone(),
                 test_attachment.1,
-                1_000,
             )
             .expect("attached mirror");
         mirror.promote();
@@ -6876,6 +6867,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -6896,7 +6888,6 @@ paneflow.bind('y','broken')
                 pending.with_timings(quick_reconnect),
                 test_attachment.0.clone(),
                 test_attachment.1,
-                1_000,
             )
             .expect("attached mirror");
         mirror.promote();
@@ -7044,6 +7035,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -7139,6 +7131,7 @@ paneflow.bind('y','broken')
                 cell: None,
                 sandbox: false,
                 sandbox_unix_scope: false,
+                profile: TerminalSurfaceProfile::Normal,
                 resume: None,
             })
             .expect("hosted session");
@@ -7245,10 +7238,20 @@ paneflow.bind('y','broken')
         }
 
         fn open_with_cols(timings: paneflow_host::HostTimings, cols: u16) -> Self {
+            Self::open_configured(timings, cols, "{}", TerminalSurfaceProfile::Normal)
+        }
+
+        fn open_configured(
+            timings: paneflow_host::HostTimings,
+            cols: u16,
+            config: &str,
+            profile: TerminalSurfaceProfile,
+        ) -> Self {
             use paneflow_host::server::ServerHandle;
-            use paneflow_host::{ClientHello, CreateSession, HostClient, SessionHost};
+            use paneflow_host::{CreateSession, SessionHost};
 
             let home = tempfile::tempdir().expect("host home");
+            std::fs::write(home.path().join("paneflow.json"), config).expect("the settings");
             let endpoint = attached_host_endpoint(home.path());
             let host = SessionHost::open(home.path(), &endpoint, timings).expect("session host");
             let server =
@@ -7266,6 +7269,7 @@ paneflow.bind('y','broken')
                     cwd: Some(home.path().display().to_string()),
                     cols: Some(cols),
                     rows: Some(24),
+                    profile,
                     ..CreateSession::default()
                 })
                 .expect("hosted session");
@@ -7314,7 +7318,6 @@ paneflow.bind('y','broken')
                     pending.ghostty.with_timings(quick_reconnect),
                     self.attachment.clone(),
                     stream,
-                    10_000,
                 )
                 .expect("attached mirror");
             state.promote();
@@ -7445,7 +7448,6 @@ paneflow.bind('y','broken')
             pending.with_timings(quick_reconnects()),
             attachment.clone(),
             stream,
-            1000,
         )
         .expect("the view attaches");
         view.promote();
@@ -8465,44 +8467,55 @@ paneflow.bind('y','broken')
             .collect()
     }
 
-    #[gpui::test]
-    fn a_window_opened_on_a_full_history_of_links_shows_every_line_the_server_keeps(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::terminal::TerminalView;
-        use gpui::AppContext as _;
-
-        cx.executor().allow_parking();
-        let _accounting = checkpoint_accounting_lock();
-        let mut shell = HostedShell::open_with_cols(paneflow_host::HostTimings::default(), 100);
-        let links: String = (0..10_500)
-            .map(|line| {
-                format!("\x1b]8;;https://example.com/{line}\x1b\\line {line:05}\x1b]8;;\x1b\\\r\n")
-            })
-            .collect();
-        let then_waits = if cfg!(windows) {
-            "& set /p _=LAST_^LINE"
-        } else {
-            "; printf 'LAST_%s' LINE; read -r _"
+    fn print_then_wait(shell: &HostedShell, output: &str) -> Vec<String> {
+        #[cfg(windows)]
+        let (name, script) = {
+            let mut parts = vec![String::new()];
+            for line in output.split_inclusive('\n') {
+                if parts.last().expect("a part").len() + line.len() > 512 * 1024 {
+                    parts.push(String::new());
+                }
+                parts.last_mut().expect("a part").push_str(line);
+            }
+            let copies: Vec<String> = parts.iter().map(|part| shell.writes(&[part])).collect();
+            let script = format!(
+                "@echo off\r\n{}\r\nset /p _=LAST_LINE\r\n",
+                copies.join("\r\n")
+            );
+            (".\\print.cmd", script)
         };
-        shell.runs(&format!("{} {then_waits}", shell.writes(&[&links])));
+        #[cfg(unix)]
+        let (name, script) = (
+            ". ./print.cmd",
+            format!("{}\nprintf LAST_LINE\nread -r _\n", shell.writes(&[output])),
+        );
+        std::fs::write(shell.home.path().join("print.cmd"), script).expect("the script");
+        shell.runs(name);
         let mut kept = Vec::new();
-        eventually("the server never read every link", || {
+        eventually("the server never read every line", || {
             shell.just_printed("LAST_LINE") && {
                 kept = shell.text().lines().map(str::to_owned).collect();
                 kept.iter().any(|line| line.contains("LAST_LINE"))
             }
         });
-        let last = kept
-            .iter()
-            .rposition(|line| line.contains("LAST_LINE"))
-            .expect("the last line");
-        assert!(
-            last < 10_000 && kept[0].starts_with("line "),
-            "the history must be full by its bytes: {last} lines from {:?}",
-            kept[0]
-        );
+        kept
+    }
 
+    fn last_line(kept: &[String]) -> usize {
+        kept.iter()
+            .rposition(|line| line.contains("LAST_LINE"))
+            .expect("the last line")
+    }
+
+    fn assert_a_reopened_window_shows(
+        shell: &mut HostedShell,
+        kept: &[String],
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::TerminalView;
+        use gpui::AppContext as _;
+
+        let last = last_line(kept);
         shell.stream = None;
         let state = shell.attached_state();
         let view = cx.update(|cx| cx.new(|cx| TerminalView::from_state_for_test(1, state, cx)));
@@ -8543,5 +8556,354 @@ paneflow.bind('y','broken')
         });
         assert_eq!(top[0], kept[0]);
         view.read_with(cx, |view, _| view.terminal.ghostty_session().shutdown());
+    }
+
+    fn read_through_the_api(shell: &HostedShell) -> Vec<String> {
+        let hello = ClientHello::local("paneflow-api-test");
+        let server = shell.server.as_ref().expect("the server");
+        let mut client =
+            HostClient::connect(server.endpoint(), &hello).expect("control connection");
+        client
+            .call("surface.list", serde_json::json!({}))
+            .expect("the surfaces");
+        let mut pages: Vec<Vec<String>> = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = client
+                .call(
+                    "surface.read",
+                    serde_json::json!({
+                        "session": shell.session(),
+                        "lines": 2_000,
+                        "offset": offset,
+                    }),
+                )
+                .expect("a page");
+            assert_eq!(page["truncated"], false);
+            let text = page["text"].as_str().expect("a text");
+            pages.push(text.split('\n').map(str::to_owned).collect());
+            offset += page["lines"].as_u64().expect("a count");
+            if page["eof"] == true {
+                break;
+            }
+        }
+        pages.into_iter().rev().flatten().collect()
+    }
+
+    fn plain_lines(count: usize) -> String {
+        (0..count)
+            .map(|line| format!("line {line:05} {}\r\n", "x".repeat(88)))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_window_opened_on_a_full_history_of_links_shows_every_line_the_server_keeps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open_with_cols(paneflow_host::HostTimings::default(), 100);
+        let links: String = (0..10_500)
+            .map(|line| {
+                format!("\x1b]8;;https://example.com/{line}\x1b\\line {line:05}\x1b]8;;\x1b\\\r\n")
+            })
+            .collect();
+        let kept = print_then_wait(&shell, &links);
+        let last = last_line(&kept);
+        assert!(
+            last < 10_000 && kept[0].starts_with("line "),
+            "the history must be full by its bytes: {last} lines from {:?}",
+            kept[0]
+        );
+        assert_a_reopened_window_shows(&mut shell, &kept, cx);
+    }
+
+    #[gpui::test]
+    fn a_larger_history_setting_keeps_every_line_for_a_reopened_window_and_the_api(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open_configured(
+            paneflow_host::HostTimings::default(),
+            100,
+            r#"{"terminal": {"scrollback_lines": 50000}}"#,
+            TerminalSurfaceProfile::Normal,
+        );
+        let written = plain_lines(30_000);
+        let kept = print_then_wait(&shell, &written);
+        let read = read_through_the_api(&shell);
+        for shown in [&kept, &read] {
+            let first = shown
+                .iter()
+                .position(|line| line.starts_with("line 00000 "))
+                .expect("the first line is still there");
+            assert!(shown[first..].iter().take(30_000).eq(written.lines()));
+        }
+        assert_a_reopened_window_shows(&mut shell, &kept, cx);
+    }
+
+    #[gpui::test]
+    fn an_agent_pane_keeps_the_same_ten_thousand_lines_on_the_server_and_in_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open_configured(
+            paneflow_host::HostTimings::default(),
+            100,
+            r#"{"terminal": {"scrollback_lines": 50000}}"#,
+            TerminalSurfaceProfile::Agent,
+        );
+        let kept = print_then_wait(&shell, &plain_lines(12_000));
+        let last = last_line(&kept);
+        assert!((9_000..=10_024).contains(&last), "{last} lines");
+        assert_a_reopened_window_shows(&mut shell, &kept, cx);
+    }
+
+    #[gpui::test]
+    fn a_window_opens_on_the_largest_history_in_24_bit_colors(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut shell = HostedShell::open_configured(
+            paneflow_host::HostTimings::default(),
+            100,
+            r#"{"terminal": {"scrollback_lines": 100000}}"#,
+            TerminalSurfaceProfile::Normal,
+        );
+        let colored: String = (0..101_000)
+            .map(|line| {
+                let [red, green] = [line % 256, line / 256 % 256];
+                format!(
+                    "\x1b[38;2;{red};{green};7mline {line:06} {}\x1b[0m\r\n",
+                    "x".repeat(87)
+                )
+            })
+            .collect();
+        let kept = print_then_wait(&shell, &colored);
+        assert!(last_line(&kept) > 98_000);
+        let copy = shell
+            .host
+            .checkpoint(shell.session(), None)
+            .expect("a copy");
+        assert!(copy.snapshot.len() > 64 * 1024 * 1024);
+        drop(copy);
+        assert_a_reopened_window_shows(&mut shell, &kept, cx);
+    }
+
+    struct SlowTunnel {
+        reader: Mutex<(paneflow_wire::transport::RecvHalf, usize)>,
+        writer: Mutex<paneflow_wire::transport::SendHalf>,
+        peer: paneflow_wire::Peer,
+        opened: Instant,
+    }
+
+    impl paneflow_wire::transport::RemoteStream for SlowTunnel {
+        fn recv(&self, buffer: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+            const BYTES_PER_SECOND: f64 = 100_000.0;
+            let deadline = Instant::now() + timeout;
+            let mut reader = self.reader.lock().unwrap();
+            let (recv, received) = &mut *reader;
+            let next = self.opened + Duration::from_secs_f64(*received as f64 / BYTES_PER_SECOND);
+            std::thread::sleep(next.min(deadline).saturating_duration_since(Instant::now()));
+            if next >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            let room = buffer.len().min(4 * 1024);
+            let count = recv.recv(&mut buffer[..room], deadline)?;
+            *received += count;
+            Ok(count)
+        }
+
+        fn send_all(&self, payload: &[u8], timeout: Duration) -> std::io::Result<()> {
+            self.writer.lock().unwrap().send_all(payload, timeout)
+        }
+
+        fn break_off(&self) {
+            self.peer.break_off();
+        }
+    }
+
+    struct FarShell {
+        shell: HostedShell,
+        link: Link,
+        watcher: HostClient,
+    }
+
+    impl FarShell {
+        fn with_a_long_history() -> Self {
+            let mut shell = HostedShell::open_with_cols(paneflow_host::HostTimings::default(), 100);
+            shell.stream = None;
+            let colored: String = (0..11_000)
+                .map(|line| {
+                    format!(
+                        "\x1b[38;2;{};{};7mline {line:06} {}\x1b[0m\r\n",
+                        line % 256,
+                        line / 256,
+                        "x".repeat(87)
+                    )
+                })
+                .collect();
+            print_then_wait(&shell, &colored);
+            let copy = shell
+                .host
+                .checkpoint(shell.session(), None)
+                .expect("a copy");
+            assert!(
+                copy.snapshot.len() > 4_000_000,
+                "the copy outlasts the test on this link: {}",
+                copy.snapshot.len()
+            );
+            drop(copy);
+            let path = shell
+                .server
+                .as_ref()
+                .expect("the server")
+                .endpoint()
+                .to_path_buf();
+            let watcher = HostClient::connect(&path, &ClientHello::local("paneflow-watch-test"))
+                .expect("control connection");
+            let far = paneflow_wire::Endpoint::remote("lab", move |timeout| {
+                let duplex = paneflow_wire::Duplex::connect(&path, timeout)?;
+                let peer = duplex.peer();
+                let (reader, writer) = duplex.split();
+                Ok(SlowTunnel {
+                    reader: Mutex::new((reader, 0)),
+                    writer: Mutex::new(writer),
+                    peer,
+                    opened: Instant::now(),
+                })
+            })
+            .expect("a remote endpoint");
+            let link = Link::open(
+                far,
+                paneflow_wire::link::LinkHello::new(
+                    crate::control_link::APP_KIND,
+                    crate::terminal::host_link::CLIENT_NAME,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                |_, _| {},
+            )
+            .expect("a link over the slow tunnel");
+            Self {
+                shell,
+                link,
+                watcher,
+            }
+        }
+
+        fn copies_being_sent(&mut self) -> u64 {
+            let status = self
+                .watcher
+                .call("host.status", serde_json::json!({}))
+                .expect("the server status");
+            status["resources"]["connections"]["streaming"]
+                .as_u64()
+                .expect("a count")
+        }
+
+        fn wait_for_copies(&mut self, what: &str, wanted: u64) {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let sending = self.copies_being_sent();
+                if sending == wanted {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: the server still sends {sending} copies, not {wanted}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_pane_closed_or_attached_again_during_its_copy_ends_that_copy_on_the_server(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::terminal::TerminalView;
+        use gpui::AppContext as _;
+
+        cx.executor().allow_parking();
+        let _accounting = checkpoint_accounting_lock();
+        let mut far = FarShell::with_a_long_history();
+        far.wait_for_copies("before any window", 0);
+        let (session, link) = (far.shell.session().clone(), far.link.clone());
+        let view = cx.update(|cx| {
+            cx.new(|cx| TerminalView::attach_existing(1, None, None, session, Some((1, link)), cx))
+        });
+        let shown_in = |view: &gpui::Entity<TerminalView>, cx: &mut gpui::TestAppContext| {
+            view.read_with(cx, |view, _| view.terminal.ghostty_session())
+        };
+        let first = shown_in(&view, cx);
+        view.update(cx, |view, cx| view.resume_remote(cx));
+        assert!(first.was_shut_down(), "a new attach gives up the last one");
+        let second = shown_in(&view, cx);
+        assert!(!second.was_shut_down());
+        cx.update(|_| drop(view));
+        assert!(second.was_shut_down(), "a closed pane gives up its attach");
+
+        let (session, link) = (far.shell.session().clone(), far.link.clone());
+        let view = cx.update(|cx| {
+            cx.new(|cx| TerminalView::attach_existing(1, None, None, session, Some((1, link)), cx))
+        });
+        let shown = shown_in(&view, cx);
+        std::thread::scope(|scope| {
+            let far = &mut far;
+            let closing = scope.spawn(move || {
+                far.wait_for_copies("a window opens", 1);
+                shown.shutdown();
+                far.wait_for_copies("the pane closed", 0);
+            });
+            cx.run_until_parked();
+            closing.join().expect("the server ends the copy");
+        });
+        far.link.close();
+    }
+
+    #[test]
+    fn a_follower_stopped_while_it_reopens_ends_its_copy_on_the_server() {
+        let _accounting = checkpoint_accounting_lock();
+        let mut far = FarShell::with_a_long_history();
+        let (_mirror, pending, _events) =
+            GhosttySession::pending(TerminalWindowSize::new(100, 24, 8, 16));
+        let first = far
+            .shell
+            .attachment
+            .route
+            .open_stream(far.shell.session())
+            .expect("a first stream");
+        let lost = LostStream {
+            token: first.stream.token(),
+            received: first.stream.received(),
+            decoder: StreamDecoder::new(&first.stream, None, Instant::now()),
+            resumable: false,
+        };
+        first.stream.close(CLOSE_STREAM_DONE);
+        far.wait_for_copies("the first stream closed", 0);
+        let attachment = HostAttachment {
+            route: crate::terminal::host_link::HostRoute::Remote(far.link.clone()),
+            ..far.shell.attachment.clone()
+        };
+        let link = HostLinkShared::default();
+        std::thread::scope(|scope| {
+            let follower = scope.spawn(|| {
+                reopen_host_stream(
+                    &attachment,
+                    &pending.mailbox,
+                    &link,
+                    lost,
+                    &mut ReconnectBackoff::new(RuntimeTimings::default()),
+                    &|_| {},
+                )
+                .is_none()
+            });
+            far.wait_for_copies("the follower reopens", 1);
+            link.stop.store(true, Ordering::Release);
+            far.wait_for_copies("the follower stopped", 0);
+            assert!(follower.join().expect("the follower"));
+        });
+        far.link.close();
     }
 }

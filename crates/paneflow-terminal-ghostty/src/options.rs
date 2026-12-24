@@ -103,6 +103,10 @@ impl DisplayTerminal {
         Ok(Some(limit))
     }
 
+    pub fn scrollback_max_lines(&self) -> Result<Option<usize>> {
+        crate::constructor::scrollback_max_lines(self.terminal.raw())
+    }
+
     pub fn capture_unknown_sequences(&mut self, enabled: bool) -> Result<()> {
         let limit = if enabled {
             MAX_UNKNOWN_SEQUENCE_BYTES

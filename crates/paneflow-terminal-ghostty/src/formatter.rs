@@ -4,7 +4,7 @@ use crate::engine::DisplayTerminal;
 use crate::handles::check;
 use crate::{GhosttyError, Result};
 
-const MAX_FORMAT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FORMAT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FormatterFormat {
@@ -235,6 +235,24 @@ mod tests {
             })
             .expect("screen must format");
         assert!(wrapped.contains("abcd\nef"), "got {wrapped:?}");
+    }
+
+    #[test]
+    fn the_largest_history_of_four_byte_letters_still_formats() {
+        let size = WindowSize::new(100, 24, 8, 16).expect("valid terminal size");
+        let mut terminal = DisplayTerminal::new(size, 100_000, TerminalAppearance::default())
+            .expect("terminal must initialize");
+        terminal
+            .set_scrollback_max_bytes(Some(100_000 * 1024))
+            .expect("byte limit");
+        let lines = format!("{}\r\n", "\u{10348}".repeat(99)).repeat(1_000);
+        for _ in 0..100 {
+            terminal.feed(lines.as_bytes()).expect("output must parse");
+        }
+        let text = terminal
+            .format(FormatterOptions::plain_text())
+            .expect("the history must format");
+        assert!(text.lines().count() > 99_000);
     }
 
     #[test]

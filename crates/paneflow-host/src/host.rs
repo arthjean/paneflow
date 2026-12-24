@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use paneflow_config::schema::{HostInstanceToken, SessionGeneration, SessionId, WorkspaceId};
+use paneflow_config::schema::{
+    HostInstanceToken, SessionGeneration, SessionId, TerminalConfig, TerminalSurfaceProfile,
+    WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,7 +40,6 @@ pub use types::*;
 
 pub const DEFAULT_COLS: u16 = 80;
 pub const DEFAULT_ROWS: u16 = 24;
-pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 pub const MAX_PENDING_LAUNCHES: usize = 8;
 pub const PEER_LAUNCH_SETTLE_DEADLINE: Duration = Duration::from_secs(2);
 const MAX_LAUNCH_ARGS: usize = 64;
@@ -550,10 +552,6 @@ impl SessionHost {
             *applied = configured;
         }
         *applied
-    }
-
-    fn current_xt_checksum(&self) -> crate::runtime::XtChecksum {
-        self.current_spawn_settings().xt_checksum
     }
 
     pub fn run_maintenance(&self) {
@@ -1869,6 +1867,7 @@ impl SessionHost {
             sandbox: request.sandbox,
             sandbox_unix_scope: request.sandbox && request.sandbox_unix_scope,
             sandbox_folder,
+            profile: request.profile,
         };
         let created = now_ms();
         let manifest = Arc::new(Mutex::new(SessionManifest {
@@ -1965,6 +1964,7 @@ impl SessionHost {
             return Err(error);
         }
 
+        let settings = self.current_spawn_settings();
         let mut args = request.args;
         let mut env = env;
         let mut cwd = cwd;
@@ -2020,10 +2020,12 @@ impl SessionHost {
             env,
             cols,
             rows,
-            scrollback_lines: DEFAULT_SCROLLBACK_LINES,
+            scrollback_lines: request
+                .profile
+                .cap_scrollback_lines(settings.scrollback_lines),
             appearance: request.appearance,
             cell: request.cell,
-            xt_checksum: self.current_xt_checksum(),
+            xt_checksum: settings.xt_checksum,
             session: Some(session.clone()),
             sandbox,
             program_resume: None,
@@ -2172,7 +2174,7 @@ impl SessionHost {
                 })
                 .map_err(|refusal| (refusal, request.record))
         });
-        let xt_checksum = self.current_xt_checksum();
+        let settings = self.current_spawn_settings();
         let (manifest, spec, durability, attempt_files, prior_attempt) = {
             let mut sessions = self.admit_launch(
                 self.lock_sessions(),
@@ -2331,10 +2333,13 @@ impl SessionHost {
                 env,
                 cols: guard.launch.cols,
                 rows: guard.launch.rows,
-                scrollback_lines: DEFAULT_SCROLLBACK_LINES,
+                scrollback_lines: guard
+                    .launch
+                    .profile
+                    .cap_scrollback_lines(settings.scrollback_lines),
                 appearance: record.appearance.clone(),
                 cell: record.cell,
-                xt_checksum,
+                xt_checksum: settings.xt_checksum,
                 session: Some(guard.session.clone()),
                 program_resume: None,
                 sandbox,
@@ -4708,6 +4713,7 @@ fn load_submit_paste_delay(home: &Path) -> std::time::Duration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SpawnSettings {
+    scrollback_lines: usize,
     xt_checksum: crate::runtime::XtChecksum,
     advertises_program_resume: bool,
     accept_elevated: bool,
@@ -4716,6 +4722,7 @@ struct SpawnSettings {
 impl Default for SpawnSettings {
     fn default() -> Self {
         Self {
+            scrollback_lines: TerminalConfig::DEFAULT_SCROLLBACK_LINES,
             xt_checksum: crate::runtime::XtChecksum::default(),
             advertises_program_resume: paneflow_config::schema::ProgramResumeMode::default()
                 .advertises(),
@@ -4738,6 +4745,7 @@ fn read_spawn_settings(home: &Path) -> Option<SpawnSettings> {
         Ok(config) => {
             let terminal = config.terminal.unwrap_or_default();
             Some(SpawnSettings {
+                scrollback_lines: terminal.resolved_scrollback_lines(),
                 xt_checksum: crate::runtime::XtChecksum {
                     report: terminal.resolved_xt_checksum_report(),
                     extension: terminal.resolved_xt_checksum_extension(),
